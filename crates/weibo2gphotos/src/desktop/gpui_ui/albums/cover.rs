@@ -27,8 +27,8 @@ use w2g_sync::maint::cover_picker::{
 };
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
-use crate::desktop::dashboard_cache::DashboardState;
-use crate::desktop::types::JobStartReq;
+use w2g_desktop::dashboard_cache::DashboardState;
+use w2g_desktop::types::JobStartReq;
 
 use super::super::studio_input;
 use super::super::thumbnails::{cdn_fetcher, load_thumbnail};
@@ -110,7 +110,7 @@ pub(super) struct CoverSheet {
 }
 
 impl CoverSheet {
-    pub(super) fn new(runtime: &crate::desktop::runtime::DesktopRuntime) -> Self {
+    pub(super) fn new(runtime: &w2g_desktop::runtime::DesktopRuntime) -> Self {
         Self {
             roster: PickerAlbumsPayload::default(),
             dashboard: DashboardState::new(runtime.db_path().to_path_buf(), cdn_fetcher(runtime)),
@@ -1943,7 +1943,7 @@ mod tests {
 
     use super::*;
     use crate::desktop::gpui_ui::{StudioRoot, Workspace};
-    use crate::desktop::runtime::DesktopRuntime;
+    use w2g_desktop::runtime::DesktopRuntime;
 
     #[gpui::test]
     fn cover_apply_requires_a_fresh_review_of_the_current_scope(cx: &mut TestAppContext) {
@@ -4369,7 +4369,7 @@ mod tests {
             open_cover_fixture(cx, &[(ALBUM, "500002")]).expect("mount Cover fixture");
         cx.update(|_, app| {
             let _ = app.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
-                crate::platform::assets::DISPLAY_FONT_TTF,
+                crate::assets::DISPLAY_FONT_TTF,
             )]);
         });
         seed_cover_sheet_candidates(&db_path, ALBUM, &albums, cx).expect("seed candidates");

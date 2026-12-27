@@ -330,7 +330,7 @@ fn roster_cover_badges_and_filter_agree_across_year_shards(cx: &mut gpui::TestAp
     use super::{
         AlbumConfigDto, RailFilter, gpui_tests::preview_test_runtime, test_window::add_album_view,
     };
-    use crate::desktop::types::AlbumOverrides;
+    use w2g_desktop::types::AlbumOverrides;
     use w2g_sync::maint::cover_picker::PickerAlbum;
 
     cx.update(gpui_component::init);

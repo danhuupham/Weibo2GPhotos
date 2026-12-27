@@ -23,13 +23,13 @@ use w2g_weibo::qr_login::{
 use w2g_weibo::session::{normalize_weibo_cookie, personal_cookies, personal_login_id};
 
 use crate::cli::{AuthClearTargetArg, AuthGoogleLoginArgs, AuthTargetArg, OutputFormat};
-use crate::desktop::auth_probe::AuthProbe;
-use crate::desktop::runtime::{
+use crate::error::AppError;
+use w2g_desktop::auth_probe::AuthProbe;
+use w2g_desktop::runtime::{
     GoogleAccountDecision, GoogleCredentialSnapshot, acquire_google_auth_write_locks,
     evaluate_google_account_decision, probe_google_auth_locks_busy,
 };
-use crate::desktop::types::ConnectionStatus;
-use crate::error::AppError;
+use w2g_desktop::types::ConnectionStatus;
 
 /// Cap stdin reads for `auth set` so accidentally piping a large file fails safely.
 const MAX_AUTH_STDIN_BYTES: u64 = 64 * 1024;
@@ -1630,7 +1630,7 @@ mod tests {
         save_credential_to(&store, CredentialKey::GpAuthData, alice.serialized()).unwrap();
 
         let mut out = Vec::new();
-        let held = crate::platform::lock::acquire_run_lock_for_db(&db_path, dir.path()).unwrap();
+        let held = w2g_platform::lock::acquire_run_lock_for_db(&db_path, dir.path()).unwrap();
         let mut r1 = Cursor::new(OAUTH_CANARY);
         let lock_err = cmd_auth_google_login_with(
             &store,
@@ -1647,9 +1647,8 @@ mod tests {
         assert!(lock_err.contains("Stop active sync"), "{lock_err}");
         drop(held);
 
-        let mut fg_watch = crate::platform::lock::ProcessLock::new(
-            crate::desktop::ipc::app_lock_path_for_db(&db_path),
-        );
+        let mut fg_watch =
+            w2g_platform::lock::ProcessLock::new(w2g_desktop::ipc::app_lock_path_for_db(&db_path));
         fg_watch.acquire_with_metadata("mode=watch").unwrap();
         let mut r2 = Cursor::new(OAUTH_CANARY);
         let fg_err = cmd_auth_google_login_with(

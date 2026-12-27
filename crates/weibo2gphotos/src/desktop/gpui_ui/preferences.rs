@@ -257,7 +257,7 @@ impl PreferenceWrites {
 impl StudioRoot {
     // Called before the native event loop starts.
     pub(crate) fn load_preferences(
-        runtime: &crate::desktop::runtime::DesktopRuntime,
+        runtime: &w2g_desktop::runtime::DesktopRuntime,
     ) -> impl FnOnce(&mut App) + use<> {
         SYSTEM_LANGUAGE
             .get_or_init(|| Language::from_locale(&sys_locale::get_locale().unwrap_or_default()));

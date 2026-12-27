@@ -49,7 +49,7 @@ still abort the run instead of silently skipping accounts.
 
 `WeiboClient` selects the session from `WEIBO_COOKIE` in the host credential
 backend (Windows Credential Manager via
-[`keyring.rs`](../../crates/weibo2gphotos/src/platform/keyring.rs), or an
+[`keyring.rs`](../../crates/w2g-platform/src/keyring.rs), or an
 [owner-only mounted file on Linux](../linux.md#set-up-linux-sync)). The host
 binary installs the backend, so offline tests never touch live credentials. On
 Windows, Studio **Sign in with QR…** and `weibo2gphotos auth qr-login`
@@ -98,11 +98,11 @@ for an older value cannot change a new login's status. Reading the personal feed
 confirms a Weibo login. A public page cannot confirm it. For Google Photos, the
 token exchange and final authenticated RPC responses update the status.
 Transient failures leave it unchanged. The
-[status probe](../../crates/weibo2gphotos/src/desktop/auth_probe.rs) refreshes
+[status probe](../../crates/w2g-desktop/src/auth_probe.rs) refreshes
 on these changes without starting a network request or restarting the watcher.
 Structured `auth status` output (`--json` or `--toon`) includes a `status` field
 for each service, using the
-[connection status names](../../crates/weibo2gphotos/src/desktop/types.rs) in
+[connection status names](../../crates/w2g-desktop/src/types.rs) in
 `snake_case`. The top-level `writable` flag identifies a backend that supports
 credential writes. On Linux,
 [mounted credentials](../linux.md#headless-linux-x86_64) are reported as
@@ -208,7 +208,7 @@ also reject a session earlier.
   shares one global `GP_AUTH_DATA` entry across app homes).
 - [`credentials.rs`](../../crates/w2g-core/src/credentials.rs) resolves
   `WEIBO_COOKIE` and `GP_AUTH_DATA` through `CredentialStore`. The
-  [Windows adapter](../../crates/weibo2gphotos/src/platform/keyring.rs) reads
+  [Windows adapter](../../crates/w2g-platform/src/keyring.rs) reads
   Windows Credential Manager. The app ignores environment variables with these
   names.
 
@@ -307,7 +307,7 @@ interrupt has to leave the database and the album consistent.
 ### Stop requests
 
 The foreground CLI intercepts SIGINT and SIGTERM through
-[`signal.rs`](../../crates/weibo2gphotos/src/platform/signal.rs) (`ctrlc` and
+[`signal.rs`](../../crates/w2g-platform/src/signal.rs) (`ctrlc` and
 `SignalGuard`). Studio reaches the same `GracefulShutdown` state through the
 `sync_stop` loopback command or tray menu.
 
@@ -317,7 +317,7 @@ The foreground CLI intercepts SIGINT and SIGTERM through
 | Second interrupt, `stop --force` or **Force Stop Sync** | `force_event` | Cut short remaining post-detail requests and displaced-photo trash calls; a second foreground signal exits with code `130`. |
 
 **Windows shutdown/logoff.** The
-[session handler](../../crates/weibo2gphotos/src/platform/session.rs) requests
+[session handler](../../crates/w2g-platform/src/session.rs) requests
 graceful shutdown on an actual session end, not a canceled sign-out. It replies
 to Windows without waiting for the drain. Windows may terminate the process
 before a commit finishes; restart with
@@ -360,9 +360,9 @@ disabled. A lookup failure leaves the hash available for another attempt.
 
 - [`shutdown.rs`](../../crates/w2g-core/src/shutdown.rs) owns pure
   `GracefulShutdown`, `SignalStage`, `stop_event`, and `force_event`.
-- [`signal.rs`](../../crates/weibo2gphotos/src/platform/signal.rs) owns `ctrlc`
+- [`signal.rs`](../../crates/w2g-platform/src/signal.rs) owns `ctrlc`
   registration, `SignalGuard`, and SIGINT exit code 130.
-- [`session.rs`](../../crates/weibo2gphotos/src/platform/session.rs) owns the
+- [`session.rs`](../../crates/w2g-platform/src/session.rs) owns the
   hidden Windows session-end window and pump thread; Studio and foreground jobs
   install it next to their existing stop paths.
 - [`uploader.rs`](../../crates/w2g-gphotos/src/uploader.rs) owns
@@ -504,10 +504,10 @@ authenticated loopback IPC, not a separate worker service.
 
 ### Runtime, telemetry caches, and loopback IPC
 
-[`IpcServer`](../../crates/weibo2gphotos/src/desktop/ipc_server.rs) binds a
+[`IpcServer`](../../crates/w2g-desktop/src/ipc_server.rs) binds a
 dynamic port on `127.0.0.1` and verifies the per-launch token. Studio workers
 call the in-process runtime directly.
-[Dashboard telemetry](../../crates/weibo2gphotos/src/desktop/dashboard_cache.rs)
+[Dashboard telemetry](../../crates/w2g-desktop/src/dashboard_cache.rs)
 caches results by database version and uses a bounded read-only WAL pool. A
 missing database yields empty telemetry without creating it. A Windows
 `--minimized` launch defers the first dashboard read until the window is shown;
@@ -554,7 +554,7 @@ IPC and scheduled jobs can still start.
 
 > [!WARNING]
 > `sync --background` looks for
-> [Studio's lock](../../crates/weibo2gphotos/src/desktop/ipc.rs) in the database
+> [Studio's lock](../../crates/w2g-desktop/src/ipc.rs) in the database
 > directory. Two database filenames in that directory share the same lock. A
 > running Studio keeps its own home, config and database paths. Use foreground
 > `sync` if you need different paths.
@@ -568,7 +568,7 @@ IPC and scheduled jobs can still start.
 - The [CLI](../../crates/weibo2gphotos/src/cli/dispatch.rs) validates the
   requested settings locally and passes `--home`, `--config` and `--db` when
   launching Studio. The
-  [`sync_start` request](../../crates/weibo2gphotos/src/desktop/types.rs)
+  [`sync_start` request](../../crates/w2g-desktop/src/types.rs)
   carries only `album`, `uids`, `wall_pages` and `dry_run`.
 - `weibo2gphotos stop [--force]` skips config validation and file logging, reads
   `.weibo2gphotos.app.lock`, and sends authenticated `sync_stop`
@@ -595,8 +595,8 @@ IPC and scheduled jobs can still start.
   `weibo2gphotos stop && <next step>` must respect a non-zero exit.
 
 See [CLI dispatch](../../crates/weibo2gphotos/src/cli/dispatch.rs),
-[IPC client](../../crates/weibo2gphotos/src/desktop/ipc.rs),
-[DesktopRuntime](../../crates/weibo2gphotos/src/desktop/runtime.rs) and the
+[IPC client](../../crates/w2g-desktop/src/ipc.rs),
+[DesktopRuntime](../../crates/w2g-desktop/src/runtime.rs) and the
 [GPUI shell](../../crates/weibo2gphotos/src/desktop/shell/window.rs) for the
 implementation.
 
@@ -655,7 +655,7 @@ independent: it defaults to off and requires
 `[safety].trash_displaced_duplicates = true`. An existing `trash-pending`
 backlog stays recorded while the policy is off.
 
-- The [scheduler](../../crates/weibo2gphotos/src/desktop/scheduler.rs) runs a
+- The [scheduler](../../crates/w2g-desktop/src/scheduler.rs) runs a
   fixed time at most once per minute slot and resets interval timing on fire
   or skip. Next-run previews combine fixed times and active intervals.
 - [Live Watch](discovery-and-queue.md#two-phase-live-feed-watch) checks for new
@@ -681,6 +681,6 @@ backlog stays recorded while the policy is off.
 Windows login startup keeps the Studio scheduler available after sign-in. A
 foreground scheduler must be running separately to trigger schedules without
 Studio. See
-[schedule settings persistence](../../crates/weibo2gphotos/src/platform/desktop_config.rs)
+[schedule settings persistence](../../crates/w2g-platform/src/desktop_config.rs)
 and
-[Windows startup registration](../../crates/weibo2gphotos/src/platform/startup.rs).
+[Windows startup registration](../../crates/w2g-platform/src/startup.rs).

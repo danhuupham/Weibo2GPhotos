@@ -7,9 +7,9 @@ use image::imageops::FilterType;
 use muda::{CheckMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon as TrayIconImage, TrayIcon, TrayIconBuilder};
 
+use crate::assets::W2G_LOGO_PNG;
 use crate::desktop::gpui_ui::TrayLanguage;
-use crate::desktop::runtime::{TrayStatusSnapshot, TrayVisualState};
-use crate::platform::assets::W2G_LOGO_PNG;
+use w2g_desktop::runtime::{TrayStatusSnapshot, TrayVisualState};
 
 const TRAY_ICON_SIZE: u32 = 32;
 

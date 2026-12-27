@@ -7,7 +7,7 @@ use gpui::RenderImage;
 use image::{DynamicImage, Frame, ImageDecoder, ImageReader, Limits, imageops::FilterType};
 use w2g_core::net::sina_cdn::{CdnClient, CdnError, ThumbSize};
 
-use crate::desktop::dashboard_cache::{CdnFetcher, DashboardState};
+use w2g_desktop::dashboard_cache::{CdnFetcher, DashboardState};
 
 struct UnavailableCdn;
 
@@ -17,10 +17,8 @@ impl CdnFetcher for UnavailableCdn {
     }
 }
 
-pub(super) fn cdn_fetcher(
-    runtime: &crate::desktop::runtime::DesktopRuntime,
-) -> Arc<dyn CdnFetcher> {
-    #[cfg(all(test, feature = "gpui-ui-test"))]
+pub(super) fn cdn_fetcher(runtime: &w2g_desktop::runtime::DesktopRuntime) -> Arc<dyn CdnFetcher> {
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
     if let Some(cdn) = &runtime.fixture_cdn {
         return Arc::clone(cdn);
     }
@@ -28,7 +26,7 @@ pub(super) fn cdn_fetcher(
     let _ = runtime;
     #[cfg(feature = "studio-demo")]
     if runtime.is_demo() {
-        return Arc::new(crate::desktop::demo::Artwork);
+        return Arc::new(w2g_desktop::demo::Artwork);
     }
     match CdnClient::try_new() {
         Ok(client) => Arc::new(client),

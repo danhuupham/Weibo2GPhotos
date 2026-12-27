@@ -16,13 +16,13 @@ use w2g_core::shutdown::GracefulShutdown;
 use super::dispatch::CliIo;
 use super::foreground::{ForegroundMode, lock_foreground_app, write_job_failures};
 use super::{OutputArgs, OutputFormat};
-use crate::desktop::config_service::{normalize_schedule_times, validate_schedule_trigger};
-use crate::desktop::runtime::{DesktopRuntime, build_schedule_dto, with_cleanup_scope};
 use crate::error::AppError;
-use crate::platform::desktop_config::{CleanupModeSettings, edit_schedule_settings};
-use crate::platform::lock::acquire_config_lock;
-use crate::platform::signal::install_signal_handler;
-use crate::platform::startup::{is_run_at_login_enabled, set_run_at_login_with_home};
+use w2g_desktop::config_service::{normalize_schedule_times, validate_schedule_trigger};
+use w2g_desktop::runtime::{DesktopRuntime, build_schedule_dto, with_cleanup_scope};
+use w2g_platform::desktop_config::{CleanupModeSettings, edit_schedule_settings};
+use w2g_platform::lock::acquire_config_lock;
+use w2g_platform::signal::install_signal_handler;
+use w2g_platform::startup::{is_run_at_login_enabled, set_run_at_login_with_home};
 
 #[derive(Debug, Args)]
 pub struct ScheduleArgs {
@@ -343,7 +343,7 @@ fn run_schedule(
     validate_config_doc(&doc)?;
     let duplicate_trash_at_start = doc.safety.trash_displaced_duplicates;
     let _lock = lock_foreground_app(db_path, ForegroundMode::Scheduler)?;
-    crate::app_ops::upgrade_state_for_startup(db_path, app_home)?;
+    w2g_desktop::app_ops::upgrade_state_for_startup(db_path, app_home)?;
     let shutdown = Arc::new(GracefulShutdown::new());
     let _signal = install_signal_handler(&shutdown);
     let runtime = DesktopRuntime::new(

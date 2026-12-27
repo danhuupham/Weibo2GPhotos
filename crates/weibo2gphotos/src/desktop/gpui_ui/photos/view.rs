@@ -2102,7 +2102,7 @@ impl PhotosPane {
         };
         let photo = &detail.item;
         let can_pick = !self.loupe.cover_busy && self.loupe.cover_slot.is_some();
-        let weibo_url = crate::cli::photo::format_weibo_url(detail);
+        let weibo_url = w2g_desktop::formatting::format_weibo_url(detail);
         panel
             .child(
                 div()
@@ -2559,10 +2559,10 @@ mod tests {
     mod scope_picker_tests {
         use super::*;
         use crate::desktop::gpui_ui::{StudioRoot, StudioRoute, Workspace};
-        use crate::desktop::runtime::DesktopRuntime;
         use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, size};
         use w2g_core::config_profiles::AlbumEntry;
         use w2g_core::credentials::MemoryCredentialStore;
+        use w2g_desktop::runtime::DesktopRuntime;
 
         const HANOI: &str = "Mùa thu A Hà Nội";
         const HUE: &str = "Mùa thu B Huế";

@@ -26,8 +26,8 @@ use w2g_core::shutdown::StopEvent;
 use w2g_core::text::vietnamese_fold;
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
-use crate::desktop::runtime::{AlbumPreview, DesktopRuntime};
-use crate::desktop::types::{
+use w2g_desktop::runtime::{AlbumPreview, DesktopRuntime};
+use w2g_desktop::types::{
     AlbumConfigDto, AlbumDeleteReq, BackendError, BackendErrorKind, ConfigViewDto, SyncStartReq,
 };
 
@@ -2345,7 +2345,7 @@ mod tests {
     use super::{
         AlbumPreview, matches_query, message, preview_summary, scoped_sync_request, vietnamese_fold,
     };
-    use crate::desktop::types::{AlbumConfigDto, AlbumOverrides};
+    use w2g_desktop::types::{AlbumConfigDto, AlbumOverrides};
 
     #[test]
     fn selected_request_resolves_one_exact_album_but_a_global_request_does_not() {

@@ -10,8 +10,8 @@ use super::{
     offline_runtime, photo_key,
 };
 use crate::desktop::gpui_ui::{StudioRoot, StudioRoute, Workspace};
-use crate::desktop::runtime::DesktopRuntime;
 use w2g_db::queries::{PhotoItem, PhotosPage};
+use w2g_desktop::runtime::DesktopRuntime;
 
 const WIDE_VIEWPORT: [f32; 2] = [1280., 800.];
 const COMPACT_VIEWPORT: [f32; 2] = [960., 560.];

@@ -24,10 +24,10 @@ use w2g_weibo::client::WeiboClient;
 use super::dispatch::CliIo;
 use super::foreground::{ForegroundMode, lock_foreground_app, write_job_failures};
 use super::{OutputArgs, OutputFormat};
-use crate::desktop::runtime::DesktopRuntime;
-use crate::desktop::types::LiveWatchStatusDto;
 use crate::error::AppError;
-use crate::platform::signal::install_signal_handler;
+use w2g_desktop::runtime::DesktopRuntime;
+use w2g_desktop::types::LiveWatchStatusDto;
+use w2g_platform::signal::install_signal_handler;
 
 #[derive(Debug, Args)]
 pub struct WatchArgs {
@@ -234,7 +234,7 @@ fn watch_run(
 ) -> Result<i32, AppError> {
     let _lock = lock_foreground_app(ctx.db_path, ForegroundMode::Watch)?;
     let store = default_credential_store();
-    let auth = crate::desktop::auth_probe::AuthProbe::with_credential_store(
+    let auth = w2g_desktop::auth_probe::AuthProbe::with_credential_store(
         ctx.app_home.to_path_buf(),
         Arc::clone(&store),
     )
@@ -244,7 +244,7 @@ fn watch_run(
             "watch run needs a valid personal WEIBO_COOKIE and configured GP_AUTH_DATA; see auth status".to_owned(),
         ));
     }
-    crate::app_ops::upgrade_state_for_startup(ctx.db_path, ctx.app_home)?;
+    w2g_desktop::app_ops::upgrade_state_for_startup(ctx.db_path, ctx.app_home)?;
     let db = ReadOnlyDb::open(ctx.db_path)?;
     require_watch_albums(
         &db.list_configured_albums()?
@@ -282,7 +282,7 @@ fn watch_run(
 fn stream_watch_status(
     runtime: &DesktopRuntime,
     shutdown: &GracefulShutdown,
-    failures: &std::sync::mpsc::Receiver<crate::desktop::jobs::JobFailure>,
+    failures: &std::sync::mpsc::Receiver<w2g_desktop::jobs::JobFailure>,
     io: &mut CliIo<'_>,
 ) -> Result<(), AppError> {
     let mut previous = None;
@@ -478,8 +478,8 @@ struct CoverPhoto<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::types::LiveWatchState;
     use std::time::Instant;
+    use w2g_desktop::types::LiveWatchState;
 
     #[test]
     fn foreground_watcher_overrides_disabled_config_without_saving_it() {

@@ -13,10 +13,6 @@ use w2g_gphotos::collections::reconcile_album_titles;
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_weibo::client::WeiboClient;
 
-use crate::app_ops::{
-    sync_search_trash_after_album_remove, sync_search_trash_after_album_rename,
-    warn_config_sync_failed,
-};
 use crate::cli::OutputFormat;
 pub(crate) use crate::cli::covers::{SetCoversParams, cmd_set_covers, cmd_set_sort_order};
 use crate::cli::dispatch::CliIo;
@@ -26,11 +22,15 @@ use crate::cli::weibo::{
     write_empty_find_uid_input,
 };
 use crate::error::AppError;
-use crate::platform::lock::{ProcessLock, acquire_config_lock, acquire_run_lock_for_db};
-use crate::services::sino_vietnamese::{
+use w2g_desktop::app_ops::{
+    sync_search_trash_after_album_remove, sync_search_trash_after_album_rename,
+    warn_config_sync_failed,
+};
+use w2g_desktop::services::sino_vietnamese::{
     HanMode, format_han_result, format_reverse_result, han_to_sino_vietnamese,
     sino_vietnamese_to_han,
 };
+use w2g_platform::lock::{ProcessLock, acquire_config_lock, acquire_run_lock_for_db};
 
 #[derive(Serialize)]
 struct AlbumListJson<'a> {

@@ -24,8 +24,8 @@ use super::{
     StudioRoute,
     theme::{empty_state as themed_empty_state, paint_scope},
 };
-use crate::desktop::runtime::DesktopRuntime;
-use crate::desktop::types::{ActiveJobDto, AppStateDto, JobKind};
+use w2g_desktop::runtime::DesktopRuntime;
+use w2g_desktop::types::{ActiveJobDto, AppStateDto, JobKind};
 
 const REFRESH_DURING_JOB: Duration = Duration::from_secs(5);
 
@@ -706,8 +706,8 @@ mod tests {
             started_at: String::new(),
             stop_requested: false,
             dry_run: false,
-            progress: crate::desktop::types::JobProgressDto {
-                phase: crate::desktop::types::JobPhase::Uploading,
+            progress: w2g_desktop::types::JobProgressDto {
+                phase: w2g_desktop::types::JobPhase::Uploading,
                 photos_rejected: 5,
                 photos_failed: 9,
                 ..Default::default()

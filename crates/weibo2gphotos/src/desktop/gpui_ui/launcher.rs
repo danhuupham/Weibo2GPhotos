@@ -23,8 +23,8 @@ use gpui_component::{
 use w2g_core::text::vietnamese_fold;
 
 use super::{StudioRoute, Workspace};
-use crate::desktop::runtime::DesktopRuntime;
-use crate::desktop::types::{AlbumConfigDto, HanMode, SinoLookupReq, SinoLookupRespDto};
+use w2g_desktop::runtime::DesktopRuntime;
+use w2g_desktop::types::{AlbumConfigDto, HanMode, SinoLookupReq, SinoLookupRespDto};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LauncherJob {
@@ -658,7 +658,7 @@ fn translation_summary(value: SinoLookupRespDto) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::types::AlbumOverrides;
+    use w2g_desktop::types::AlbumOverrides;
 
     #[test]
     fn plan_command_does_not_require_an_available_job_or_dispatch_live_sync() {
@@ -775,7 +775,7 @@ mod interaction_tests {
     use w2g_core::credentials::MemoryCredentialStore;
 
     use super::*;
-    use crate::desktop::types::{AlbumOverrides, AlbumUpsertReq};
+    use w2g_desktop::types::{AlbumOverrides, AlbumUpsertReq};
 
     #[gpui::test]
     fn studio_commands_match_both_languages_in_vietnamese(cx: &mut TestAppContext) {

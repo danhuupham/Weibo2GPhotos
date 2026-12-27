@@ -19,7 +19,7 @@ use w2g_weibo::weibo_follow::{
 };
 
 use crate::cli::OutputFormat;
-use crate::formatting::format_u64;
+use w2g_desktop::formatting::format_u64;
 
 const NAME_COLUMN_WIDTH: usize = 24;
 const DESCRIPTION_MAX_LEN: usize = 60;

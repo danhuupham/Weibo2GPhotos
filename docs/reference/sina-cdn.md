@@ -69,6 +69,6 @@ center-crops, and resizes any decoded image to a square JPEG.
 
 | Setting | Value | Defined in | What it sets |
 | :--- | :--- | :--- | :--- |
-| `ThumbSize::dir` | `small` → `thumb300`, `grid` → `orj360`, `preview` → `mw1024` | [`sina_cdn.rs`](../../crates/w2g-core/src/net/sina_cdn.rs) | Studio thumbnail resolver in [`thumbnails.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/thumbnails.rs) and [`dashboard_cache.rs`](../../crates/weibo2gphotos/src/desktop/dashboard_cache.rs). |
+| `ThumbSize::dir` | `small` → `thumb300`, `grid` → `orj360`, `preview` → `mw1024` | [`sina_cdn.rs`](../../crates/w2g-core/src/net/sina_cdn.rs) | Studio thumbnail resolver in [`thumbnails.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/thumbnails.rs) and [`dashboard_cache.rs`](../../crates/w2g-desktop/src/dashboard_cache.rs). |
 | `preview_url` | `mw1024` | [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs) | In-memory preview URL on `Candidate` ([`models.rs`](../../crates/w2g-sync/src/models.rs)). |
 | `large_url` | `large` | [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs) | Downloaded original URL on `Candidate` ([`models.rs`](../../crates/w2g-sync/src/models.rs)), with `pic_ids` fallback in [`parser.rs`](../../crates/w2g-weibo/src/parser.rs). |

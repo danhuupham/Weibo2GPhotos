@@ -23,7 +23,7 @@ use w2g_weibo::{
     WeiboError,
 };
 
-use crate::desktop::dashboard_cache::CdnFetcher;
+use w2g_desktop::dashboard_cache::CdnFetcher;
 
 pub(super) const FIRST: &str = "First synthetic profile";
 pub(super) const PEER: &str = "Peer synthetic profile";
@@ -431,7 +431,7 @@ impl CdnFetcher for FirstProfileFixture {
             })
         {
             w2g_core::lock_mutex(&self.artwork_reads).push(url.to_owned());
-            return Ok(crate::platform::assets::W2G_LOGO_PNG.to_vec());
+            return Ok(crate::assets::W2G_LOGO_PNG.to_vec());
         }
         self.unexpected.fetch_add(1, Ordering::Relaxed);
         Err(CdnError::Fetch(

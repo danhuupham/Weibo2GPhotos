@@ -6,8 +6,6 @@ use std::sync::Mutex;
 pub(crate) static LOG_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 mod cli_weibo;
-mod dashboard_cache;
-mod desktop;
 #[cfg(target_os = "linux")]
 mod linux_cli;
 mod platform_and_tools;

@@ -2,9 +2,11 @@
 //!
 //! Encodes the layer rules from `docs/design/architecture.md`: direct
 //! (non-dev, non-build) dependencies flow strictly downward
-//! (Windows-native leaf, Layer 0 shared crates -> Layer 1 adapters -> Layer 2 `w2g-sync` ->
-//! Layer 3 `weibo2gphotos`), `rusqlite` is confined to `w2g-db`, and the
-//! dev crates (`xtask`, `w2g-guard-hook`) are checked separately.
+//! (Windows-native leaf, Layer 0 shared crates -> Layer 1 adapters ->
+//! Layer 2 `w2g-sync` -> Layer 3 `w2g-desktop` -> Layer 4 `weibo2gphotos`),
+//! `rusqlite` is confined to `w2g-db`, headless layers `0..=3` never depend on
+//! GPUI crates, and the dev crates (`xtask`, `w2g-guard-hook`) are checked
+//! separately.
 
 use serde_json::Value;
 
@@ -13,9 +15,10 @@ fn layer_of(name: &str) -> Option<i8> {
     match name {
         "w2g-native-time" => Some(-1),
         "w2g-core" | "w2g-motion-photo" => Some(0),
-        "w2g-db" | "w2g-media" | "w2g-weibo" | "w2g-gphotos" => Some(1),
+        "w2g-db" | "w2g-media" | "w2g-weibo" | "w2g-gphotos" | "w2g-platform" => Some(1),
         "w2g-sync" => Some(2),
-        "weibo2gphotos" => Some(3),
+        "w2g-desktop" => Some(3),
+        "weibo2gphotos" => Some(4),
         _ => None,
     }
 }
@@ -79,6 +82,16 @@ fn layer_violations(metadata: &Value) -> Vec<String> {
                 ));
                 continue;
             }
+            if matches!(
+                dep_name,
+                "gpui" | "gpui-component" | "gpui_platform" | "gpui-kit-assets"
+            ) && layer_of(src).is_some_and(|layer| layer <= 3)
+            {
+                violations.push(format!(
+                    "{src} -> {dep_name} (headless layers 0..=3 must not depend on GPUI)"
+                ));
+                continue;
+            }
             if !is_internal(dep_name) {
                 continue;
             }
@@ -137,11 +150,19 @@ mod tests {
             pkg("w2g-core", &[("serde", None), ("rusqlite", Some("dev"))]),
             pkg("w2g-db", &[("w2g-core", None), ("rusqlite", None)]),
             pkg("w2g-media", &[("w2g-core", None)]),
+            pkg("w2g-platform", &[("w2g-core", None)]),
             pkg(
                 "w2g-sync",
                 &[("w2g-core", None), ("w2g-db", None), ("w2g-media", None)],
             ),
-            pkg("weibo2gphotos", &[("w2g-sync", None), ("w2g-db", None)]),
+            pkg(
+                "w2g-desktop",
+                &[("w2g-sync", None), ("w2g-db", None), ("w2g-platform", None)],
+            ),
+            pkg(
+                "weibo2gphotos",
+                &[("w2g-desktop", None), ("w2g-sync", None)],
+            ),
             pkg("w2g-guard-hook", &[("w2g-core", None)]),
             pkg("xtask", &[("serde_json", None)]),
         ]);
@@ -232,6 +253,38 @@ mod tests {
     }
 
     #[test]
+    fn gpui_crates_in_headless_layers_are_reported() {
+        let meta = metadata(&[
+            pkg("w2g-core", &[("gpui", None)]),
+            pkg("w2g-platform", &[("gpui_platform", None)]),
+            pkg("w2g-sync", &[("gpui-kit-assets", None)]),
+            pkg("w2g-desktop", &[("gpui-component", None)]),
+            pkg(
+                "weibo2gphotos",
+                &[
+                    ("gpui", None),
+                    ("gpui-component", None),
+                    ("gpui_platform", None),
+                    ("gpui-kit-assets", None),
+                ],
+            ),
+        ]);
+        let violations = layer_violations(&meta);
+        assert_eq!(violations.len(), 4, "{violations:?}");
+        for edge in [
+            "w2g-core -> gpui",
+            "w2g-platform -> gpui_platform",
+            "w2g-sync -> gpui-kit-assets",
+            "w2g-desktop -> gpui-component",
+        ] {
+            assert!(
+                violations.iter().any(|v| v.contains(edge)),
+                "missing {edge} in {violations:?}"
+            );
+        }
+    }
+
+    #[test]
     fn dev_crates_are_checked_separately() {
         let meta = metadata(&[
             pkg("xtask", &[("w2g-core", None)]),
@@ -295,7 +348,9 @@ mod tests {
             "w2g-native-time",
             "w2g-core",
             "w2g-db",
+            "w2g-platform",
             "w2g-sync",
+            "w2g-desktop",
             "weibo2gphotos",
             "xtask",
         ] {

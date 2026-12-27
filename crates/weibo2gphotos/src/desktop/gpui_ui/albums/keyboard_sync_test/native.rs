@@ -126,23 +126,16 @@ async fn retire_native_window(
     cx: &mut gpui::AsyncApp,
 ) -> TestResult {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow};
 
-    let hwnd = window.update(cx, |_, window, _| -> TestResult<HWND> {
+    let hwnd = window.update(cx, |_, window, _| -> TestResult<isize> {
         let handle = HasWindowHandle::window_handle(window)
             .map_err(|error| format!("Cannot read native fixture window handle: {error}"))?;
         let RawWindowHandle::Win32(handle) = handle.as_raw() else {
             return Err("Native fixture has no Win32 window".into());
         };
-        let hwnd = handle.hwnd.get() as HWND;
-        let mut process_id = 0;
-        // SAFETY: only query the live HWND supplied by this GPUI window.
-        // Windows writes a process ID through a valid local pointer.
-        let window_thread = unsafe { GetWindowThreadProcessId(hwnd, &raw mut process_id) };
-        // SAFETY: queries the calling thread ID; no handle or pointer is accessed.
-        let current_ui = unsafe { GetCurrentThreadId() };
+        let hwnd = handle.hwnd.get();
+        let (window_thread, process_id) = w2g_platform::win32::window_thread_and_process_id(hwnd);
+        let current_ui = w2g_platform::win32::current_thread_id();
         require(
             window_thread == current_ui && process_id == std::process::id(),
             "Not the fixture's own native UI thread",
@@ -152,9 +145,7 @@ async fn retire_native_window(
     })??;
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        // SAFETY: IsWindow is a read-only validity query; the old HWND can
-        // become invalid after destruction and is not dereferenced.
-        if unsafe { IsWindow(hwnd) } == 0 {
+        if !w2g_platform::win32::is_valid_window(hwnd) {
             require(
                 cx.update(|app| app.windows().is_empty()),
                 "GPUI retained a window after native destruction",

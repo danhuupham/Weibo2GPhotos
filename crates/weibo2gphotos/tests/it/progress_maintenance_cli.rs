@@ -10,11 +10,11 @@ use w2g_core::config_profiles::KeywordScope;
 use w2g_core::models::{CaptionStatus, PhotoStatus};
 use w2g_db::records::{PendingPhoto, PhotoRecord, PostRecord};
 use w2g_db::{ReadOnlyDb, ResetMode, SyncDatabase};
+use w2g_platform::lock::acquire_config_lock;
 use weibo2gphotos::cli::maintenance::{
     cmd_check_db, cmd_reset_account, cmd_stats, cmd_status, cmd_vacuum,
 };
 use weibo2gphotos::cli::{Cli, OutputFormat, run_with_args, run_with_args_io};
-use weibo2gphotos::platform::lock::acquire_config_lock;
 
 static LOG_TEST_LOCK: &Mutex<()> = &crate::LOG_TEST_LOCK;
 
@@ -400,7 +400,7 @@ fn album_set_locks_config_before_validating_it() {
 
 #[test]
 fn album_set_and_remove_refused_while_sync_lock_held() {
-    use weibo2gphotos::platform::lock::ProcessLock;
+    use w2g_platform::lock::ProcessLock;
 
     let dir = TempDir::new().unwrap();
     let cfg = dir.path().join("config.toml");
@@ -452,7 +452,7 @@ fn album_set_and_remove_refused_while_sync_lock_held() {
 
 #[test]
 fn photo_trash_live_refused_while_maint_lock_held() {
-    use weibo2gphotos::platform::lock::{
+    use w2g_platform::lock::{
         GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos_maint_lock_path,
     };
 
@@ -497,7 +497,7 @@ fn photo_trash_live_refused_while_maint_lock_held() {
 
 #[test]
 fn album_apply_paired_lock_contention() {
-    use weibo2gphotos::platform::lock::{
+    use w2g_platform::lock::{
         GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos_maint_lock_path,
     };
 
@@ -1219,7 +1219,7 @@ fn cli_live_search_and_sort_order_need_both_locks() {
         .unwrap();
 
     let lock_path = dir.path().join(".weibo2gphotos.lock");
-    let mut sync_lock = weibo2gphotos::platform::lock::ProcessLock::new(&lock_path);
+    let mut sync_lock = w2g_platform::lock::ProcessLock::new(&lock_path);
     sync_lock.acquire().unwrap();
 
     // Exclusive DB maintenance and live paired maintenance return lock contention (2).
@@ -1253,11 +1253,10 @@ fn cli_live_search_and_sort_order_need_both_locks() {
 
     // Holding `.gphotos_maint.lock` blocks live search-and-trash, search-and-archive,
     // and set-sort-order with exit code 2, while dry-runs and `check-db` succeed.
-    let maint_lock_path =
-        weibo2gphotos::platform::lock::resolve_gphotos_maint_lock_path(dir.path());
-    let mut maint_lock = weibo2gphotos::platform::lock::ProcessLock::for_resource(
+    let maint_lock_path = w2g_platform::lock::resolve_gphotos_maint_lock_path(dir.path());
+    let mut maint_lock = w2g_platform::lock::ProcessLock::for_resource(
         &maint_lock_path,
-        weibo2gphotos::platform::lock::GPHOTOS_MAINT_RESOURCE,
+        w2g_platform::lock::GPHOTOS_MAINT_RESOURCE,
     );
     maint_lock.acquire().unwrap();
 
@@ -1607,7 +1606,7 @@ fn seed_multi_year_cli_workspace() -> (TempDir, std::path::PathBuf, std::path::P
 
 #[test]
 fn cli_album_shards_and_split_json_dry_run_and_lock_contention() {
-    use weibo2gphotos::platform::lock::ProcessLock;
+    use w2g_platform::lock::ProcessLock;
 
     let _log_guard = w2g_core::lock_mutex(LOG_TEST_LOCK);
     let (dir, cfg_path, db_path) = seed_multi_year_cli_workspace();
@@ -1841,7 +1840,7 @@ fn output_flags_conflict_on_operational_commands_and_are_unknown_on_app() {
 
 #[test]
 fn toon_reports_match_json_and_keep_exit_codes() {
-    use weibo2gphotos::platform::lock::ProcessLock;
+    use w2g_platform::lock::ProcessLock;
 
     let _log_guard = w2g_core::lock_mutex(LOG_TEST_LOCK);
     let (dir, _, _) = seed_photo_cli_workspace();

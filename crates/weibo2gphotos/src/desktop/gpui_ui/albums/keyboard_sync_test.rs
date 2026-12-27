@@ -23,9 +23,9 @@ use crate::desktop::gpui_ui::{
     preferences::{Language, Style},
     theme,
 };
-use crate::desktop::jobs_sync::FixtureSyncPorts;
-use crate::desktop::types::{JobKind, JobOutcomeKind};
-use crate::platform::lock::ProcessLock;
+use w2g_desktop::jobs::sync::FixtureSyncPorts;
+use w2g_desktop::types::{JobKind, JobOutcomeKind};
+use w2g_platform::lock::ProcessLock;
 
 mod native;
 
@@ -830,7 +830,7 @@ fn reject_locked_sync(
     })?;
     require_equal(
         &observed.app_state_sync().active_jobs,
-        &Vec::<crate::desktop::types::ActiveJobDto>::new(),
+        &Vec::<w2g_desktop::types::ActiveJobDto>::new(),
     )?;
     require_equal(
         &db.runs.get_recent_runs(1)?,

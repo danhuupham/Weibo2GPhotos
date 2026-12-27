@@ -194,7 +194,7 @@ reconciliation.
   wall discovery and startup metadata and reuses the cached `FaceAnalyzer`.
 - Each photo gets at most one queue attempt per watch run. The inclusive limit
   on prior failures is
-  [`WATCH_MAX_PENDING_ATTEMPTS`](../../crates/weibo2gphotos/src/desktop/jobs.rs).
+  [`WATCH_MAX_PENDING_ATTEMPTS`](../../crates/w2g-desktop/src/jobs.rs).
   Photos above it stay pending for a regular sync. Terminal `failed` photos stay
   out of the queue.
 - Studio tracks newly discovered `(uid, post_id)` pairs in memory, including
@@ -203,7 +203,7 @@ reconciliation.
   successful Watch poll, even after restarting Studio, only those late photos
   (not untouched siblings) can start their first attempt without a regular Sync.
   After that, the normal retry limit applies.
-  [`JobRunner`](../../crates/weibo2gphotos/src/desktop/jobs_sync.rs) drops a
+  [`JobRunner`](../../crates/w2g-desktop/src/jobs/sync.rs) drops a
   post from memory once it has no unattempted photos and rechecks the queue and
   configured accounts under the run lock before starting a worker.
 - A clean empty poll saves its session watermark before checking for retries, so

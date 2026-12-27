@@ -8,7 +8,7 @@
 
 Use `config.toml` for global preferences and `state.sqlite3` for album
 membership and overrides. See
-[crate boundaries](./architecture.md#four-layer-crate-topology) for ownership.
+[crate boundaries](./architecture.md#crate-layer-topology) for ownership.
 
 ## Per-album profiles
 
@@ -24,7 +24,7 @@ album renames O(1).
 | [`config_profiles.rs`](../../crates/w2g-core/src/config_profiles.rs) | Global configuration schema, defaults, validation and album overrides |
 | [`config.rs`](../../crates/w2g-core/src/config.rs) | Configuration loading, parsing and persistence |
 | [`config.example.toml`](../../config.example.toml) | Example configuration |
-| [`desktop_config.rs`](../../crates/weibo2gphotos/src/platform/desktop_config.rs) | Desktop preferences |
+| [`desktop_config.rs`](../../crates/w2g-platform/src/desktop_config.rs) | Desktop preferences |
 
 ### Config schema and tables
 
@@ -162,11 +162,11 @@ edit it intentionally and preview with `search-and-trash --dry-run` first.
   (`list_configured_albums`, `upsert_album_entry`, `remove_configured_album`,
   `ensure_runtime_album_for_uids`), `1 UID = 1 Album` enforcement, and O(1)
   rename.
-- [`desktop_config.rs`](../../crates/weibo2gphotos/src/platform/desktop_config.rs)
+- [`desktop_config.rs`](../../crates/w2g-platform/src/desktop_config.rs)
   — persists `[desktop]` schedule settings and
   `[search_trash].scheduled_cleanup`. Pure schedule math (`next_scheduled_run`,
   `next_interval_run`, `next_combined_run`, `due_schedule_slot`) lives in
-  [`desktop/scheduler.rs`](../../crates/weibo2gphotos/src/desktop/scheduler.rs).
+  [`scheduler.rs`](../../crates/w2g-desktop/src/scheduler.rs).
 - [`models.rs`](../../crates/w2g-sync/src/models.rs) — `AlbumFilters` (small
   per-album `screening`/`favorites` copies, `Arc`-shared `phash`, run scalars,
   `face_policy()`) and `AlbumProfileFilters`, the shared screening policy
@@ -174,7 +174,7 @@ edit it intentionally and preview with `search-and-trash --dry-run` first.
 - [`sync_run.rs`](../../crates/w2g-sync/src/sync_run.rs) — builds
   `AlbumProfileFilters` for each run and loads the one per-run `YuNet` detector
   in portrait mode (`build_face_filter`); the Desktop Studio cache in
-  `jobs_sync.rs` likewise holds one detector per model path.
+  [`jobs/sync.rs`](../../crates/w2g-desktop/src/jobs/sync.rs) likewise holds one detector per model path.
 
 ## Search-based trash
 

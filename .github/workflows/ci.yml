@@ -163,6 +163,12 @@ jobs:
       - name: Workspace tests and doctests
         run: cargo gate --tests-only
 
+      - name: Exercise w2g-desktop demo tests
+        run: cargo test --locked -p w2g-desktop --features demo --lib
+
+      - name: Lint w2g-desktop feature targets
+        run: cargo clippy --locked -p w2g-desktop --all-targets --features demo,test-support -- -D warnings
+
       - name: Lint GPUI workspaces and tests
         run: cargo clippy --locked -p weibo2gphotos --all-targets --features gpui-ui-test,studio-demo -- -D warnings
 

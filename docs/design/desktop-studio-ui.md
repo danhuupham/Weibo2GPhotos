@@ -428,7 +428,7 @@ for local session controls and lock behavior.
 navigation, keyboard shortcuts and confirmation. The
 [native window host](../../crates/weibo2gphotos/src/desktop/shell/window.rs)
 owns GPUI startup and shutdown. The
-[desktop runtime](../../crates/weibo2gphotos/src/desktop/runtime.rs) owns
+[desktop runtime](../../crates/w2g-desktop/src/runtime.rs) owns
 shared operations and the authenticated IPC backend.
 
 
@@ -532,7 +532,7 @@ IDs and generated JPEGs. No account or existing library is needed.
 
 - The Studio [workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui.rs)
   exercise the first-run connection and album-library links without starting a
-  job or creating a library. The [album preview tests](../../crates/weibo2gphotos/src/desktop/runtime/album_preview.rs)
+  job or creating a library. The [album preview tests](../../crates/w2g-desktop/src/runtime/album_preview.rs)
   inventory a saved profile's first page without staging photos, reading another
   source, or creating a sync record.
 - The [album workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums.rs)

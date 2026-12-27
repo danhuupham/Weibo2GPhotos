@@ -2,8 +2,9 @@
 //!
 //! Verifies invariants that Clippy alone cannot protect from silent removal:
 //! - Every workspace crate inherits `[lints] workspace = true`.
-//! - Every non-host crate declares `#![forbid(unsafe_code)]`, except the
-//!   one guarded Windows native time query.
+//! - Every workspace crate declares `#![forbid(unsafe_code)]` in its crate
+//!   roots (`src/lib.rs`, `src/main.rs`, `src/bin/*.rs`), except `w2g-platform`
+//!   and the one guarded Windows native time query.
 //! - Data/protocol crates (`w2g-core`, `w2g-db`, `w2g-gphotos`, `w2g-weibo`)
 //!   enable lossy integer cast warnings (`cast_possible_truncation`,
 //!   `cast_sign_loss`, `cast_possible_wrap`) via `#![warn(...)]` / `#![deny(...)]`
@@ -20,8 +21,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-/// App host with platform FFI (Win32 lock, `EcoQoS`, IPC).
-const UNSAFE_ALLOWED_CRATE: &str = "weibo2gphotos";
+/// OS platform adapter crate owning all non-time FFI (Win32 lock, `EcoQoS`, session, window wrappers).
+const UNSAFE_ALLOWED_CRATE: &str = "w2g-platform";
 const NATIVE_TIME_SOURCE: &str = "crates/w2g-native-time/src/lib.rs";
 const NATIVE_TIME_UNSAFE_CALL: &str =
     "unsafe { ::windows_sys::Win32::System::Time::GetDynamicTimeZoneInformation(&raw mut info) }";
@@ -870,12 +871,30 @@ mod tests {
             }
 
             let src_dir = root.join("crates").join(crate_name).join("src");
+            let mut crate_roots: Vec<(String, std::path::PathBuf, bool)> = Vec::new();
             for root_file in ["lib.rs", "main.rs"] {
                 let candidate = src_dir.join(root_file);
-                if !candidate.is_file() {
-                    continue;
+                if candidate.is_file() {
+                    crate_roots.push((
+                        format!("crates/{crate_name}/src/{root_file}"),
+                        candidate,
+                        root_file == "lib.rs",
+                    ));
                 }
-                let rel = format!("crates/{crate_name}/src/{root_file}");
+            }
+            let bin_dir = src_dir.join("bin");
+            if let Ok(entries) = fs::read_dir(&bin_dir) {
+                let mut bin_paths: Vec<std::path::PathBuf> = entries
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "rs"))
+                    .collect();
+                bin_paths.sort();
+                for path in bin_paths {
+                    crate_roots.push((display_rel(&root, &path), path, false));
+                }
+            }
+            for (rel, candidate, is_lib) in crate_roots {
                 let content = fs::read_to_string(&candidate).unwrap();
                 if crate_name != UNSAFE_ALLOWED_CRATE
                     && rel != NATIVE_TIME_SOURCE
@@ -883,7 +902,7 @@ mod tests {
                 {
                     issues.push(msg);
                 }
-                if root_file == "lib.rs" && STRICT_CAST_CRATES.contains(&crate_name.as_str()) {
+                if is_lib && STRICT_CAST_CRATES.contains(&crate_name.as_str()) {
                     issues.extend(check_cast_lints_in_root(&rel, &content));
                 }
             }

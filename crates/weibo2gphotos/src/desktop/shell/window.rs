@@ -18,12 +18,12 @@ use w2g_core::logging::{log_error, log_info, log_warn};
 use w2g_core::paths::write_json_atomic;
 
 use crate::desktop::gpui_ui::StudioRoot;
-use crate::desktop::ipc::{
+use w2g_desktop::ipc::{
     app_lock_path_for_db, format_app_holder_metadata, probe_or_wait_starting_app, send_app_show,
 };
-use crate::desktop::ipc_server::IpcServer;
-use crate::desktop::runtime::DesktopRuntime;
-use crate::platform::lock::{LockError, ProcessLock};
+use w2g_desktop::ipc_server::IpcServer;
+use w2g_desktop::runtime::DesktopRuntime;
+use w2g_platform::lock::{LockError, ProcessLock};
 
 #[cfg(windows)]
 use super::tray::{TrayAction, TrayController};
@@ -281,7 +281,7 @@ impl ShellSignals {
 }
 
 pub(crate) fn window_options(cx: &App, minimized: bool) -> WindowOptions {
-    use crate::platform::assets::{DISPLAY_FONT_TTF, MONO_FONT_TTF, UI_FONT_TTF};
+    use crate::assets::{DISPLAY_FONT_TTF, MONO_FONT_TTF, UI_FONT_TTF};
     use std::borrow::Cow;
     if let Err(err) = cx.text_system().add_fonts(vec![
         Cow::Borrowed(UI_FONT_TTF),
@@ -295,7 +295,7 @@ pub(crate) fn window_options(cx: &App, minimized: bool) -> WindowOptions {
             &err.to_string(),
         );
     }
-    let icon = image::load_from_memory(crate::platform::assets::W2G_LOGO_PNG)
+    let icon = image::load_from_memory(crate::assets::W2G_LOGO_PNG)
         .ok()
         .map(|logo| Arc::new(logo.to_rgba8()));
     WindowOptions {
@@ -315,8 +315,6 @@ pub(crate) fn window_options(cx: &App, minimized: bool) -> WindowOptions {
 #[cfg(windows)]
 fn set_window_visible(window: &Window, visible: bool) -> bool {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_RESTORE, ShowWindow};
 
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return false;
@@ -324,13 +322,7 @@ fn set_window_visible(window: &Window, visible: bool) -> bool {
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
         return false;
     };
-    // SAFETY: GPUI's live window provides this HWND, and the call is on the UI thread.
-    unsafe {
-        ShowWindow(
-            handle.hwnd.get() as HWND,
-            if visible { SW_RESTORE } else { SW_HIDE },
-        )
-    };
+    w2g_platform::win32::set_window_visible(handle.hwnd.get(), visible);
     true
 }
 
@@ -376,7 +368,7 @@ fn handle_tray_action(
     runtime: &DesktopRuntime,
     signals: &ShellSignals,
 ) {
-    use crate::desktop::types::{SyncStartReq, SyncStopReq};
+    use w2g_desktop::types::{SyncStartReq, SyncStopReq};
 
     match action {
         TrayAction::Open => signals.request_show(),
@@ -620,7 +612,7 @@ pub(crate) fn run_desktop_app(
         wake: wake_tx,
         show: Arc::new(AtomicBool::new(false)),
     };
-    if let Err(err) = crate::app_ops::upgrade_state_for_startup(db_path, app_home) {
+    if let Err(err) = w2g_desktop::app_ops::upgrade_state_for_startup(db_path, app_home) {
         log_warn(
             "desktop.window",
             Some("state_db_migrate_failed"),
@@ -656,21 +648,16 @@ pub(crate) fn run_desktop_app(
         }
     };
     #[cfg(windows)]
-    let _session_end = crate::platform::session::install_session_end_handler({
+    let _session_end = w2g_platform::session::install_session_end_handler({
         let runtime = runtime.clone();
         Arc::new(move || runtime.request_quit())
     });
     #[cfg(unix)]
-    if let Err(err) = ctrlc::set_handler({
+    if let Err(err) = w2g_platform::signal::install_quit_handler({
         let runtime = runtime.clone();
         move || runtime.request_quit()
     }) {
-        log_error(
-            "desktop.window",
-            Some("signal_handler_failed"),
-            &[],
-            &err.to_string(),
-        );
+        log_error("desktop.window", Some("signal_handler_failed"), &[], &err);
     }
 
     let opened = NativeLaunch {

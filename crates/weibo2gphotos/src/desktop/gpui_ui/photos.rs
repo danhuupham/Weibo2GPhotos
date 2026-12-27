@@ -39,14 +39,14 @@ use w2g_sync::maint::set_covers::ExactCoverScope;
 
 use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText};
 use super::thumbnails::{cdn_fetcher, load_thumbnail};
-use crate::desktop::dashboard_cache::DashboardState;
-use crate::desktop::runtime::DesktopRuntime;
 use gpui_component::{
     WindowExt as _,
     dialog::DialogId,
     input::{InputEvent, InputState},
 };
 use state::{Filters, PhotoKey, Selection, photo_key};
+use w2g_desktop::dashboard_cache::DashboardState;
+use w2g_desktop::runtime::DesktopRuntime;
 
 pub(super) const STATUSES: &[(&str, &str)] = &[
     ("", "All statuses"),
@@ -1287,10 +1287,10 @@ impl Drop for PhotosPane {
 }
 
 // Every Photos-only fixture uses a disposable DB and a local CDN stand-in.
-#[cfg(all(test, feature = "gpui-ui-test"))]
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 fn offline_runtime(mut runtime: DesktopRuntime) -> DesktopRuntime {
     struct NoNetwork;
-    impl crate::desktop::dashboard_cache::CdnFetcher for NoNetwork {
+    impl w2g_desktop::dashboard_cache::CdnFetcher for NoNetwork {
         fn fetch_bytes(&self, _: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
             Err(w2g_core::net::sina_cdn::CdnError::Fetch(
                 "No fixture thumbnail".to_owned(),
@@ -1301,7 +1301,7 @@ fn offline_runtime(mut runtime: DesktopRuntime) -> DesktopRuntime {
     runtime
 }
 
-#[cfg(all(test, feature = "gpui-ui-test"))]
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 mod gpui_tests {
     use gpui::TestAppContext;
     use w2g_sync::maint::photo_actions::PhotoActionKind;
@@ -1384,7 +1384,7 @@ mod gpui_tests {
             requests: AtomicUsize,
             png: Vec<u8>,
         }
-        impl crate::desktop::dashboard_cache::CdnFetcher for SyntheticThumbs {
+        impl w2g_desktop::dashboard_cache::CdnFetcher for SyntheticThumbs {
             fn fetch_bytes(&self, _: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
                 self.requests.fetch_add(1, Ordering::SeqCst);
                 Ok(self.png.clone())

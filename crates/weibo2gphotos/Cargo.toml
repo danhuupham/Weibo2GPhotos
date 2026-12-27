@@ -24,7 +24,7 @@ name = "studio-active-vacuum-close"
 required-features = ["studio-demo"]
 
 [features]
-studio-demo = ["gpui-studio", "w2g-db/demo"]
+studio-demo = ["gpui-studio", "w2g-db/demo", "w2g-desktop/demo"]
 # Linux headless installs do not link GPUI.
 gpui-studio = [
     "dep:async-channel",
@@ -36,31 +36,28 @@ gpui-studio = [
     "dep:rust-i18n",
     "dep:sys-locale",
 ]
-gpui-ui-test = ["gpui-studio", "gpui/test-support"]
+gpui-ui-test = ["gpui-studio", "gpui/test-support", "w2g-desktop/test-support"]
 
 [dependencies]
 w2g-core = { path = "../w2g-core", features = ["net"] }
 w2g-db = { path = "../w2g-db" }
+w2g-desktop = { path = "../w2g-desktop" }
 w2g-gphotos = { path = "../w2g-gphotos" }
+w2g-platform = { path = "../w2g-platform" }
 w2g-sync = { path = "../w2g-sync" }
 w2g-weibo = { path = "../w2g-weibo" }
 clap.workspace = true
-ctrlc.workspace = true
 image = { workspace = true, features = ["jpeg", "png", "webp"] }
 jiff.workspace = true
-keyring-core.workspace = true
 rand.workspace = true
-reqwest = { workspace = true, features = ["blocking", "form", "json", "native-tls"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-toml_edit.workspace = true
 toon-format.workspace = true
 unicode-width.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc.workspace = true
 sys-locale = { workspace = true, optional = true }
 async-channel = { workspace = true, optional = true }
 gpui = { workspace = true, optional = true }
@@ -82,17 +79,6 @@ rust-i18n.workspace = true
 sys-locale.workspace = true
 muda.workspace = true
 tray-icon.workspace = true
-winreg.workspace = true
-windows-native-keyring-store.workspace = true
-windows-sys = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Gdi",
-    "Win32_Storage_FileSystem",
-    "Win32_System_IO",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Threading",
-    "Win32_UI_WindowsAndMessaging",
-] }
 
 [build-dependencies]
 winresource.workspace = true

@@ -35,9 +35,9 @@ use super::{
     number,
     settings::Section,
 };
-use crate::desktop::dashboard_cache::{DashboardState, cached_overview, remember_overview};
-use crate::desktop::runtime::DesktopRuntime;
-use crate::desktop::types::{
+use w2g_desktop::dashboard_cache::{DashboardState, cached_overview, remember_overview};
+use w2g_desktop::runtime::DesktopRuntime;
+use w2g_desktop::types::{
     ActiveJobDto, AppStateDto, ConnectionStatus, JobKind, SyncStartReq, SyncStopReq,
 };
 
@@ -1780,7 +1780,7 @@ fn render_uploads(buckets: &[UploadBucket], cx: &App) -> gpui::AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::types::{AuthStatusDto, JobProgressDto, LiveWatchStatusDto, ScheduleDto};
+    use w2g_desktop::types::{AuthStatusDto, JobProgressDto, LiveWatchStatusDto, ScheduleDto};
 
     #[test]
     fn dashboard_badges_embed_svg_bytes_without_the_builders_asset_tree() {
@@ -1876,7 +1876,7 @@ mod tests {
         };
         app.active_job = Some(job.clone());
         app.maintenance_job = Some(job);
-        app.last_outcome = Some(crate::desktop::types::LastJobOutcomeDto {
+        app.last_outcome = Some(w2g_desktop::types::LastJobOutcomeDto {
             id: 778,
             kind: JobKind::Sync,
             ok: true,
@@ -2194,7 +2194,7 @@ mod tests {
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
     fn check_dashboard_activity_schedules(cx: &mut gpui::TestAppContext) -> Result<(), String> {
-        use crate::desktop::types::{CleanupScopeDto, LiveWatchState, ScheduledCleanup};
+        use w2g_desktop::types::{CleanupScopeDto, LiveWatchState, ScheduledCleanup};
 
         const WATCH: &str = "2026-12-19 09:00:15";
         const SYNC: &str = "2026-12-19 10:00";
@@ -2478,8 +2478,8 @@ mod tests {
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
     #[gpui::test]
     fn library_setup_requires_both_accounts_and_allows_visitors(cx: &mut gpui::TestAppContext) {
-        use crate::desktop::auth_probe::AuthProbe;
         use w2g_core::credentials::CredentialKey;
+        use w2g_desktop::auth_probe::AuthProbe;
 
         let (home, _studio, dashboard, cx) =
             studio_loader_fixture(cx, gpui::size(px(960.), px(560.))).unwrap();
@@ -3304,7 +3304,7 @@ mod tests {
     #[gpui::test]
     fn wide_dashboard_keeps_schedules_visible_with_large_counts(cx: &mut gpui::TestAppContext) {
         use super::super::StudioRoot;
-        use crate::desktop::types::{LastJobOutcomeDto, LiveWatchState};
+        use w2g_desktop::types::{LastJobOutcomeDto, LiveWatchState};
 
         let home = tempfile::tempdir().expect("isolated Studio");
         let runtime = DesktopRuntime::with_credential_store(
@@ -3343,10 +3343,10 @@ mod tests {
         app.schedule.next_sync_at = Some("2026-01-01 13:00".into());
         app.schedule.auto_trash_enabled = true;
         app.schedule.next_trash_at = Some("2026-01-01 14:00".into());
-        app.schedule.cleanup_scope = Some(crate::desktop::types::CleanupScopeDto {
-            configured_mode: crate::desktop::types::ScheduledCleanup::SearchAndTrash,
-            allowed_mode: Some(crate::desktop::types::ScheduledCleanup::SearchAndTrash),
-            ..crate::desktop::types::CleanupScopeDto::default()
+        app.schedule.cleanup_scope = Some(w2g_desktop::types::CleanupScopeDto {
+            configured_mode: w2g_desktop::types::ScheduledCleanup::SearchAndTrash,
+            allowed_mode: Some(w2g_desktop::types::ScheduledCleanup::SearchAndTrash),
+            ..w2g_desktop::types::CleanupScopeDto::default()
         });
         app.last_outcome = Some(LastJobOutcomeDto {
             id: 1,

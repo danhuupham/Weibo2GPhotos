@@ -11,11 +11,11 @@ use w2g_core::config_profiles::AlbumEntry;
 use w2g_core::credentials::MemoryCredentialStore;
 use w2g_db::SyncDatabase;
 
-use crate::desktop::{
+use w2g_desktop::{
     runtime::DesktopRuntime,
     types::{JobKind, JobPhase, JobStartReq},
 };
-use crate::platform::lock::ProcessLock;
+use w2g_platform::lock::ProcessLock;
 
 const TITLE: &str = "Weibo2GPhotos Studio - Offline active VACUUM fixture";
 const CONFIG: &str = "[desktop]\nclose_to_tray = false\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = false\n";

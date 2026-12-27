@@ -58,7 +58,7 @@ Request independent review for consequential or ambiguous changes.
    global settings, update [`config.example.toml`](../../../config.example.toml)
    and load the setting in [`config.rs`](../../../crates/w2g-core/src/config.rs)
    or
-   [`desktop_config.rs`](../../../crates/weibo2gphotos/src/platform/desktop_config.rs)
+   [`desktop_config.rs`](../../../crates/w2g-platform/src/desktop_config.rs)
    for `[desktop]`.
 2. Trace album overrides through
    [`StoredAlbum`](../../../crates/w2g-db/src/rows.rs) and
@@ -67,8 +67,8 @@ Request independent review for consequential or ambiguous changes.
 3. For settings editable in Studio, update the
    [album draft](../../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/draft.rs),
    [settings editor](../../../crates/weibo2gphotos/src/desktop/gpui_ui/settings.rs),
-   [DTOs](../../../crates/weibo2gphotos/src/desktop/types.rs) and
-   [persistence](../../../crates/weibo2gphotos/src/desktop/config_service.rs) as
+   [DTOs](../../../crates/w2g-desktop/src/types.rs) and
+   [persistence](../../../crates/w2g-desktop/src/config_service.rs) as
    needed.
 4. Keep
    [profile documentation](../../../docs/design/configuration-and-profiles.md#per-album-profiles)
@@ -107,21 +107,21 @@ For layout or interaction fixes, use
 to reproduce the bug with Studio's style before changing the UI. Follow the
 backend steps below only when the feature needs them.
 
-1. Define DTOs in
-   [`desktop/types.rs`](../../../crates/weibo2gphotos/src/desktop/types.rs) and
+1. Define DTOs in `w2g-desktop` ›
+   [`types.rs`](../../../crates/w2g-desktop/src/types.rs) and
    add any CLI-facing `AppBackend` trait method + pure-`std` loopback IPC
    command in
-   [`desktop/ipc_server.rs`](../../../crates/weibo2gphotos/src/desktop/ipc_server.rs)
+   [`ipc_server.rs`](../../../crates/w2g-desktop/src/ipc_server.rs)
    (or a version-cached `*_blocking` helper on `DashboardState` in
-   [`desktop/dashboard_cache.rs`](../../../crates/weibo2gphotos/src/desktop/dashboard_cache.rs)
+   [`dashboard_cache.rs`](../../../crates/w2g-desktop/src/dashboard_cache.rs)
    for read-only telemetry). Every loopback IPC command requires the per-launch
    `session_token`.
 2. Implement synchronous `*_sync` methods (and `impl AppBackend` delegation) on
-   `DesktopRuntime` in
-   [`desktop/runtime.rs`](../../../crates/weibo2gphotos/src/desktop/runtime.rs)
-   (plus [`desktop/jobs.rs`](../../../crates/weibo2gphotos/src/desktop/jobs.rs)
+   `DesktopRuntime` in `w2g-desktop` ›
+   [`runtime.rs`](../../../crates/w2g-desktop/src/runtime.rs)
+   (plus [`jobs.rs`](../../../crates/w2g-desktop/src/jobs.rs)
    /
-   [`desktop/jobs_maintenance.rs`](../../../crates/weibo2gphotos/src/desktop/jobs_maintenance.rs)
+   [`jobs/maintenance.rs`](../../../crates/w2g-desktop/src/jobs/maintenance.rs)
    for background jobs).
 3. Run blocking DB, network or config operations through GPUI's background
    executor. Apply results through the owning UI entity; do not block the window
@@ -131,10 +131,10 @@ backend steps below only when the feature needs them.
    Preserve typed routes, unsaved-edit confirmation and keyboard focus.
 5. Test UI interactions in the owning module without opening live OS windows.
    For backend changes, extend the relevant offline suite, such as
-   [`dashboard_cache.rs`](../../../crates/weibo2gphotos/tests/it/dashboard_cache.rs),
+   [`dashboard_cache.rs`](../../../crates/w2g-desktop/tests/it/dashboard_cache.rs),
    [`cover_picker.rs`](../../../crates/w2g-sync/tests/it/cover_picker.rs)
    or
-   [`desktop.rs`](../../../crates/weibo2gphotos/tests/it/desktop.rs).
+   [`desktop.rs`](../../../crates/w2g-desktop/tests/it/desktop.rs).
 
 ### 5. Add a Google Photos first-party RPC
 

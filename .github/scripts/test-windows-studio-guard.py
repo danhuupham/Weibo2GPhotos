@@ -285,15 +285,15 @@ class GuardTests(unittest.TestCase):
             positive_paths(hidden_exclusion)
         for path, expected in (
                 ("crates/weibo2gphotos/src/desktop.rs", True),
-                ("crates/weibo2gphotos/src/platform.rs", True),
-                ("crates/weibo2gphotos/src/services.rs", True),
+                ("crates/weibo2gphotos/src/assets.rs", True),
+                ("crates/w2g-platform/src/lock.rs", True),
+                ("crates/w2g-desktop/src/types.rs", True),
+                ("crates/w2g-desktop/src/config_service.rs", True),
                 ("crates/weibo2gphotos/src/desktop/gpui_ui.rs", True),
                 ("crates/weibo2gphotos/src/desktop/gpui_ui/theme.rs", True),
                 ("crates/weibo2gphotos/src/desktop/gpui_ui/albums.rs", True),
                 ("crates/weibo2gphotos/src/desktop/gpui_ui/settings.rs", True),
                 ("crates/weibo2gphotos/src/desktop/gpui_ui/future/nested/component.rs", True),
-                ("crates/weibo2gphotos/src/desktop/types.rs", True),
-                ("crates/weibo2gphotos/src/desktop/config_service.rs", True),
                 (".github/workflows/windows-desktop-preflight.yml", True),
                 (".github/scripts/smoke-windows-studio.py", True),
                 (".github/scripts/test-windows-discard-visual-guard.py", True),
@@ -315,12 +315,14 @@ class GuardTests(unittest.TestCase):
                 ("crates/w2g-media/Cargo.toml", True),
                 ("crates/w2g-motion-photo/Cargo.toml", True),
                 ("crates/w2g-native-time/Cargo.toml", True),
+                ("crates/w2g-platform/Cargo.toml", True),
                 ("crates/w2g-sync/Cargo.toml", True),
+                ("crates/w2g-desktop/Cargo.toml", True),
                 ("crates/weibo2gphotos/examples/studio-demo.rs", True),
                 ("crates/weibo2gphotos/src/lib.rs", True),
-                ("crates/weibo2gphotos/src/app_ops.rs", True),
+                ("crates/w2g-desktop/src/app_ops.rs", True),
                 ("crates/weibo2gphotos/src/error.rs", True),
-                ("crates/weibo2gphotos/src/formatting.rs", True),
+                ("crates/w2g-desktop/src/formatting.rs", True),
                 ("crates/weibo2gphotos/build.rs", True),
                 ("rust-toolchain.toml", True),
                 (".cargo/config.toml", True),
@@ -342,11 +344,11 @@ class GuardTests(unittest.TestCase):
         # listing imports missed newly reached provider and teardown paths.
         repo = workflow.parents[2]
         for source_dir in (
-                "crates/w2g-core/src", "crates/w2g-db/src", "crates/w2g-gphotos/src",
-                "crates/w2g-media/src", "crates/w2g-motion-photo/src", "crates/w2g-native-time/src",
+                "crates/w2g-core/src", "crates/w2g-db/src", "crates/w2g-desktop/src",
+                "crates/w2g-gphotos/src", "crates/w2g-media/src", "crates/w2g-motion-photo/src",
+                "crates/w2g-native-time/src", "crates/w2g-platform/src",
                 "crates/w2g-sync/src", "crates/w2g-weibo/src",
-                "crates/weibo2gphotos/src/desktop", "crates/weibo2gphotos/src/platform",
-                "crates/weibo2gphotos/src/services", "crates/weibo2gphotos/assets",
+                "crates/weibo2gphotos/src/desktop", "crates/weibo2gphotos/assets",
                 "crates/weibo2gphotos/locales"):
             files = [path.relative_to(repo).as_posix() for path in (repo / source_dir).rglob("*")
                      if path.is_file()]

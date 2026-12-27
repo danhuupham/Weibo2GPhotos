@@ -7857,6 +7857,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "w2g-desktop"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "jiff 1.1.1",
+ "rand 0.10.5",
+ "reqwest 0.13.5",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
+ "w2g-core",
+ "w2g-db",
+ "w2g-gphotos",
+ "w2g-platform",
+ "w2g-sync",
+ "w2g-weibo",
+]
+
+[[package]]
 name = "w2g-gphotos"
 version = "0.1.0"
 dependencies = [
@@ -7909,6 +7930,23 @@ name = "w2g-native-time"
 version = "0.1.0"
 dependencies = [
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "w2g-platform"
+version = "0.1.0"
+dependencies = [
+ "ctrlc",
+ "keyring-core",
+ "libc",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.24",
+ "toml_edit 0.25.22+spec-1.1.0",
+ "w2g-core",
+ "windows-native-keyring-store",
+ "windows-sys 0.101.0",
+ "winreg",
 ]
 
 [[package]]
@@ -8221,7 +8259,6 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "clap",
- "ctrlc",
  "gpui",
  "gpui-component",
  "gpui-kit-assets",
@@ -8229,12 +8266,9 @@ dependencies = [
  "image",
  "insta",
  "jiff 1.1.1",
- "keyring-core",
- "libc",
  "muda",
  "rand 0.10.5",
  "raw-window-handle",
- "reqwest 0.13.5",
  "rusqlite",
  "rust-embed",
  "rust-i18n",
@@ -8243,18 +8277,16 @@ dependencies = [
  "sys-locale",
  "tempfile",
  "thiserror 2.0.24",
- "toml_edit 0.25.22+spec-1.1.0",
  "toon-format",
  "tray-icon",
  "unicode-width",
  "w2g-core",
  "w2g-db",
+ "w2g-desktop",
  "w2g-gphotos",
+ "w2g-platform",
  "w2g-sync",
  "w2g-weibo",
- "windows-native-keyring-store",
- "windows-sys 0.101.0",
- "winreg",
  "winresource",
 ]
 

@@ -1,0 +1,37 @@
+[package]
+name = "w2g-platform"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "OS platform adapter for Weibo2GPhotos (process locks, keyring, startup registry, signals, Win32 helpers)"
+
+[dependencies]
+w2g-core = { path = "../w2g-core" }
+ctrlc.workspace = true
+keyring-core.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml_edit.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+winreg.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

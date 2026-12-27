@@ -12,7 +12,7 @@ use w2g_sync::SyncError;
 use w2g_sync::ports::{FaceAnalyzer, FacePolicy};
 
 use super::state::PhotoKey;
-use crate::desktop::runtime::DesktopRuntime;
+use w2g_desktop::runtime::DesktopRuntime;
 
 pub(super) struct FacePreview {
     pub key: PhotoKey,
@@ -47,7 +47,7 @@ fn find_face_box(
     preview: FacePreview,
     detector: &dyn FaceAnalyzer,
     mut screening: ScreeningConfig,
-    albums: &[crate::desktop::types::AlbumConfigDto],
+    albums: &[w2g_desktop::types::AlbumConfigDto],
 ) -> Option<PhotoFaceBox> {
     if let Some(album) = albums
         .iter()

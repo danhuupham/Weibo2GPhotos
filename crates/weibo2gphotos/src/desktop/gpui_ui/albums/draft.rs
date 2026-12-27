@@ -1,10 +1,10 @@
 //! Album form draft and validation, carried forward from the previous Studio editor.
 
 use crate::desktop::gpui_ui::locale::{message, tr};
-use crate::desktop::types::{AlbumConfigDto, AlbumOverrides, AlbumUpsertReq};
 use w2g_core::config_profiles::{
     normalize_aspect_ratio_list, parse_aspect_ratio_item, parse_uid_list_str, validate_float,
 };
+use w2g_desktop::types::{AlbumConfigDto, AlbumOverrides, AlbumUpsertReq};
 
 /// Three-state selector for optional boolean album overrides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -230,7 +230,7 @@ impl AlbumDraft {
 
 #[cfg(test)]
 mod tests {
-    use crate::desktop::types::{AlbumConfigDto, AlbumOverrides};
+    use w2g_desktop::types::{AlbumConfigDto, AlbumOverrides};
 
     use super::AlbumDraft;
 

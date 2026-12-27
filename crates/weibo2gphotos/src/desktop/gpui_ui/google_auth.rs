@@ -23,7 +23,7 @@ use w2g_gphotos::error::RpcError;
 
 use super::locale::{message, tr};
 use super::secret_input;
-use crate::desktop::runtime::GoogleAccountDecision;
+use w2g_desktop::runtime::GoogleAccountDecision;
 
 /// Exchange and verification abstraction so UI integration tests can drive every state offline.
 pub(super) trait GoogleAuthDriver: Send + Sync {

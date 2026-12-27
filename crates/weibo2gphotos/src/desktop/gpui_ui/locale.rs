@@ -146,7 +146,7 @@ pub(super) fn tr(key: &str) -> &str {
 
 /// Substitute values once, so braces or translated words in an album name stay literal.
 pub(super) fn message(key: &'static str, values: &[&dyn Display]) -> String {
-    crate::desktop::types::interpolate_message(tr(key), values)
+    w2g_desktop::types::interpolate_message(tr(key), values)
 }
 
 #[cfg(test)]
@@ -309,11 +309,12 @@ mod tests {
 
     #[test]
     fn bundled_catalogs_cover_literal_studio_messages() {
-        let desktop = Path::new("src/desktop");
-        let mut paths = ["gpui_ui", "shell", "jobs_sync.rs", "jobs_maintenance.rs"]
-            .into_iter()
-            .map(|name| desktop.join(name))
-            .collect::<Vec<_>>();
+        let mut paths = vec![
+            Path::new("src/desktop/gpui_ui").to_path_buf(),
+            Path::new("src/desktop/shell").to_path_buf(),
+            Path::new("../w2g-desktop/src/jobs/sync.rs").to_path_buf(),
+            Path::new("../w2g-desktop/src/jobs/maintenance.rs").to_path_buf(),
+        ];
         while let Some(path) = paths.pop() {
             if path.is_dir() {
                 paths.extend(
@@ -575,5 +576,17 @@ mod tests {
             "{restored}"
         );
         assert!(!restored.contains("Vui lòng chọn"), "{restored}");
+    }
+
+    #[test]
+    fn job_text_renders_localized_vietnamese_receipts() {
+        let text = w2g_desktop::types::JobText::new(
+            "Local Restore candidates for '{}': {} unique keys. Google Photos Trash was not checked and no restore requests were sent.",
+            ["fixture {}".to_owned(), "2".to_owned()],
+        );
+        assert_eq!(
+            text.render(|key| Language::Vi.translate(key)),
+            "Ứng viên khôi phục cục bộ cho 'fixture {}': 2 khóa duy nhất. Chưa kiểm tra Thùng rác Google Photos và chưa gửi yêu cầu khôi phục."
+        );
     }
 }

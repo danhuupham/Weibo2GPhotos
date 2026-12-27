@@ -25,9 +25,9 @@ use gpui_component::{
     table::{DataTable, TableEvent, TableState},
 };
 
-use crate::desktop::runtime::DesktopRuntime;
 use data::{AlbumStatus, SavedDestination, Snapshot, StatusReader};
 use table::{ROW_H, StatusTable, with_tooltip};
+use w2g_desktop::runtime::DesktopRuntime;
 
 actions!(
     studio_album_status,

@@ -46,7 +46,8 @@ use super::weibo_qr::{
     QrStepUpdate, render_qr_dialog, run_qr_signin_worker,
 };
 use super::{secret_input, studio_input};
-use crate::desktop::{
+use w2g_core::text::vietnamese_fold;
+use w2g_desktop::{
     config_service::{CLEANUP_SETTINGS_CHANGED, validate_schedule_req},
     runtime::DesktopRuntime,
     types::{
@@ -56,8 +57,7 @@ use crate::desktop::{
         LiveWatchState, LiveWatchStatusDto, ScheduleDto, ScheduleUpdateReq, ScheduledCleanup,
     },
 };
-use crate::platform::desktop_config::CleanupModeSettings;
-use w2g_core::text::vietnamese_fold;
+use w2g_platform::desktop_config::CleanupModeSettings;
 
 const READ_ONLY: &str = "Credentials are read-only on Linux. Mount owner-only credential files in a private directory, set W2G_CREDENTIALS_DIR or CREDENTIALS_DIRECTORY, and restart Studio.";
 const ARCHIVE_WARNING: &str = "Archive to Trash covers all tracked uploads in Archive, including photos you archived manually. Search album exclusions don't limit it.";
@@ -1734,7 +1734,7 @@ impl SettingsPane {
     fn credentials_saved(
         &mut self,
         edit: CredentialEdit,
-        result: Result<CredentialsUpdateResp, crate::desktop::types::BackendError>,
+        result: Result<CredentialsUpdateResp, w2g_desktop::types::BackendError>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -1905,7 +1905,7 @@ impl SettingsPane {
         &mut self,
         generation: u64,
         dialog_id: DialogId,
-        saved: Result<CredentialsUpdateResp, crate::desktop::types::BackendError>,
+        saved: Result<CredentialsUpdateResp, w2g_desktop::types::BackendError>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -2322,7 +2322,7 @@ impl SettingsPane {
         outcome: Result<
             (
                 w2g_gphotos::embedded_auth::VerifiedGooglePhotosAuth,
-                crate::desktop::runtime::GoogleAccountDecision,
+                w2g_desktop::runtime::GoogleAccountDecision,
                 w2g_core::credentials::CredentialBaseline,
             ),
             w2g_gphotos::error::RpcError,
@@ -2387,7 +2387,7 @@ impl SettingsPane {
         };
         if matches!(
             decision,
-            crate::desktop::runtime::GoogleAccountDecision::Blocked(_)
+            w2g_desktop::runtime::GoogleAccountDecision::Blocked(_)
         ) {
             return;
         }
@@ -2429,7 +2429,7 @@ impl SettingsPane {
         &mut self,
         generation: u64,
         dialog_id: DialogId,
-        saved: Result<CredentialsUpdateResp, crate::desktop::types::BackendError>,
+        saved: Result<CredentialsUpdateResp, w2g_desktop::types::BackendError>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -4049,7 +4049,7 @@ pub(super) fn select_page(cx: &mut gpui::VisualTestContext, section: Section) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::types::CleanupScopeDto;
+    use w2g_desktop::types::CleanupScopeDto;
 
     #[test]
     fn search_finds_group_titles_and_controls_in_either_language() {
@@ -5055,7 +5055,7 @@ mod tests {
         }
 
         fn diagnostics_snapshot() -> AppStateDto {
-            use crate::desktop::types::{ActiveJobDto, JobKind, JobPhase, JobProgressDto};
+            use w2g_desktop::types::{ActiveJobDto, JobKind, JobPhase, JobProgressDto};
             let mut app = fixture();
             app.auth.gp_auth_detail = "fixture-private-token".into();
             app.auth.weibo_detail = "fixture-private-cookie".into();

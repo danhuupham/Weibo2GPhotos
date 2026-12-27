@@ -18,10 +18,10 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::services::sino_vietnamese::HanMode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use w2g_core::constants::ALBUM_SPLIT_THRESHOLD;
 use w2g_db::{PhotoSortOrder, ResetMode};
+use w2g_desktop::services::sino_vietnamese::HanMode;
 
 use self::dispatch::dispatch_with_io;
 

@@ -9,9 +9,6 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::desktop::types::JobKind;
-#[cfg(windows)]
-use crate::desktop::types::SyncStartReq;
 use serde::Serialize;
 use w2g_core::config::{
     LoadSettingsArgs, Settings, apply_search_trash_cli_albums, load_settings_with_albums,
@@ -24,6 +21,9 @@ use w2g_core::paths::{
 };
 use w2g_core::shutdown::GracefulShutdown;
 use w2g_db::{ResetMode, SyncDatabase};
+use w2g_desktop::types::JobKind;
+#[cfg(windows)]
+use w2g_desktop::types::SyncStartReq;
 use w2g_sync::maint::photo_actions::PhotoActionKind;
 use w2g_sync::maint::search_trash::{
     ArchiveTrashSummary, SearchArchiveSummary, SearchTrashSummary, archive_to_trash_pass,
@@ -32,7 +32,6 @@ use w2g_sync::maint::search_trash::{
 use w2g_sync::models::SyncStats;
 use w2g_sync::sync_run::ModelDownloader;
 
-use crate::app_ops::download_yunet_model;
 use crate::cli::album_binding::bind_album;
 use crate::cli::album_shards::{
     cmd_album_prune_shells, cmd_album_remove_items, cmd_album_repair_shards, cmd_album_shards,
@@ -62,21 +61,22 @@ use crate::cli::{
     WeiboFollowArgs,
 };
 use crate::cli::{foreground, headless, schedule};
+use crate::error::AppError;
+use w2g_desktop::app_ops::download_yunet_model;
 #[cfg(windows)]
-use crate::desktop::ipc::{
+use w2g_desktop::ipc::{
     AppEndpoint, allow_foreground_window, probe_or_wait_starting_app, send_app_show,
     send_app_sync_start,
 };
-use crate::desktop::ipc::{
+use w2g_desktop::ipc::{
     IpcError, app_lock_path_for_db, fetch_app_state, probe_running_app, send_app_quit,
     send_app_stop,
 };
-use crate::error::AppError;
-use crate::platform::SINGLETON_LOG_THREADS;
-use crate::platform::lock::{GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos_maint_lock_path};
+use w2g_platform::SINGLETON_LOG_THREADS;
+use w2g_platform::lock::{GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos_maint_lock_path};
 #[cfg(windows)]
-use crate::platform::session::install_session_end_handler;
-use crate::platform::signal::install_signal_handler;
+use w2g_platform::session::install_session_end_handler;
+use w2g_platform::signal::install_signal_handler;
 
 #[cfg(windows)]
 const BACKGROUND_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -202,7 +202,7 @@ fn resolve_cli_paths(cli: &Cli) -> (PathBuf, PathBuf, PathBuf) {
 }
 
 fn load_gp_auth_data() -> Result<String, AppError> {
-    crate::app_ops::load_gp_auth_data().map_err(AppError::from)
+    w2g_desktop::app_ops::load_gp_auth_data().map_err(AppError::from)
 }
 
 fn build_load_args(
@@ -582,7 +582,7 @@ fn handle_sync(
 
     #[cfg(windows)]
     if sync.background {
-        crate::app_ops::upgrade_state_for_startup(&paths.db_path, &paths.app_home)?;
+        w2g_desktop::app_ops::upgrade_state_for_startup(&paths.db_path, &paths.app_home)?;
         let configured_albums = load_configured_albums_for_settings(&paths.db_path)?;
         let _settings = load_settings_with_albums(&load_args, &paths.app_home, &configured_albums)?;
         return handle_sync_background(paths, sync, io);
@@ -591,7 +591,7 @@ fn handle_sync(
     with_job_logging_and_signals(&paths.app_home, "sync", |shutdown| {
         let lock_path = resolve_lock_path_with_root(&paths.db_path, &paths.app_home);
         with_lock(ProcessLock::new(&lock_path), io, |io| {
-            let configured_albums = crate::app_ops::load_sync_albums(&paths.db_path)?;
+            let configured_albums = w2g_desktop::app_ops::load_sync_albums(&paths.db_path)?;
             let settings =
                 load_settings_with_albums(&load_args, &paths.app_home, &configured_albums)?;
             let db = Arc::new(SyncDatabase::open(&settings.db_path)?);
@@ -1456,7 +1456,7 @@ mod tests {
             );
             (code, String::from_utf8(out).unwrap())
         };
-        let lock = crate::platform::lock::acquire_run_lock_for_db(&path, home.path()).unwrap();
+        let lock = w2g_platform::lock::acquire_run_lock_for_db(&path, home.path()).unwrap();
         let sync = ["sync", "--dry-run", "--album", "Alpine light", "--json"];
         assert_eq!(run(&sync).0, 2);
         let (code, message) = run(&[

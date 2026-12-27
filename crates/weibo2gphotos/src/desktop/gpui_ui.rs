@@ -50,7 +50,8 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::desktop::{runtime::DesktopRuntime, shell::window::SizeObservation};
+use crate::desktop::shell::window::SizeObservation;
+use w2g_desktop::runtime::DesktopRuntime;
 
 use self::{
     album_status::AlbumStatusPane,
@@ -63,9 +64,6 @@ use self::{
     photos::PhotosPane,
     settings::SettingsPane,
 };
-
-#[cfg(test)]
-pub(super) use locale::Language as TestLanguage;
 
 #[cfg(windows)]
 pub(super) use locale::Language as TrayLanguage;
@@ -94,7 +92,7 @@ const STUDIO_RAIL_WIDTH: f32 = 196.;
 const COMPACT_RAIL_BREAKPOINT: f32 = 1100.;
 
 fn number(value: i64) -> String {
-    crate::formatting::format_u64(u64::try_from(value).unwrap_or_default())
+    w2g_desktop::formatting::format_u64(u64::try_from(value).unwrap_or_default())
 }
 
 pub(super) fn sync_input_placeholder(
@@ -1641,7 +1639,7 @@ fn logo_target_px(rem_size: Pixels, scale_factor: f32) -> u32 {
 fn decoded_logo_source() -> &'static image::RgbaImage {
     static SOURCE: std::sync::OnceLock<image::RgbaImage> = std::sync::OnceLock::new();
     SOURCE.get_or_init(|| {
-        image::load_from_memory(crate::platform::assets::W2G_LOGO_PNG)
+        image::load_from_memory(crate::assets::W2G_LOGO_PNG)
             .map_or_else(|_| image::RgbaImage::new(1, 1), |img| img.to_rgba8())
     })
 }
@@ -1992,7 +1990,7 @@ mod interaction_tests {
                 dry_run: false,
                 started_at: "2026-12-23 10:00:00".to_owned(),
                 finished_at: "2026-12-23 10:01:00".to_owned(),
-                summary: serde_json::to_string(&crate::desktop::types::JobText::new(
+                summary: serde_json::to_string(&w2g_desktop::types::JobText::new(
                     "Trashed {} of {} matched item(s)",
                     ["2".into(), "2".into()],
                 ))
@@ -2189,10 +2187,10 @@ mod interaction_tests {
     struct IssuePhotoArtwork(std::sync::Mutex<Vec<String>>);
 
     #[cfg(debug_assertions)]
-    impl crate::desktop::dashboard_cache::CdnFetcher for IssuePhotoArtwork {
+    impl w2g_desktop::dashboard_cache::CdnFetcher for IssuePhotoArtwork {
         fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
             w2g_core::lock_mutex(&self.0).push(url.to_owned());
-            Ok(crate::platform::assets::W2G_LOGO_PNG.to_vec())
+            Ok(crate::assets::W2G_LOGO_PNG.to_vec())
         }
     }
 
@@ -4151,7 +4149,7 @@ mod interaction_tests {
         let temp = tempfile::tempdir().expect("isolated Studio home");
         let runtime = fixture_runtime(temp.path());
         runtime
-            .upsert_album_sync(crate::desktop::types::AlbumUpsertReq {
+            .upsert_album_sync(w2g_desktop::types::AlbumUpsertReq {
                 original_name: None,
                 name: "Stable Album".to_owned(),
                 han: None,

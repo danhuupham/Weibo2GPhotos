@@ -24,8 +24,8 @@ use w2g_db::{DbError, JobRunRecord, ReadOnlyDb, SyncRunRecord};
 
 use super::locale::message;
 use super::theme::{empty_state as themed_empty_state, numeric_font_in, paint_scope};
-use crate::desktop::runtime::DesktopRuntime;
-use crate::desktop::types::{JobKind, JobOutcomeKind, JobText};
+use w2g_desktop::runtime::DesktopRuntime;
+use w2g_desktop::types::{JobKind, JobOutcomeKind, JobText};
 
 const REFRESH_DURING_JOB: Duration = Duration::from_secs(5);
 /// UI cap for the merged list; keep in step with `w2g_db::JOB_RUNS_RETENTION`.
@@ -300,7 +300,7 @@ impl HistoryPane {
 
     fn update_report(
         &mut self,
-        app: &crate::desktop::types::AppStateDto,
+        app: &w2g_desktop::types::AppStateDto,
         report: Option<Result<HistoryReport, DbError>>,
         cx: &mut Context<'_, Self>,
     ) {

@@ -8,14 +8,11 @@ use w2g_db::{
     demo::{self, Scenario},
 };
 
-use super::types::{
-    AuthStatusDto, ConnectionStatus, CredentialSource, LiveWatchState, LiveWatchStatusDto,
-};
-use super::{gpui_ui::StudioRoot, runtime::DesktopRuntime, shell::window::window_options};
+use w2g_desktop::runtime::DesktopRuntime;
+
+use super::{gpui_ui::StudioRoot, shell::window::window_options};
 mod active_close;
-mod artwork;
 pub use active_close::run_active_vacuum_close_fixture;
-pub(super) use artwork::Artwork;
 
 const SCHEDULES: &str = r#"
 [desktop]
@@ -30,47 +27,6 @@ live_watch_interval_minutes = 30
 [search_trash.keywords]
 poster = "all"
 "#;
-
-pub(super) fn auth_status(scenario: Scenario) -> AuthStatusDto {
-    let (weibo, google) = match scenario {
-        Scenario::Empty => (ConnectionStatus::Visitor, ConnectionStatus::Missing),
-        Scenario::Errors => (ConnectionStatus::LoginRequired, ConnectionStatus::Expired),
-        _ => (ConnectionStatus::Configured, ConnectionStatus::Configured),
-    };
-    let source = if scenario == Scenario::Empty {
-        CredentialSource::Unset
-    } else {
-        CredentialSource::Explicit
-    };
-    AuthStatusDto {
-        weibo_status: weibo,
-        weibo_ok: scenario != Scenario::Errors,
-        weibo_personal: scenario != Scenario::Empty,
-        weibo_source: source,
-        gp_auth_status: google,
-        gp_auth_ok: google == ConnectionStatus::Configured,
-        gp_auth_source: source,
-        ..Default::default()
-    }
-}
-
-pub(super) fn watch_status(scenario: Scenario) -> LiveWatchStatusDto {
-    if scenario == Scenario::Empty {
-        return LiveWatchStatusDto::default();
-    }
-    LiveWatchStatusDto {
-        enabled: true,
-        interval_minutes: 30,
-        state: if scenario == Scenario::Errors {
-            LiveWatchState::AuthExpired
-        } else {
-            LiveWatchState::Watching
-        },
-        last_new_posts: 2,
-        total_new_posts: 17,
-        ..Default::default()
-    }
-}
 
 /// Check shaping in a native Studio window without any database or accounts.
 /// An expected scale requires native observation and an explicit window Close.
@@ -177,9 +133,9 @@ fn open_named(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::types::{
-        BackendErrorKind, CredentialsUpdateReq, FindUidReq, JobStartReq, ScheduleUpdateReq,
-        SinoLookupReq, SyncStartReq,
+    use w2g_desktop::types::{
+        BackendErrorKind, ConnectionStatus, CredentialsUpdateReq, FindUidReq, JobStartReq,
+        LiveWatchState, ScheduleUpdateReq, SinoLookupReq, SyncStartReq,
     };
     use w2g_sync::maint::photo_actions::PhotoActionKind;
 

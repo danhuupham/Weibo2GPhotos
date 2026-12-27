@@ -242,10 +242,10 @@ batch with records already half written.
 [`dispatch.rs`](../../crates/weibo2gphotos/src/cli/dispatch.rs) defines the CLI
 lock policy. [`cli.rs`](../../crates/weibo2gphotos/src/cli.rs) declares
 the flags. Studio sync/watch/album writes follow the same protocol
-([`jobs_sync.rs`](../../crates/weibo2gphotos/src/desktop/jobs_sync.rs),
-[`config_service.rs`](../../crates/weibo2gphotos/src/desktop/config_service.rs));
+([`jobs/sync.rs`](../../crates/w2g-desktop/src/jobs/sync.rs),
+[`config_service.rs`](../../crates/w2g-desktop/src/config_service.rs));
 maintenance follows `classify_and_lock_maint_job` in
-[`jobs_maintenance.rs`](../../crates/weibo2gphotos/src/desktop/jobs_maintenance.rs).
+[`jobs/maintenance.rs`](../../crates/w2g-desktop/src/jobs/maintenance.rs).
 
 | CLI job | DB run lock | Maintenance lock |
 | :--- | :--- | :--- |
@@ -378,7 +378,7 @@ not exercise a native window, photo uploads or remote mutations.
 
 **Where it lives.**
 
-- [`lock.rs`](../../crates/weibo2gphotos/src/platform/lock.rs) — `ProcessLock`
+- [`lock.rs`](../../crates/w2g-platform/src/lock.rs) — `ProcessLock`
   and lock path resolution.
 - [`cli.rs`](../../crates/weibo2gphotos/src/cli.rs) and
   [`dispatch.rs`](../../crates/weibo2gphotos/src/cli/dispatch.rs) — lock
@@ -388,7 +388,7 @@ not exercise a native window, photo uploads or remote mutations.
 - [`maintenance.rs`](../../crates/weibo2gphotos/src/cli/maintenance.rs) —
   database maintenance subcommands (`stats`, `status`, `check-db`, `vacuum`,
   `rebuild-indexes`, `reset-account`).
-- [`desktop/ipc.rs`](../../crates/weibo2gphotos/src/desktop/ipc.rs) —
+- [`ipc.rs`](../../crates/w2g-desktop/src/ipc.rs) —
   `.weibo2gphotos.app.lock` endpoint discovery and `stop` IPC, running without
   opening `state.sqlite3`.
 - [`search_trash.rs`](../../crates/w2g-sync/src/maint/search_trash.rs) — keyword

@@ -2,7 +2,7 @@
 
 [Documentation](../README.md#design-decisions) ·
 [Rust](#rust-first-architecture) · [Upgrades](#technology-and-version-policy) ·
-[Layers](#four-layer-crate-topology) ·
+[Layers](#crate-layer-topology) ·
 [Crate ownership](#crate-ownership-and-boundaries) ·
 [Lints](#strict-lint-governance) · [Quality gate](#quality-gate)
 
@@ -115,39 +115,51 @@ adjust workspace requirements as needed, run `cargo update` and review the
 lockfile diff. Then run the full quality gate. An unavailable registry or rustup
 server need not block unrelated work.
 
-## Four-layer crate topology
+## Crate layer topology
 
-**Decision.** Organize the workspace into four acyclic application layers
+**Decision.** Organize the workspace into five acyclic application layers
 (`default-members` in [`Cargo.toml`](../../Cargo.toml)), a Windows-only native
 information leaf below layer 0, and standalone dev crates (`xtask` and
 `w2g-guard-hook`) under [`crates/`](../../crates/), isolating leaf primitives,
-single-purpose adapters, headless orchestration, and the Windows desktop host.
+single-purpose adapters, headless orchestration, headless desktop backend, and
+the application host.
 
-**Context.** This keeps GUI, SQLite, HTTP and Windows APIs out of shared core
-code and lets each adapter be tested independently.
+**Context.** This keeps GUI, SQLite, HTTP and OS FFI out of shared core and
+headless backend code and lets each layer be tested independently.
 
 ### Layer rules
 
 Arrows point from each layer to the layers it can depend on. Application
-dependencies always flow downward.
+dependencies always flow downward, and headless layers `0..=3` never depend on
+GPUI crates.
 
 ```mermaid
 flowchart TD
-    host["3 · CLI and Desktop Studio"] --> sync["2 · Sync and maintenance"]
-    sync --> adapters["1 · Data, media and network"]
+    host["4 · CLI and Desktop Studio host"] --> desktop["3 · Headless desktop backend"]
+    desktop --> sync["2 · Sync and maintenance"]
+    sync --> adapters["1 · Data, media, network and OS platform"]
     adapters --> core["0 · Shared types and utilities"]
+    host --> sync
     host --> adapters
     host --> core
+    desktop --> adapters
+    desktop --> core
     sync --> core
     core --> native["Native leaf · Windows time"]
 ```
 
-- **Layer 3** is the sole composition root. It combines the CLI, native Studio,
-  Windows tray shell and platform hooks such as Win32 EcoQoS thread priority.
-- **Layer 2** coordinates headless sync, maintenance, cover curation and album
-  sharding.
-- **Layer 1** isolates adapters from one another. The network clients enable the
-  core `net` feature for DNS and CDN primitives.
+- **Layer 4** is the application composition root (`weibo2gphotos`). It
+  combines the CLI, GPUI Studio UI, native window/tray shell and binary entry
+  points.
+- **Layer 3** (`w2g-desktop`) is the headless desktop backend runtime: jobs,
+  scheduler, live feed watcher, loopback IPC, dashboard cache and shared
+  services, with zero GPUI dependencies.
+- **Layer 2** (`w2g-sync`) coordinates headless sync, maintenance, cover
+  curation and album sharding.
+- **Layer 1** isolates adapters from one another (`w2g-db`, `w2g-media`,
+  `w2g-weibo`, `w2g-gphotos`, `w2g-platform`). Network adapters enable the core
+  `net` feature; `w2g-platform` owns all non-time OS FFI (locks, keyring,
+  Win32 EcoQoS and narrow window/session helpers).
 - **Layer 0** has no internal application dependencies. The core's sole
   lower-level exception is the Windows-only native time information leaf;
   no other crate may depend directly on it. The leaf depends only on
@@ -160,15 +172,17 @@ inventories.
 
 | Layer | Crate | Depends on | Responsibility |
 | :--- | :--- | :--- | :--- |
-| Native leaf | [`w2g-native-time`](../../crates/w2g-native-time/Cargo.toml) | None | [Read-only Windows zone flags and biases](../../crates/w2g-native-time/src/lib.rs), the sole safe FFI boundary below the app host |
+| Native leaf | [`w2g-native-time`](../../crates/w2g-native-time/Cargo.toml) | None | [Read-only Windows zone flags and biases](../../crates/w2g-native-time/src/lib.rs), guarded to one read-only WinAPI call alongside [`w2g-platform`](../../crates/w2g-platform/Cargo.toml) |
 | 0 | [`w2g-core`](../../crates/w2g-core/Cargo.toml) | Native leaf on Windows only | [Domain types and shared primitives](../../crates/w2g-core/src/lib.rs), configuration, credentials, pacing and shared helpers |
 | 0 | [`w2g-motion-photo`](../../crates/w2g-motion-photo/Cargo.toml) | None | Dependency-free [JPEG Motion Photo muxing](media-formats.md#live-photo-muxing) |
 | 1 | [`w2g-db`](../../crates/w2g-db/Cargo.toml) | 0 | [SQLite stores](../../crates/w2g-db/src/lib.rs), schema, queries and transactions |
 | 1 | [`w2g-media`](../../crates/w2g-media/Cargo.toml) | 0 | [Image processing](../../crates/w2g-media/src/lib.rs), YuNet, screening, EXIF and perceptual hashes |
 | 1 | [`w2g-weibo`](../../crates/w2g-weibo/Cargo.toml) | 0 with `net` | [Weibo client](../../crates/w2g-weibo/src/lib.rs), sessions, discovery and media fetch |
 | 1 | [`w2g-gphotos`](../../crates/w2g-gphotos/Cargo.toml) | 0 with `net` | [Google Photos RPCs](../../crates/w2g-gphotos/src/lib.rs), authentication, uploads and library operations |
+| 1 | [`w2g-platform`](../../crates/w2g-platform/Cargo.toml) | 0 | [OS platform adapter](../../crates/w2g-platform/src/lib.rs): process locks, keyring, startup registry, signals, session-end handling and narrow Win32 FFI wrappers |
 | 2 | [`w2g-sync`](../../crates/w2g-sync/Cargo.toml) | 0–1 | [Headless pipeline](../../crates/w2g-sync/src/lib.rs), discovery, screening, commits and maintenance |
-| 3 | [`weibo2gphotos`](../../crates/weibo2gphotos/Cargo.toml) | 0–2 with `net` | [Application host](../../crates/weibo2gphotos/src/lib.rs), CLI, platform credentials and GPUI Studio |
+| 3 | [`w2g-desktop`](../../crates/w2g-desktop/Cargo.toml) | 0–2 with `net` | [Headless desktop backend](../../crates/w2g-desktop/src/lib.rs): runtime, jobs, scheduler, live watcher, loopback IPC, dashboard cache and shared services |
+| 4 | [`weibo2gphotos`](../../crates/weibo2gphotos/Cargo.toml) | 0–3 with `net` | [Application host](../../crates/weibo2gphotos/src/lib.rs), CLI, GPUI Studio and native shell |
 
 The developer crates sit outside `default-members`.
 
@@ -203,9 +217,11 @@ The developer crates sit outside `default-members`.
 - All `state.sqlite3` schema checks, SQL queries, and transactions stay inside
   `w2g-db`. Read-only consumers use `ReadOnlyDb` or `ReadOnlyPool`, while
   writers use `SyncDatabase`.
-- All existing non-host crates, including `w2g-core`, forbid unsafe code.
-  The native time leaf exposes only a safe record and guarded system query;
-  date calculations remain in the pure core.
+- Every crate except [`w2g-platform`](../../crates/w2g-platform/Cargo.toml) and
+  the guarded single-call Windows time leaf forbids unsafe code (`#![forbid(unsafe_code)]`).
+  `w2g-platform` owns all non-time OS FFI behind safe Rust APIs.
+- Headless layers (`0` through `3`, including `w2g-desktop`) never depend on
+  `gpui` or `gpui-component`.
 - `w2g-core` exposes `media_magic` so `w2g-media` and `w2g-weibo` share
   magic-byte sniffers and filename parsers without cross-layer dependencies.
 

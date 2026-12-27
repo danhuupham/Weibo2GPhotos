@@ -4,8 +4,8 @@ use gpui_component::{ActiveTheme as _, WindowExt as _, label::Label, v_flex};
 use w2g_sync::run_plan::{DiscoveryForecast, PlanSelection, PlannedAlbum, SyncRunPlan};
 
 use super::locale::{Language, message, tr};
-use crate::desktop::runtime::DesktopRuntime;
-use crate::desktop::types::BackendError;
+use w2g_desktop::runtime::DesktopRuntime;
+use w2g_desktop::types::BackendError;
 
 pub(super) fn open(
     runtime: DesktopRuntime,

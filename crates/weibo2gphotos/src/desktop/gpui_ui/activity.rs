@@ -5,10 +5,6 @@ use super::{
     settings::Section,
 };
 use crate::desktop::gpui_ui::locale::{message, tr};
-use crate::desktop::types::{
-    ActiveJobDto, AppStateDto, JobKind, JobOutcomeCounts, JobOutcomeKind, JobText,
-    LastJobOutcomeDto,
-};
 use gpui::{
     ClipboardItem, Context, Div, Render, Role, Subscription, WeakEntity, Window, div, prelude::*,
     px,
@@ -20,6 +16,10 @@ use gpui_component::{
     h_flex,
     skeleton::Skeleton,
     v_flex,
+};
+use w2g_desktop::types::{
+    ActiveJobDto, AppStateDto, JobKind, JobOutcomeCounts, JobOutcomeKind, JobText,
+    LastJobOutcomeDto,
 };
 
 // The overlay is a retained view. Observe the Studio owner because dashboard
@@ -553,22 +553,22 @@ pub(super) fn diagnostics(app: &AppStateDto) -> String {
 #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 mod gpui_tests {
     use super::*;
-    use crate::desktop::{
-        gpui_ui::{
-            locale::Language,
-            notices::{NoticeEvent, NoticeLevel, NoticeSource},
-            preferences::Style,
-            theme,
-        },
+    use crate::desktop::gpui_ui::{
+        locale::Language,
+        notices::{NoticeEvent, NoticeLevel, NoticeSource},
+        preferences::Style,
+        theme,
+    };
+    use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point, size};
+    use std::sync::Arc;
+    use w2g_core::credentials::MemoryCredentialStore;
+    use w2g_desktop::{
         runtime::DesktopRuntime,
         types::{
             AuthStatusDto, JobOutcomeDetails, JobPhase, JobProgressDto, LiveWatchStatusDto,
             ScheduleDto,
         },
     };
-    use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point, size};
-    use std::sync::Arc;
-    use w2g_core::credentials::MemoryCredentialStore;
 
     const GLOBAL: &str = "Synthetic global Sync status";
     const PRIVATE: &str = "Synthetic private diagnostic path";

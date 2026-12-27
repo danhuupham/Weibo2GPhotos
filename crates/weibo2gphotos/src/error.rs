@@ -14,13 +14,15 @@ pub enum AppError {
     #[error("{0}")]
     InvalidInput(String),
     #[error("Lock error: {0}")]
-    Lock(#[from] crate::platform::lock::LockError),
+    Lock(#[from] w2g_platform::lock::LockError),
+    #[error("{0}")]
+    StartupUpgrade(#[from] w2g_desktop::app_ops::StartupUpgradeError),
     #[error("Desktop IPC error: {0}")]
-    Ipc(#[from] crate::desktop::ipc::IpcError),
+    Ipc(#[from] w2g_desktop::ipc::IpcError),
     #[error("Cover error: {0}")]
     Cover(#[from] w2g_sync::maint::cover_picker::CoverError),
     #[error("Sino-Vietnamese lookup error: {0}")]
-    SinoVietnamese(#[from] crate::services::sino_vietnamese::SinoVietnameseError),
+    SinoVietnamese(#[from] w2g_desktop::services::sino_vietnamese::SinoVietnameseError),
     #[error("Database error: {0}")]
     Db(#[from] w2g_db::error::DbError),
     #[error("Weibo API error: {0}")]

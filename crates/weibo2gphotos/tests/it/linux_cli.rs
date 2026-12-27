@@ -368,7 +368,7 @@ fn schedule_preserves_inline_desktop_table_and_unrelated_settings() {
 fn studio_schedule_save_uses_the_same_validation_and_toml_editor() {
     use std::fmt::Write as _;
     use std::sync::Arc;
-    use weibo2gphotos::desktop::{runtime::DesktopRuntime, types::ScheduleUpdateReq};
+    use w2g_desktop::{runtime::DesktopRuntime, types::ScheduleUpdateReq};
 
     let _log_guard = w2g_core::lock_mutex(&crate::LOG_TEST_LOCK);
     for explicit_watch_interval in [None, Some(10)] {
@@ -558,8 +558,8 @@ fn schedule_help_distinguishes_sync_trash_retries_from_separate_maintenance() {
 
 #[test]
 fn foreground_services_hide_app_lock_metadata_in_all_formats() {
-    use weibo2gphotos::desktop::ipc::app_lock_path_for_db;
-    use weibo2gphotos::platform::lock::ProcessLock;
+    use w2g_desktop::ipc::app_lock_path_for_db;
+    use w2g_platform::lock::ProcessLock;
 
     let home = tempfile::tempdir().unwrap();
     let db = home.path().join("state.sqlite3");
@@ -635,8 +635,8 @@ fn schedule_only_normalizes_fixed_times_when_explicitly_edited() {
 
 #[test]
 fn foreground_status_and_stop_only_report_a_held_service_lock() {
-    use weibo2gphotos::desktop::ipc::app_lock_path_for_db;
-    use weibo2gphotos::platform::lock::ProcessLock;
+    use w2g_desktop::ipc::app_lock_path_for_db;
+    use w2g_platform::lock::ProcessLock;
 
     let home = tempfile::tempdir().unwrap();
     let db_path = home.path().join("state.sqlite3");

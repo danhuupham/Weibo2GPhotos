@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use w2g_db::{ReadOnlyDb, queries::UserRow};
 
-use crate::desktop::runtime::DesktopRuntime;
+use w2g_desktop::runtime::DesktopRuntime;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Discovery {

@@ -116,7 +116,7 @@ to
 
 Open **Settings** → **Accounts** in Desktop Studio or run
 `weibo2gphotos auth status --toon`. These
-[local checks](../../../crates/weibo2gphotos/src/desktop/auth_probe.rs) do not
+[local checks](../../../crates/w2g-desktop/src/auth_probe.rs) do not
 contact either service or confirm that credentials are still valid.
 
 - **Google Photos** shows **Configured** for complete credentials, **Missing**
