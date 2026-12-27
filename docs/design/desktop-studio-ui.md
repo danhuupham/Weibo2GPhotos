@@ -166,6 +166,8 @@ visible while the local read completes. A small indicator and the accessible
 page summary announce loading without replacing the saved count.
 Note search reads one page of matching photos instead of collecting all matches.
 Studio reuses the exact result count for the same filters and database version.
+Global **Oldest taken** note searches read the dated section of the note index
+in reverse, then the undated section forward, using the same order as browsing.
 The single filter bar holds note search, searchable album and account pickers,
 status and sort dropdowns, **Reset filters** when a filter or non-default sort
 is active, and **Select page**. The album and account menus open below their
