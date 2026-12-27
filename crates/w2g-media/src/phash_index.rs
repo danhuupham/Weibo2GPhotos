@@ -632,6 +632,7 @@ impl AlbumHashIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::sync::Barrier;
     use std::sync::mpsc;
     use std::thread;
@@ -866,19 +867,21 @@ mod tests {
             |k| batch_excluded.contains(k),
         ));
 
-        // Commit only after the waiter has actually observed the external reservation.
+        // Keep the external reservation in flight through the first poll. The same owner
+        // must be observed again with the stop flag clear before we commit.
         let (observed_tx, observed_rx) = mpsc::sync_channel(1);
         let (settled_tx, settled_rx) = mpsc::sync_channel(1);
         let watchdog = Duration::from_secs(10);
         stop.store(false, Ordering::Relaxed);
         thread::scope(|threads| {
             threads.spawn(|| {
+                let seen_external = Cell::new(false);
                 let settled = idx.wait_until_settled(
                     &[h_a, h_ext],
                     Some(&stop),
                     Duration::from_millis(50),
                     |k| {
-                        if k.1 == "pid_ext" {
+                        if k.1 == "pid_ext" && seen_external.replace(true) {
                             let _ = observed_tx.try_send(());
                         }
                         batch_excluded.contains(k)
