@@ -70,8 +70,9 @@ also cover a queued resize that has not been sampled by a frame.
 Unsaved album or settings edits prompt before a workspace change discards
 them. A centered GPUI Kit modal dialog keeps the live workspace visible beneath
 a dimmed backdrop that occludes pointer input, traps keyboard focus, blocks
-background workspace shortcuts, disables background form inputs and pickers
-against direct assistive edits and exposes the dialog as modal (`aria-modal`)
+background workspace shortcuts, suppresses background form inputs and pickers
+against direct assistive edits while preserving draft text, selection and undo
+history, and exposes the dialog as modal (`aria-modal`)
 to assistive technology. **Keep editing** has visible initial focus; Escape
 keeps the draft and restores the previous input when available. Tab moves only
 between the two dialog actions, and clicking the backdrop does not dismiss the

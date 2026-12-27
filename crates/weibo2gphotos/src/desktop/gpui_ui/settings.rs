@@ -1027,7 +1027,8 @@ fn schedule_status_slot(
 /// All data access uses the current typed runtime API on a background task.
 pub(crate) struct SettingsPane {
     settings: Entity<SettingsState>,
-    modal_locked_query: Option<gpui::SharedString>,
+    viewport_left: Rc<std::cell::Cell<gpui::Pixels>>,
+    sidebar_width: Rc<std::cell::Cell<gpui::Pixels>>,
     pickers: AppearancePickers,
     visible_page: Rc<std::cell::Cell<Option<Section>>>,
     original: Option<Style>,
@@ -1147,7 +1148,8 @@ impl SettingsPane {
         }
         let mut pane = Self {
             settings,
-            modal_locked_query: None,
+            viewport_left: Rc::new(std::cell::Cell::new(px(0.))),
+            sidebar_width: Rc::new(std::cell::Cell::new(px(250.))),
             pickers,
             visible_page: Rc::default(),
             original: None,
@@ -1447,7 +1449,6 @@ impl SettingsPane {
     }
 
     pub(crate) fn revert(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.modal_locked_query = None;
         self.cancel_style(cx);
         self.revert_schedule(window, cx);
         self.revert_general(cx);
@@ -2512,7 +2513,6 @@ impl SettingsPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.modal_locked_query = None;
         self.settings.update(cx, |state, cx| {
             state.set_query("", window, cx);
             state.set_selected_index(section.index(), cx);
@@ -2596,14 +2596,27 @@ impl SettingsPane {
             );
         if let Some(form) = self.credentials.as_ref() {
             let i = service.index();
-            let input = secret_input(
-                &form.inputs[i],
-                service.name(),
-                service.placeholder(),
-                form.saving || super::modal_open(window, cx),
-                window,
-                cx,
-            );
+            let input = if super::modal_open(window, cx) {
+                let value = form.inputs[i].read(cx).value();
+                super::inert_text_mirror(
+                    value.as_ref(),
+                    tr(service.placeholder()),
+                    true,
+                    form.saving,
+                    gpui_component::Size::Medium,
+                    None,
+                    cx,
+                )
+            } else {
+                secret_input(
+                    &form.inputs[i],
+                    service.name(),
+                    service.placeholder(),
+                    form.saving,
+                    window,
+                    cx,
+                )
+            };
             section = section.child(
                 Form::new()
                     .child(Field::new().child(input).description(service.note()))
@@ -3515,13 +3528,27 @@ impl SettingsPane {
         let custom =
             |id: &'static str, render: fn(&Self, &mut Window, &mut Context<'_, Self>) -> Div| {
                 let owner = cx.entity();
+                let weak = cx.weak_entity();
                 let settings = self.settings.clone();
+                let viewport_left = Rc::clone(&self.viewport_left);
+                let sidebar_width = Rc::clone(&self.sidebar_width);
                 SettingItem::render(move |_, window, cx| {
                     let _palette = paint_scope(cx);
                     let settings = settings.clone();
+                    let weak = weak.clone();
+                    let viewport_left = Rc::clone(&viewport_left);
+                    let sidebar_width = Rc::clone(&sidebar_width);
                     owner
                         .update(cx, |this, cx| render(this, window, cx))
-                        .on_children_prepainted(move |_, window, cx| {
+                        .on_children_prepainted(move |bounds, window, cx| {
+                            sync_settings_sidebar_width(
+                                &bounds,
+                                &viewport_left,
+                                &sidebar_width,
+                                &weak,
+                                window,
+                                cx,
+                            );
                             // GPUI 0.3's List retries autoscroll in the same frame,
                             // duplicating accessibility nodes. Let Kit reveal the field.
                             let Some(target) = window.take_autoscroll() else {
@@ -3652,23 +3679,42 @@ impl SettingsPane {
             )
             .disabled(modal_inert)
             .id("reduce-motion"),
-            SettingItem::render(move |_, _, cx| {
-                let _palette = paint_scope(cx);
-                h_flex().child(reset.update(cx, |_, cx| {
-                    button(
-                        "reset-style",
-                        tr(RESET_STYLE_LABEL),
-                        true,
-                        cx.listener(|this, _, _, cx| {
-                            this.preview(
-                                Style::default().with_language(Style::current(cx).language),
+            SettingItem::render({
+                let weak = cx.weak_entity();
+                let viewport_left = Rc::clone(&self.viewport_left);
+                let sidebar_width = Rc::clone(&self.sidebar_width);
+                move |_, _, cx| {
+                    let _palette = paint_scope(cx);
+                    let weak = weak.clone();
+                    let viewport_left = Rc::clone(&viewport_left);
+                    let sidebar_width = Rc::clone(&sidebar_width);
+                    h_flex()
+                        .child(reset.update(cx, |_, cx| {
+                            button(
+                                "reset-style",
+                                tr(RESET_STYLE_LABEL),
+                                true,
+                                cx.listener(|this, _, _, cx| {
+                                    this.preview(
+                                        Style::default().with_language(Style::current(cx).language),
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .outline()
+                            .debug_selector(|| "reset-style".into())
+                        }))
+                        .on_children_prepainted(move |bounds, window, cx| {
+                            sync_settings_sidebar_width(
+                                &bounds,
+                                &viewport_left,
+                                &sidebar_width,
+                                &weak,
+                                window,
                                 cx,
                             );
-                        }),
-                    )
-                    .outline()
-                    .debug_selector(|| "reset-style".into())
-                }))
+                        })
+                }
             })
             .id("reset"),
         ];
@@ -3704,26 +3750,38 @@ fn picker<D: gpui_component::select::SelectDelegate + 'static>(
     .id(id)
 }
 
+fn sync_settings_sidebar_width(
+    bounds: &[gpui::Bounds<gpui::Pixels>],
+    viewport_left: &std::cell::Cell<gpui::Pixels>,
+    sidebar_width: &std::cell::Cell<gpui::Pixels>,
+    pane: &gpui::WeakEntity<SettingsPane>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(first) = bounds.first() else {
+        return;
+    };
+    // Kit's resizable handle is position:absolute (0px in flex flow) and
+    // SettingPage wraps content groups in px_4() (1rem). When search yields
+    // zero pages Kit renders its built-in empty state without user callbacks,
+    // so sidebar_width retains its last measured width until a page matches.
+    let width =
+        (first.origin.x - viewport_left.get() - window.rem_size()).clamp(px(160.), px(360.));
+    if (width - sidebar_width.get()).abs() > px(0.5) {
+        sidebar_width.set(width);
+        if super::modal_open(window, cx) {
+            let pane = pane.clone();
+            window.defer(cx, move |_, cx| {
+                let _ = pane.update(cx, |_, cx| cx.notify());
+            });
+        }
+    }
+}
+
 impl Render for SettingsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
         let modal_inert = super::modal_open(window, cx);
-        // GPUI Kit 1.1.0 renders SettingsState's internal search input without a
-        // disabled prop (hiding it via searchable(false) shifts the sidebar), so
-        // snap back any query mutation attempted while a modal is active.
-        if modal_inert {
-            let current = self.settings.read(cx).query(cx);
-            if let Some(locked) = self.modal_locked_query.clone() {
-                if current != locked {
-                    self.settings
-                        .update(cx, |state, cx| state.set_query(locked, window, cx));
-                }
-            } else {
-                self.modal_locked_query = Some(current);
-            }
-        } else {
-            self.modal_locked_query = None;
-        }
         let style = Style::current(cx);
         self.pickers.sync(&style, window, cx);
         self.sync_cleanup_mode_picker(&style, window, cx);
@@ -3731,18 +3789,71 @@ impl Render for SettingsPane {
         // page header can enable Save or clear the no-results announcement.
         let visible = Rc::clone(&self.visible_page);
         visible.set(None);
+        // While a modal is open, omit Kit's live search Input via searchable(false)
+        // so SettingsState's search_input keeps its text, selection, scroll, and undo
+        // stack untouched while exposing zero SetValue/Focus actions, offset the
+        // sidebar by the exact header height (pt_3() + h_8() = 2.75rem), and clear
+        // Sidebar's h_full() so ResizablePanel stretches it to viewport - 2.75rem.
+        let mut sidebar_style = gpui::StyleRefinement::default();
+        if modal_inert {
+            sidebar_style.margin.top = Some(gpui::rems(2.75).into());
+            sidebar_style.size.height = Some(gpui::Length::Auto);
+        }
         let settings = Settings::new("studio-settings")
             .state(&self.settings)
+            .searchable(!modal_inert)
+            .sidebar_style(&sidebar_style)
             .pages(Section::ALL.map(|section| self.page(section, &style, modal_inert, cx)));
+        let viewport_left = Rc::clone(&self.viewport_left);
         v_flex()
             .debug_selector(|| "settings-workspace".into())
             .size_full()
             .child(
                 div()
+                    .relative()
+                    .overflow_hidden()
                     .flex_1()
                     .min_h_0()
                     .debug_selector(|| "settings-form-viewport".into())
+                    .child(
+                        gpui::canvas(
+                            move |bounds, _, _| viewport_left.set(bounds.origin.x),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_0(),
+                    )
                     .child(settings)
+                    .when(modal_inert, |viewport| {
+                        let query = self.settings.read(cx).query(cx);
+                        let placeholder = gpui_component::_rust_i18n_translate(
+                            &gpui_component::locale(),
+                            "Settings.search_placeholder",
+                        );
+                        viewport.child(
+                            div()
+                                .debug_selector(|| "settings-search-mirror".into())
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w(self.sidebar_width.get())
+                                .h(gpui::rems(2.75))
+                                .pt_3()
+                                .px_3()
+                                .bg(cx.theme().tokens.sidebar)
+                                .child(super::inert_text_mirror(
+                                    query.as_ref(),
+                                    placeholder.as_ref(),
+                                    false,
+                                    false,
+                                    gpui_component::Size::Medium,
+                                    Some(IconName::Search),
+                                    cx,
+                                )),
+                        )
+                    })
                     .child(
                         gpui::container_query(move |_, _, _| {
                             // Kit draws the empty state as plain text outside the accessibility tree.

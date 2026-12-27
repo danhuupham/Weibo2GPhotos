@@ -114,6 +114,117 @@ pub(super) fn modal_open(window: &mut Window, cx: &mut App) -> bool {
         && (window.has_active_dialog(cx) || window.has_active_sheet(cx))
 }
 
+/// Non-interactive visual mirror of a GPUI Kit `Input` used while a modal
+/// Dialog or Sheet covers the workspace.
+///
+/// Unlike `Input::disabled(true)` or `Input::readonly(true)`, omitting the live
+/// `KitInput` keeps `InputState` untouched — preserving text, caret/selection,
+/// scroll offset, and undo/redo history — while registering zero accessibility
+/// nodes, `SetValue` handlers, or focus handles behind the modal.
+pub(super) fn inert_text_mirror(
+    text: &str,
+    placeholder: &str,
+    masked: bool,
+    disabled: bool,
+    size: gpui_component::Size,
+    prefix: Option<IconName>,
+    cx: &App,
+) -> gpui::Div {
+    let bg = if disabled {
+        cx.theme().muted
+    } else {
+        cx.theme().input_background()
+    };
+    let gap = match size {
+        gpui_component::Size::Small => px(4.),
+        gpui_component::Size::Large => px(8.),
+        _ => px(6.),
+    };
+    let display = if text.is_empty() {
+        (placeholder.to_owned(), cx.theme().muted_foreground)
+    } else if masked {
+        ("•".repeat(text.chars().count()), cx.theme().foreground)
+    } else {
+        (text.to_owned(), cx.theme().foreground)
+    };
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .items_center()
+        .line_height(gpui::rems(1.25))
+        .px(size.input_px())
+        .py(size.input_py())
+        .map(|this| match size {
+            gpui_component::Size::XSmall => this.h_5().text_xs(),
+            gpui_component::Size::Small => this.h_6().text_sm(),
+            gpui_component::Size::Large => this.h_11().text_base(),
+            _ => this.h_8().text_sm(),
+        })
+        .gap(gap)
+        .bg(bg)
+        .when(disabled, |this| this.opacity(0.5))
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().input)
+        .children(prefix.map(|icon| {
+            Icon::new(icon)
+                .small()
+                .text_color(cx.theme().muted_foreground)
+        }))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_color(display.1)
+                .child(display.0),
+        )
+}
+
+pub(super) fn inert_input_mirror(
+    state: &Entity<InputState>,
+    placeholder: &'static str,
+    disabled: bool,
+    size: gpui_component::Size,
+    cx: &App,
+) -> gpui::Div {
+    let input = state.read(cx);
+    let value = input.value();
+    let masked = input.presentation().is_masked();
+    inert_text_mirror(
+        value.as_ref(),
+        tr(placeholder),
+        masked,
+        disabled,
+        size,
+        None,
+        cx,
+    )
+}
+
+pub(super) fn studio_input_with_inert(
+    state: &Entity<InputState>,
+    label: &'static str,
+    placeholder: &'static str,
+    disabled: bool,
+    inert: bool,
+    size: gpui_component::Size,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::AnyElement {
+    if inert || modal_open(window, cx) {
+        return inert_input_mirror(state, placeholder, disabled, size, cx).into_any_element();
+    }
+    sync_input_placeholder(state, placeholder, window, cx);
+    KitInput::new(state)
+        .with_size(size)
+        .aria_label(tr(label))
+        .disabled(disabled)
+        .into_any_element()
+}
+
 pub(super) fn studio_input(
     state: &Entity<InputState>,
     label: &'static str,
@@ -121,11 +232,17 @@ pub(super) fn studio_input(
     disabled: bool,
     window: &mut Window,
     cx: &mut App,
-) -> KitInput {
-    sync_input_placeholder(state, placeholder, window, cx);
-    KitInput::new(state)
-        .aria_label(tr(label))
-        .disabled(disabled || modal_open(window, cx))
+) -> gpui::AnyElement {
+    studio_input_with_inert(
+        state,
+        label,
+        placeholder,
+        disabled,
+        false,
+        gpui_component::Size::Medium,
+        window,
+        cx,
+    )
 }
 
 /// Secret credential input built on GPUI Kit's `InputContentType::Password`.
@@ -3971,18 +4088,65 @@ mod interaction_tests {
                     actions.iter().any(|item| item.as_str() == Some("SetValue"))
                 })
             })
-            .filter_map(|node| node["aria"]["label"].as_str().map(str::to_owned))
+            .map(|node| {
+                node["aria"]["label"]
+                    .as_str()
+                    .unwrap_or("<unlabeled>")
+                    .to_owned()
+            })
             .collect();
         Some(labels)
     }
 
     #[cfg(debug_assertions)]
+    fn active_settings_sidebar_item_bounds(
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<gpui::Bounds<gpui::ScaledPixels>> {
+        let viewport = cx.debug_bounds("settings-form-viewport")?;
+        cx.update(|window, app| {
+            let scale = window.scale_factor();
+            let accent = app.theme().sidebar_accent;
+            let min_x = viewport.left().scale(scale);
+            let max_x = (viewport.left() + px(360.)).scale(scale);
+            let min_y = viewport.top().scale(scale);
+            let max_y = viewport.bottom().scale(scale);
+            window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| {
+                    quad.background.as_solid() == Some(accent)
+                        && quad.bounds.origin.x >= min_x
+                        && quad.bounds.origin.x <= max_x
+                        && quad.bounds.origin.y >= min_y
+                        && quad.bounds.origin.y <= max_y
+                        && quad.bounds.size.height > gpui::ScaledPixels(10.)
+                })
+                .map(|quad| quad.bounds)
+        })
+    }
+
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    const UNDO_KEY: &str = "cmd-z";
+    #[cfg(all(debug_assertions, not(target_os = "macos")))]
+    const UNDO_KEY: &str = "ctrl-z";
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    const REDO_KEY: &str = "cmd-shift-z";
+    #[cfg(all(debug_assertions, not(target_os = "macos")))]
+    const REDO_KEY: &str = "ctrl-y";
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    const SELECT_ALL_KEY: &str = "cmd-a";
+    #[cfg(all(debug_assertions, not(target_os = "macos")))]
+    const SELECT_ALL_KEY: &str = "ctrl-a";
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    const LAUNCHER_KEY: &str = "cmd-k";
+    #[cfg(all(debug_assertions, not(target_os = "macos")))]
+    const LAUNCHER_KEY: &str = "ctrl-k";
+
+    #[cfg(debug_assertions)]
     #[gpui::test]
-    fn background_draft_inputs_are_inert_for_accessibility_while_modal_is_open(
+    fn background_draft_inputs_preserve_undo_and_suppress_a11y_behind_modals(
         cx: &mut TestAppContext,
     ) {
-        use gpui::EntityInputHandler as _;
-
         let _locale = locale::lock_component_locale_for_test();
         let temp = tempfile::tempdir().expect("isolated Studio home");
         let runtime = fixture_runtime(temp.path());
@@ -4007,7 +4171,7 @@ mod interaction_tests {
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
 
-        // 1. Albums -> Profile dirty draft behind Discard dialog.
+        // 1. Type an edit into Albums -> Profile and select its trailing characters.
         cx.simulate_keystrokes("5");
         cx.run_until_parked();
         click(cx, "album-stage-1");
@@ -4016,73 +4180,95 @@ mod interaction_tests {
             .expect("AlbumsPane")
             .read_with(cx, |pane, _| pane.test_name_input());
         cx.update(|window, app| {
-            album_name.update(app, |input, cx| {
-                input.focus(window, cx);
-                input.replace_text_in_range(None, " Edited", window, cx);
-            });
+            album_name.update(app, |input, cx| input.focus(window, cx));
         });
+        cx.simulate_keystrokes("end");
+        cx.simulate_input(" Edited");
+        cx.simulate_keystrokes("shift-left shift-left shift-left");
         cx.run_until_parked();
         assert_eq!(
             album_name.read_with(cx, |input, _| input.value().to_string()),
             "Stable Album Edited"
         );
         assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
-
         assert_eq!(
             supports_a11y_action(cx, "Album name", "SetValue"),
             Some(true),
             "Album name exposes SetValue before modal opens"
         );
 
-        // Open Discard over Albums -> Profile; keep layout mounted but make a11y actions inert.
+        // 2. Discard suppresses background a11y nodes/actions without shifting shell or clearing history.
+        let baseline = (
+            cx.debug_bounds("studio-rail"),
+            cx.debug_bounds("studio-toolbar"),
+            cx.debug_bounds("studio-workspace"),
+        );
         assert!(!cx.simulate_close());
         cx.run_until_parked();
         assert!(studio.read_with(cx, |root, _| root.discard_dialog.is_some()));
         assert_eq!(
-            window_set_value_labels(cx),
-            Some(Vec::<String>::new()),
-            "no background input may expose SetValue while Discard is open over Albums -> Profile"
+            (
+                cx.debug_bounds("studio-rail"),
+                cx.debug_bounds("studio-toolbar"),
+                cx.debug_bounds("studio-workspace"),
+            ),
+            baseline
         );
-        assert!(
-            album_name.read_with(cx, |input, _| input.presentation().is_disabled()),
-            "Album name input must be disabled behind Discard"
-        );
-
-        // Attempt a direct background edit while Discard is open; draft must stay untouched.
-        cx.update(|window, app| {
-            album_name.update(app, |input, cx| {
-                input.replace_text_in_range(None, " MUTATED", window, cx);
-            });
-        });
-        cx.simulate_input(" TYPED");
+        assert_eq!(window_set_value_labels(cx), Some(Vec::<String>::new()));
+        assert_eq!(supports_a11y_action(cx, "Album name", "Focus"), Some(false));
+        cx.simulate_input(" IGNORED");
         cx.run_until_parked();
-        assert_eq!(
-            album_name.read_with(cx, |input, _| input.value().to_string()),
-            "Stable Album Edited",
-            "background draft must ignore direct edits while Discard is open"
-        );
+        let val = |cx: &mut gpui::VisualTestContext| {
+            album_name.read_with(cx, |input, _| input.value().to_string())
+        };
+        assert_eq!(val(cx), "Stable Album Edited");
 
-        // Keep editing restores the exact draft and re-enables SetValue.
+        // 3. Keep editing restores focus, selection, Undo, and Redo intact.
         click(cx, "keep-editing");
         assert!(studio.read_with(cx, |root, _| root.discard_dialog.is_none()));
         assert_eq!(
-            album_name.read_with(cx, |input, _| input.value().to_string()),
-            "Stable Album Edited"
+            supports_a11y_action(cx, "Album name", "SetValue"),
+            Some(true)
         );
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        assert_eq!(val(cx), "Stable Album Edi");
+        cx.simulate_keystrokes(UNDO_KEY);
+        cx.run_until_parked();
+        assert_eq!(val(cx), "Stable Album Edited");
+        cx.simulate_keystrokes(UNDO_KEY);
+        cx.run_until_parked();
+        assert_eq!(val(cx), "Stable Album");
+        cx.simulate_keystrokes(REDO_KEY);
+        cx.run_until_parked();
+        assert_eq!(val(cx), "Stable Album Edited");
+
+        // 4. Activity and Quick Launcher also suppress background SetValue and preserve Undo.
+        cx.simulate_keystrokes("ctrl-j");
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |root, _| root.activity_open));
+        assert_eq!(window_set_value_labels(cx), Some(Vec::<String>::new()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(LAUNCHER_KEY);
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |root, _| root.launcher.is_some()));
         assert_eq!(
             supports_a11y_action(cx, "Album name", "SetValue"),
-            Some(true),
-            "Keep editing restores SetValue on Album name"
+            Some(false)
         );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes(UNDO_KEY);
+        cx.run_until_parked();
+        assert_eq!(val(cx), "Stable Album");
     }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn settings_background_inputs_and_pickers_are_inert_while_modal_is_open(
+    fn settings_schedule_draft_preserves_undo_and_suppresses_a11y_behind_discard(
         cx: &mut TestAppContext,
     ) {
-        use gpui::EntityInputHandler as _;
-
         let _locale = locale::lock_component_locale_for_test();
         let temp = tempfile::tempdir().expect("isolated Studio home");
         let runtime = fixture_runtime(temp.path());
@@ -4098,15 +4284,18 @@ mod interaction_tests {
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
 
-        // 1. Settings -> Schedule timer draft stays inert behind Discard.
         cx.simulate_keystrokes("6");
         settings::select_page(cx, settings::Section::Schedule);
         let sync_times = studio
             .read_with(cx, |root, _| root.settings.clone())
             .expect("SettingsPane")
             .read_with(cx, |pane, _| pane.test_sync_times_input());
+        let original = sync_times.read_with(cx, |input, _| input.value().to_string());
+        let sidebar_item =
+            active_settings_sidebar_item_bounds(cx).expect("active Settings sidebar item quad");
+        let timer_bounds = cx.debug_bounds("timer-1").expect("timer-1 bounds");
         click(cx, "timer-1");
-        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes(SELECT_ALL_KEY);
         cx.simulate_input("12:34");
         cx.run_until_parked();
         assert_eq!(
@@ -4118,20 +4307,42 @@ mod interaction_tests {
         cx.run_until_parked();
         assert!(studio.read_with(cx, |root, _| root.discard_dialog.is_some()));
         assert_eq!(
-            supports_a11y_action(cx, "Daily sync times", "SetValue"),
-            Some(false),
-            "Daily sync times must not expose SetValue behind Discard"
+            window_set_value_labels(cx),
+            Some(Vec::<String>::new()),
+            "neither Settings timers nor Settings search may expose SetValue behind Discard"
         );
-        cx.update(|window, app| {
-            sync_times.update(app, |input, cx| {
-                input.replace_text_in_range(None, "99:99", window, cx);
-            });
-        });
-        cx.run_until_parked();
+        let modal_sidebar_item = active_settings_sidebar_item_bounds(cx)
+            .expect("active Settings sidebar item quad behind Discard");
         assert_eq!(
-            sync_times.read_with(cx, |input, _| input.value().to_string()),
-            "12:34"
+            modal_sidebar_item, sidebar_item,
+            "Settings sidebar item shifted behind Discard"
         );
+        assert_eq!(
+            cx.debug_bounds("timer-1"),
+            Some(timer_bounds),
+            "timer-1 mirror shifted behind Discard"
+        );
+        let viewport = cx
+            .debug_bounds("settings-form-viewport")
+            .expect("settings-form-viewport");
+        let sidebar_overflow = cx.update(|window, app| {
+            let scale = window.scale_factor();
+            let sidebar_bg = app.theme().sidebar;
+            let min_x = viewport.left().scale(scale);
+            let max_x = (viewport.left() + px(360.)).scale(scale);
+            let max_y = (viewport.bottom() + px(1.)).scale(scale);
+            window.painted_quads().into_iter().any(|quad| {
+                quad.background.as_solid() == Some(sidebar_bg)
+                    && quad.bounds.origin.x >= min_x
+                    && quad.bounds.origin.x < max_x
+                    && quad.bounds.bottom() > max_y
+            })
+        });
+        assert!(
+            !sidebar_overflow,
+            "Settings sidebar must not overflow below settings-form-viewport while Discard is open"
+        );
+
         click(cx, "keep-editing");
         assert!(studio.read_with(cx, |root, _| root.discard_dialog.is_none()));
         assert_eq!(
@@ -4139,16 +4350,20 @@ mod interaction_tests {
             Some(true),
             "Keep editing restores SetValue on Daily sync times"
         );
-        studio.update_in(cx, |root, window, cx| {
-            root.navigate(StudioRoute::Workspace(Workspace::Dashboard), window, cx);
-        });
+        cx.simulate_keystrokes(UNDO_KEY);
         cx.run_until_parked();
-        click(cx, "discard");
+        assert_eq!(
+            sync_times.read_with(cx, |input, _| input.value().to_string()),
+            original,
+            "Undo on Daily sync times must survive Discard -> Keep editing"
+        );
     }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn settings_pickers_search_and_sync_plan_disable_and_restore_cleanly(cx: &mut TestAppContext) {
+    fn settings_search_and_pickers_suppress_a11y_and_preserve_state_behind_modals(
+        cx: &mut TestAppContext,
+    ) {
         let _locale = locale::lock_component_locale_for_test();
         let temp = tempfile::tempdir().expect("isolated Studio home");
         let runtime = fixture_runtime(temp.path());
@@ -4164,20 +4379,43 @@ mod interaction_tests {
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
 
-        // 1. Appearance pickers and Settings search lock while Activity is open.
+        // 1. Populate Settings search with two undo steps and an active selection.
         cx.simulate_keystrokes("6");
         settings::select_page(cx, settings::Section::Appearance);
         let settings_state = studio
             .read_with(cx, |root, _| root.settings.clone())
             .expect("SettingsPane")
             .read_with(cx, |pane, _| pane.test_settings_state());
+        let search_focus = settings_state.read_with(cx, gpui::Focusable::focus_handle);
+        cx.update(|window, app| search_focus.focus(window, app));
+        cx.simulate_input("th");
+        cx.simulate_input("x");
+        cx.simulate_keystrokes("backspace");
+        cx.simulate_input("eme");
+        cx.simulate_keystrokes("shift-left shift-left shift-left");
+        cx.run_until_parked();
+        assert_eq!(
+            settings_state.read_with(cx, |state, app| state.query(app).to_string()),
+            "theme"
+        );
+        assert!(
+            window_set_value_labels(cx).is_some_and(|labels| !labels.is_empty()),
+            "Settings search exposes SetValue before modal opens"
+        );
         assert_eq!(
             supports_a11y_action(cx, "Color scheme", "Expand"),
             Some(true)
         );
+
+        // 2. Opening Activity suppresses Settings search SetValue/Focus and Appearance pickers.
         cx.simulate_keystrokes("ctrl-j");
         cx.run_until_parked();
         assert!(studio.read_with(cx, |root, _| root.activity_open));
+        assert_eq!(
+            window_set_value_labels(cx),
+            Some(Vec::<String>::new()),
+            "Settings search must expose no SetValue while Activity is open"
+        );
         for picker in ["Color scheme", "Light theme", "Dark theme"] {
             for action in ["Expand", "Collapse", "Click"] {
                 assert_eq!(
@@ -4187,32 +4425,37 @@ mod interaction_tests {
                 );
             }
         }
-        cx.update(|window, app| {
-            settings_state.update(app, |state, cx| state.set_query("blocked", window, cx));
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            settings_state.read_with(cx, |state, app| state.query(app).to_string()),
-            "",
-            "Settings search query snaps back while modal is open"
-        );
+
+        // 3. Escape closes Activity and restores Settings search text, selection, and Undo intact.
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
+        assert!(studio.read_with(cx, |root, _| !root.activity_open));
         assert_eq!(
-            supports_a11y_action(cx, "Color scheme", "Expand"),
-            Some(true)
+            settings_state.read_with(cx, |state, app| state.query(app).to_string()),
+            "theme"
         );
-        cx.update(|window, app| {
-            settings_state.update(app, |state, cx| state.set_query("theme", window, cx));
-        });
+        cx.simulate_keystrokes("backspace");
         cx.run_until_parked();
         assert_eq!(
             settings_state.read_with(cx, |state, app| state.query(app).to_string()),
-            "theme",
-            "Settings search unlocks after modal closes"
+            "th",
+            "Settings search selection must survive Activity overlay"
+        );
+        cx.simulate_keystrokes(UNDO_KEY);
+        cx.run_until_parked();
+        assert_eq!(
+            settings_state.read_with(cx, |state, app| state.query(app).to_string()),
+            "theme"
+        );
+        cx.simulate_keystrokes(UNDO_KEY);
+        cx.run_until_parked();
+        assert_eq!(
+            settings_state.read_with(cx, |state, app| state.query(app).to_string()),
+            "th",
+            "Settings search pre-modal Undo history must survive Activity overlay"
         );
 
-        // 2. Sync plan dialog disables background pickers on open and re-enables them on Escape.
+        // 4. Sync plan dialog suppresses background controls on open and restores them on Escape.
         let owner = studio.downgrade();
         cx.update(|window, app| {
             assert!(sync_plan::open(
@@ -4227,17 +4470,16 @@ mod interaction_tests {
             studio.update(app, |root, cx| root.invalidate_workspace_actions(cx));
         });
         cx.run_until_parked();
+        assert_eq!(window_set_value_labels(cx), Some(Vec::<String>::new()));
         assert_eq!(
             supports_a11y_action(cx, "Color scheme", "Expand"),
-            Some(false),
-            "Color scheme must stay disabled behind Sync Plan dialog"
+            Some(false)
         );
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(
             supports_a11y_action(cx, "Color scheme", "Expand"),
-            Some(true),
-            "Closing Sync Plan dialog re-enables Color scheme"
+            Some(true)
         );
     }
 

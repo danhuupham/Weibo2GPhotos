@@ -5,7 +5,7 @@ use crate::desktop::gpui_ui::locale::{message, tr};
 use crate::desktop::gpui_ui::{
     COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport, modal_open, number,
     preferences::Language,
-    studio_input,
+    studio_input_with_inert,
     theme::{empty_state, eyebrow, language, numeric_font_in, paint_scope},
 };
 use gpui::{
@@ -569,15 +569,17 @@ impl PhotosPane {
         cx: &mut Context<'_, Self>,
     ) -> GroupBox {
         let mut spacing = div().px_3().py_2().when(compact, Styled::p_2);
-        let note_input = studio_input(
+        let modal_inert = self.dialog_is_open() || modal_open(window, cx);
+        let note_input = studio_input_with_inert(
             &self.note,
             "Find by note…",
             "Find by note…",
-            self.dialog_is_open(),
+            false,
+            modal_inert,
+            gpui_component::Size::Medium,
             window,
             cx,
         );
-        let modal_inert = self.dialog_is_open() || modal_open(window, cx);
         let active_filters = self.has_filters() || self.filters.order != PhotoSortOrder::Newest;
         let items = self.page_items();
         let (visible, _) = self.selection.page_counts(items);
@@ -1649,15 +1651,17 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
-        let jump_input = studio_input(
+        let modal_inert = self.dialog_is_open() || modal_open(window, cx);
+        let jump_input = studio_input_with_inert(
             &self.jump,
             "Page",
             "Page",
-            self.dialog_is_open(),
+            false,
+            modal_inert,
+            gpui_component::Size::Small,
             window,
             cx,
-        )
-        .small();
+        );
         row()
             .child(
                 Pagination::new("photos-pages")
@@ -1666,7 +1670,7 @@ impl PhotosPane {
                     .small()
                     .p_0()
                     .when(compact, Pagination::compact)
-                    .disabled(self.dialog_is_open() || modal_open(window, cx))
+                    .disabled(modal_inert)
                     .on_click(cx.listener(|this, page: &usize, window, cx| {
                         if let Ok(page) = i64::try_from(*page) {
                             this.set_page(page, window, cx);
@@ -2479,7 +2483,6 @@ fn ledger_tail(detail: &PhotoDetail, cx: &App) -> impl Iterator<Item = Div> {
 impl Render for PhotosPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
-        self.sync_field_availability(cx);
         let viewport = content_viewport(window);
         let width = f32::from(viewport.width);
         let (cols, rows, mut tile, compact) = gallery_metrics(width, f32::from(viewport.height));

@@ -2866,19 +2866,22 @@ mod gpui_tests {
         use crate::desktop::gpui_ui::preferences::Language;
 
         review_first_binding(pane, cx, FIRST, first_num, DESTINATION)?;
-        require(
-            pane.read_with(cx, |pane, app| {
-                pane.destination.read(app).presentation().is_disabled()
-            }),
-            "background destination input is disabled while the Bind review dialog is open",
-        )?;
-        let destination_input = pane.read_with(cx, |pane, _| pane.destination.clone());
-        cx.update(|window, app| {
-            use gpui::EntityInputHandler as _;
-            destination_input.update(app, |input, cx| {
-                input.replace_text_in_range(None, MALFORMED, window, cx);
-            });
+        let raw_tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .ok_or("capture Bind review a11y tree")?;
+        let parsed_tree: serde_json::Value = serde_json::from_str(&raw_tree)?;
+        let destination_exposes_a11y = parsed_tree["nodes"].as_object().is_some_and(|nodes| {
+            nodes.values().any(|node| {
+                node["aria"]["label"].as_str() == Some("Google Photos album ID")
+                    || node["aria"]["on_action"].as_array().is_some_and(|actions| {
+                        actions.iter().any(|item| item.as_str() == Some("SetValue"))
+                    })
+            })
         });
+        require(
+            !destination_exposes_a11y,
+            "background destination input exposes no a11y node or SetValue while Bind modal is open",
+        )?;
         cx.simulate_input(MALFORMED);
         cx.run_until_parked();
         require_equal(
