@@ -32,7 +32,7 @@ use crate::metadata::MetadataStore;
 use crate::photos::PhotosStore;
 use crate::queries::{
     self, AlbumRow, CoverTargetRow, FailuresPayload, OverviewSummary, PhotoCursorHint, PhotoDetail,
-    PhotoFilterParams, PhotoItem, PhotosPage, PhotosPageWithBoundary, UploadSeries, UserRow,
+    PhotoFilterParams, PhotosPage, PhotosPageWithBoundary, UploadSeries, UserRow,
 };
 use crate::records::{
     AccountSummary, AlbumCoverRecord, AlbumShardRecord, AlbumUploadedItem, CoverCandidate,
@@ -749,6 +749,11 @@ impl ReadOnlyPool {
         self.handle.with_read(f)
     }
 
+    /// List Photos account choices without reading per-account progress counters.
+    pub fn query_photo_accounts(&self) -> Result<Vec<queries::PhotoAccount>, DbError> {
+        self.with_read(queries::rollups::query_photo_accounts)
+    }
+
     /// Read a Loupe photo and its eligible cover slot in one SQLite snapshot.
     pub fn query_photo_detail_with_cover_slot(
         &self,
@@ -801,22 +806,6 @@ impl ReadOnlyPool {
         self.with_read(|conn| {
             queries::photos::query_photos_with_cursor(conn, filter, known_total, cursor_hint)
         })
-    }
-
-    /// Search matching `(uid, pid)` keys for `filter` (including `filter.q`) in sorted order.
-    pub fn search_photo_keys(
-        &self,
-        filter: &PhotoFilterParams<'_>,
-    ) -> Result<Vec<(String, String)>, DbError> {
-        self.with_read(|conn| queries::photos::search_photo_keys(conn, filter))
-    }
-
-    /// Hydrate a slice of `(uid, pid)` pairs into full [`PhotoItem`] rows in a single read snapshot.
-    pub fn load_photo_page_items(
-        &self,
-        pairs: &[(String, String)],
-    ) -> Result<Vec<PhotoItem>, DbError> {
-        self.with_read(|conn| queries::photos::load_page_items(conn, pairs))
     }
 
     impl_readonly_queries!();

@@ -202,6 +202,20 @@ so allow several GB of free temporary disk space. Tests can pass a fixed UTC
 time to the [generator](crates/w2g-db/src/demo.rs) to reproduce dates.
 The launcher anchors activity to the current time to populate recent charts.
 
+### Measure large-library reads
+
+Run `cargo run --locked -p weibo2gphotos --example studio-query-bench -- --large`
+for backend timings on a new, disposable two-million-photo demo. Omit `--large`
+for a quick 500-photo run. To reuse the same distribution when comparing
+revisions, pass the printed timestamp to `--anchor` in both runs. Recent chart
+buckets still use the current clock; compare the revisions close together.
+
+Fixture creation is reported separately. The first access uses a fresh
+application cache, not necessarily a cold OS file cache. A subsequent identical
+access measures the application cache; neither number includes frame rendering,
+thumbnail decoding, or time to paint a native window. Compare the same build
+profile, viewport for separate native tests, hardware, and fixture size.
+
 ## Publish a pull request
 
 1. Review `git diff --cached` before each commit. Follow
