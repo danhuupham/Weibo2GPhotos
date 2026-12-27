@@ -1170,6 +1170,54 @@ fn test_overview_and_stats_with_retrying_failed_and_uploaded() {
 }
 
 #[test]
+fn overview_keeps_unknown_statuses_and_counts_only_pending_retries() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("retry_status_mix.sqlite3");
+    SyncDatabase::open(&path).unwrap().close();
+    let raw = raw_sqlite(&path);
+    raw.execute_batch(
+        "INSERT INTO photos (uid, pid, post_id, status, attempts) VALUES
+         ('u','a','post','archiving',7), ('u','z','post','zoomed',10),
+         ('u','1','post','pending',0), ('u','2','post','pending',2),
+         ('u','3','post','pending',4), ('u','4','post','uploaded',5),
+         ('u','5','post','failed',9);",
+    )
+    .unwrap();
+    let report = || {
+        ReadOnlyDb::open(&path)
+            .unwrap()
+            .query_overview_summary()
+            .unwrap()
+    };
+    let summary = report();
+    assert_eq!(summary.photos_total, 7);
+    assert_eq!(summary.photos_by_status["archiving"], 1);
+    assert_eq!(summary.photos_by_status["zoomed"], 1);
+    assert_eq!(summary.photos_by_status["uploaded"], 1);
+    assert_eq!(
+        (summary.pending.stuck, summary.pending.worst_attempts),
+        (2, 4)
+    );
+
+    // Pending becomes the smaller set; failed rows must not supply the worst retry.
+    raw.execute_batch("UPDATE photos SET status='failed' WHERE pid IN ('1','2');")
+        .unwrap();
+    let summary = report();
+    assert_eq!(
+        (summary.pending.stuck, summary.pending.worst_attempts),
+        (1, 4)
+    );
+    raw.execute_batch("UPDATE photos SET status='uploaded' WHERE pid='3';")
+        .unwrap();
+    let summary = report();
+    assert!(!summary.photos_by_status.contains_key("pending"));
+    assert_eq!(
+        (summary.pending.stuck, summary.pending.worst_attempts),
+        (0, 0)
+    );
+}
+
+#[test]
 fn overview_missing_captions_includes_watch_add_only() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("overview_watch_caption.sqlite3");

@@ -85,7 +85,13 @@ indexed scans.
   definitions live in [`schema.rs`](../../crates/w2g-db/src/schema.rs): covering
   indexes serve taken browsing and album scopes, partial indexes serve uploads,
   score order, sparse passes, and note search, and post queues use a per-user
-  status/time index plus pending-photo counts.
+  status/time index plus pending-photo counts. Dashboard computes uploaded
+  counts, bytes, favorites, live embeddings and captions in one covering-index
+  pass. Retry summaries compare covered keys with the smaller of the pending
+  and failed status sets. A bounded count detects small positive-attempt
+  ranges that can be checked directly. When that range
+  and the temporary keys would visit at least as many entries as all photos,
+  a sequential table pass counts retries and finds their maximum instead.
 - `record_discovery_page_with_failures` commits the page's posts, pending
   photos, unresolved post failures, and next cursor together, eliding no-op
   write transactions when nothing changes. `record_album_batch_sync` commits
