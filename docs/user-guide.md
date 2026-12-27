@@ -67,8 +67,9 @@ Vietnamese, with or without accents. Press **Tab** from search to reach the
 page list, use the arrow keys to move and press **Enter** to open a page.
 A dot before a page name marks unsaved changes. In
 **Appearance & accessibility**, choose **Color scheme** (System, Light or
-Dark) separately from **Theme** (GPUI Kit's Default theme or a bundled palette),
-and pick **Language** (English, Vietnamese or **System**). System follows the
+Dark) alongside independent **Light theme** and **Dark theme** pickers (GPUI
+Kit's Default theme or a bundled theme for each mode), and pick **Language**
+(English, Vietnamese or **System**). System follows the
 operating system at launch and falls back to English. Album names stay as
 entered. Type in **Default font** to find an installed or bundled family. If a
 selected font is missing on this machine, Studio keeps your choice and uses the

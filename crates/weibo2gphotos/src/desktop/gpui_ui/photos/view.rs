@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use crate::desktop::gpui_ui::locale::{message, tr};
 use crate::desktop::gpui_ui::{
-    COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport, number,
+    COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport, modal_open, number,
     preferences::Language,
-    studio_input,
+    studio_input_with_inert,
     theme::{empty_state, eyebrow, language, numeric_font_in, paint_scope},
 };
 use gpui::{
@@ -569,11 +569,14 @@ impl PhotosPane {
         cx: &mut Context<'_, Self>,
     ) -> GroupBox {
         let mut spacing = div().px_3().py_2().when(compact, Styled::p_2);
-        let note_input = studio_input(
+        let modal_inert = self.dialog_is_open() || modal_open(window, cx);
+        let note_input = studio_input_with_inert(
             &self.note,
             "Find by note…",
             "Find by note…",
-            self.dialog_is_open(),
+            false,
+            modal_inert,
+            gpui_component::Size::Medium,
             window,
             cx,
         );
@@ -594,11 +597,11 @@ impl PhotosPane {
                             .min_w(px(if compact { 128. } else { 140. }))
                             .child(note_input),
                     )
-                    .child(self.picker_control(Picker::Album, compact))
-                    .child(self.picker_control(Picker::Account, compact))
-                    .child(self.status_select_control(compact))
-                    .child(self.sort_select_control(compact))
-                    .child(self.picker_retry_control(cx))
+                    .child(self.picker_control(Picker::Album, compact, modal_inert))
+                    .child(self.picker_control(Picker::Account, compact, modal_inert))
+                    .child(self.status_select_control(compact, modal_inert))
+                    .child(self.sort_select_control(compact, modal_inert))
+                    .child(self.picker_retry_control(modal_inert, cx))
                     .when(active_filters, |bar| {
                         bar.child(self.reset_filters_button(cx))
                     })
@@ -606,7 +609,7 @@ impl PhotosPane {
             )
     }
 
-    fn status_select_control(&self, compact: bool) -> Div {
+    fn status_select_control(&self, compact: bool, disabled: bool) -> Div {
         let placeholder = if self.filters.status.is_empty() {
             tr("All statuses").to_owned()
         } else {
@@ -623,12 +626,12 @@ impl PhotosPane {
                     .w_full()
                     .menu_width(px(220.))
                     .placeholder(placeholder)
-                    .disabled(self.dialog_is_open())
+                    .disabled(disabled)
                     .accessibility_label(tr("Status")),
             )
     }
 
-    fn sort_select_control(&self, compact: bool) -> Div {
+    fn sort_select_control(&self, compact: bool, disabled: bool) -> Div {
         div()
             .w(px(if compact { 132. } else { 144. }))
             .max_w_full()
@@ -639,12 +642,12 @@ impl PhotosPane {
                     .id("photos-sort-select")
                     .w_full()
                     .menu_width(px(220.))
-                    .disabled(self.dialog_is_open())
+                    .disabled(disabled)
                     .accessibility_label(tr("Sort")),
             )
     }
 
-    fn picker_retry_control(&self, cx: &Context<'_, Self>) -> Div {
+    fn picker_retry_control(&self, disabled: bool, cx: &Context<'_, Self>) -> Div {
         // Keep the slot through loading and recovery, so filters and tiles never reflow.
         div()
             .size(px(32.))
@@ -661,7 +664,7 @@ impl PhotosPane {
                         .accessibility_label(label)
                         .tooltip(format!("{label} (F5)"))
                         .track_focus(&self.pickers.retry_focus)
-                        .disabled(self.dialog_is_open())
+                        .disabled(disabled)
                         .debug_selector(|| "photos-picker-retry".to_owned())
                         .on_click(cx.listener(|this, _, window, cx| {
                             let _ = this.retry_picker_choices(window, cx);
@@ -703,7 +706,7 @@ impl PhotosPane {
             }))
     }
 
-    fn picker_control(&self, picker: Picker, compact: bool) -> Stateful<Div> {
+    fn picker_control(&self, picker: Picker, compact: bool, disabled: bool) -> Stateful<Div> {
         let state = &self.pickers.states[picker.index()];
         let choices = self.pickers.snapshots[picker.index()]
             .as_ref()
@@ -738,7 +741,7 @@ impl PhotosPane {
                     .w_full()
                     .menu_width(px(340.))
                     .menu_max_h(px(186.))
-                    .disabled(self.dialog_is_open())
+                    .disabled(disabled)
                     .placeholder(placeholder)
                     .search_placeholder(tr("Filter choices…"))
                     .empty(move |_, cx| {
@@ -1648,15 +1651,17 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
-        let jump_input = studio_input(
+        let modal_inert = self.dialog_is_open() || modal_open(window, cx);
+        let jump_input = studio_input_with_inert(
             &self.jump,
             "Page",
             "Page",
-            self.dialog_is_open(),
+            false,
+            modal_inert,
+            gpui_component::Size::Small,
             window,
             cx,
-        )
-        .small();
+        );
         row()
             .child(
                 Pagination::new("photos-pages")
@@ -1665,7 +1670,7 @@ impl PhotosPane {
                     .small()
                     .p_0()
                     .when(compact, Pagination::compact)
-                    .disabled(self.dialog_is_open())
+                    .disabled(modal_inert)
                     .on_click(cx.listener(|this, page: &usize, window, cx| {
                         if let Ok(page) = i64::try_from(*page) {
                             this.set_page(page, window, cx);
@@ -2478,7 +2483,6 @@ fn ledger_tail(detail: &PhotoDetail, cx: &App) -> impl Iterator<Item = Div> {
 impl Render for PhotosPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
-        self.sync_field_availability(cx);
         let viewport = content_viewport(window);
         let width = f32::from(viewport.width);
         let (cols, rows, mut tile, compact) = gallery_metrics(width, f32::from(viewport.height));

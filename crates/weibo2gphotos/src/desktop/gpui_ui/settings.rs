@@ -33,7 +33,7 @@ use w2g_core::config_profiles::{
 use w2g_core::shutdown::StopEvent;
 
 use super::activity::{DIAGNOSTICS_DISCLOSURE, diagnostics_clipboard};
-use super::appearance::Choice;
+use super::appearance::{DarkTheme, LightTheme, ThemeVariant, all_variant_names};
 use super::google_auth::{
     GoogleAuthDialogPhase, GoogleAuthDriver, GoogleDialogActions, GoogleSignInFlow,
     LiveGoogleAuthDriver, render_google_auth_dialog,
@@ -92,7 +92,6 @@ impl<T: Copy + PartialEq> SelectItem for PickerItem<T> {
     }
 }
 
-type ThemeList = SearchableVec<PickerItem<Choice>>;
 type SchemeList = Vec<PickerItem<Preference>>;
 type AppearanceList<T> = SearchableVec<PickerItem<T>>;
 type FontList = SearchableVec<FontItem>;
@@ -174,7 +173,8 @@ impl SelectItem for FontItem {
 }
 
 struct AppearancePickers {
-    theme: Entity<SelectState<ThemeList>>,
+    light_theme: Entity<SelectState<AppearanceList<LightTheme>>>,
+    dark_theme: Entity<SelectState<AppearanceList<DarkTheme>>>,
     scheme: Entity<SelectState<SchemeList>>,
     interface_language: Entity<SelectState<AppearanceList<Language>>>,
     text_size: Entity<SelectState<AppearanceList<u8>>>,
@@ -266,13 +266,17 @@ fn scheme_items(language: Language) -> SchemeList {
     .to_vec()
 }
 
-fn theme_items(language: Language) -> ThemeList {
+fn theme_items<T: Copy + PartialEq>(
+    default: T,
+    variants: &[ThemeVariant<T>],
+    language: Language,
+) -> AppearanceList<T> {
     let default = PickerItem {
-        value: Choice::Default,
+        value: default,
         label: language.translate("Default"),
     };
     let items = std::iter::once(default)
-        .chain(Choice::variants().map(|variant| PickerItem {
+        .chain(variants.iter().map(|variant| PickerItem {
             value: variant.id,
             label: variant.name,
         }))
@@ -353,15 +357,25 @@ impl AppearancePickers {
         let language = style.language.resolved();
         let scheme = cx.new(|cx| {
             let mut state = SelectState::new(scheme_items(language), None, window, cx);
-            state.set_selected_value(&style.theme, window, cx);
+            state.set_selected_value(&style.color_scheme, window, cx);
             state
         });
-        let theme = cx.new(|cx| {
-            let mut state =
-                SelectState::new(theme_items(language), None, window, cx).searchable(true);
-            state.set_selected_value(&style.palette, window, cx);
-            state
-        });
+        let light_theme = new_appearance_picker(
+            theme_items(LightTheme::Default, LightTheme::VARIANTS, language),
+            style.light_theme,
+            |style| &mut style.light_theme,
+            window,
+            cx,
+            subscriptions,
+        );
+        let dark_theme = new_appearance_picker(
+            theme_items(DarkTheme::Default, DarkTheme::VARIANTS, language),
+            style.dark_theme,
+            |style| &mut style.dark_theme,
+            window,
+            cx,
+            subscriptions,
+        );
         let interface_language = new_appearance_picker(
             appearance_items(Language::CHOICES, language),
             style.language,
@@ -384,24 +398,13 @@ impl AppearancePickers {
             |pane, _, event: &SelectEvent<SchemeList>, cx| {
                 if let SelectEvent::Confirm(Some(next)) = event {
                     let mut style = Style::current(cx);
-                    if style.theme != *next {
-                        style.theme = *next;
+                    if style.color_scheme != *next {
+                        style.color_scheme = *next;
                         pane.preview(style, cx);
                     }
                 }
             },
         ));
-        subscriptions.push(
-            cx.subscribe(&theme, |pane, _, event: &SelectEvent<ThemeList>, cx| {
-                if let SelectEvent::Confirm(Some(next)) = event {
-                    let mut style = Style::current(cx);
-                    if style.palette != *next {
-                        style.palette = *next;
-                        pane.preview(style, cx);
-                    }
-                }
-            }),
-        );
         subscriptions.push(cx.subscribe(
             &font.state,
             |pane, _, event: &SelectEvent<FontList>, cx| {
@@ -415,7 +418,8 @@ impl AppearancePickers {
             },
         ));
         Self {
-            theme,
+            light_theme,
+            dark_theme,
             scheme,
             interface_language,
             text_size,
@@ -432,21 +436,29 @@ impl AppearancePickers {
             self.scheme.update(cx, |state, cx| {
                 state.set_items(scheme_items(language), window, cx);
             });
-            self.theme.update(cx, |state, cx| {
-                state.set_items(theme_items(language), window, cx);
-            });
         }
         // set_selected_value clears a Kit search. Do not call it on passive renders.
-        if self.theme.read(cx).selected_value() != Some(&style.palette) {
-            self.theme.update(cx, |state, cx| {
-                state.set_selected_value(&style.palette, window, cx);
-            });
-        }
-        if self.scheme.read(cx).selected_value() != Some(&style.theme) {
+        if self.scheme.read(cx).selected_value() != Some(&style.color_scheme) {
             self.scheme.update(cx, |state, cx| {
-                state.set_selected_value(&style.theme, window, cx);
+                state.set_selected_value(&style.color_scheme, window, cx);
             });
         }
+        sync_appearance_picker(
+            &self.light_theme,
+            style.light_theme,
+            language_changed
+                .then(|| theme_items(LightTheme::Default, LightTheme::VARIANTS, language)),
+            window,
+            cx,
+        );
+        sync_appearance_picker(
+            &self.dark_theme,
+            style.dark_theme,
+            language_changed
+                .then(|| theme_items(DarkTheme::Default, DarkTheme::VARIANTS, language)),
+            window,
+            cx,
+        );
         sync_appearance_picker(
             &self.interface_language,
             style.language,
@@ -1420,6 +1432,16 @@ impl SettingsPane {
             || self.general_dirty()
             || self.schedule_dirty
             || self.credentials.as_ref().is_some_and(|c| c.dirty)
+    }
+
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    pub(super) fn test_sync_times_input(&self) -> Entity<InputState> {
+        self.timers[TimerField::SyncTimes as usize].clone()
+    }
+
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    pub(super) fn test_settings_state(&self) -> Entity<SettingsState> {
+        self.settings.clone()
     }
 
     pub(crate) fn revert(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -2570,14 +2592,27 @@ impl SettingsPane {
             );
         if let Some(form) = self.credentials.as_ref() {
             let i = service.index();
-            let input = secret_input(
-                &form.inputs[i],
-                service.name(),
-                service.placeholder(),
-                form.saving,
-                window,
-                cx,
-            );
+            let input = if super::modal_open(window, cx) {
+                let value = form.inputs[i].read(cx).value();
+                super::inert_text_mirror(
+                    value.as_ref(),
+                    tr(service.placeholder()),
+                    true,
+                    form.saving,
+                    gpui_component::Size::Medium,
+                    None,
+                    cx,
+                )
+            } else {
+                secret_input(
+                    &form.inputs[i],
+                    service.name(),
+                    service.placeholder(),
+                    form.saving,
+                    window,
+                    cx,
+                )
+            };
             section = section.child(
                 Form::new()
                     .child(Field::new().child(input).description(service.note()))
@@ -2732,6 +2767,7 @@ impl SettingsPane {
         id: &'static str,
         label: &'static str,
         toggle: Toggle,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Switch {
         let checked = self.flags.selected(toggle);
@@ -2754,7 +2790,7 @@ impl SettingsPane {
             .label(caption)
             .accessibility_label(label)
             .checked(checked)
-            .disabled(!self.flag_editable(toggle))
+            .disabled(!self.flag_editable(toggle) || super::modal_open(window, cx))
             .on_change(cx.listener(move |this, checked, _, cx| {
                 this.set_schedule_flag(toggle, *checked, cx);
             }))
@@ -2803,6 +2839,7 @@ impl SettingsPane {
                         "watch-toggle",
                         tr("Live Feed Watch"),
                         Toggle::Watch,
+                        window,
                         cx,
                     )),
             )
@@ -2902,7 +2939,7 @@ impl SettingsPane {
                     .gap_2()
                     .flex_wrap()
                     .justify_between()
-                    .child(self.toggle_control(id, label, toggle, cx))
+                    .child(self.toggle_control(id, label, toggle, window, cx))
                     .children(next.map(|s| note(message("Next {}", &[&display_stamp(s)]), cx))),
             )
             .child(
@@ -2935,7 +2972,10 @@ impl SettingsPane {
                                 Select::new(&self.cleanup_mode_select)
                                     .id("settings-cleanup-mode-select")
                                     .w_full()
-                                    .disabled(!self.schedule_flags_editable())
+                                    .disabled(
+                                        !self.schedule_flags_editable()
+                                            || super::modal_open(window, cx),
+                                    )
                                     .accessibility_label(tr(CLEANUP_MODE_LABEL)),
                             ),
                     ),
@@ -2976,7 +3016,7 @@ impl SettingsPane {
         self.schedule_rule(Some(cleanup), window, cx)
     }
 
-    fn general(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn general(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let result = v_flex().gap_3();
         if cfg!(windows) {
             let unavailable = self
@@ -3017,6 +3057,7 @@ impl SettingsPane {
                                 "at-login",
                                 tr("Start in the tray when I sign in to Windows"),
                                 Toggle::StartAtLogin,
+                                window,
                                 cx,
                             ),
                         ))
@@ -3027,6 +3068,7 @@ impl SettingsPane {
                                     "close-to-tray",
                                     tr("Keep Studio in the tray when I close the window"),
                                     Toggle::CloseToTray,
+                                    window,
                                     cx,
                                 )),
                         ),
@@ -3335,12 +3377,10 @@ impl Section {
                     .map(|&(_, label)| label),
             )
             .chain((self == Self::Appearance).then_some("Color scheme"))
+            .chain((self == Self::Appearance).then_some("Light theme"))
+            .chain((self == Self::Appearance).then_some("Dark theme"))
             .chain((self == Self::Appearance).then_some("Default"))
-            .chain(
-                Choice::variants()
-                    .filter(|_| self == Self::Appearance)
-                    .map(|variant| variant.name),
-            );
+            .chain(all_variant_names().filter(|_| self == Self::Appearance));
         let mut terms = terms.to_owned();
         push_search_key(&mut terms, self.label_key());
         if self == Self::Schedule {
@@ -3450,7 +3490,13 @@ impl SettingsPane {
         cx.notify();
     }
 
-    fn page(&self, section: Section, style: &Style, cx: &Context<'_, Self>) -> SettingPage {
+    fn page(
+        &self,
+        section: Section,
+        style: &Style,
+        modal_inert: bool,
+        cx: &Context<'_, Self>,
+    ) -> SettingPage {
         let dirty = match section {
             Section::General => self.general_dirty(),
             Section::Connections => self.credentials.as_ref().is_some_and(|form| form.dirty),
@@ -3515,7 +3561,9 @@ impl SettingsPane {
                     } else {
                         group
                     })
-                    .item(custom("general", |pane, _, cx| pane.general(cx))),
+                    .item(custom("general", |pane, window, cx| {
+                        pane.general(window, cx)
+                    })),
                 ),
             Section::Connections => page
                 .icon(IconName::Network)
@@ -3548,7 +3596,7 @@ impl SettingsPane {
             Section::Appearance => page
                 .icon(IconName::Palette)
                 .description(preview)
-                .group(self.appearance(cx)),
+                .group(self.appearance(modal_inert, cx)),
             Section::Storage => page
                 .icon(IconName::HardDrive)
                 .description(tr("Local database, configuration file and diagnostics."))
@@ -3558,7 +3606,7 @@ impl SettingsPane {
         }
     }
 
-    fn appearance(&self, cx: &Context<'_, Self>) -> SettingGroup {
+    fn appearance(&self, modal_inert: bool, cx: &Context<'_, Self>) -> SettingGroup {
         let pane = cx.entity();
         let reset = pane.clone();
         let items = [
@@ -3569,24 +3617,17 @@ impl SettingsPane {
                 None,
             ),
             picker(
-                "Theme",
-                "style-theme-picker",
-                &self.pickers.theme,
+                "Light theme",
+                "style-light-theme-picker",
+                &self.pickers.light_theme,
                 Some(tr("Search themes")),
             ),
-            SettingItem::render(|_, _, cx| {
-                let _palette = paint_scope(cx);
-                note(
-                    gpui::text!(
-                        id = "active-palette-text",
-                        message("Active palette: {}", &[&super::theme::active_palette(cx)])
-                    ),
-                    cx,
-                )
-                .min_w_0()
-                .truncate()
-            })
-            .id("active-palette"),
+            picker(
+                "Dark theme",
+                "style-dark-theme-picker",
+                &self.pickers.dark_theme,
+                Some(tr("Search themes")),
+            ),
             picker(
                 "Language",
                 "style-language-picker",
@@ -3618,6 +3659,7 @@ impl SettingsPane {
                     },
                 ),
             )
+            .disabled(modal_inert)
             .id("reduce-motion"),
             SettingItem::render(move |_, _, cx| {
                 let _palette = paint_scope(cx);
@@ -3653,7 +3695,7 @@ fn picker<D: gpui_component::select::SelectDelegate + 'static>(
     let title = tr(label);
     SettingItem::new(
         title,
-        SettingField::render(move |_, _, _| {
+        SettingField::render(move |_, window, cx| {
             div()
                 .w_48()
                 .max_w_full()
@@ -3662,6 +3704,7 @@ fn picker<D: gpui_component::select::SelectDelegate + 'static>(
                     Select::new(&state)
                         .id(id)
                         .w_full()
+                        .disabled(super::modal_open(window, cx))
                         .accessibility_label(title)
                         .when_some(search, Select::search_placeholder),
                 )
@@ -3670,9 +3713,55 @@ fn picker<D: gpui_component::select::SelectDelegate + 'static>(
     .id(id)
 }
 
+const SETTINGS_ID: &str = "studio-settings";
+const SETTINGS_SIDEBAR_DEFAULT_WIDTH: gpui::Pixels = px(250.);
+const SETTINGS_SIDEBAR_MIN_WIDTH: gpui::Pixels = px(160.);
+const SETTINGS_SIDEBAR_MAX_WIDTH: gpui::Pixels = px(360.);
+const RESIZABLE_PANEL_MIN_SIZE: gpui::Pixels = px(100.);
+
+/// Resolve the exact laid-out width of Kit `Settings`'s sidebar panel from
+/// `h_resizable(SETTINGS_ID)`'s live `ResizableState`, independent of whether
+/// any setting pages match the current search query.
+fn settings_sidebar_width(sizes: &[gpui::Pixels], container_width: gpui::Pixels) -> gpui::Pixels {
+    let [raw_sidebar, raw_content, ..] = sizes else {
+        return SETTINGS_SIDEBAR_DEFAULT_WIDTH
+            .min((container_width - RESIZABLE_PANEL_MIN_SIZE).max(SETTINGS_SIDEBAR_MIN_WIDTH));
+    };
+    if *raw_sidebar == RESIZABLE_PANEL_MIN_SIZE
+        && *raw_content == RESIZABLE_PANEL_MIN_SIZE
+        && container_width > RESIZABLE_PANEL_MIN_SIZE * 2.
+    {
+        return SETTINGS_SIDEBAR_DEFAULT_WIDTH;
+    }
+    let basis0 = (*raw_sidebar).clamp(SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_MAX_WIDTH);
+    let basis1 = (*raw_content).max(RESIZABLE_PANEL_MIN_SIZE);
+    if basis0 + basis1 > container_width {
+        (container_width - basis1).clamp(SETTINGS_SIDEBAR_MIN_WIDTH, basis0)
+    } else {
+        basis0
+    }
+}
+
+fn settings_resizable_state(
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<gpui_component::resizable::ResizableState> {
+    window.with_id(std::any::type_name::<Settings>(), |window| {
+        window.with_id(
+            std::any::type_name::<gpui_component::resizable::ResizablePanelGroup>(),
+            |window| {
+                window.use_keyed_state(SETTINGS_ID, cx, |_, _| {
+                    gpui_component::resizable::ResizableState::default()
+                })
+            },
+        )
+    })
+}
+
 impl Render for SettingsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
+        let modal_inert = super::modal_open(window, cx);
         let style = Style::current(cx);
         self.pickers.sync(&style, window, cx);
         self.sync_cleanup_mode_picker(&style, window, cx);
@@ -3680,18 +3769,71 @@ impl Render for SettingsPane {
         // page header can enable Save or clear the no-results announcement.
         let visible = Rc::clone(&self.visible_page);
         visible.set(None);
-        let settings = Settings::new("studio-settings")
+        // While a modal is open, omit Kit's live search Input via searchable(false)
+        // so SettingsState's search_input keeps its text, selection, scroll, and undo
+        // stack untouched while exposing zero SetValue/Focus actions, offset the
+        // sidebar by the exact header height (pt_3() + h_8() = 2.75rem), and clear
+        // Sidebar's h_full() so ResizablePanel stretches it to viewport - 2.75rem.
+        let mut sidebar_style = gpui::StyleRefinement::default();
+        if modal_inert {
+            sidebar_style.margin.top = Some(gpui::rems(2.75).into());
+            sidebar_style.size.height = Some(gpui::Length::Auto);
+        }
+        let settings = Settings::new(SETTINGS_ID)
             .state(&self.settings)
-            .pages(Section::ALL.map(|section| self.page(section, &style, cx)));
+            .searchable(!modal_inert)
+            .sidebar_style(&sidebar_style)
+            .pages(Section::ALL.map(|section| self.page(section, &style, modal_inert, cx)));
         v_flex()
             .debug_selector(|| "settings-workspace".into())
             .size_full()
             .child(
                 div()
+                    .relative()
+                    .overflow_hidden()
                     .flex_1()
                     .min_h_0()
                     .debug_selector(|| "settings-form-viewport".into())
                     .child(settings)
+                    .when(modal_inert, |viewport| {
+                        let query = self.settings.read(cx).query(cx);
+                        let placeholder = gpui_component::_rust_i18n_translate(
+                            &gpui_component::locale(),
+                            "Settings.search_placeholder",
+                        );
+                        // Reads the exact keyed ResizableState that Kit's
+                        // `Settings -> h_resizable(SETTINGS_ID)` uses (matching
+                        // GPUI's stateless-component type_name stack), after
+                        // `settings` has prepainted its panels.
+                        viewport.child(
+                            gpui::container_query(move |size, window, cx| {
+                                let resizable = settings_resizable_state(window, cx);
+                                let width =
+                                    settings_sidebar_width(resizable.read(cx).sizes(), size.width);
+                                div()
+                                    .debug_selector(|| "settings-search-mirror".into())
+                                    .w(width)
+                                    .h_full()
+                                    .pt_3()
+                                    .px_3()
+                                    .bg(cx.theme().tokens.sidebar)
+                                    .child(super::inert_text_mirror(
+                                        query.as_ref(),
+                                        placeholder.as_ref(),
+                                        false,
+                                        false,
+                                        gpui_component::Size::Medium,
+                                        Some(IconName::Search),
+                                        cx,
+                                    ))
+                            })
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w_full()
+                            .h(gpui::rems(2.75)),
+                        )
+                    })
                     .child(
                         gpui::container_query(move |_, _, _| {
                             // Kit draws the empty state as plain text outside the accessibility tree.
@@ -4014,7 +4156,7 @@ mod tests {
             (Section::Appearance, RESET_STYLE_LABEL),
         ]
         .into_iter()
-        .chain(Choice::variants().map(|variant| (Section::Appearance, variant.name)))
+        .chain(all_variant_names().map(|name| (Section::Appearance, name)))
         {
             for language in [Language::En, Language::Vi] {
                 let label = language.translate(label);
@@ -4363,7 +4505,11 @@ mod tests {
         }
 
         impl Render for ScheduleControl {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut Context<'_, Self>,
+            ) -> impl IntoElement {
                 let saves = Rc::clone(&self.saves);
                 self.pane.update(cx, |pane, cx| {
                     div()
@@ -4380,6 +4526,7 @@ mod tests {
                                     "watch-toggle",
                                     "Live Feed Watch",
                                     Toggle::Watch,
+                                    window,
                                     cx,
                                 )),
                         )
@@ -4957,7 +5104,7 @@ mod tests {
                     .update(cx, |input, cx| input.set_value("73", window, cx));
                 pane.refresh_dirty(cx);
                 let mut style = Style::current(cx);
-                style.theme = if style.theme == Preference::Light {
+                style.color_scheme = if style.color_scheme == Preference::Light {
                     Preference::Dark
                 } else {
                     Preference::Light
@@ -6044,7 +6191,7 @@ mod tests {
                 assert!(cx.update(|window, _| focus.is_focused(window)), "{query}");
                 for (section, selector) in [
                     (Schedule, "timer-0"),
-                    (Appearance, "style-theme-picker"),
+                    (Appearance, "style-light-theme-picker"),
                     (Connections, "settings-connections-content"),
                 ] {
                     assert_eq!(
@@ -6073,7 +6220,8 @@ mod tests {
             focus_search(cx);
             cx.simulate_input("theme");
             redraw(cx);
-            assert!(cx.debug_bounds("style-theme-picker").is_some());
+            assert!(cx.debug_bounds("style-light-theme-picker").is_some());
+            assert!(cx.debug_bounds("style-dark-theme-picker").is_some());
             let center = cx.debug_bounds("settings-form-viewport")?.center();
             scroll_at(cx, center, -1_500.);
             assert!(
@@ -6132,7 +6280,7 @@ mod tests {
             let (studio, cx, _temp) = compact_settings(cx, Language::Vi)?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
             let focus = pane.read_with(cx, |pane, app| pane.settings.focus_handle(app));
-            let original = cx.update(|_, app| Style::current(app).theme);
+            let original = cx.update(|_, app| Style::current(app).color_scheme);
             select_page(cx, Section::Appearance);
             click(cx, "style-color-scheme")?;
             click(cx, "style-option-Sáng")?;
@@ -6163,17 +6311,21 @@ mod tests {
                 pane.read_with(cx, |pane, app| pane.settings.read(app).query(app)),
                 "cỡ chữ"
             );
-            assert!(cx.debug_bounds("style-theme-picker").is_some());
+            assert!(cx.debug_bounds("style-light-theme-picker").is_some());
+            assert!(cx.debug_bounds("style-dark-theme-picker").is_some());
             assert!(cx.debug_bounds("settings-no-results").is_none());
             assert_eq!(cx.debug_bounds("apply-style"), Some(apply));
             assert_eq!(cx.debug_bounds("cancel-style"), Some(cancel));
             assert_eq!(
-                cx.update(|_, app| Style::current(app).theme),
+                cx.update(|_, app| Style::current(app).color_scheme),
                 Preference::Light
             );
 
             click(cx, "cancel-style")?;
-            assert_eq!(cx.update(|_, app| Style::current(app).theme), original);
+            assert_eq!(
+                cx.update(|_, app| Style::current(app).color_scheme),
+                original
+            );
             Some(())
         }
 
@@ -6357,7 +6509,7 @@ mod tests {
             select_page(cx, Section::Appearance);
             pane.update(cx, |pane, cx| {
                 let mut style = Style::current(cx);
-                style.palette = Choice::AyuDark;
+                style.dark_theme = DarkTheme::AyuDark;
                 pane.preview(style, cx);
             });
             redraw(cx);
@@ -6379,8 +6531,8 @@ mod tests {
             scroll_at(cx, form.center(), -1500.);
             click(cx, "reset-style")?;
             assert_eq!(
-                cx.update(|_, app| Style::current(app).palette),
-                Choice::Default,
+                cx.update(|_, app| Style::current(app).dark_theme),
+                DarkTheme::Default,
                 "the Settings button remains operable with five notices"
             );
             assert!(!tree(cx)?.contains("Appearance completion fixture"));

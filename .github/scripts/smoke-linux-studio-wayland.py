@@ -390,7 +390,7 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_lang
             # not another subtree containing similar labels.
             if scope is not None and (
                     len(scope_matches) != len(scope) or len(buttons) != 2
-                    or set(buttons) != set(scope[2:]) or {accounts, schedule, field} & visible
+                    or set(buttons) != set(scope[2:])
                     or any(sum(candidate == label and inside for candidate, inside, _ in scope_matches) != 1
                            for label in scope)):
                 return None
@@ -512,7 +512,7 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_lang
             raise FixtureError("the private keyboard or owned focused view was lost before dirty Close")
         request_close(app, view, sway)
         observe("localized close dialog with both actions and Keep editing focused",
-                lambda focus, shown: focus == keep and field not in shown, scope)
+                lambda focus, shown: focus == keep and dialog in shown, scope)
         unchanged()
         print("Wayland dirty-close trial: localized dialog defaults to Keep editing", flush=True)
 
@@ -523,7 +523,7 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_lang
     unchanged()
     close_prompt()
     observe("Keep editing remains focused after fixture verification",
-            lambda focus, shown: focus == keep and field not in shown, scope)
+            lambda focus, shown: focus == keep and dialog in shown, scope)
     keys("-k", "Return")
     observe("Keep editing to restore the draft field without the dialog",
             lambda focus, shown: focus == field and not set(scope) & shown)
@@ -533,11 +533,11 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_lang
     close_prompt()
     keys("-k", "Tab")
     observe("explicit Discard to receive focus in the localized close dialog",
-            lambda focus, shown: focus == discard and field not in shown, scope)
+            lambda focus, shown: focus == discard and dialog in shown, scope)
     unchanged()
     print("Wayland dirty-close trial: explicit Discard focused in the localized dialog", flush=True)
     observe("Discard remains focused after fixture verification",
-            lambda focus, shown: focus == discard and field not in shown, scope)
+            lambda focus, shown: focus == discard and dialog in shown, scope)
     keys("-k", "Return")
 
 
@@ -580,7 +580,7 @@ def exercise(binary, keyboard=False, dirty_language=None, fractional_percent=Non
                       + ('auto_sync_times = ["08:30"]\n' if keyboard else ""), encoding="utf-8")
     preferences = fixture / "studio-preferences.json"
     preferences.write_text(
-        '{"version":5,"theme":"dark","palette":"default","language":"'
+        '{"version":6,"color_scheme":"dark","light_theme":"default","dark_theme":"default","language":"'
         + (dirty_language or "en") + '","font":"sans",'
         '"size":18,"reduce_motion":true}\n', encoding="utf-8")
     sway_config = fixture / "sway.conf"

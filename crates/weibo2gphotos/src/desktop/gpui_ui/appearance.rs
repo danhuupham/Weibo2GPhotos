@@ -1,127 +1,107 @@
-//! Offline Studio palettes registered with GPUI Kit's native theme schema.
+//! Offline Studio themes registered with GPUI Kit's native theme schema.
 
 use gpui_component::ThemeMode::{Dark, Light};
 use gpui_component::{ThemeMode, ThemeRegistry};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub(super) enum PaletteId {
-    Aurora,
-    Ayu,
-    Catppuccin,
-    Solarized,
-}
-
-/// Stable device-local identity, independent of the display label and system mode.
+/// Stable device-local Light theme choice.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub(super) enum Choice {
+pub(super) enum LightTheme {
     #[default]
     Default,
     AuroraLight,
     AyuLight,
-    AyuDark,
     CatppuccinLatte,
+    SolarizedLight,
+}
+
+impl LightTheme {
+    pub(super) const VARIANTS: &'static [ThemeVariant<Self>] = &[
+        ThemeVariant::new(Self::AuroraLight, "Aurora Light"),
+        ThemeVariant::new(Self::AyuLight, "Ayu Light"),
+        ThemeVariant::new(Self::CatppuccinLatte, "Catppuccin Latte"),
+        ThemeVariant::new(Self::SolarizedLight, "Solarized Light"),
+    ];
+
+    pub(super) fn theme_name(self) -> Option<&'static str> {
+        Self::VARIANTS
+            .iter()
+            .find(|variant| variant.id == self)
+            .map(|variant| variant.name)
+    }
+}
+
+/// Stable device-local Dark theme choice.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum DarkTheme {
+    #[default]
+    Default,
+    AyuDark,
     CatppuccinMocha,
     CatppuccinFrappe,
     CatppuccinMacchiato,
-    SolarizedLight,
     SolarizedDark,
 }
 
-impl Choice {
-    pub(super) fn variants() -> impl Iterator<Item = &'static Variant> {
-        PALETTES.iter().flat_map(|family| family.variants)
-    }
+impl DarkTheme {
+    pub(super) const VARIANTS: &'static [ThemeVariant<Self>] = &[
+        ThemeVariant::new(Self::AyuDark, "Ayu Dark"),
+        ThemeVariant::new(Self::CatppuccinMocha, "Catppuccin Mocha"),
+        ThemeVariant::new(Self::CatppuccinFrappe, "Catppuccin Frappe"),
+        ThemeVariant::new(Self::CatppuccinMacchiato, "Catppuccin Macchiato"),
+        ThemeVariant::new(Self::SolarizedDark, "Solarized Dark"),
+    ];
 
-    /// Keep the exact saved variant when its mode matches; otherwise select
-    /// its family's partner. A missing partner uses GPUI Kit's Default theme,
-    /// not the wrong mode.
-    pub(super) fn resolve(self, mode: ThemeMode) -> Option<Variant> {
-        PALETTES.iter().find_map(|family| {
-            let saved = family.variants.iter().find(|item| item.id == self)?;
-            if saved.mode == mode {
-                Some(*saved)
-            } else {
-                family.default_variant(mode)
-            }
-        })
+    pub(super) fn theme_name(self) -> Option<&'static str> {
+        Self::VARIANTS
+            .iter()
+            .find(|variant| variant.id == self)
+            .map(|variant| variant.name)
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct Variant {
-    pub(super) id: Choice,
+pub(super) struct ThemeVariant<T> {
+    pub(super) id: T,
     pub(super) name: &'static str,
-    pub(super) mode: ThemeMode,
 }
 
-impl Variant {
-    const fn new(id: Choice, name: &'static str, mode: ThemeMode) -> Self {
-        Self { id, name, mode }
+impl<T> ThemeVariant<T> {
+    const fn new(id: T, name: &'static str) -> Self {
+        Self { id, name }
     }
 }
 
-pub(super) struct Palette {
-    pub(super) id: PaletteId,
-    pub(super) variants: &'static [Variant],
-    json: &'static str,
-}
-
-impl Palette {
-    /// The first variant in each mode is the default. If absent, keep the app's
-    /// standard palette for that mode rather than switching light/dark.
-    pub(super) fn default_variant(&self, mode: ThemeMode) -> Option<Variant> {
-        self.variants
-            .iter()
-            .copied()
-            .find(|variant| variant.mode == mode)
-    }
-}
-
-pub(super) const PALETTES: &[Palette] = &[
-    Palette {
-        id: PaletteId::Aurora,
-        variants: &[Variant::new(Choice::AuroraLight, "Aurora Light", Light)],
-        json: include_str!("../../../assets/themes/aurora.json"),
-    },
-    Palette {
-        id: PaletteId::Ayu,
-        variants: &[
-            Variant::new(Choice::AyuLight, "Ayu Light", Light),
-            Variant::new(Choice::AyuDark, "Ayu Dark", Dark),
-        ],
-        json: include_str!("../../../assets/themes/ayu.json"),
-    },
-    Palette {
-        id: PaletteId::Catppuccin,
-        variants: &[
-            Variant::new(Choice::CatppuccinLatte, "Catppuccin Latte", Light),
-            Variant::new(Choice::CatppuccinMocha, "Catppuccin Mocha", Dark),
-            Variant::new(Choice::CatppuccinFrappe, "Catppuccin Frappe", Dark),
-            Variant::new(Choice::CatppuccinMacchiato, "Catppuccin Macchiato", Dark),
-        ],
-        json: include_str!("../../../assets/themes/catppuccin.json"),
-    },
-    Palette {
-        id: PaletteId::Solarized,
-        variants: &[
-            Variant::new(Choice::SolarizedLight, "Solarized Light", Light),
-            Variant::new(Choice::SolarizedDark, "Solarized Dark", Dark),
-        ],
-        json: include_str!("../../../assets/themes/solarized.json"),
-    },
+const PALETTE_PACKS: &[(&str, &str)] = &[
+    ("aurora", include_str!("../../../assets/themes/aurora.json")),
+    ("ayu", include_str!("../../../assets/themes/ayu.json")),
+    (
+        "catppuccin",
+        include_str!("../../../assets/themes/catppuccin.json"),
+    ),
+    (
+        "solarized",
+        include_str!("../../../assets/themes/solarized.json"),
+    ),
 ];
+
+pub(super) fn all_variant_names() -> impl Iterator<Item = &'static str> {
+    LightTheme::VARIANTS
+        .iter()
+        .map(|variant| variant.name)
+        .chain(DarkTheme::VARIANTS.iter().map(|variant| variant.name))
+}
 
 /// Build a private registry. An imported theme with the same display name
 /// cannot replace a bundled palette in this registry.
-pub(super) fn load_registry() -> Result<ThemeRegistry, String> {
+fn load_registry() -> Result<ThemeRegistry, String> {
     let mut registry = ThemeRegistry::default();
-    for palette in PALETTES {
+    for (id, json) in PALETTE_PACKS {
         registry
-            .load_themes_from_str(palette.json)
-            .map_err(|error| format!("{:?}: {error}", palette.id))?;
+            .load_themes_from_str(json)
+            .map_err(|error| format!("{id}: {error}"))?;
     }
     Ok(registry)
 }
@@ -130,11 +110,15 @@ struct BundledRegistry(ThemeRegistry);
 impl gpui::Global for BundledRegistry {}
 
 pub(super) fn config(
-    choice: Choice,
+    light: LightTheme,
+    dark: DarkTheme,
     mode: ThemeMode,
     cx: &mut gpui::App,
 ) -> Option<std::rc::Rc<gpui_component::ThemeConfig>> {
-    let variant = choice.resolve(mode)?;
+    let name = match mode {
+        Light => light.theme_name(),
+        Dark => dark.theme_name(),
+    }?;
     if !cx.has_global::<BundledRegistry>() {
         let registry = load_registry()
             .inspect_err(|error| {
@@ -148,11 +132,7 @@ pub(super) fn config(
             .ok()?;
         cx.set_global(BundledRegistry(registry));
     }
-    cx.global::<BundledRegistry>()
-        .0
-        .themes()
-        .get(variant.name)
-        .cloned()
+    cx.global::<BundledRegistry>().0.themes().get(name).cloned()
 }
 
 #[cfg(test)]
@@ -162,30 +142,41 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn saved_variant_stays_selected_across_scheme_changes() {
-        let saved = Choice::CatppuccinFrappe;
+    fn mode_scoped_choices_resolve_without_cross_mode_overrides() {
+        assert_eq!(LightTheme::Default.theme_name(), None);
+        assert_eq!(LightTheme::AuroraLight.theme_name(), Some("Aurora Light"));
         assert_eq!(
-            saved.resolve(Light).map(|v| v.id),
-            Some(Choice::CatppuccinLatte)
+            LightTheme::CatppuccinLatte.theme_name(),
+            Some("Catppuccin Latte")
         );
-        assert_eq!(saved.resolve(Dark).map(|v| v.id), Some(saved));
-        assert_eq!(Choice::AuroraLight.resolve(Dark), None);
-        assert_eq!(Choice::Default.resolve(Light), None);
+        assert_eq!(DarkTheme::Default.theme_name(), None);
+        assert_eq!(
+            DarkTheme::CatppuccinFrappe.theme_name(),
+            Some("Catppuccin Frappe")
+        );
+        assert_eq!(
+            DarkTheme::SolarizedDark.theme_name(),
+            Some("Solarized Dark")
+        );
     }
 
     #[test]
-    fn native_registry_loads_each_declared_variant_without_changing_fonts() {
+    fn native_registry_loads_each_declared_variant_with_matching_mode_and_no_font_overrides() {
         let registry = load_registry().expect("parse bundled palettes through GPUI Kit");
-        let variants = PALETTES.iter().flat_map(|palette| palette.variants.iter());
-        let mut ids = Vec::new();
         let mut names = HashSet::new();
-        for variant in variants {
-            assert!(!ids.contains(&variant.id));
-            ids.push(variant.id);
-            assert!(names.insert(variant.name));
-            let config = &registry.themes()[variant.name];
-            assert_eq!(config.mode, variant.mode);
-            assert!(registry.theme_path(variant.name).is_none());
+        let expected = LightTheme::VARIANTS
+            .iter()
+            .map(|variant| (variant.name, Light))
+            .chain(
+                DarkTheme::VARIANTS
+                    .iter()
+                    .map(|variant| (variant.name, Dark)),
+            );
+        for (name, mode) in expected {
+            assert!(names.insert(name));
+            let config = &registry.themes()[name];
+            assert_eq!(config.mode, mode);
+            assert!(registry.theme_path(name).is_none());
             let background = config
                 .colors
                 .background
@@ -208,39 +199,32 @@ mod tests {
     }
 
     #[test]
-    fn family_ids_and_mode_defaults_are_stable() {
-        let expected = [
-            (PaletteId::Aurora, "aurora", "Aurora Light", None),
-            (PaletteId::Ayu, "ayu", "Ayu Light", Some("Ayu Dark")),
-            (
-                PaletteId::Catppuccin,
-                "catppuccin",
-                "Catppuccin Latte",
-                Some("Catppuccin Mocha"),
-            ),
-            (
-                PaletteId::Solarized,
-                "solarized",
-                "Solarized Light",
-                Some("Solarized Dark"),
-            ),
-        ];
-        assert_eq!(PALETTES.len(), expected.len());
-        for (palette, (id, code, light, dark)) in PALETTES.iter().zip(expected) {
-            assert_eq!(palette.id, id);
-            assert_eq!(serde_json::to_value(id).expect("serializable ID"), code);
+    fn theme_ids_round_trip_in_kebab_case() {
+        for (choice, code) in [
+            (LightTheme::Default, "default"),
+            (LightTheme::AuroraLight, "aurora-light"),
+            (LightTheme::AyuLight, "ayu-light"),
+            (LightTheme::CatppuccinLatte, "catppuccin-latte"),
+            (LightTheme::SolarizedLight, "solarized-light"),
+        ] {
+            assert_eq!(serde_json::to_value(choice).unwrap(), code);
             assert_eq!(
-                serde_json::from_value::<PaletteId>(serde_json::Value::from(code))
-                    .expect("known ID"),
-                id
+                serde_json::from_value::<LightTheme>(serde_json::Value::from(code)).unwrap(),
+                choice
             );
+        }
+        for (choice, code) in [
+            (DarkTheme::Default, "default"),
+            (DarkTheme::AyuDark, "ayu-dark"),
+            (DarkTheme::CatppuccinMocha, "catppuccin-mocha"),
+            (DarkTheme::CatppuccinFrappe, "catppuccin-frappe"),
+            (DarkTheme::CatppuccinMacchiato, "catppuccin-macchiato"),
+            (DarkTheme::SolarizedDark, "solarized-dark"),
+        ] {
+            assert_eq!(serde_json::to_value(choice).unwrap(), code);
             assert_eq!(
-                palette.default_variant(Light).map(|variant| variant.name),
-                Some(light)
-            );
-            assert_eq!(
-                palette.default_variant(Dark).map(|variant| variant.name),
-                dark
+                serde_json::from_value::<DarkTheme>(serde_json::Value::from(code)).unwrap(),
+                choice
             );
         }
     }

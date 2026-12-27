@@ -221,7 +221,6 @@ pub(crate) struct PhotosPane {
     loupe_details_scroll: LoupeDetailsScroll,
     loupe_opener: Option<(PhotoKey, WeakFocusHandle)>,
     loupe_surface: Option<LoupeSurface>,
-    fields_disabled: bool,
     thumbnails: HashMap<PhotoKey, ThumbResult>,
     queue: VecDeque<(PhotoKey, String)>,
     fetching: HashSet<PhotoKey>,
@@ -332,7 +331,6 @@ impl PhotosPane {
             loupe_details_scroll,
             loupe_opener: None,
             loupe_surface: None,
-            fields_disabled: false,
             thumbnails: HashMap::new(),
             queue: VecDeque::new(),
             fetching: HashSet::new(),
@@ -1275,16 +1273,6 @@ impl PhotosPane {
         };
         cx.emit(NoticeEvent::Show(NoticeSource::Photos, level, message));
         self.load(true, window, cx);
-    }
-
-    fn sync_field_availability(&mut self, cx: &mut Context<'_, Self>) {
-        let disabled = self.loupe.target.is_some() || self.cleanup_review.is_some();
-        if disabled != self.fields_disabled {
-            self.fields_disabled = disabled;
-            for field in [&self.note, &self.jump] {
-                field.update(cx, |input, cx| input.set_disabled(disabled, cx));
-            }
-        }
     }
 
     fn focus_search(&self, window: &mut Window, cx: &mut Context<'_, Self>) {

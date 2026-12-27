@@ -96,7 +96,7 @@ impl StudioRoot {
             sheet
                 .title(tr("Activity"))
                 .size(px(860.).min(super::content_viewport(window).width * 0.92))
-                .overlay_closable(false)
+                .overlay_closable(true)
                 .on_close(move |_, window, cx| {
                     // Kit has already closed the sheet when this callback runs.
                     let _ = owner.update(cx, |root, cx| root.finish_activity(window, cx));
@@ -762,10 +762,10 @@ mod gpui_tests {
             !clipboard.contains(PRIVATE),
             "private fields never reach the clipboard"
         );
-        let tree = activity_tree(cx)?;
-        assert!(tree.contains("Đã sao chép chẩn đoán."));
-        assert!(!tree.contains(PRIVATE));
-        assert!(!tree.contains(GLOBAL));
+        let sheet_tree = activity_dialog_tree(cx)?;
+        assert!(sheet_tree.contains("Đã sao chép chẩn đoán."));
+        assert!(!sheet_tree.contains(PRIVATE));
+        assert!(!sheet_tree.contains(GLOBAL));
         click_activity(cx, "dismiss-activity-copy")?;
         assert!(cx.debug_bounds("activity-copy-notice").is_none());
         assert_eq!(activity_geometry(cx)?, geometry);
@@ -1220,5 +1220,32 @@ mod gpui_tests {
             window.draw(app).clear(app);
             window.debug_a11y_tree_json()
         })
+    }
+
+    fn activity_dialog_tree(cx: &mut VisualTestContext) -> Option<String> {
+        let raw = activity_tree(cx)?;
+        let tree: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let nodes = tree["nodes"].as_object()?;
+        let (root_id, _) = nodes.iter().find(|(_, node)| {
+            node["aria"]["role"] == "Dialog"
+                && node["aria"]["label"]
+                    .as_str()
+                    .is_some_and(|label| matches!(label, "Activity" | "Hoạt động"))
+        })?;
+        let mut stack = vec![root_id.as_str()];
+        let mut subset = serde_json::Map::new();
+        while let Some(id) = stack.pop() {
+            if subset.contains_key(id) {
+                continue;
+            }
+            let Some(node) = nodes.get(id) else {
+                continue;
+            };
+            subset.insert(id.to_owned(), node.clone());
+            if let Some(children) = node["children"].as_array() {
+                stack.extend(children.iter().filter_map(serde_json::Value::as_str));
+            }
+        }
+        serde_json::to_string(&subset).ok()
     }
 }

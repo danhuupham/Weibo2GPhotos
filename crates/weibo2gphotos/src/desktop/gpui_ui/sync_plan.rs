@@ -10,11 +10,12 @@ use crate::desktop::types::BackendError;
 pub(super) fn open(
     runtime: DesktopRuntime,
     selection: Option<(String, Vec<String>)>,
+    on_close: impl Fn(&mut App) + Clone + 'static,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> bool {
     if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
-        return;
+        return false;
     }
     let view = cx.new(|cx: &mut Context<'_, PlanView>| {
         let task = cx.background_spawn(async move { runtime.inspect_saved_sync_plan(selection) });
@@ -30,12 +31,18 @@ pub(super) fn open(
     });
     window.open_dialog(cx, move |dialog, _, cx| {
         let _palette = super::theme::paint_scope(cx);
+        let on_close = on_close.clone();
         dialog
             .title(tr("Inspect sync plan"))
             .centered()
             .width(px(560.))
+            .on_close(move |_, window, cx| {
+                let on_close = on_close.clone();
+                window.defer(cx, move |_, cx| on_close(cx));
+            })
             .child(view.clone())
     });
+    true
 }
 
 struct PlanView {

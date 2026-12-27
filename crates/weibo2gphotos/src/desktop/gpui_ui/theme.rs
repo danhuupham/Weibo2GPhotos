@@ -107,7 +107,7 @@ fn numeric_font(cx: &App, data_family: SharedString, size: Pixels) -> Font {
 }
 
 pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
-    let mode = style.theme.mode(appearance);
+    let mode = style.color_scheme.mode(appearance);
     let state = PaintState {
         language: style.language,
         mode,
@@ -126,10 +126,11 @@ pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
         return;
     }
 
-    let config = super::appearance::config(style.palette, mode, cx).unwrap_or_else(|| match mode {
-        ThemeMode::Light => Rc::clone(ThemeRegistry::global(cx).default_light_theme()),
-        ThemeMode::Dark => Rc::clone(ThemeRegistry::global(cx).default_dark_theme()),
-    });
+    let config = super::appearance::config(style.light_theme, style.dark_theme, mode, cx)
+        .unwrap_or_else(|| match mode {
+            ThemeMode::Light => Rc::clone(ThemeRegistry::global(cx).default_light_theme()),
+            ThemeMode::Dark => Rc::clone(ThemeRegistry::global(cx).default_dark_theme()),
+        });
     // Apply the GPUI Kit theme config unmodified, then apply native font/size preferences.
     Theme::update(cx, |theme| {
         theme.apply_config(&config);
@@ -149,6 +150,7 @@ thread_local! {
     static PAINT_LANGUAGE: Cell<Language> = const { Cell::new(Language::System) };
 }
 
+#[cfg(all(test, feature = "gpui-ui-test"))]
 pub(super) fn active_palette(cx: &App) -> &str {
     Theme::global(cx).theme_name().as_ref()
 }
@@ -243,7 +245,7 @@ mod tests {
     fn default_theme_uses_unmodified_gpui_kit_default_light_and_dark(
         cx: &mut gpui::TestAppContext,
     ) {
-        use super::super::appearance::Choice;
+        use super::super::appearance::{DarkTheme, LightTheme};
 
         cx.update(|cx| {
             gpui_component::init(cx);
@@ -252,8 +254,9 @@ mod tests {
                 (Preference::Light, WindowAppearance::Light, "Default Light"),
             ] {
                 let mut style = Style::default();
-                style.theme = preference;
-                style.palette = Choice::Default;
+                style.color_scheme = preference;
+                style.light_theme = LightTheme::Default;
+                style.dark_theme = DarkTheme::Default;
                 update(cx, style, appearance);
                 let mut expected = Theme::default();
                 let config = match preference.mode(appearance) {
@@ -275,22 +278,39 @@ mod tests {
 
     #[cfg(feature = "gpui-ui-test")]
     #[gpui::test]
-    fn switching_from_community_palette_to_default_resets_tokens_and_keeps_typography(
+    fn switching_between_independent_light_and_dark_themes_keeps_each_choice_and_typography(
         cx: &mut gpui::TestAppContext,
     ) {
-        use super::super::{appearance::Choice, preferences::Typeface};
+        use super::super::{
+            appearance::{DarkTheme, LightTheme},
+            preferences::Typeface,
+        };
 
         cx.update(|cx| {
             gpui_component::init(cx);
             let mut style = Style::default();
-            style.theme = Preference::Light;
-            style.palette = Choice::AuroraLight;
+            style.color_scheme = Preference::Light;
+            style.light_theme = LightTheme::AuroraLight;
+            style.dark_theme = DarkTheme::CatppuccinFrappe;
             style.font = Typeface::Serif;
             style.size = 18;
             update(cx, style.clone(), WindowAppearance::Light);
             assert_eq!(active_palette(cx), "Aurora Light");
 
-            style.palette = Choice::Default;
+            // Switching to Dark uses the independent Dark theme choice without losing Aurora Light.
+            style.color_scheme = Preference::Dark;
+            update(cx, style.clone(), WindowAppearance::Dark);
+            assert_eq!(active_palette(cx), "Catppuccin Frappe");
+            assert_eq!(Theme::global(cx).font_family, Typeface::Serif.family());
+            assert_eq!(Theme::global(cx).font_size, px(18.));
+
+            // Switching back to Light restores Aurora Light.
+            style.color_scheme = Preference::Light;
+            update(cx, style.clone(), WindowAppearance::Light);
+            assert_eq!(active_palette(cx), "Aurora Light");
+
+            // Resetting Light theme to Default restores unmodified GPUI Kit Default Light.
+            style.light_theme = LightTheme::Default;
             update(cx, style.clone(), WindowAppearance::Light);
             let mut expected = Theme::default();
             expected.apply_config(ThemeRegistry::global(cx).default_light_theme());
@@ -300,14 +320,10 @@ mod tests {
             assert_eq!(actual.font_family, Typeface::Serif.family());
             assert_eq!(actual.font_size, px(18.));
 
-            // Switching Dark -> Light with the same Default config keeps custom typography.
-            style.theme = Preference::Dark;
+            // System scheme follows WindowAppearance using the respective configured theme.
+            style.color_scheme = Preference::System;
             update(cx, style.clone(), WindowAppearance::Dark);
-            assert_eq!(active_palette(cx), "Default Dark");
-            assert_eq!(Theme::global(cx).font_family, Typeface::Serif.family());
-            assert_eq!(Theme::global(cx).font_size, px(18.));
-
-            style.theme = Preference::Light;
+            assert_eq!(active_palette(cx), "Catppuccin Frappe");
             update(cx, style, WindowAppearance::Light);
             assert_eq!(active_palette(cx), "Default Light");
             assert_eq!(Theme::global(cx).font_family, Typeface::Serif.family());
@@ -318,12 +334,12 @@ mod tests {
     #[cfg(feature = "gpui-ui-test")]
     #[gpui::test]
     fn theme_update_early_returns_for_unchanged_community_palette(cx: &mut gpui::TestAppContext) {
-        use super::super::appearance::Choice;
+        use super::super::appearance::DarkTheme;
 
         cx.update(|cx| {
             gpui_component::init(cx);
             let mut style = Style::default();
-            style.palette = Choice::AyuDark;
+            style.dark_theme = DarkTheme::AyuDark;
             update(cx, style.clone(), WindowAppearance::Dark);
             assert_eq!(active_palette(cx), "Ayu Dark");
             Theme::global_mut(cx).radius = px(99.);
