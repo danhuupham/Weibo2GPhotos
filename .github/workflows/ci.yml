@@ -322,7 +322,8 @@ jobs:
           BASE_SHA: ${{ needs.classify.outputs.studio_perf_base }}
         run: |
           [[ $BASE_SHA =~ ^[0-9a-f]{40}$ ]]
-          if git rev-parse --is-shallow-repository | grep -qx true; then
+          shallow=$(git rev-parse --is-shallow-repository)
+          if [[ $shallow == true ]]; then
             git fetch --no-tags --unshallow origin
           fi
           bash .github/scripts/benchmark-studio-native.sh "$BASE_SHA" "$RUNNER_TEMP/studio-native.jsonl"
