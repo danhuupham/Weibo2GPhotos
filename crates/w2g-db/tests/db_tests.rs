@@ -3166,11 +3166,16 @@ fn photos_note_search_is_case_and_diacritic_insensitive() {
 
     let pool = ReadOnlyPool::new(&db_path);
     let search = |q: &str| {
-        pool.search_photo_keys(&PhotoFilterParams {
+        pool.query_photos(&PhotoFilterParams {
             q: Some(q),
+            per_page: 18,
             ..Default::default()
         })
         .unwrap()
+        .items
+        .into_iter()
+        .map(|item| (item.uid, item.pid))
+        .collect::<Vec<_>>()
     };
 
     // Note substring search is case- and diacritic-insensitive.

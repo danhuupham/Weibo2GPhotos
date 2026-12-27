@@ -1012,53 +1012,6 @@ fn search_order_sql(order: PhotoSortOrder) -> &'static str {
     }
 }
 
-/// Hydrate `(uid, pid)` pairs into full [`PhotoItem`] rows.
-pub(crate) fn load_page_items(
-    conn: &Connection,
-    pairs: &[(String, String)],
-) -> Result<Vec<PhotoItem>, DbError> {
-    let mut album_cache = HashMap::new();
-    let mut out = Vec::with_capacity(pairs.len());
-    for (uid, pid) in pairs {
-        if let Some(ph) = get_photo(conn, uid, pid)? {
-            let album_name = resolve_user_album_name(conn, uid, &mut album_cache)?;
-            out.push(ph.to_photo_item(uid, pid, album_name));
-        }
-    }
-    Ok(out)
-}
-
-/// Return all `(uid, pid)` pairs matching `filter` (including active `filter.q`) in `filter.order`.
-pub(crate) fn search_photo_keys(
-    conn: &Connection,
-    filter: &PhotoFilterParams<'_>,
-) -> Result<Vec<(String, String)>, DbError> {
-    let search = SearchSpec::from_raw(filter.q);
-    if !search.is_active() {
-        return Ok(Vec::new());
-    }
-    let (scope, _, invalid_status) = resolve_query_scope(conn, filter)?;
-    if scope.album_missing || invalid_status {
-        return Ok(Vec::new());
-    }
-    let (note_sql, values) = search.cond();
-    let conds: Vec<String> = note_sql.into_iter().collect();
-    let mut built = build_scope(scope);
-    if matches!(filter.order, PhotoSortOrder::Newest) {
-        built.indexed_by = Some("idx_photos_note_taken".to_owned());
-    }
-    let rows = fetch_rows(
-        conn,
-        &built,
-        &conds,
-        &values,
-        search_order_sql(filter.order),
-        -1,
-        0,
-    )?;
-    Ok(rows.into_iter().map(|r| (r.uid, r.pid)).collect())
-}
-
 fn rows_to_items(rows: Vec<RowOut>) -> Vec<PhotoItem> {
     rows.into_iter()
         .map(|r| r.photo.to_photo_item(&r.uid, &r.pid, r.album_name))
@@ -1081,14 +1034,13 @@ pub(crate) fn query_photos_with_cursor(
         let (scope, _, invalid_status) = resolve_query_scope(conn, filter)?;
         let (note_sql, values) = search.cond();
         let conds: Vec<String> = note_sql.into_iter().collect();
-        let actual_total_i64 = if invalid_status {
-            0
-        } else {
-            count_scope(conn, scope, &conds, values.clone())?
+        let total = match known_total {
+            Some(total) => total.max(0),
+            None if invalid_status => 0,
+            None => count_scope(conn, scope, &conds, values.clone())?,
         };
-        let total = known_total.map_or(actual_total_i64, |t| t.max(0));
         let pages = page_count(total, per_page);
-        if offset_i64 >= total || offset_i64 >= actual_total_i64 {
+        if offset_i64 >= total || scope.album_missing || invalid_status {
             return Ok(empty_page(page, per_page, total, pages));
         }
         let mut built = build_scope(scope);
@@ -1418,6 +1370,40 @@ pub(crate) fn query_photos_by_post(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cached_note_count_never_fabricates_items_in_a_missing_scope_or_page() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create_fresh(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO photos(uid,pid,post_id,note_fold) VALUES('u','real','post','example');",
+        )
+        .unwrap();
+        let base = PhotoFilterParams {
+            q: Some("note:example"),
+            page: 1,
+            per_page: 1,
+            ..Default::default()
+        };
+        let valid = query_photos_with_total(&conn, &base, Some(10)).unwrap();
+        assert_eq!(valid.items[0].pid, "real");
+        for filter in [
+            PhotoFilterParams { page: 2, ..base },
+            PhotoFilterParams {
+                album: Some("unknown"),
+                ..base
+            },
+            PhotoFilterParams {
+                status: Some("unknown"),
+                ..base
+            },
+        ] {
+            let result = query_photos_with_cursor(&conn, &filter, Some(10), None).unwrap();
+            assert!(result.page.items.is_empty());
+            assert_eq!(result.page.total, 10);
+            assert!(result.boundary.is_none());
+        }
+    }
 
     #[test]
     fn previous_page_seeks_directly_to_the_taken_cursor() {

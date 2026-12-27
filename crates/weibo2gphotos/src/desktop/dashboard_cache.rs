@@ -11,9 +11,8 @@ use w2g_core::paths::write_json_atomic_existing_parent;
 use w2g_db::queries::{
     AlbumRow, BacklogSummary, CaptionsSummary, DEFAULT_PER_PAGE, FailuresPayload, LiveSummary,
     MAX_PER_PAGE, OverviewPayload, OverviewSummary, PendingSummary, PhotoCursorDirection,
-    PhotoCursorHint, PhotoCursorKey, PhotoDetail, PhotoFilterParams, PhotoPageBoundary,
-    PhotoSortOrder, PhotosPage, UploadBucket, UploadSeries, UserRow, upload_window_minutes,
-    uploads_axis,
+    PhotoCursorHint, PhotoDetail, PhotoFilterParams, PhotoPageBoundary, PhotoSortOrder, PhotosPage,
+    UploadBucket, UploadSeries, UserRow, upload_window_minutes, uploads_axis,
 };
 use w2g_db::{DbError, ReadOnlyPool, db_version_token};
 
@@ -25,8 +24,6 @@ const MAX_EXT_CACHE_ENTRIES: usize = 65_536;
 const MAX_PHOTO_COUNT_CACHE_ENTRIES: usize = 1_024;
 const MAX_PHOTOS_PAGE_CACHE_ENTRIES: usize = 256;
 const MAX_PHOTOS_CURSOR_CACHE_ENTRIES: usize = 256;
-const MAX_PHOTOS_SEARCH_CACHE_ENTRIES: usize = 8;
-const MAX_PHOTOS_SEARCH_CACHE_TOTAL_KEYS: usize = 250_000;
 
 /// Abstraction over synchronous Sina CDN fetches so tests can inject deterministic mock responses.
 pub trait CdnFetcher: Send + Sync {
@@ -61,6 +58,7 @@ struct PhotoCountCacheKey {
     album: Option<String>,
     uid: Option<String>,
     status: Option<String>,
+    q: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -82,17 +80,6 @@ struct PhotosCursorScopeKey {
     order: PhotoSortOrder,
     per_page: i64,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct PhotosSearchCacheKey {
-    album: Option<String>,
-    uid: Option<String>,
-    status: Option<String>,
-    q: String,
-    order: PhotoSortOrder,
-}
-
-type SearchKeyList = Arc<Vec<(String, String)>>;
 
 #[derive(Debug)]
 struct VersionedMapCache<K, V> {
@@ -130,49 +117,6 @@ impl<K: Eq + std::hash::Hash, V> VersionedMapCache<K, V> {
             self.entries.clear();
         }
         self.entries.insert(key, value);
-    }
-}
-
-/// Search key-list cache bounded by both entry count and the total number of cached keys.
-#[derive(Debug)]
-struct SearchKeyCache {
-    inner: VersionedMapCache<PhotosSearchCacheKey, SearchKeyList>,
-    max_total_keys: usize,
-}
-
-impl SearchKeyCache {
-    fn new(max_entries: usize, max_total_keys: usize) -> Self {
-        Self {
-            inner: VersionedMapCache::new(max_entries),
-            max_total_keys,
-        }
-    }
-
-    fn get(&self, version: &str, key: &PhotosSearchCacheKey) -> Option<SearchKeyList> {
-        self.inner.get(version, key).cloned()
-    }
-
-    fn insert(&mut self, version: String, key: PhotosSearchCacheKey, keys: SearchKeyList) {
-        let key_count = keys.len();
-        if key_count > self.max_total_keys {
-            return;
-        }
-        if self.inner.version != version {
-            self.inner.version.clone_from(&version);
-            self.inner.entries.clear();
-        }
-        let replaced: usize = self.inner.entries.get(&key).map_or(0, |old| old.len());
-        let cached_total = self
-            .inner
-            .entries
-            .values()
-            .map(|list| list.len())
-            .sum::<usize>()
-            .saturating_sub(replaced);
-        if cached_total.saturating_add(key_count) > self.max_total_keys {
-            self.inner.entries.clear();
-        }
-        self.inner.insert(version, key, keys);
     }
 }
 
@@ -221,7 +165,6 @@ pub struct DashboardState {
     photos_page_cache: Arc<Mutex<VersionedMapCache<PhotosPageCacheKey, PhotosPage>>>,
     photos_cursor_cache:
         Arc<Mutex<VersionedMapCache<PhotosCursorScopeKey, HashMap<i64, PhotoPageBoundary>>>>,
-    photos_search_cache: Arc<Mutex<SearchKeyCache>>,
     ext_cache: Arc<Mutex<HashMap<String, String>>>,
     overview_sync_flight: Arc<Mutex<()>>,
     albums_sync_flight: Arc<Mutex<()>>,
@@ -257,10 +200,6 @@ impl DashboardState {
             ))),
             photos_cursor_cache: Arc::new(Mutex::new(VersionedMapCache::new(
                 MAX_PHOTOS_CURSOR_CACHE_ENTRIES,
-            ))),
-            photos_search_cache: Arc::new(Mutex::new(SearchKeyCache::new(
-                MAX_PHOTOS_SEARCH_CACHE_ENTRIES,
-                MAX_PHOTOS_SEARCH_CACHE_TOTAL_KEYS,
             ))),
             ext_cache: Arc::new(Mutex::new(HashMap::new())),
             overview_sync_flight: Arc::new(Mutex::new(())),
@@ -385,7 +324,7 @@ impl DashboardState {
         )
     }
 
-    /// Query one filtered, paginated Photos page synchronously using versioned page, cursor, search, and count caches.
+    /// Query one filtered, paginated Photos page synchronously using versioned page, cursor, and count caches.
     pub fn photos_blocking(&self, params: &PhotoFilterParams<'_>) -> Result<PhotosPage, DbError> {
         let per_page = if params.per_page <= 0 {
             DEFAULT_PER_PAGE
@@ -413,7 +352,7 @@ impl DashboardState {
             album,
             uid,
             status,
-            q: q.clone(),
+            q,
             order: params.order,
             page,
             per_page,
@@ -422,70 +361,10 @@ impl DashboardState {
             return Ok(cached_page.clone());
         }
 
-        let page_res = if let Some(q_text) = q {
-            self.photos_search_blocking(&version, &page_key, q_text)?
-        } else {
-            self.photos_indexed_blocking(&version, &page_key)?
-        };
+        let page_res = self.photos_indexed_blocking(&version, &page_key)?;
 
         lock_mutex(&self.photos_page_cache).insert(version, page_key, page_res.clone());
         Ok(page_res)
-    }
-
-    fn photos_search_blocking(
-        &self,
-        version: &str,
-        page_key: &PhotosPageCacheKey,
-        q_text: String,
-    ) -> Result<PhotosPage, DbError> {
-        let search_key = PhotosSearchCacheKey {
-            album: page_key.album.clone(),
-            uid: page_key.uid.clone(),
-            status: page_key.status.clone(),
-            q: q_text,
-            order: page_key.order,
-        };
-        let normalized = PhotoFilterParams {
-            album: page_key.album.as_deref(),
-            uid: page_key.uid.as_deref(),
-            status: page_key.status.as_deref(),
-            q: Some(search_key.q.as_str()),
-            order: page_key.order,
-            page: page_key.page,
-            per_page: page_key.per_page,
-        };
-        let cached_keys = lock_mutex(&self.photos_search_cache).get(version, &search_key);
-        let keys = if let Some(hit) = cached_keys {
-            hit
-        } else {
-            let loaded = Arc::new(self.pool.search_photo_keys(&normalized)?);
-            lock_mutex(&self.photos_search_cache).insert(
-                version.to_owned(),
-                search_key.clone(),
-                Arc::clone(&loaded),
-            );
-            loaded
-        };
-
-        let total = keys.len() as i64;
-        let per_page = page_key.per_page;
-        let page = page_key.page;
-        let pages = (total.unsigned_abs().div_ceil(per_page.unsigned_abs()) as i64).max(1);
-        let offset_i64 = page.saturating_sub(1).saturating_mul(per_page);
-        let items = if offset_i64 >= total {
-            Vec::new()
-        } else {
-            let start = offset_i64 as usize;
-            let end = start.saturating_add(per_page as usize).min(keys.len());
-            self.pool.load_photo_page_items(&keys[start..end])?
-        };
-        Ok(PhotosPage {
-            items,
-            total,
-            page,
-            per_page,
-            pages,
-        })
     }
 
     fn photos_indexed_blocking(
@@ -497,47 +376,47 @@ impl DashboardState {
             album: page_key.album.clone(),
             uid: page_key.uid.clone(),
             status: page_key.status.clone(),
+            q: page_key.q.clone(),
         };
         let cached_total = lock_mutex(&self.photo_count_cache)
             .get(version, &count_key)
             .copied();
-        let scope_key = PhotosCursorScopeKey {
+        let normalized = PhotoFilterParams {
+            album: page_key.album.as_deref(),
+            uid: page_key.uid.as_deref(),
+            status: page_key.status.as_deref(),
+            q: page_key.q.as_deref(),
+            order: page_key.order,
+            page: page_key.page,
+            per_page: page_key.per_page,
+        };
+        // Note search uses its own SQL total order. Only ordinary browsing has
+        // reusable cursor boundaries; never materialize the full match set.
+        let cursor_scope = page_key.q.is_none().then(|| PhotosCursorScopeKey {
             album: page_key.album.clone(),
             uid: page_key.uid.clone(),
             status: page_key.status.clone(),
             order: page_key.order,
             per_page: page_key.per_page,
-        };
-        let owned_hint: Option<(PhotoCursorDirection, PhotoCursorKey)> = {
-            let guard = lock_mutex(&self.photos_cursor_cache);
-            guard.get(version, &scope_key).and_then(|pages| {
-                if page_key.page > 1
-                    && let Some(prev) = pages.get(&(page_key.page - 1))
-                {
-                    Some((PhotoCursorDirection::After, prev.last.clone()))
-                } else {
-                    pages
-                        .get(&(page_key.page + 1))
-                        .map(|next| (PhotoCursorDirection::Before, next.first.clone()))
-                }
-            })
-        };
-        let hint_ref = owned_hint.as_ref().map(|(direction, key)| PhotoCursorHint {
+        });
+        let owned_hint = cursor_scope.as_ref().and_then(|scope| {
+            let cache = lock_mutex(&self.photos_cursor_cache);
+            let pages = cache.get(version, scope)?;
+            if let Some(prev) = pages.get(&(page_key.page - 1)) {
+                Some((PhotoCursorDirection::After, prev.last.clone()))
+            } else {
+                pages
+                    .get(&page_key.page.checked_add(1)?)
+                    .map(|next| (PhotoCursorDirection::Before, next.first.clone()))
+            }
+        });
+        let hint = owned_hint.as_ref().map(|(direction, key)| PhotoCursorHint {
             direction: *direction,
             key,
         });
-        let normalized = PhotoFilterParams {
-            album: page_key.album.as_deref(),
-            uid: page_key.uid.as_deref(),
-            status: page_key.status.as_deref(),
-            q: None,
-            order: page_key.order,
-            page: page_key.page,
-            per_page: page_key.per_page,
-        };
         let res = self
             .pool
-            .query_photos_with_cursor(&normalized, cached_total, hint_ref)?;
+            .query_photos_with_cursor(&normalized, cached_total, hint)?;
         if cached_total.is_none() {
             lock_mutex(&self.photo_count_cache).insert(
                 version.to_owned(),
@@ -545,7 +424,7 @@ impl DashboardState {
                 res.page.total,
             );
         }
-        if let Some(boundary) = res.boundary {
+        if let (Some(scope_key), Some(boundary)) = (cursor_scope, res.boundary) {
             let mut guard = lock_mutex(&self.photos_cursor_cache);
             if let Some(pages) = guard.get_mut_for_version(version, &scope_key) {
                 if pages.len() >= MAX_PHOTOS_CURSOR_CACHE_ENTRIES
@@ -788,45 +667,6 @@ mod tests {
     use super::*;
     use w2g_core::paths::write_json_atomic;
 
-    fn search_key(q: &str) -> PhotosSearchCacheKey {
-        PhotosSearchCacheKey {
-            album: None,
-            uid: None,
-            status: None,
-            q: q.to_owned(),
-            order: PhotoSortOrder::default(),
-        }
-    }
-
-    fn key_list(count: usize) -> SearchKeyList {
-        Arc::new(vec![("uid".to_owned(), "pid".to_owned()); count])
-    }
-
-    #[test]
-    fn search_key_cache_enforces_total_key_budget_and_skips_oversized_sets() {
-        assert_eq!(MAX_PHOTOS_SEARCH_CACHE_ENTRIES, 8);
-
-        let mut cache = SearchKeyCache::new(MAX_PHOTOS_SEARCH_CACHE_ENTRIES, 10);
-        cache.insert("v".to_owned(), search_key("a"), key_list(4));
-        cache.insert("v".to_owned(), search_key("b"), key_list(4));
-        cache.insert("v".to_owned(), search_key("a"), key_list(4));
-        assert!(cache.get("v", &search_key("a")).is_some());
-        assert!(cache.get("v", &search_key("b")).is_some());
-
-        cache.insert("v".to_owned(), search_key("c"), key_list(4));
-        assert!(cache.get("v", &search_key("a")).is_none());
-        assert!(cache.get("v", &search_key("b")).is_none());
-        assert!(cache.get("v", &search_key("c")).is_some());
-
-        cache.insert("v".to_owned(), search_key("d"), key_list(11));
-        assert!(cache.get("v", &search_key("d")).is_none());
-        assert!(cache.get("v", &search_key("c")).is_some());
-
-        cache.insert("v2".to_owned(), search_key("e"), key_list(1));
-        assert!(cache.get("v", &search_key("c")).is_none());
-        assert!(cache.get("v2", &search_key("e")).is_some());
-    }
-
     fn fixture_payload(db_path: &Path, window_minutes: i64) -> OverviewPayload {
         OverviewPayload {
             summary: OverviewSummary {
@@ -967,18 +807,5 @@ mod tests {
         }
         assert!(cached_overview(&cache, &db, 9).is_some());
         assert!(cached_overview(&cache, &db, 1).is_none());
-    }
-
-    #[test]
-    fn search_key_cache_keeps_at_most_max_entries() {
-        let mut cache = SearchKeyCache::new(MAX_PHOTOS_SEARCH_CACHE_ENTRIES, 1000);
-        for i in 0..MAX_PHOTOS_SEARCH_CACHE_ENTRIES {
-            cache.insert("v".to_owned(), search_key(&format!("q{i}")), key_list(1));
-        }
-        assert_eq!(cache.inner.entries.len(), MAX_PHOTOS_SEARCH_CACHE_ENTRIES);
-        cache.insert("v".to_owned(), search_key("overflow"), key_list(1));
-        assert_eq!(cache.inner.entries.len(), 1);
-        assert!(cache.get("v", &search_key("overflow")).is_some());
-        assert!(cache.get("v", &search_key("q0")).is_none());
     }
 }

@@ -553,6 +553,55 @@ fn photos_page_cursor_search_caches_and_ext_fast_path() {
         .expect("search p2");
     assert_eq!(search_p2.items[0].pid, "pid_04");
 
+    // A cached count for a broad query must not leak into a narrow or empty
+    // search. Changing sort and page size must retain the *same* scoped total.
+    for (note, order, page, per_page, total, pids) in [
+        (
+            "note:",
+            PhotoSortOrder::Oldest,
+            2,
+            3,
+            6,
+            vec!["pid_04", "pid_05", "pid_06"],
+        ),
+        (
+            "cached_shot_04",
+            PhotoSortOrder::Uploads,
+            1,
+            1,
+            1,
+            vec!["pid_04"],
+        ),
+        (
+            "CACHED_SHOT_04",
+            PhotoSortOrder::Score,
+            i64::MAX,
+            2,
+            1,
+            vec![],
+        ),
+        ("no match", PhotoSortOrder::Newest, 1, 30, 0, vec![]),
+    ] {
+        let result = state
+            .photos_blocking(&PhotoFilterParams {
+                q: Some(note),
+                order,
+                page,
+                per_page,
+                ..Default::default()
+            })
+            .expect("scoped note results");
+        assert_eq!((result.total, result.page), (total, page));
+        assert_eq!(
+            result
+                .items
+                .iter()
+                .map(|item| item.pid.as_str())
+                .collect::<Vec<_>>(),
+            pids
+        );
+    }
+
     let (fast_url, fast_ext) = state
         .resolve_thumb_url_with_ext_blocking("unindexed_pid_fast", Some(".webp"), ThumbSize::Small)
         .expect("fast ext")
