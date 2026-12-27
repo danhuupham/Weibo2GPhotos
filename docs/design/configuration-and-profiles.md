@@ -8,7 +8,7 @@
 
 Use `config.toml` for global preferences and `state.sqlite3` for album
 membership and overrides. See
-[crate boundaries](./architecture.md#four-layer-crate-topology) for ownership.
+[crate boundaries](./architecture.md#crate-layer-topology) for ownership.
 
 ## Per-album profiles
 
@@ -24,7 +24,7 @@ album renames O(1).
 | [`config_profiles.rs`](../../crates/w2g-core/src/config_profiles.rs) | Global configuration schema, defaults, validation and album overrides |
 | [`config.rs`](../../crates/w2g-core/src/config.rs) | Configuration loading, parsing and persistence |
 | [`config.example.toml`](../../config.example.toml) | Example configuration |
-| [`desktop_config.rs`](../../crates/weibo2gphotos/src/platform/desktop_config.rs) | Desktop preferences |
+| [`desktop_config.rs`](../../crates/w2g-platform/src/desktop_config.rs) | Desktop preferences |
 
 ### Config schema and tables
 
@@ -83,9 +83,8 @@ remain saved and take effect again when the mode returns to `portrait`.
 
 ### Override allowlist
 
-- Allowed override fields are defined by `AlbumOverrides` in
-  `config_profiles.rs` (persisted in `StoredAlbum`); that struct is
-  authoritative for the allowlist.
+- [`AlbumOverrides`](../../crates/w2g-core/src/config_profiles/album_profile.rs)
+  defines the allowed overrides persisted in `StoredAlbum`.
 - `validate_album_entry` trims names, normalizes non-empty UIDs, and rejects
   invalid float ranges (`0.0..=1.0` for confidence and face ratio, `0.0..=100.0`
   for `favorite_min_score`) or empty `aspect_ratios` overrides (while
@@ -154,19 +153,20 @@ edit it intentionally and preview with `search-and-trash --dry-run` first.
   [`credentials.rs`](../../crates/w2g-core/src/credentials.rs), and owns atomic
   `save_config_doc`, `load_settings_with_albums`, `[search_trash]` sync helpers,
   and `Settings`.
-- [`config_profiles.rs`](../../crates/w2g-core/src/config_profiles.rs) — defines
-  `ConfigDocument`, global section structs, `DesktopSettings`, `AlbumEntry`,
-  `AlbumOverrides`, `AlbumConfig`, `validate_album_entry`, and
-  `validate_config_doc`.
-- [`albums.rs`](../../crates/w2g-db/src/albums.rs) — `AlbumsStore` CRUD
+- [`ConfigDocument`](../../crates/w2g-core/src/config_profiles.rs) combines
+  [global settings](../../crates/w2g-core/src/config_profiles/schema.rs) and
+  [cleanup settings](../../crates/w2g-core/src/config_profiles/cleanup.rs).
+  [Validation](../../crates/w2g-core/src/config_profiles/validation.rs) covers
+  both the document and individual album entries.
+- [`crud.rs`](../../crates/w2g-db/src/albums/crud.rs) — `AlbumsStore` CRUD
   (`list_configured_albums`, `upsert_album_entry`, `remove_configured_album`,
   `ensure_runtime_album_for_uids`), `1 UID = 1 Album` enforcement, and O(1)
   rename.
-- [`desktop_config.rs`](../../crates/weibo2gphotos/src/platform/desktop_config.rs)
+- [`desktop_config.rs`](../../crates/w2g-platform/src/desktop_config.rs)
   — persists `[desktop]` schedule settings and
   `[search_trash].scheduled_cleanup`. Pure schedule math (`next_scheduled_run`,
   `next_interval_run`, `next_combined_run`, `due_schedule_slot`) lives in
-  [`desktop/scheduler.rs`](../../crates/weibo2gphotos/src/desktop/scheduler.rs).
+  [`scheduler.rs`](../../crates/w2g-desktop/src/scheduler.rs).
 - [`models.rs`](../../crates/w2g-sync/src/models.rs) — `AlbumFilters` (small
   per-album `screening`/`favorites` copies, `Arc`-shared `phash`, run scalars,
   `face_policy()`) and `AlbumProfileFilters`, the shared screening policy
@@ -174,7 +174,7 @@ edit it intentionally and preview with `search-and-trash --dry-run` first.
 - [`sync_run.rs`](../../crates/w2g-sync/src/sync_run.rs) — builds
   `AlbumProfileFilters` for each run and loads the one per-run `YuNet` detector
   in portrait mode (`build_face_filter`); the Desktop Studio cache in
-  `jobs_sync.rs` likewise holds one detector per model path.
+  [`jobs/sync.rs`](../../crates/w2g-desktop/src/jobs/sync.rs) likewise holds one detector per model path.
 
 ## Search-based trash
 
@@ -209,8 +209,8 @@ matching (`uploaded_notes_for_dedup_keys`) and album filtering
 Keywords and utility collections share the same Google Photos search quota.
 Collections can be entered by name or as a `/documents/` URL. See the
 [search protocol reference](../reference/gphotos-rpc.md#search-query-schema-and-server-behavior)
-and [search implementation](../../crates/w2g-gphotos/src/search.rs) for wire
-formats.
+and [collection codec](../../crates/w2g-gphotos/src/search/collection_codec.rs)
+for wire formats.
 
 #### Page limits
 

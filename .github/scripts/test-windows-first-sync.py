@@ -120,8 +120,8 @@ class GuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             target = Path(temp).resolve() / "target"
             fingerprint = "89c8fee98fba1ab6"
-            name = f"weibo2gphotos-{fingerprint}.exe"
-            for parent in (target / "debug/deps", target / "debug/build/weibo2gphotos" / fingerprint / "out"):
+            name = f"ui-{fingerprint}.exe"
+            for parent in (target / "debug/deps", target / "debug/build/w2g-studio" / fingerprint / "out"):
                 path = parent / name
                 parent.mkdir(parents=True)
                 path.touch()
@@ -129,9 +129,9 @@ class GuardTests(unittest.TestCase):
                     self.assertEqual(driver.cargo_artifact(path, target), path)
             for path in (
                 target / "debug/build/other-crate" / fingerprint / "out" / name,
-                target / "debug/build/weibo2gphotos" / "deadbeefdeadbeef" / "out" / name,
-                target / "debug/build/weibo2gphotos" / fingerprint / "bin" / name,
-                target / "debug/deps/weibo2gphotos-not-a-fingerprint.exe",
+                target / "debug/build/w2g-studio" / "deadbeefdeadbeef" / "out" / name,
+                target / "debug/build/w2g-studio" / fingerprint / "bin" / name,
+                target / "debug/deps/ui-not-a-fingerprint.exe",
                 target / "release/deps" / name,
                 target.parent / "elsewhere/deps" / name,
             ):

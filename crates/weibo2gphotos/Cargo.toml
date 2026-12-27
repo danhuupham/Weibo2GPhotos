@@ -24,82 +24,40 @@ name = "studio-active-vacuum-close"
 required-features = ["studio-demo"]
 
 [features]
-studio-demo = ["gpui-studio", "w2g-db/demo"]
+studio-demo = ["gpui-studio", "w2g-db/demo", "w2g-desktop/demo", "w2g-studio/studio-demo"]
 # Linux headless installs do not link GPUI.
-gpui-studio = [
-    "dep:async-channel",
-    "dep:gpui",
-    "dep:gpui-component",
-    "dep:gpui-kit-assets",
-    "dep:gpui_platform",
-    "dep:rust-embed",
-    "dep:rust-i18n",
-    "dep:sys-locale",
-]
-gpui-ui-test = ["gpui-studio", "gpui/test-support"]
+gpui-studio = ["dep:w2g-studio", "w2g-studio/gpui-studio"]
+gpui-ui-test = ["gpui-studio", "w2g-desktop/test-support", "w2g-studio/gpui-ui-test"]
 
 [dependencies]
 w2g-core = { path = "../w2g-core", features = ["net"] }
 w2g-db = { path = "../w2g-db" }
+w2g-desktop = { path = "../w2g-desktop" }
 w2g-gphotos = { path = "../w2g-gphotos" }
+w2g-platform = { path = "../w2g-platform" }
 w2g-sync = { path = "../w2g-sync" }
 w2g-weibo = { path = "../w2g-weibo" }
 clap.workspace = true
-ctrlc.workspace = true
 image = { workspace = true, features = ["jpeg", "png", "webp"] }
 jiff.workspace = true
-keyring-core.workspace = true
-rand.workspace = true
-reqwest = { workspace = true, features = ["blocking", "form", "json", "native-tls"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-toml_edit.workspace = true
 toon-format.workspace = true
 unicode-width.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc.workspace = true
-sys-locale = { workspace = true, optional = true }
-async-channel = { workspace = true, optional = true }
-gpui = { workspace = true, optional = true }
-gpui-component = { workspace = true, optional = true }
-gpui-kit-assets = { workspace = true, optional = true }
-gpui_platform = { workspace = true, features = ["wayland", "x11"], optional = true }
-rust-embed = { workspace = true, optional = true }
-rust-i18n = { workspace = true, optional = true }
+w2g-studio = { path = "../w2g-studio", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-async-channel.workspace = true
-gpui.workspace = true
-gpui-component.workspace = true
-gpui-kit-assets.workspace = true
-gpui_platform.workspace = true
-raw-window-handle = "0.6"
-rust-embed.workspace = true
-rust-i18n.workspace = true
-sys-locale.workspace = true
-muda.workspace = true
-tray-icon.workspace = true
-winreg.workspace = true
-windows-native-keyring-store.workspace = true
-windows-sys = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Gdi",
-    "Win32_Storage_FileSystem",
-    "Win32_System_IO",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Threading",
-    "Win32_UI_WindowsAndMessaging",
-] }
+w2g-studio = { path = "../w2g-studio" }
 
 [build-dependencies]
 winresource.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-rusqlite.workspace = true
 w2g-db = { path = "../w2g-db", features = ["demo"] }
 
 [lints]

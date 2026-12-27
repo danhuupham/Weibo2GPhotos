@@ -80,17 +80,19 @@ retrying. A candidate title does not replace a saved ID automatically.
 
 **Where it lives.**
 
-- [`uploader.rs`](../../crates/w2g-gphotos/src/uploader.rs) — checked attachment
-  and pending-photo recovery.
+- [`attach.rs`](../../crates/w2g-gphotos/src/uploader/attach.rs) and
+  [`recovery.rs`](../../crates/w2g-gphotos/src/uploader/recovery.rs) — checked
+  attachment and stale album ID recovery.
 - [`album_bindings.rs`](../../crates/w2g-sync/src/album_bindings.rs) and
   [`album_binding.rs`](../../crates/weibo2gphotos/src/cli/album_binding.rs) —
   local preflight, on-demand destination verification and the explicit binding
   command.
-- [`albums.rs`](../../crates/w2g-db/src/albums.rs) — album id and sort marker.
-- [`rpc/transport.rs`](../../crates/w2g-gphotos/src/rpc/transport.rs) —
-  `RpcApi::create_album` and HTTP transport.
-- [`rpc/client.rs`](../../crates/w2g-gphotos/src/rpc/client.rs) — `add_to_album`
-  and `add_to_existing_album`.
+- [`bindings.rs`](../../crates/w2g-db/src/albums/bindings.rs) — album ID and
+  sort marker.
+- [`rpc/transport/endpoints.rs`](../../crates/w2g-gphotos/src/rpc/transport/endpoints.rs) —
+  `RpcApi::create_album` and the other endpoint calls.
+- [`rpc/client/albums.rs`](../../crates/w2g-gphotos/src/rpc/client/albums.rs) —
+  `add_to_album` and `add_to_existing_album`.
 
 ## Batch commit and in-memory media
 
@@ -116,9 +118,9 @@ touches disk.
 
 **Where it lives.**
 
-- [`batch.rs`](../../crates/w2g-sync/src/commit/batch.rs) — commit phases and
-  `UploadItem` assembly.
-- [`commit_group.rs`](../../crates/w2g-sync/src/scheduler/commit_group.rs) —
+- [`prepare.rs`](../../crates/w2g-sync/src/commit/batch/prepare.rs) — batch
+  preparation and `UploadItem` assembly.
+- [`settle.rs`](../../crates/w2g-sync/src/scheduler/commit_group/settle.rs) —
   releasing prepared batch buffers on commit or discard.
 - [`cdn.rs`](../../crates/w2g-weibo/src/cdn.rs) — capped in-memory `/large`
   downloads.
@@ -163,9 +165,10 @@ re-uploads, while the `prost` codecs (`#[derive(Message)]` and
   (`can_preattach_album`) run Stage 3 attachment concurrently across up to
   `MAX_CONCURRENT_ALBUM_ATTACHES` workers before ordered per-album DB
   settlement; new-album creation and auto-split albums stay sequential.
-- [`streaming_upload.rs`](../../crates/w2g-sync/src/scheduler/streaming_upload.rs)
+- [`stage_worker.rs`](../../crates/w2g-sync/src/scheduler/streaming_upload/stage_worker.rs)
   (`w2g-upload-*`) drains `ReadyPool` continuously into `StagedSingleItem`s
-  while `run_streaming_commit_loop` packs up to `COMMIT_BATCH_SIZE` staged items
+  while the [collector](../../crates/w2g-sync/src/scheduler/streaming_upload/collector.rs)
+  packs up to `COMMIT_BATCH_SIZE` staged items
   per Stage 2 RPC, keeping Scotty `PUT` uploads overlapped with server commits.
 - When a batch commit fails with a definitive rejection (such as HTTP `400`,
   non-auth `403`, or `UploadRejected`), `Client` falls back to
@@ -196,7 +199,7 @@ re-uploads, while the `prost` codecs (`#[derive(Message)]` and
   `DEFAULT_TIMEOUT_SECS`; otherwise it scales the timeout by payload size
   without reducing it below the base timeout. The transport collects underlying
   `reqwest` error causes when constructing `RpcError::Transport`.
-- `rpc/protocol.rs` and `search.rs` encode and decode RPC payloads with
+- `rpc/protocol.rs` and `search/collection_codec.rs` expose wire codecs with
   `#[derive(prost::Message)]` structs, while `proto.rs` backs streaming
   `ProtoWriter` / `ProtoReader` helpers and static const `SpecNode` field-mask
   trees with `prost::encoding`.
@@ -366,10 +369,10 @@ database would re-upload every photo as a duplicate.
 
 - [`config.rs`](../../crates/w2g-core/src/config.rs) — the
   `safety.check_remote_duplicates` switch.
-- [`batch.rs`](../../crates/w2g-sync/src/commit/batch.rs) —
-  `force_upload = !settings.safety.check_remote_duplicates`.
-- [`rpc/client.rs`](../../crates/w2g-gphotos/src/rpc/client.rs) — the
-  `find_remote_media_by_hash` lookup.
+- [`sync_run.rs`](../../crates/w2g-sync/src/sync_run.rs) —
+  `should_force_upload` reads `settings.safety.check_remote_duplicates`.
+- [`rpc/client/upload.rs`](../../crates/w2g-gphotos/src/rpc/client/upload.rs) —
+  the `find_remote_media_by_hash` lookup.
 
 ## Post-batch background work
 
@@ -443,13 +446,15 @@ remains in SQLite until all its tracked owners can be verified.
 
 **Where it lives.**
 
-- [`post_batch/mod.rs`](../../crates/w2g-sync/src/post_batch/mod.rs),
+- [`post_batch.rs`](../../crates/w2g-sync/src/post_batch.rs),
+  [`worker.rs`](../../crates/w2g-sync/src/post_batch/worker.rs),
+  [`coordinator.rs`](../../crates/w2g-sync/src/post_batch/coordinator.rs),
   [`post_batch/pool.rs`](../../crates/w2g-sync/src/post_batch/pool.rs), and
   [`post_batch/backlog.rs`](../../crates/w2g-sync/src/post_batch/backlog.rs) —
   `PostBatchWorker` (`w2g-metadata`), shared pool, trash queue, startup backlog
   drain, and shutdown bounds.
-- [`batch.rs`](../../crates/w2g-sync/src/commit/batch.rs) — upload wiring,
-  staged commit forwarding, and metadata/trash dispatch after commit.
+- [`persist.rs`](../../crates/w2g-sync/src/commit/batch/persist.rs) — database
+  updates and metadata/trash dispatch after commit.
 - [`dedup/retire.rs`](../../crates/w2g-sync/src/dedup/retire.rs) — batched
   displaced-photo trash (`trash_displaced_targets`) with single-item fallback.
 - [`commit/metadata.rs`](../../crates/w2g-sync/src/commit/metadata.rs) — batch
@@ -457,7 +462,7 @@ remains in SQLite until all its tracked owners can be verified.
 - [`tasks.rs`](../../crates/w2g-gphotos/src/metadata/tasks.rs) — `MetadataEntry`
   (`caption_applied`) filtering and bundled batch caption/favorite task
   execution.
-- [`streaming_upload.rs`](../../crates/w2g-sync/src/scheduler/streaming_upload.rs)
+- [`stage_worker.rs`](../../crates/w2g-sync/src/scheduler/streaming_upload/stage_worker.rs)
   — continuous Stage 1 Scotty upload pool (`w2g-upload-*` workers).
 
 ## Year-sharded overflow albums
@@ -633,11 +638,12 @@ ownership across the configured sources' history.
   `parse_album_shard_title`.
 - [`album_shards.rs`](../../crates/w2g-db/src/album_shards.rs) — `album_shards`
   table CRUD, `count_primary_uploaded`, and `list_album_uploaded_items`.
-- [`uploader.rs`](../../crates/w2g-gphotos/src/uploader.rs) — year-based routing
-  across primary and shard targets in `upload_batch_to_album`.
+- [`attach.rs`](../../crates/w2g-gphotos/src/uploader/attach.rs) — year-based
+  routing across primary and shard targets in `attach_uploaded_items_to_album`.
 - [`album_split.rs`](../../crates/w2g-sync/src/maint/album_split.rs) —
-  `inspect_album_shards`, `plan_year_ranges`, `enqueue_album_repair`,
-  `run_pending_repairs`, `repair_album_now`, and `split_albums_pass`.
+  [planning](../../crates/w2g-sync/src/maint/album_split/plan.rs),
+  [repair jobs](../../crates/w2g-sync/src/maint/album_split/repair.rs) and
+  [execution](../../crates/w2g-sync/src/maint/album_split/exec.rs).
 - [`repair_jobs.rs`](../../crates/w2g-db/src/repair_jobs.rs) —
   `album_repair_jobs` queue (claim/lease/fencing), repair journal, and tracked
   physical collection counts in `meta`.

@@ -16,13 +16,13 @@ Start with the affected package, test target, and filter. See
 ```powershell
 cargo gate --docs-only
 python -B .github/scripts/dev-check.py check w2g-db
-python -B .github/scripts/dev-check.py test w2g-sync blocked_binding_never_stages --test destination_bindings
-python -B .github/scripts/dev-check.py studio desktop::gpui_ui::albums
+python -B .github/scripts/dev-check.py test w2g-sync blocked_binding_never_stages --test it
+python -B .github/scripts/dev-check.py studio ui_tests::albums
 ```
 
 Choose the command matching the current edit. The first checks Markdown and
 fixture privacy together.
-Use `studio --all` to match the full Windows Studio library test job.
+Use `studio --all` to match the full Windows Studio library and UI integration test job.
 The helper is optional; direct Cargo commands remain supported. Keep the same
 checkout, target directory, toolchain and relevant feature set during an
 editing session. Before pushing, run `cargo gate`, keep the normal hooks
@@ -39,44 +39,48 @@ Request independent review for consequential or ambiguous changes.
 
 ### 1. Add or modify a CLI subcommand
 
-1. Reuse [`OutputArgs`](../../../crates/weibo2gphotos/src/cli/mod.rs) for
+1. Reuse [`OutputArgs`](../../../crates/weibo2gphotos/src/cli.rs) for
    structured reports.
-2. Include the command in `Commands::output_format` and wire locks, logging and
-   dispatch in
-   [`dispatch.rs`](../../../crates/weibo2gphotos/src/cli/dispatch.rs). Skip
-   `setup_logging` on read-only commands.
+2. Include the command in `Commands::output_format` and route it in
+   [`dispatch.rs`](../../../crates/weibo2gphotos/src/cli/dispatch.rs).
+   Reuse the [lock and logging helpers](../../../crates/weibo2gphotos/src/cli/dispatch/locks.rs)
+   in the handler. Skip `setup_logging` on read-only commands.
 3. Use `OutputFormat::write` with the same serializable payload for both
    formats. Route handler errors through `CliIo::emit_failure`.
 4. Test both encodings, stderr and exit codes offline with `run_with_args_io` in
-   [`progress_maintenance_cli.rs`](../../../crates/weibo2gphotos/tests/progress_maintenance_cli.rs)
-   or [`cli_weibo.rs` tests](../../../crates/weibo2gphotos/tests/cli_weibo.rs).
+   [`maintenance_cli.rs`](../../../crates/weibo2gphotos/tests/it/maintenance_cli.rs)
+   or [`cli_weibo.rs` tests](../../../crates/weibo2gphotos/tests/it/cli_weibo.rs).
 
 ### 2. Add a global `config.toml` key or DB-native album override
 
-1. Define defaults and validation in
-   [`config_profiles.rs`](../../../crates/w2g-core/src/config_profiles.rs). For
-   global settings, update [`config.example.toml`](../../../config.example.toml)
+1. Define [defaults](../../../crates/w2g-core/src/config_profiles/schema.rs)
+   and [validation](../../../crates/w2g-core/src/config_profiles/validation.rs).
+   Add overrides in
+   [`album_profile.rs`](../../../crates/w2g-core/src/config_profiles/album_profile.rs).
+   For global settings, update
+   [`config.example.toml`](../../../config.example.toml)
    and load the setting in [`config.rs`](../../../crates/w2g-core/src/config.rs)
    or
-   [`desktop_config.rs`](../../../crates/weibo2gphotos/src/platform/desktop_config.rs)
+   [`desktop_config.rs`](../../../crates/w2g-platform/src/desktop_config.rs)
    for `[desktop]`.
 2. Trace album overrides through
    [`StoredAlbum`](../../../crates/w2g-db/src/rows.rs) and
-   [`albums.rs`](../../../crates/w2g-db/src/albums.rs). The overrides use a JSON
-   column, so a new field alone needs no schema change.
+   [`crud.rs`](../../../crates/w2g-db/src/albums/crud.rs). The overrides use a
+   JSON column, so a new field alone needs no schema change.
 3. For settings editable in Studio, update the
-   [album draft](../../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/draft.rs),
-   [settings editor](../../../crates/weibo2gphotos/src/desktop/gpui_ui/settings.rs),
-   [DTOs](../../../crates/weibo2gphotos/src/desktop/types.rs) and
-   [persistence](../../../crates/weibo2gphotos/src/desktop/config_service.rs) as
+   [album draft](../../../crates/w2g-studio-albums/src/draft.rs),
+   [settings drafts](../../../crates/w2g-studio-settings/src/state.rs),
+   [settings views](../../../crates/w2g-studio-settings/src/view),
+   [settings DTOs](../../../crates/w2g-desktop/src/types/settings.rs) and
+   [persistence](../../../crates/w2g-desktop/src/config_service.rs) as
    needed.
 4. Keep
    [profile documentation](../../../docs/design/configuration-and-profiles.md#per-album-profiles)
    aligned with setting ownership. Link to the
    [canonical defaults](../../../config.example.toml).
 5. Add round-trip and validation tests in
-   [`config_and_sort_tests.rs`](../../../crates/w2g-core/tests/config_and_sort_tests.rs)
-   and [`db_tests.rs`](../../../crates/w2g-db/tests/db_tests.rs).
+   [`config_and_sort.rs`](../../../crates/w2g-core/tests/it/config_and_sort.rs)
+   and [`it/main.rs`](../../../crates/w2g-db/tests/it/main.rs).
 
 ### 3. Add a `state.sqlite3` query or secondary index
 
@@ -84,7 +88,7 @@ Request independent review for consequential or ambiguous changes.
    ([`schema.rs`](../../../crates/w2g-db/src/schema.rs)), row types
    ([`rows.rs`](../../../crates/w2g-db/src/rows.rs)), and transactions inside
    `w2g-db`. Add read queries under
-   [`queries/mod.rs`](../../../crates/w2g-db/src/queries/mod.rs) or write
+   [`queries.rs`](../../../crates/w2g-db/src/queries.rs) or write
    methods in the owning store module (store list lives in
    [`lib.rs`](../../../crates/w2g-db/src/lib.rs) exports).
 2. Never full-scan `photos` for routine queries: add any needed index in
@@ -94,7 +98,7 @@ Request independent review for consequential or ambiguous changes.
 3. Re-export public types and methods from
    [`crates/w2g-db/src/lib.rs`](../../../crates/w2g-db/src/lib.rs) and add
    offline `TempDir` tests in
-   [`db_tests.rs`](../../../crates/w2g-db/tests/db_tests.rs).
+   [`it/main.rs`](../../../crates/w2g-db/tests/it/main.rs).
 4. Hold the DB run lock for `SyncDatabase::open` and
    `open_existing_for_upgrade` on shared libraries. Use `open_existing` for
    writes that must never create or upgrade the file. Test migration and
@@ -107,57 +111,60 @@ For layout or interaction fixes, use
 to reproduce the bug with Studio's style before changing the UI. Follow the
 backend steps below only when the feature needs them.
 
-1. Define DTOs in
-   [`desktop/types.rs`](../../../crates/weibo2gphotos/src/desktop/types.rs) and
+1. Define DTOs in the owning [types module](../../../crates/w2g-desktop/src/types),
+   re-export them from [`types.rs`](../../../crates/w2g-desktop/src/types.rs) and
    add any CLI-facing `AppBackend` trait method + pure-`std` loopback IPC
    command in
-   [`desktop/ipc_server.rs`](../../../crates/weibo2gphotos/src/desktop/ipc_server.rs)
+   [`ipc_server.rs`](../../../crates/w2g-desktop/src/ipc_server.rs)
    (or a version-cached `*_blocking` helper on `DashboardState` in
-   [`desktop/dashboard_cache.rs`](../../../crates/weibo2gphotos/src/desktop/dashboard_cache.rs)
+   [`dashboard_cache.rs`](../../../crates/w2g-desktop/src/dashboard_cache.rs)
    for read-only telemetry). Every loopback IPC command requires the per-launch
    `session_token`.
-2. Implement synchronous `*_sync` methods (and `impl AppBackend` delegation) on
-   `DesktopRuntime` in
-   [`desktop/runtime/mod.rs`](../../../crates/weibo2gphotos/src/desktop/runtime/mod.rs)
-   (plus [`desktop/jobs.rs`](../../../crates/weibo2gphotos/src/desktop/jobs.rs)
-   /
-   [`desktop/jobs_maintenance.rs`](../../../crates/weibo2gphotos/src/desktop/jobs_maintenance.rs)
-   for background jobs).
+2. Implement synchronous `DesktopRuntime` methods in the owning
+   [runtime module](../../../crates/w2g-desktop/src/runtime) and delegate from
+   [`impl AppBackend`](../../../crates/w2g-desktop/src/runtime.rs).
+   Check [worker slots](../../../crates/w2g-desktop/src/jobs/slots.rs) and
+   [maintenance lanes](../../../crates/w2g-desktop/src/jobs/maintenance_lane.rs)
+   for background jobs.
 3. Run blocking DB, network or config operations through GPUI's background
    executor. Apply results through the owning UI entity; do not block the window
    thread or publish stale results.
-4. Update the owning workspace under
-   [`desktop/gpui_ui`](../../../crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs).
+4. Update the owning workspace crate (`w2g-studio-albums`, `w2g-studio-photos`,
+   `w2g-studio-settings`, `w2g-studio-monitor`) or shell
+   ([`w2g-studio`](../../../crates/w2g-studio/src/root.rs)).
    Preserve typed routes, unsaved-edit confirmation and keyboard focus.
 5. Test UI interactions in the owning module without opening live OS windows.
    For backend changes, extend the relevant offline suite, such as
-   [`dashboard_cache_tests.rs`](../../../crates/weibo2gphotos/tests/dashboard_cache_tests.rs),
-   [`cover_picker_tests.rs`](../../../crates/w2g-sync/tests/cover_picker_tests.rs)
+   [`dashboard_cache.rs`](../../../crates/w2g-desktop/tests/it/dashboard_cache.rs),
+   [`cover_picker.rs`](../../../crates/w2g-sync/tests/it/cover_picker.rs)
    or
-   [`desktop_tests.rs`](../../../crates/weibo2gphotos/tests/desktop_tests.rs).
+   [`desktop.rs`](../../../crates/w2g-desktop/tests/it/desktop.rs).
 
 ### 5. Add a Google Photos first-party RPC
 
-1. Add typed Protobuf or JSPB codecs in
-   [`rpc/protocol.rs`](../../../crates/w2g-gphotos/src/rpc/protocol.rs). Reuse
-   [`proto.rs`](../../../crates/w2g-gphotos/src/proto.rs) for field-driven
-   Protobuf.
+1. Add typed Protobuf or JSPB codecs in the relevant
+   [protocol module](../../../crates/w2g-gphotos/src/rpc/protocol). Export them
+   from [`rpc/protocol.rs`](../../../crates/w2g-gphotos/src/rpc/protocol.rs).
+   Reuse [`proto.rs`](../../../crates/w2g-gphotos/src/proto.rs) for
+   field-driven Protobuf.
 2. Add the endpoint URL constant and transport call in
-   [`rpc/transport.rs`](../../../crates/w2g-gphotos/src/rpc/transport.rs) and
-   [`rpc/backend.rs`](../../../crates/w2g-gphotos/src/rpc/backend.rs), choosing
+   [`endpoints.rs`](../../../crates/w2g-gphotos/src/rpc/transport/endpoints.rs).
+   Re-export the constant from
+   [`transport.rs`](../../../crates/w2g-gphotos/src/rpc/transport.rs) and wire
+   [`rpc/backend.rs`](../../../crates/w2g-gphotos/src/rpc/backend.rs). Choose
    the right `PriorityGate` tier (`rpc/gate.rs`) and retry policy.
 3. Expose the domain helper in
-   [`rpc/client.rs`](../../../crates/w2g-gphotos/src/rpc/client.rs) or the
+   [`rpc/client/`](../../../crates/w2g-gphotos/src/rpc/client) or the
    owning module at the crate root
    ([`collections.rs`](../../../crates/w2g-gphotos/src/collections.rs),
    [`search.rs`](../../../crates/w2g-gphotos/src/search.rs),
    [`archive.rs`](../../../crates/w2g-gphotos/src/archive.rs),
    [`trash.rs`](../../../crates/w2g-gphotos/src/trash.rs)).
 4. Add wire-format tests in
-   [`rpc_protocol_test.rs`](../../../crates/w2g-gphotos/tests/rpc_protocol_test.rs)
+   [`rpc_protocol.rs`](../../../crates/w2g-gphotos/tests/it/rpc_protocol.rs)
    and mocked transport tests in
-   [`rpc_transport_test.rs`](../../../crates/w2g-gphotos/tests/rpc_transport_test.rs)
+   [`rpc_transport.rs`](../../../crates/w2g-gphotos/tests/it/rpc_transport.rs)
    or
-   [`fe_maintenance_rpc_test.rs`](../../../crates/w2g-gphotos/tests/fe_maintenance_rpc_test.rs).
+   [`fe_maintenance_rpc.rs`](../../../crates/w2g-gphotos/tests/it/fe_maintenance_rpc.rs).
 5. Document endpoint, wire format, and quota bucket in
    [`gphotos-rpc.md`](../../../docs/reference/gphotos-rpc.md).

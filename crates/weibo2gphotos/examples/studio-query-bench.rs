@@ -16,7 +16,7 @@ use w2g_db::{
         PhotoSortOrder::{Newest, Oldest, Score, Uploads},
     },
 };
-use weibo2gphotos::desktop::dashboard_cache::{CdnFetcher, DashboardState};
+use w2g_desktop::dashboard_cache::{CdnFetcher, DashboardState};
 
 #[derive(Parser)]
 #[command(about = "Measure Studio database and application-cache reads on a new offline fixture")]

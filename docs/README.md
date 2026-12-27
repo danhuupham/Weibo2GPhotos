@@ -44,7 +44,7 @@ Use the page links to explore a topic or jump to a specific decision.
 | [Desktop Studio](design/desktop-studio-ui.md) | [Architecture](design/desktop-studio-ui.md#studio-architecture) · [Shortcuts](design/desktop-studio-ui.md#shell-layout-and-shortcuts) · [Runtime and verification](design/desktop-studio-ui.md#runtime-and-verification) · [Workspaces](design/desktop-studio-ui.md#workspaces-and-modals) · [Fonts and workers](design/desktop-studio-ui.md#fonts-textures-and-background-workers) · [Window/tray safety](design/desktop-studio-ui.md#window-tray-and-loopback-ipc-safety) |
 | [Operations](design/operations.md) | [Sessions and pacing](design/operations.md#pacing-and-session-verification) · [Logs](design/operations.md#logging-and-encoding) · [Shutdown](design/operations.md#graceful-shutdown) · [CDN](design/operations.md#sina-cdn-ingestion) · [Progress](design/operations.md#the-periodic-progress-report) · [Studio and IPC](design/operations.md#desktop-studio-lifecycle-and-ipc-control) · [Startup and schedules](design/operations.md#built-in-scheduler-and-windows-startup) |
 | [Storage](design/storage-and-run-safety.md) | [State database](design/storage-and-run-safety.md#the-state-database) · [Run safety](design/storage-and-run-safety.md#run-safety) |
-| [Architecture](design/architecture.md) | [Rust-first architecture](design/architecture.md#rust-first-architecture) · [Technology and version policy](design/architecture.md#technology-and-version-policy) · [Crate layers](design/architecture.md#four-layer-crate-topology) · [Lint policy](design/architecture.md#strict-lint-governance) |
+| [Architecture](design/architecture.md) | [Rust-first architecture](design/architecture.md#rust-first-architecture) · [Technology and version policy](design/architecture.md#technology-and-version-policy) · [Crate layers](design/architecture.md#crate-layer-topology) · [Lint policy](design/architecture.md#strict-lint-governance) |
 
 ## Reference
 
@@ -55,8 +55,8 @@ and schema definitions.
 | :--- | :--- |
 | Google Photos | [Authentication](reference/gphotos-rpc.md#authentication-and-request-headers) · [RPC endpoints](reference/gphotos-rpc.md#endpoint-catalog) · [Rate limits](reference/gphotos-rpc.md#quota-buckets-and-rate-limits) · [Where limits are set](reference/gphotos-rpc.md#where-limits-and-pacing-are-set) · [Search schema](reference/gphotos-rpc.md#search-query-schema-and-server-behavior) |
 | Sina CDN (`sinaimg.cn`) | [Image sizes](reference/sina-cdn.md#size-prefixes) · [URL format](reference/sina-cdn.md#request-shape) · [Where sizes are set](reference/sina-cdn.md#where-the-sizes-are-set) |
-| CLI | [Commands and flags](../crates/weibo2gphotos/src/cli/mod.rs) |
-| Global settings (`config.toml`) | [Example TOML](../config.example.toml) · [Loader](../crates/w2g-core/src/config.rs) · [Profiles](../crates/w2g-core/src/config_profiles.rs) · [Desktop preferences](../crates/weibo2gphotos/src/platform/desktop_config.rs) |
+| CLI | [Commands and flags](../crates/weibo2gphotos/src/cli.rs) |
+| Global settings (`config.toml`) | [Example TOML](../config.example.toml) · [Loader](../crates/w2g-core/src/config.rs) · [Profiles](../crates/w2g-core/src/config_profiles.rs) · [Desktop preferences](../crates/w2g-platform/src/desktop_config.rs) |
 | SQLite (`state.sqlite3`) | [Schema and indexes](../crates/w2g-db/src/schema.rs) · [`SCHEMA_VERSION`](../crates/w2g-core/src/constants.rs) · [`require_current_schema`](../crates/w2g-db/src/readonly.rs) |
 
 ## For agents
@@ -133,7 +133,7 @@ tables or code.
 
 - Link to the source of truth: [global defaults](../config.example.toml),
   [workspace members](../Cargo.toml) and
-  [CLI commands](../crates/weibo2gphotos/src/cli/mod.rs). Avoid copying counts
+  [CLI commands](../crates/weibo2gphotos/src/cli.rs). Avoid copying counts
   or lists that can go stale.
 - Keep RPC constants on their owner page. A decision can list the settings it
   owns. A standalone skill may repeat operational values it needs; link to
@@ -153,8 +153,8 @@ against the repository.
 
 | What can drift | Check |
 | :--- | :--- |
-| Example settings and `ConfigDocument::default()` | [Configuration tests](../crates/w2g-core/tests/config_and_sort_tests.rs) |
-| README subcommands and Clap's `Cli` | [CLI tests](../crates/weibo2gphotos/tests/progress_maintenance_cli.rs) |
+| Example settings and `ConfigDocument::default()` | [Configuration tests](../crates/w2g-core/tests/it/config_and_sort.rs) |
+| README subcommands and Clap's `Cli` | [CLI tests](../crates/weibo2gphotos/tests/it/maintenance_cli.rs) |
 | Markdown links, path separators, anchors, source paths, crate table and page indexes | [`cargo check-docs`](../crates/xtask/src/check_docs.rs) |
 | Private album labels, UIDs, and media IDs in fixtures | [`cargo xtask check-fixtures`](../crates/xtask/src/check_fixtures.rs) |
 | Links to Rust symbols | `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS = "-D warnings"` |

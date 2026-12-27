@@ -163,8 +163,14 @@ jobs:
       - name: Workspace tests and doctests
         run: cargo gate --tests-only
 
+      - name: Exercise w2g-desktop demo tests
+        run: cargo test --locked -p w2g-desktop --features demo --lib
+
+      - name: Lint w2g-desktop feature targets
+        run: cargo clippy --locked -p w2g-desktop --all-targets --features demo,test-support -- -D warnings
+
       - name: Lint GPUI workspaces and tests
-        run: cargo clippy --locked -p weibo2gphotos --all-targets --features gpui-ui-test,studio-demo -- -D warnings
+        run: cargo clippy --locked -p w2g-studio-core -p w2g-studio-albums -p w2g-studio-photos -p w2g-studio-settings -p w2g-studio-monitor -p w2g-studio -p weibo2gphotos --all-targets --features gpui-ui-test,studio-demo -- -D warnings
 
       - name: Exercise GPUI workspaces with synthetic fixtures
         run: python -B .github/scripts/dev-check.py studio --all
@@ -263,7 +269,7 @@ jobs:
             at-spi2-core gir1.2-atspi-2.0 python3-gi xclip
           sudo apt-get install -y --no-install-recommends fonts-cabin fonts-noto-cjk
       - name: Lint native Studio
-        run: cargo clippy --locked -p weibo2gphotos --features gpui-studio --all-targets -- -D warnings
+        run: cargo clippy --locked -p w2g-studio-core -p w2g-studio-albums -p w2g-studio-photos -p w2g-studio-settings -p w2g-studio-monitor -p w2g-studio -p weibo2gphotos --features gpui-studio --all-targets -- -D warnings
       - name: Build native Studio
         run: cargo build --locked -p weibo2gphotos --features gpui-studio --bins
       - name: Build offline Studio demo

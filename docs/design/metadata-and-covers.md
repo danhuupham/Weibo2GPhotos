@@ -74,10 +74,9 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
   `photo_score`.
 - [`face_filter.rs`](../../crates/w2g-media/src/face_filter.rs) — enforces the
   resolution and monochrome gates and calls `compute_photo_score`.
-- [`photos/faces.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/photos/faces.rs)
-  and
-  [`photos/view.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/photos/view.rs)
-  — crop grid previews and render the photo viewer.
+- [`faces.rs`](../../crates/w2g-studio-photos/src/faces.rs)
+  computes crops for [grid previews](../../crates/w2g-studio-photos/src/view/gallery.rs).
+  The [Loupe](../../crates/w2g-studio-photos/src/view/loupe.rs) renders the full photo.
 - [`metadata.rs`](../../crates/w2g-db/src/metadata.rs) — ranks album favorites
   by `photo_score`.
 
@@ -191,8 +190,8 @@ web photo id of that photo.
   [`covers.rs`](../../crates/weibo2gphotos/src/cli/covers.rs) — headless
   cover-apply pass and CLI wrapper (`cmd_set_covers`).
 - [`album_covers.rs`](../../crates/w2g-db/src/album_covers.rs) and
-  [`albums.rs`](../../crates/w2g-db/src/albums.rs) — own the `album_covers`
-  table, target resolution, remapping, and the applied markers.
+  [`bindings.rs`](../../crates/w2g-db/src/albums/bindings.rs) — own the
+  `album_covers` table, target resolution, remapping, and the applied markers.
 
 ## The cover review
 
@@ -224,7 +223,7 @@ sticker, so the owner picks the cover visually in Desktop Studio.
   album with a pick but no shortlist still leaves `Needs cover` and counts in
   the progress meter.
 - The
-  [Cover Sheet](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/cover.rs)
+  [Cover Sheet](../../crates/w2g-studio-albums/src/cover/actions.rs)
   loads previews for the selected target with limited concurrency. It discards
   results for earlier selections and releases replaced GPU images.
 
@@ -289,13 +288,13 @@ sticker, so the owner picks the cover visually in Desktop Studio.
 - [`album_shards.rs`](../../crates/w2g-db/src/album_shards.rs) — resolves one
   uploaded photo to its cover album title (main album or year shard) and media
   key.
-- [`albums/cover.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/cover.rs)
+- [`cover/grid.rs`](../../crates/w2g-studio-albums/src/cover/grid.rs)
   and
-  [`thumbnails.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/thumbnails.rs)
+  [`thumbnails.rs`](../../crates/w2g-studio-core/src/thumbnails.rs)
   — render **Albums** → **Library** → **Cover** and fetch Sina CDN thumbnails.
 - [`queries/covers.rs`](../../crates/w2g-db/src/queries/covers.rs) — reads the
   roster and ranks photos for the picker and the individual queries in
-  [`photos.rs`](../../crates/w2g-db/src/photos.rs).
+  [`lookup.rs`](../../crates/w2g-db/src/photos/lookup.rs).
 - [`library-ops`](../../.agents/skills/library-ops/SKILL.md) — covers the review
   and picker workflow.
 
@@ -317,7 +316,7 @@ photos stay at the top.
   shard alone. A sort failure keeps the binding and reports a warning
   (`sort_warning` in JSON and TOON). Previews and binding an existing ID leave
   the order alone.
-- `attach_batch_to_album` (`uploader.rs`) automatically sends
+- `apply_newest_first_sort_order_slot` automatically sends
   `PhotosReorderCollection` (`AlbumSortOrder::NewestFirst`) and marks
   `albums.sort_synced` via `AlbumStore::mark_sorted` (`AlbumsStore::mark_sorted`
   in `w2g-db`) only when this upload creates an album. Adopting an existing
@@ -340,15 +339,15 @@ photos stay at the top.
 
 **Where it lives.**
 
-- [`uploader.rs`](../../crates/w2g-gphotos/src/uploader.rs) — applies
-  `NewestFirst` once when creating an album (`attach_batch_to_album`).
+- [`recovery.rs`](../../crates/w2g-gphotos/src/uploader/recovery.rs) — applies
+  `NewestFirst` once when creating an album.
 - [`set_sort_order.rs`](../../crates/w2g-sync/src/maint/set_sort_order.rs) and
   [`covers.rs`](../../crates/weibo2gphotos/src/cli/covers.rs) — headless
   sort-order pass and CLI wrapper (`cmd_set_sort_order`).
 - [`collections.rs`](../../crates/w2g-gphotos/src/collections.rs) —
   `set_album_sort_orders` via `PhotosReorderCollection`.
-- [`albums.rs`](../../crates/w2g-db/src/albums.rs) — owns the `sort_synced`
-  marker.
+- [`bindings.rs`](../../crates/w2g-db/src/albums/bindings.rs) — owns the
+  `sort_synced` marker.
 
 ## Captions and favorites
 

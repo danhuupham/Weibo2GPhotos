@@ -76,8 +76,8 @@ Provide `GP_AUTH_DATA` as a single `application/x-www-form-urlencoded` string
 joining the required `key=value` pairs with `&` and preserving percent encoding.
 Studio and `auth set` keep only the
 [required fields](../../../crates/w2g-gphotos/src/auth.rs). The
-[token request](../../../crates/w2g-gphotos/src/rpc/transport.rs) validates them
-before sending them to Google.
+[token request](../../../crates/w2g-gphotos/src/rpc/transport/auth_cache.rs)
+validates them before sending them to Google.
 
 | Key | Purpose |
 | :--- | :--- |
@@ -116,7 +116,7 @@ to
 
 Open **Settings** → **Accounts** in Desktop Studio or run
 `weibo2gphotos auth status --toon`. These
-[local checks](../../../crates/weibo2gphotos/src/desktop/auth_probe.rs) do not
+[local checks](../../../crates/w2g-desktop/src/auth_probe.rs) do not
 contact either service or confirm that credentials are still valid.
 
 - **Google Photos** shows **Configured** for complete credentials, **Missing**

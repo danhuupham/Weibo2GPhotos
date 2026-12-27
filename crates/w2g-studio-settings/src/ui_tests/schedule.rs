@@ -1,0 +1,361 @@
+//! GPUI UI tests for Settings pending placeholders and schedule controls.
+
+use std::{cell::Cell, rc::Rc, sync::Arc};
+
+use gpui::{
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, VisualTestContext, Window, div, point,
+    prelude::*, px,
+};
+use w2g_core::credentials::MemoryCredentialStore;
+use w2g_desktop::types::{
+    AppStateDto, AuthStatusDto, ConnectionStatus, LiveWatchStatusDto, ScheduleDto,
+};
+use w2g_studio_core::preferences::{Language, Style};
+
+use crate::search::SectionExt;
+use crate::state::Toggle;
+use crate::view::button;
+use crate::*;
+
+fn fixture() -> AppStateDto {
+    AppStateDto {
+        active_jobs: Vec::new(),
+        active_job: None,
+        maintenance_job: None,
+        last_outcome: None,
+        external_lock_holder: None,
+        db_exists: true,
+        db_path: "fixture/state.sqlite3".to_owned(),
+        config_path: "fixture/config.toml".to_owned(),
+        config_error: None,
+        auth: AuthStatusDto::default(),
+        schedule: ScheduleDto::default(),
+        live_watch: LiveWatchStatusDto::default(),
+        album_count: 0,
+        rev: 0,
+        db_version: String::new(),
+    }
+}
+
+#[gpui::test]
+fn pending_local_settings_only_replace_unknown_values(cx: &mut gpui::TestAppContext) {
+    let tmp = tempfile::tempdir().expect("create a disposable Settings home");
+    let runtime = DesktopRuntime::with_credential_store(
+        tmp.path().to_owned(),
+        tmp.path().join("config.toml"),
+        tmp.path().join("state.sqlite3"),
+        Arc::new(MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    cx.update(gpui_component::init);
+    let (settings, cx) = cx.add_window_view(|window, cx| {
+        let mut style = Style::current(cx);
+        style.language = Language::En;
+        style.reduce_motion = true;
+        w2g_studio_core::theme::update(cx, style, window.appearance());
+        SettingsPane::new(runtime, window, cx)
+    });
+    // Keep the advanced Schedule controls in view as well.
+    cx.simulate_resize(gpui::size(px(960.), px(840.)));
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+
+    for (section, id, status, loaded) in [
+        (
+            Section::Connections,
+            "settings-weibo-pending",
+            "Checking local settings…",
+            "Fixture Weibo connection error",
+        ),
+        (
+            Section::Schedule,
+            "settings-cleanup-scope-pending",
+            "Checking saved cleanup scope…",
+            "Saved cleanup scope is unavailable.",
+        ),
+        (
+            Section::Storage,
+            "settings-db-path-pending",
+            "Checking Studio status…",
+            "fixture/state.sqlite3",
+        ),
+        (
+            Section::Storage,
+            "settings-config-path-pending",
+            "Checking Studio status…",
+            "fixture/config.toml",
+        ),
+    ] {
+        settings.update(cx, |pane, cx| {
+            pane.settings.update(cx, |state, cx| {
+                state.set_selected_index(section.index(), cx);
+            });
+            pane.app = None;
+            pane.refreshing = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds(id).is_some(), "missing {id}");
+        let before = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("collect the pending Settings tree");
+        assert!(before.contains(status));
+        assert!(!before.contains(loaded));
+
+        settings.update(cx, |pane, cx| {
+            let mut snapshot = fixture();
+            snapshot.auth.weibo_status = ConnectionStatus::ReadError;
+            snapshot.auth.weibo_detail = "Fixture Weibo connection error".to_owned();
+            pane.app = Some(snapshot);
+            // A refresh does not hide a previously loaded value or error.
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds(id).is_none(), "stale {id}");
+        let after = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("collect the refreshed Settings tree");
+        assert!(after.contains(loaded), "missing {loaded} after {id}");
+        assert!(!after.contains(status));
+    }
+}
+
+struct ScheduleControl {
+    pane: Entity<SettingsPane>,
+    saves: Rc<Cell<usize>>,
+}
+
+impl Render for ScheduleControl {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let saves = Rc::clone(&self.saves);
+        self.pane.update(cx, |pane, cx| {
+            div()
+                .id("schedule-fixture")
+                .tab_group()
+                .p_4()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(
+                    div()
+                        .debug_selector(|| "watch-switch-fixture".to_owned())
+                        .child(pane.toggle_control(
+                            "watch-toggle",
+                            "Live Feed Watch",
+                            Toggle::Watch,
+                            window,
+                            cx,
+                        )),
+                )
+                .child(button(
+                    "schedule-save",
+                    "Save Schedule",
+                    pane.schedule_dirty && pane.saving_settings.is_none(),
+                    move |_, _, _| saves.set(saves.get() + 1),
+                ))
+        })
+    }
+}
+
+fn redraw(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+fn click_watch(cx: &mut VisualTestContext) -> Option<()> {
+    redraw(cx);
+    let bounds = cx.debug_bounds("watch-switch-fixture")?;
+    cx.simulate_click(
+        point(bounds.left() + px(10.), bounds.center().y),
+        Modifiers::default(),
+    );
+    cx.run_until_parked();
+    Some(())
+}
+
+fn press(cx: &mut VisualTestContext, key: &str) -> Option<()> {
+    redraw(cx);
+    let keystroke = cx
+        .update(|_, cx| Keystroke::parse_with_os(key, cx.platform_info().os))
+        .ok()?;
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    Some(())
+}
+
+#[gpui::test]
+fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppContext) {
+    let tmp = tempfile::tempdir().expect("create a disposable Settings home");
+    let config = tmp.path().join("config.toml");
+    let database = tmp.path().join("state.sqlite3");
+    let runtime = DesktopRuntime::with_credential_store(
+        tmp.path().to_owned(),
+        config.clone(),
+        database.clone(),
+        Arc::new(MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    cx.update(gpui_component::init);
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        let mut style = Style::current(cx);
+        style.language = Language::En;
+        w2g_studio_core::theme::update(cx, style, window.appearance());
+        SettingsPane::new(runtime, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    pane.update(cx, |pane, cx| {
+        pane.settings.update(cx, |state, cx| {
+            state.set_selected_index(Section::Schedule.index(), cx);
+        });
+        cx.notify();
+    });
+
+    let names = [
+        "Live Feed Watch interval in minutes",
+        "Daily sync times",
+        "Sync interval in hours",
+        "Daily cleanup times",
+        "Cleanup interval in hours",
+    ];
+    for values in [[""; 5], ["45", "09:15, 20:45", "6", "04:20", "12"]] {
+        pane.update_in(cx, |pane, window, cx| {
+            for (input, value) in pane.timers.iter().zip(values) {
+                input.update(cx, |input, cx| input.set_value(value, window, cx));
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        redraw(cx);
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("capture the rendered schedule accessibility tree");
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let nodes = tree["nodes"].as_object().expect("find AccessKit nodes");
+        for (name, expected) in names.into_iter().zip(values) {
+            let present: Vec<_> = nodes
+                .values()
+                .filter_map(|node| node.get("aria"))
+                .filter(|aria| {
+                    aria["role"].as_str() == Some("TextInput")
+                        && aria["label"].as_str() == Some(name)
+                })
+                .map(|aria| aria["value"].as_str().unwrap_or_default())
+                .collect();
+            assert_eq!(present, [expected], "{name}");
+        }
+    }
+    assert!(!config.exists() && !database.exists());
+}
+
+#[gpui::test]
+fn schedule_switch_keeps_keyboard_edits_in_the_draft(cx: &mut gpui::TestAppContext) {
+    let tmp = tempfile::tempdir().expect("create a disposable Settings home");
+    let config = tmp.path().join("config.toml");
+    let runtime = DesktopRuntime::with_credential_store(
+        tmp.path().to_owned(),
+        config.clone(),
+        tmp.path().join("state.sqlite3"),
+        Arc::new(MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    cx.update(gpui_component::init);
+    let saves = Rc::new(Cell::new(0));
+    let observed_saves = Rc::clone(&saves);
+    let (control, cx) = cx.add_window_view(move |window, cx| ScheduleControl {
+        pane: cx.new(|cx| SettingsPane::new(runtime, window, cx)),
+        saves: observed_saves,
+    });
+    let pane = control.read_with(cx, |control, _| control.pane.clone());
+    cx.run_until_parked();
+    pane.update_in(cx, |pane, window, cx| {
+        let app = fixture();
+        pane.bind_schedule(&app.schedule, window, cx);
+        pane.app = Some(app);
+        // Keep Save enabled while both keyboard activations change Watch.
+        pane.set_schedule_flag(Toggle::Sync, true, cx);
+    });
+
+    redraw(cx);
+    let watch_focus = cx.update(|window, cx| {
+        window.focus_next(cx);
+        window
+            .focused(cx)
+            .expect("tab to the Live Feed Watch switch")
+    });
+    cx.update(|window, cx| {
+        window.focus_next(cx);
+        assert!(!watch_focus.is_focused(window), "tab from Watch to Save");
+    });
+    assert_eq!(press(cx, "space"), Some(()));
+    assert_eq!(
+        saves.replace(0),
+        1,
+        "the previously focused Save button is keyboard-active"
+    );
+
+    assert_eq!(click_watch(cx), Some(()));
+    cx.update(|window, _| assert!(watch_focus.is_focused(window)));
+    pane.read_with(cx, |pane, _| assert!(pane.flags.watch));
+    for (key, checked) in [("space", false), ("enter", true)] {
+        assert_eq!(press(cx, key), Some(()));
+        cx.update(|window, _| assert!(watch_focus.is_focused(window)));
+        pane.read_with(cx, |pane, _| {
+            assert_eq!((pane.flags.watch, pane.schedule_dirty), (checked, true));
+            assert_eq!(
+                pane.app.as_ref().map(|app| app.schedule.live_watch_enabled),
+                Some(false)
+            );
+        });
+        assert_eq!(saves.get(), 0, "{key} must not activate Save");
+    }
+
+    pane.update(cx, |pane, cx| {
+        pane.set_schedule_flag(Toggle::Watch, true, cx);
+        assert!(
+            pane.flags.watch,
+            "a repeat of the same value does not invert it"
+        );
+        pane.saving_settings = Some(Section::Schedule);
+    });
+    assert_eq!(click_watch(cx), Some(()));
+    assert_eq!(press(cx, "space"), Some(()));
+    pane.update_in(cx, |pane, window, cx| {
+        pane.set_schedule_flag(Toggle::Watch, false, cx);
+        assert!(
+            pane.flags.watch,
+            "a callback arriving during Save is ignored"
+        );
+        pane.saving_settings = None;
+        pane.revert_schedule(window, cx);
+        assert_eq!((pane.flags.watch, pane.schedule_dirty), (false, false));
+        pane.app = None;
+    });
+    assert_eq!(click_watch(cx), Some(()));
+    pane.update(cx, |pane, cx| {
+        pane.set_schedule_flag(Toggle::Watch, true, cx);
+        assert_eq!((pane.flags.watch, pane.schedule_dirty), (false, false));
+    });
+    assert_eq!(saves.get(), 0);
+    assert!(
+        !config.exists(),
+        "editing, rejecting, and reverting never saves"
+    );
+}

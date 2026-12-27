@@ -146,7 +146,7 @@ accepted faces.
   [`image_ops.rs`](../../crates/w2g-media/src/image_ops.rs) — orientation-aware
   RGB decoding (`decode_rgb8`), JPEG segment walking, and
   `resize_inter_area_u8`.
-- [`screen/mod.rs`](../../crates/w2g-sync/src/screen/mod.rs) and
+- [`screen.rs`](../../crates/w2g-sync/src/screen.rs) and
   [`screen/candidate.rs`](../../crates/w2g-sync/src/screen/candidate.rs) —
   verdict-to-`ScreenOutcome` mapping, per-candidate screening, and reservation
   hand-off.
@@ -341,8 +341,8 @@ and earliest post time to break quality ties.
 - [`screen/candidate.rs`](../../crates/w2g-sync/src/screen/candidate.rs) —
   post-`/large` quality arbitration hand-off.
 - [`commit/batch.rs`](../../crates/w2g-sync/src/commit/batch.rs) — commit order.
-- [`albums.rs`](../../crates/w2g-db/src/albums.rs) — `get_album_phashes` and
-  `find_uploaded_photos_by_phashes`.
+- [`phash.rs`](../../crates/w2g-db/src/albums/phash.rs) — `get_album_phashes`
+  and `find_uploaded_photos_by_phashes`.
 - [`exif_mutate.rs`](../../crates/w2g-media/src/exif_mutate.rs) —
   `mutate_image_for_fresh_upload` and `mutate_jpeg_for_fresh_upload`.
 

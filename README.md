@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="crates/weibo2gphotos/assets/w2g_logo.png" width="88" height="88" alt=""><br>
+  <img src="crates/w2g-studio-core/assets/w2g_logo.png" width="88" height="88" alt=""><br>
   Weibo2GPhotos
 </h1>
 

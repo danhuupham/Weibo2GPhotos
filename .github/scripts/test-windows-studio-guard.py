@@ -279,18 +279,21 @@ class GuardTests(unittest.TestCase):
         boundary = lines.index("  workflow_dispatch:")
         hidden_exclusion = lines[:boundary] + [
             "      # still part of the YAML path list",
-            "      - '!crates/weibo2gphotos/src/desktop/gpui_ui/**'",
+            "      - '!crates/w2g-studio/src/**'",
         ] + lines[boundary:]
         with self.assertRaises(AssertionError):
             positive_paths(hidden_exclusion)
         for path, expected in (
-                ("crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs", True),
-                ("crates/weibo2gphotos/src/desktop/gpui_ui/theme.rs", True),
-                ("crates/weibo2gphotos/src/desktop/gpui_ui/albums/mod.rs", True),
-                ("crates/weibo2gphotos/src/desktop/gpui_ui/settings.rs", True),
-                ("crates/weibo2gphotos/src/desktop/gpui_ui/future/nested/component.rs", True),
-                ("crates/weibo2gphotos/src/desktop/types.rs", True),
-                ("crates/weibo2gphotos/src/desktop/config_service.rs", True),
+                ("crates/w2g-studio/src/lib.rs", True),
+                ("crates/w2g-studio-core/src/assets.rs", True),
+                ("crates/w2g-platform/src/lock.rs", True),
+                ("crates/w2g-desktop/src/types.rs", True),
+                ("crates/w2g-desktop/src/config_service.rs", True),
+                ("crates/w2g-studio/src/root.rs", True),
+                ("crates/w2g-studio-core/src/theme.rs", True),
+                ("crates/w2g-studio-albums/src/lib.rs", True),
+                ("crates/w2g-studio-settings/src/lib.rs", True),
+                ("crates/w2g-studio-photos/src/future/nested/component.rs", True),
                 (".github/workflows/windows-desktop-preflight.yml", True),
                 (".github/scripts/smoke-windows-studio.py", True),
                 (".github/scripts/test-windows-discard-visual-guard.py", True),
@@ -306,30 +309,32 @@ class GuardTests(unittest.TestCase):
                 ("crates/w2g-core/src/pacing.rs", True),
                 ("crates/w2g-core/src/shutdown.rs", True),
                 ("crates/w2g-core/src/sina_cdn.rs", True),
-                ("crates/w2g-core/src/net/mod.rs", True),
+                ("crates/w2g-core/src/net.rs", True),
                 ("crates/w2g-gphotos/src/error.rs", True),
                 ("crates/w2g-weibo/src/lib.rs", True),
                 ("crates/w2g-media/Cargo.toml", True),
                 ("crates/w2g-motion-photo/Cargo.toml", True),
                 ("crates/w2g-native-time/Cargo.toml", True),
+                ("crates/w2g-platform/Cargo.toml", True),
                 ("crates/w2g-sync/Cargo.toml", True),
+                ("crates/w2g-desktop/Cargo.toml", True),
                 ("crates/weibo2gphotos/examples/studio-demo.rs", True),
                 ("crates/weibo2gphotos/src/lib.rs", True),
-                ("crates/weibo2gphotos/src/app_ops.rs", True),
+                ("crates/w2g-desktop/src/app_ops.rs", True),
                 ("crates/weibo2gphotos/src/error.rs", True),
-                ("crates/weibo2gphotos/src/formatting.rs", True),
+                ("crates/w2g-desktop/src/formatting.rs", True),
                 ("crates/weibo2gphotos/build.rs", True),
                 ("rust-toolchain.toml", True),
                 (".cargo/config.toml", True),
                 ("crates/weibo2gphotos/Cargo.toml", True),
                 ("crates/xtask/src/main.rs", False),
-                ("crates/weibo2gphotos/src/cli/mod.rs", False),
+                ("crates/weibo2gphotos/src/cli.rs", False),
                 ("docs/design/desktop-studio-ui.md", False),
                 ("Cargo.lock", True),
                 ("Cargo.toml", True),
-                ("crates/weibo2gphotos/src/desktop_extra/mod.rs", False),
+                ("crates/weibo2gphotos/src/desktop_extra.rs", False),
                 ("crates/w2g-core/src_extra/future.rs", False),
-                ("crates/w2g-sync/tests/maintenance_tests.rs", False),
+                ("crates/w2g-sync/tests/it/maintenance.rs", False),
                 ("crates/w2g-motion-photo/README.md", False),
                 ("", False)):
             with self.subTest(path=path):
@@ -339,12 +344,16 @@ class GuardTests(unittest.TestCase):
         # listing imports missed newly reached provider and teardown paths.
         repo = workflow.parents[2]
         for source_dir in (
-                "crates/w2g-core/src", "crates/w2g-db/src", "crates/w2g-gphotos/src",
-                "crates/w2g-media/src", "crates/w2g-motion-photo/src", "crates/w2g-native-time/src",
+                "crates/w2g-core/src", "crates/w2g-db/src", "crates/w2g-desktop/src",
+                "crates/w2g-gphotos/src", "crates/w2g-media/src", "crates/w2g-motion-photo/src",
+                "crates/w2g-native-time/src", "crates/w2g-platform/src",
                 "crates/w2g-sync/src", "crates/w2g-weibo/src",
-                "crates/weibo2gphotos/src/desktop", "crates/weibo2gphotos/src/platform",
-                "crates/weibo2gphotos/src/services", "crates/weibo2gphotos/assets",
-                "crates/weibo2gphotos/locales"):
+                "crates/w2g-studio-core/src", "crates/w2g-studio-core/assets",
+                "crates/w2g-studio-core/locales", "crates/w2g-studio-albums/src",
+                "crates/w2g-studio-photos/src", "crates/w2g-studio-settings/src",
+                "crates/w2g-studio-monitor/src", "crates/w2g-studio/src",
+                "crates/w2g-studio/tests/ui",
+                "crates/weibo2gphotos/assets"):
             files = [path.relative_to(repo).as_posix() for path in (repo / source_dir).rglob("*")
                      if path.is_file()]
             self.assertTrue(files, source_dir)

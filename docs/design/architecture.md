@@ -2,7 +2,7 @@
 
 [Documentation](../README.md#design-decisions) ·
 [Rust](#rust-first-architecture) · [Upgrades](#technology-and-version-policy) ·
-[Layers](#four-layer-crate-topology) ·
+[Layers](#crate-layer-topology) ·
 [Crate ownership](#crate-ownership-and-boundaries) ·
 [Lints](#strict-lint-governance) · [Quality gate](#quality-gate)
 
@@ -115,39 +115,78 @@ adjust workspace requirements as needed, run `cargo update` and review the
 lockfile diff. Then run the full quality gate. An unavailable registry or rustup
 server need not block unrelated work.
 
-## Four-layer crate topology
+## Crate layer topology
 
-**Decision.** Organize the workspace into four acyclic application layers
+**Decision.** Organize the workspace into strictly acyclic application layers
 (`default-members` in [`Cargo.toml`](../../Cargo.toml)), a Windows-only native
 information leaf below layer 0, and standalone dev crates (`xtask` and
 `w2g-guard-hook`) under [`crates/`](../../crates/), isolating leaf primitives,
-single-purpose adapters, headless orchestration, and the Windows desktop host.
+single-purpose adapters, headless orchestration, headless desktop backend,
+shared GPUI Studio foundation, independent GPUI workspace crates, Studio shell,
+and the CLI/binary host.
 
-**Context.** This keeps GUI, SQLite, HTTP and Windows APIs out of shared core
-code and lets each adapter be tested independently.
+**Context.** This keeps GUI, SQLite, HTTP and OS FFI out of shared core and
+headless backend code, keeps Studio workspaces isolated from each other, and
+lets each layer be tested independently.
 
 ### Layer rules
 
 Arrows point from each layer to the layers it can depend on. Application
-dependencies always flow downward.
+dependencies always flow downward, and GPUI crates are confined strictly to the
+Studio layers (`w2g-studio*`).
 
 ```mermaid
 flowchart TD
-    host["3 · CLI and Desktop Studio"] --> sync["2 · Sync and maintenance"]
-    sync --> adapters["1 · Data, media and network"]
+    host["5 · CLI and binary host (weibo2gphotos)"] --> studio["4c · Studio shell (w2g-studio)"]
+    studio --> features["4b · Independent Studio workspaces"]
+    features --> studioCore["4a · Studio core (w2g-studio-core)"]
+    studioCore --> desktop["3 · Headless desktop backend (w2g-desktop)"]
+    desktop --> sync["2 · Sync and maintenance (w2g-sync)"]
+    sync --> adapters["1 · Data, media, network and OS platform"]
     adapters --> core["0 · Shared types and utilities"]
+    host --> desktop
+    host --> sync
     host --> adapters
     host --> core
+    studio --> studioCore
+    studio --> desktop
+    studio --> adapters
+    studio --> core
+    features --> desktop
+    features --> sync
+    features --> adapters
+    features --> core
+    studioCore --> sync
+    studioCore --> core
+    desktop --> adapters
+    desktop --> core
     sync --> core
     core --> native["Native leaf · Windows time"]
 ```
 
-- **Layer 3** is the sole composition root. It combines the CLI, native Studio,
-  Windows tray shell and platform hooks such as Win32 EcoQoS thread priority.
-- **Layer 2** coordinates headless sync, maintenance, cover curation and album
-  sharding.
-- **Layer 1** isolates adapters from one another. The network clients enable the
-  core `net` feature for DNS and CDN primitives.
+- **Layer 5** is the application composition root (`weibo2gphotos`). It owns
+  the CLI, binary entry points (`weibo2gphotos`, `weibo2gphotos-studio`), and
+  demo examples, delegating native Studio startup to `w2g-studio` (optional on
+  Linux so headless installs link zero GPUI).
+- **Layer 4c** (`w2g-studio`) is the GPUI Desktop Studio shell: `StudioRoot`,
+  Activity Sheet, Quick Launcher, native window/tray integration, offline demo
+  harness, and cross-workspace GPUI UI tests.
+- **Layer 4b** isolates the four GPUI Studio workspaces from one another with
+  zero cross-dependencies: `w2g-studio-albums`, `w2g-studio-photos`,
+  `w2g-studio-settings`, and `w2g-studio-monitor`.
+- **Layer 4a** (`w2g-studio-core`) owns shared Studio UI primitives: `locales/`
+  and `rust-i18n`, bundled fonts/themes/logo assets, theme/appearance,
+  preferences, typed routes, notices, sync-plan dialog, diagnostics, shared
+  inputs, and thumbnail helpers.
+- **Layer 3** (`w2g-desktop`) is the headless desktop backend runtime: jobs,
+  scheduler, live feed watcher, loopback IPC, dashboard cache and shared
+  services, with zero GPUI dependencies.
+- **Layer 2** (`w2g-sync`) coordinates headless sync, maintenance, cover
+  curation and album sharding.
+- **Layer 1** isolates adapters from one another (`w2g-db`, `w2g-media`,
+  `w2g-weibo`, `w2g-gphotos`, `w2g-platform`). Network adapters enable the core
+  `net` feature; `w2g-platform` owns all non-time OS FFI (locks, keyring,
+  Win32 EcoQoS and narrow window/session helpers).
 - **Layer 0** has no internal application dependencies. The core's sole
   lower-level exception is the Windows-only native time information leaf;
   no other crate may depend directly on it. The leaf depends only on
@@ -160,22 +199,56 @@ inventories.
 
 | Layer | Crate | Depends on | Responsibility |
 | :--- | :--- | :--- | :--- |
-| Native leaf | [`w2g-native-time`](../../crates/w2g-native-time/Cargo.toml) | None | [Read-only Windows zone flags and biases](../../crates/w2g-native-time/src/lib.rs), the sole safe FFI boundary below the app host |
+| Native leaf | [`w2g-native-time`](../../crates/w2g-native-time/Cargo.toml) | None | [Read-only Windows zone flags and biases](../../crates/w2g-native-time/src/lib.rs), guarded to one read-only WinAPI call alongside [`w2g-platform`](../../crates/w2g-platform/Cargo.toml) |
 | 0 | [`w2g-core`](../../crates/w2g-core/Cargo.toml) | Native leaf on Windows only | [Domain types and shared primitives](../../crates/w2g-core/src/lib.rs), configuration, credentials, pacing and shared helpers |
 | 0 | [`w2g-motion-photo`](../../crates/w2g-motion-photo/Cargo.toml) | None | Dependency-free [JPEG Motion Photo muxing](media-formats.md#live-photo-muxing) |
 | 1 | [`w2g-db`](../../crates/w2g-db/Cargo.toml) | 0 | [SQLite stores](../../crates/w2g-db/src/lib.rs), schema, queries and transactions |
 | 1 | [`w2g-media`](../../crates/w2g-media/Cargo.toml) | 0 | [Image processing](../../crates/w2g-media/src/lib.rs), YuNet, screening, EXIF and perceptual hashes |
 | 1 | [`w2g-weibo`](../../crates/w2g-weibo/Cargo.toml) | 0 with `net` | [Weibo client](../../crates/w2g-weibo/src/lib.rs), sessions, discovery and media fetch |
 | 1 | [`w2g-gphotos`](../../crates/w2g-gphotos/Cargo.toml) | 0 with `net` | [Google Photos RPCs](../../crates/w2g-gphotos/src/lib.rs), authentication, uploads and library operations |
+| 1 | [`w2g-platform`](../../crates/w2g-platform/Cargo.toml) | 0 | [OS platform adapter](../../crates/w2g-platform/src/lib.rs): process locks, keyring, startup registry, signals, session-end handling and narrow Win32 FFI wrappers |
 | 2 | [`w2g-sync`](../../crates/w2g-sync/Cargo.toml) | 0–1 | [Headless pipeline](../../crates/w2g-sync/src/lib.rs), discovery, screening, commits and maintenance |
-| 3 | [`weibo2gphotos`](../../crates/weibo2gphotos/Cargo.toml) | 0–2 with `net` | [Application host](../../crates/weibo2gphotos/src/lib.rs), CLI, platform credentials and GPUI Studio |
+| 3 | [`w2g-desktop`](../../crates/w2g-desktop/Cargo.toml) | 0–2 with `net` | [Headless desktop backend](../../crates/w2g-desktop/src/lib.rs): runtime, jobs, scheduler, live watcher, loopback IPC, dashboard cache and shared services |
+| 4a | [`w2g-studio-core`](../../crates/w2g-studio-core/Cargo.toml) | 0–3 | [Shared Studio foundation](../../crates/w2g-studio-core/src/lib.rs): i18n catalogs, bundled assets, theme, preferences, routes, notices, sync-plan dialog, diagnostics, inputs and thumbnails |
+| 4b | [`w2g-studio-albums`](../../crates/w2g-studio-albums/Cargo.toml) | 0–3, 4a | [Albums workspace](../../crates/w2g-studio-albums/src/lib.rs): profile editor, draft validation, virtual roster, binding and cover curation sheet |
+| 4b | [`w2g-studio-photos`](../../crates/w2g-studio-photos/Cargo.toml) | 0–3, 4a | [Photos workspace](../../crates/w2g-studio-photos/src/lib.rs): photo grid, filters, face crops, Loupe and page-scoped cleanup |
+| 4b | [`w2g-studio-settings`](../../crates/w2g-studio-settings/Cargo.toml) | 0–3, 4a | [Settings workspace](../../crates/w2g-studio-settings/src/lib.rs): schedules, appearance, accounts, Weibo QR and embedded Google Photos sign-in |
+| 4b | [`w2g-studio-monitor`](../../crates/w2g-studio-monitor/Cargo.toml) | 0–3, 4a | [Monitoring workspaces](../../crates/w2g-studio-monitor/src/lib.rs): Dashboard, Album Status, History, Issues and Activity presentation |
+| 4c | [`w2g-studio`](../../crates/w2g-studio/Cargo.toml) | 0–3, 4a–4b | [Desktop Studio shell](../../crates/w2g-studio/src/lib.rs): `StudioRoot`, Activity Sheet, Quick Launcher, native window/tray host, offline demo and cross-workspace UI tests |
+| 5 | [`weibo2gphotos`](../../crates/weibo2gphotos/Cargo.toml) | 0–3, 4c (optional on Linux) | [CLI and binary host](../../crates/weibo2gphotos/src/lib.rs), headless CLI commands and launcher binaries |
 
 The developer crates sit outside `default-members`.
 
 | Crate | Depends on | Responsibility |
 | :--- | :--- | :--- |
 | [`xtask`](../../crates/xtask/Cargo.toml) | None | [Quality gate and hooks](#quality-gate) |
-| [`w2g-guard-hook`](../../crates/w2g-guard-hook/Cargo.toml) | Layer 0 | The [`guard_hook` module](../../crates/w2g-guard-hook/src/lib.rs) implements `w2g-guard-hook.exe`. The [client integrations](../README.md#workspace-rust-mcp-servers) use it to guard commands, file edits and patch targets. [guard_command.ps1](../../.agents/hooks/guard_command.ps1) supplies a minimal fallback when the binary is unavailable. |
+| [`w2g-guard-hook`](../../crates/w2g-guard-hook/Cargo.toml) | Layer 0 | The [`guard_hook` module](../../crates/w2g-guard-hook/src/guard_hook.rs) implements `w2g-guard-hook.exe`. The [client integrations](../README.md#workspace-rust-mcp-servers) use it to guard commands, file edits and patch targets. [guard_command.ps1](../../.agents/hooks/guard_command.ps1) supplies a minimal fallback when the binary is unavailable. |
+
+### Modules and tests
+
+- All crates use Rust 2024 self-named module files (a parent source file next
+  to its child directory, such as
+  [`cdn.rs`](../../crates/w2g-weibo/src/cdn.rs) and
+  [`album_split.rs`](../../crates/w2g-sync/src/maint/album_split.rs)),
+  enforced workspace-wide by `clippy::mod_module_files` and
+  [`workspace_guards.rs`](../../crates/xtask/src/workspace_guards.rs) with no
+  `mod.rs` files under `crates/*/src` or `crates/*/tests`.
+- Keep public imports stable when splitting a module. For example,
+  [desktop types](../../crates/w2g-desktop/src/types.rs) re-export the job,
+  library, settings and error types. The
+  [CLI router](../../crates/weibo2gphotos/src/cli/dispatch.rs) delegates to
+  [command handlers](../../crates/weibo2gphotos/src/cli/dispatch) that share
+  the same `CliIo` and lock helpers.
+- Keep short unit tests inline (`#[cfg(test)] mod tests { ... }`). Extract a
+  sibling test module (such as
+  [`cdn/tests.rs`](../../crates/w2g-weibo/src/cdn/tests.rs)) only when a test
+  suite grows large or the module already uses a child directory.
+- Consolidate each crate's Cargo integration tests into a single `it` binary
+  (such as [`w2g-sync` integration tests](../../crates/w2g-sync/tests/it/main.rs),
+  plus a feature-gated [`ui` binary](../../crates/w2g-studio/tests/ui/main.rs)
+  for `w2g-studio*` crates) so Cargo links each
+  crate's integration suite once while keeping per-domain submodules filterable
+  (`cargo test -p <crate> --test it <mod>::`).
 
 ### Cross-cutting invariants
 
@@ -184,9 +257,17 @@ The developer crates sit outside `default-members`.
 - All `state.sqlite3` schema checks, SQL queries, and transactions stay inside
   `w2g-db`. Read-only consumers use `ReadOnlyDb` or `ReadOnlyPool`, while
   writers use `SyncDatabase`.
-- All existing non-host crates, including `w2g-core`, forbid unsafe code.
-  The native time leaf exposes only a safe record and guarded system query;
-  date calculations remain in the pure core.
+- Every crate except [`w2g-platform`](../../crates/w2g-platform/Cargo.toml) and
+  the guarded single-call Windows time leaf forbids unsafe code (`#![forbid(unsafe_code)]`).
+  `w2g-platform` owns all non-time OS FFI behind safe Rust APIs.
+- GPUI crates (`gpui`, `gpui-component`, `gpui_platform`, `gpui-kit-assets`)
+  are confined to the Studio layers (`w2g-studio*`). Headless layers (`0`
+  through `3`, including `w2g-desktop`) and the CLI host (`weibo2gphotos`)
+  never depend directly on GPUI crates.
+- Layer 4b Studio workspaces (`w2g-studio-albums`, `w2g-studio-photos`,
+  `w2g-studio-settings`, `w2g-studio-monitor`) never depend on one another;
+  shared Studio primitives live in `w2g-studio-core` and cross-workspace
+  coordination lives in `w2g-studio`.
 - `w2g-core` exposes `media_magic` so `w2g-media` and `w2g-weibo` share
   magic-byte sniffers and filename parsers without cross-layer dependencies.
 
@@ -254,7 +335,7 @@ correctly. Keep these checks distinct:
 | :--- | :--- |
 | CLI and native smoke | The packaged headless CLI runs independently of the GUI. [Native Linux smoke](../../.github/scripts/smoke-linux-studio.sh) shows a mapped X11 window from the launched PID, reads a synthetic album through authenticated IPC, and checks two clean shutdown paths: authenticated IPC and a window-manager Close with no unsaved edits. Both leave the fixture config unchanged. Neither signs in or syncs. |
 | GPUI interaction | Drive a real control (click, key, edit, or confirm) in the test window. Assert the exact request and selected scope or the blocked action, not just a title, a widget, or a success toast. Capture the typed intent at an injected edge; never send it to a live service. |
-| Workflow behavior | Invoke the real CLI command handler or job entry point against temporary SQLite and a stateful fake for external calls. Assert the selected and untouched items, stored database state, number and order of side effects, and the result of a safe retry after a partial failure. [Destination binding](../../crates/w2g-sync/tests/destination_bindings.rs) and [repair fencing](../../crates/w2g-sync/tests/repair_fencing.rs) are examples of workflow fixtures, not startup checks. |
+| Workflow behavior | Invoke the real CLI command handler or job entry point against temporary SQLite and a stateful fake for external calls. Assert the selected and untouched items, stored database state, number and order of side effects, and the result of a safe retry after a partial failure. [Destination binding](../../crates/w2g-sync/tests/it/destination_bindings.rs) and [repair fencing](../../crates/w2g-sync/tests/it/repair_fencing.rs) are examples of workflow fixtures, not startup checks. |
 
 For risky rules, pair the blocked outcome with a valid action that must
 succeed. For example, a conflicting album must send no writes while a valid

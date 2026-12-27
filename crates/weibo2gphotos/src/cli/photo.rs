@@ -72,12 +72,7 @@ struct PhotoRequeueJson<'a> {
     summary: &'a RequeueStatusSummary,
 }
 
-pub(crate) fn format_weibo_url(detail: &PhotoDetail) -> String {
-    detail.bid.as_deref().filter(|b| !b.is_empty()).map_or_else(
-        || format!("https://m.weibo.cn/detail/{}", detail.item.post_id),
-        |bid| format!("https://weibo.com/{}/{bid}", detail.item.uid),
-    )
-}
+pub(crate) use w2g_desktop::formatting::format_weibo_url;
 
 fn invalid_input(msg: impl Into<String>) -> AppError {
     AppError::Sync(SyncError::InvalidInput(msg.into()))

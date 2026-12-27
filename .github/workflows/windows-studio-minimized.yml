@@ -5,8 +5,10 @@ on:
     paths:
       - '.github/workflows/windows-studio-minimized.yml'
       - '.github/scripts/smoke-windows-studio-minimized.py'
-      - 'crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs'
-      - 'crates/weibo2gphotos/src/desktop/shell/window.rs'
+      - 'crates/w2g-platform/src/win32.rs'
+      - 'crates/w2g-studio/src/root.rs'
+      - 'crates/w2g-studio/src/root/**'
+      - 'crates/w2g-studio/src/shell/window.rs'
   workflow_dispatch:
 
 permissions:

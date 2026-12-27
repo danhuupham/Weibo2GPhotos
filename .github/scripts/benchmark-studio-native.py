@@ -93,7 +93,16 @@ SCENARIOS = {"normal": 500, "large": 2_000_000, "edge": 900, "empty": 0, "errors
 
 def prepare(worktree):
     """Instrument ONLY an archived build copy; keep production UI/data paths unchanged."""
-    path = worktree / "crates/weibo2gphotos/src/desktop/demo/mod.rs"
+    for candidate in (
+        worktree / "crates/w2g-studio/src/demo.rs",
+        worktree / "crates/weibo2gphotos/src/desktop/demo.rs",
+        worktree / "crates/weibo2gphotos/src/desktop/demo/mod.rs",
+    ):
+        if candidate.is_file():
+            path = candidate
+            break
+    else:
+        raise RuntimeError("could not locate Studio demo source in worktree")
     source = path.read_text()
     old = '''    let home = tempfile::Builder::new().prefix("w2g-demo-").tempdir()?;
     let path = home.path().join("demo.sqlite3");

@@ -3,7 +3,6 @@
 use std::io::Write;
 use std::path::Path;
 
-use crate::desktop::types::{ActiveJobDto, AppStateDto, JobKind};
 use serde::{Deserialize, Serialize};
 use w2g_core::config::resolve_lock_path_with_root;
 use w2g_core::config_profiles::parse_csv_values;
@@ -15,12 +14,13 @@ use w2g_db::{
     DbError, DbStats, ReadOnlyDb, ResetAccountOutcome, ResetMode, SyncDatabase, SyncRunRecord,
     TopFailure,
 };
+use w2g_desktop::types::{ActiveJobDto, AppStateDto, JobKind};
 
 use crate::cli::OutputFormat;
 use crate::cli::foreground::{ForegroundService, probe_foreground_service};
-use crate::desktop::ipc::{app_lock_path_for_db, fetch_app_state, probe_running_app};
 use crate::error::AppError;
-use crate::platform::lock::{ProcessLock, parse_holder_pid};
+use w2g_desktop::ipc::{app_lock_path_for_db, fetch_app_state, probe_running_app};
+use w2g_platform::lock::{ProcessLock, parse_holder_pid};
 
 /// Recent runs carried in the `status` report (text mode prints only the latest).
 const STATUS_RECENT_RUNS_LIMIT: usize = 10;

@@ -84,7 +84,7 @@ of the following.
 
 **Where it lives.**
 
-- [`discovery/mod.rs`](../../crates/w2g-sync/src/discovery/mod.rs) —
+- [`discovery.rs`](../../crates/w2g-sync/src/discovery.rs) —
   `discover_uid`, `discover_pages`, and `fetch_post_detail_with_client`.
 - [`rotation.rs`](../../crates/w2g-sync/src/scheduler/rotation.rs) — two-tier
   discovery scheduling, adaptive freshness backoff, and completion checks.
@@ -194,7 +194,7 @@ reconciliation.
   wall discovery and startup metadata and reuses the cached `FaceAnalyzer`.
 - Each photo gets at most one queue attempt per watch run. The inclusive limit
   on prior failures is
-  [`WATCH_MAX_PENDING_ATTEMPTS`](../../crates/weibo2gphotos/src/desktop/jobs.rs).
+  [`WATCH_MAX_PENDING_ATTEMPTS`](../../crates/w2g-desktop/src/jobs.rs).
   Photos above it stay pending for a regular sync. Terminal `failed` photos stay
   out of the queue.
 - Studio tracks newly discovered `(uid, post_id)` pairs in memory, including
@@ -203,7 +203,7 @@ reconciliation.
   successful Watch poll, even after restarting Studio, only those late photos
   (not untouched siblings) can start their first attempt without a regular Sync.
   After that, the normal retry limit applies.
-  [`JobRunner`](../../crates/weibo2gphotos/src/desktop/jobs_sync.rs) drops a
+  [`JobRunner`](../../crates/w2g-desktop/src/jobs/sync.rs) drops a
   post from memory once it has no unattempted photos and rechecks the queue and
   configured accounts under the run lock before starting a worker.
 - A clean empty poll saves its session watermark before checking for retries, so
@@ -294,13 +294,13 @@ timestamps, and no Live Photo companion, so every entry needs a second request.
 
 **Where it lives.**
 
-- [`client.rs`](../../crates/w2g-weibo/src/client.rs) — `get_image_wall`
-  (`ImageWallPage`), `get_post_detail`, and `WeiboError`.
+- [`request.rs`](../../crates/w2g-weibo/src/client/request.rs) —
+  `get_image_wall` (`ImageWallPage`), `get_post_detail`, and `WeiboError`.
 - [`parser.rs`](../../crates/w2g-weibo/src/parser.rs) —
   `parse_image_wall_response`, `parse_post_str`, `scraper`-backed
   `clean_html_text`, and media extraction (cursor normalization lives in
   `w2g_core::models`).
-- [`discovery/mod.rs`](../../crates/w2g-sync/src/discovery/mod.rs) —
+- [`discovery.rs`](../../crates/w2g-sync/src/discovery.rs) —
   `discover_uid`, `discover_pages`, and `fetch_post_detail_with_client`.
 - [`discovery.rs`](../../crates/w2g-db/src/discovery.rs) —
   `record_discovery_page`.
@@ -377,7 +377,7 @@ stopped run from losing work or re-crawling from page 1.
   progress, while commits advance stats until a post's photos all settle.
 - Only the discovery thread touches `AdaptivePacer`, so processing never
   disturbs the anti-crawl pacing.
-- [`streaming_prefetch.rs`](../../crates/w2g-sync/src/scheduler/streaming_prefetch.rs)
+- [`feeder.rs`](../../crates/w2g-sync/src/scheduler/streaming_prefetch/feeder.rs)
   decouples network-I/O workers from CPU screening workers behind prioritized
   queues, removing per-album serialization and batch straggler barriers. Network
   concurrency follows `AutoBalancer`; CPU screening uses a separately bounded
@@ -454,12 +454,12 @@ stopped run from losing work or re-crawling from page 1.
   [`streaming_upload.rs`](../../crates/w2g-sync/src/scheduler/streaming_upload.rs)
   — decoupled download/screening workers, continuous Stage 1 upload pool, and
   `COMMIT_BATCH_SIZE`-packed Stage 2 commit loop.
-- [`commit_group.rs`](../../crates/w2g-sync/src/scheduler/commit_group.rs) —
+- [`settle.rs`](../../crates/w2g-sync/src/scheduler/commit_group/settle.rs) —
   `commit_prepared_batch`, `discard_prepared_batches`, and batch settlement
   helpers.
 - [`run.rs`](../../crates/w2g-sync/src/scheduler/run.rs) —
   `sync_all_albums_discovery_first`.
-- [`discovery/mod.rs`](../../crates/w2g-sync/src/discovery/mod.rs) —
+- [`discovery.rs`](../../crates/w2g-sync/src/discovery.rs) —
   `discover_uid` and `discover_pages`.
 - [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs)
   — builds post captions, normalized `/large/` candidates, and pending
@@ -467,7 +467,7 @@ stopped run from losing work or re-crawling from page 1.
 - [`discovery.rs`](../../crates/w2g-db/src/discovery.rs) — `DiscoveryStore`,
   `peek_album_pending_head_filtered`, `collect_album_pending_chunk`, and
   cursors.
-- [`photos.rs`](../../crates/w2g-db/src/photos.rs) —
+- [`commits.rs`](../../crates/w2g-db/src/photos/commits.rs) —
   `find_same_album_pid_verdict`, `record_album_batch_sync`, `record_batch_sync`,
   and `record_photo_failure`.
 - [`batch.rs`](../../crates/w2g-sync/src/commit/batch.rs) — `commit_batch`.
@@ -507,11 +507,13 @@ pipelines saturated without OOM or rate-limit spirals.
   `400`/`401`/`403`/`404` (upload `410` counts as pressure); download pressure
   also excludes `410`, oversized bodies and disallowed hosts. Permanent
   per-photo errors never throttle concurrency within their side's list.
-- [`streaming_upload.rs`](../../crates/w2g-sync/src/scheduler/streaming_upload.rs)
+- [`stage_worker.rs`](../../crates/w2g-sync/src/scheduler/streaming_upload/stage_worker.rs)
   runs persistent `w2g-upload-*` threads gated by `target_upload()`. They retry
-  every non-authentication Stage 1 failure once and park items with
-  [stored upload progress](./uploading-and-albums.md#upload-failures) in
-  separate recovery chunks, keeping normal commit chunks full.
+  every non-authentication Stage 1 failure once.
+  [Chunk assembly](../../crates/w2g-sync/src/scheduler/streaming_upload/chunking.rs)
+  groups items with
+  [stored upload progress](./uploading-and-albums.md#upload-failures) separately
+  to keep normal commit chunks full.
 - On attach `HTTP 404` in the recovered-key full-upload path
   (`full_upload_batch` when recovered keys exist), `commit_batch` isolates dead
   persisted keys. Only those items get a forced re-upload. A second 404 clears
@@ -606,6 +608,6 @@ pipelines saturated without OOM or rate-limit spirals.
 decoupled buffering, balancing, and upload orchestration live in
 [`ready_pool.rs`](../../crates/w2g-sync/src/scheduler/ready_pool.rs),
 [`balancer.rs`](../../crates/w2g-sync/src/scheduler/balancer.rs),
-[`streaming_prefetch.rs`](../../crates/w2g-sync/src/scheduler/streaming_prefetch.rs),
+[`pool.rs`](../../crates/w2g-sync/src/scheduler/streaming_prefetch/pool.rs),
 and
-[`streaming_upload.rs`](../../crates/w2g-sync/src/scheduler/streaming_upload.rs).
+[`slot_gate.rs`](../../crates/w2g-sync/src/scheduler/streaming_upload/slot_gate.rs).

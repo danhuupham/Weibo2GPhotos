@@ -1,29 +1,28 @@
 //! Year-sharded overflow album planning, inspection, and live Google Photos split/rebalance.
 
-#![expect(
-    clippy::self_named_module_files,
-    reason = "album_split.rs is the documented public module path; submodules live in album_split/ per the module split"
-)]
-
+mod backfill;
+mod cleanup;
 mod exec;
 mod membership;
 mod plan;
+mod probe;
+mod repair;
 mod resume;
 
 use serde::{Deserialize, Serialize};
 use w2g_core::datetime::format_album_shard_title;
 use w2g_db::AlbumShardRecord;
 
-pub use exec::{
-    AlbumRepairSummary, RepairRunCtx, enqueue_album_repair, enqueue_drifted_album_repairs,
-    repair_album_now, run_pending_repairs, split_albums_pass, split_albums_pass_with_client,
-};
-pub(crate) use exec::{check_repair_bindings, enqueue_selected_album_repairs};
 pub use membership::{MembershipReport, repair_shard_membership};
 pub use plan::{
     count_years, inspect_album_shards, plan_album_split_ro, plan_year_ranges,
     shard_layout_needs_rebalance,
 };
+pub use repair::{
+    AlbumRepairSummary, RepairRunCtx, enqueue_album_repair, enqueue_drifted_album_repairs,
+    repair_album_now, run_pending_repairs, split_albums_pass, split_albums_pass_with_client,
+};
+pub(crate) use repair::{check_repair_bindings, enqueue_selected_album_repairs};
 
 /// Per-year uploaded count entry returned by [`inspect_album_shards`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,0 +1,103 @@
+[package]
+name = "w2g-studio"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "GPUI Desktop Studio shell: StudioRoot, launcher, native window, tray, demo, and cross-workspace UI tests"
+
+[[test]]
+name = "ui"
+path = "tests/ui/main.rs"
+required-features = ["gpui-ui-test"]
+
+[features]
+# Linux headless workspace checks do not link GPUI.
+gpui-studio = [
+    "w2g-studio-core/gpui-studio",
+    "w2g-studio-albums/gpui-studio",
+    "w2g-studio-photos/gpui-studio",
+    "w2g-studio-settings/gpui-studio",
+    "w2g-studio-monitor/gpui-studio",
+    "dep:async-channel",
+    "dep:gpui",
+    "dep:gpui-component",
+    "dep:gpui-kit-assets",
+    "dep:gpui_platform",
+    "dep:image",
+    "dep:jiff",
+    "dep:rand",
+    "dep:rust-embed",
+    "dep:tempfile",
+]
+studio-demo = [
+    "gpui-studio",
+    "w2g-db/demo",
+    "w2g-desktop/demo",
+    "w2g-studio-core/studio-demo",
+    "w2g-studio-albums/studio-demo",
+    "w2g-studio-photos/studio-demo",
+    "w2g-studio-settings/studio-demo",
+    "w2g-studio-monitor/studio-demo",
+]
+gpui-ui-test = [
+    "gpui-studio",
+    "gpui/test-support",
+    "w2g-desktop/test-support",
+    "w2g-studio-core/gpui-ui-test",
+    "w2g-studio-albums/gpui-ui-test",
+    "w2g-studio-photos/gpui-ui-test",
+    "w2g-studio-settings/gpui-ui-test",
+    "w2g-studio-monitor/gpui-ui-test",
+]
+
+[dependencies]
+w2g-core = { path = "../w2g-core", features = ["net"] }
+w2g-db = { path = "../w2g-db" }
+w2g-desktop = { path = "../w2g-desktop" }
+w2g-platform = { path = "../w2g-platform" }
+w2g-studio-albums = { path = "../w2g-studio-albums" }
+w2g-studio-core = { path = "../w2g-studio-core" }
+w2g-studio-monitor = { path = "../w2g-studio-monitor" }
+w2g-studio-photos = { path = "../w2g-studio-photos" }
+w2g-studio-settings = { path = "../w2g-studio-settings" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+async-channel = { workspace = true, optional = true }
+gpui = { workspace = true, optional = true }
+gpui-component = { workspace = true, optional = true }
+gpui-kit-assets = { workspace = true, optional = true }
+gpui_platform = { workspace = true, features = ["wayland", "x11"], optional = true }
+image = { workspace = true, features = ["jpeg", "png", "webp"], optional = true }
+jiff = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
+rust-embed = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+async-channel.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+gpui-kit-assets.workspace = true
+gpui_platform.workspace = true
+image = { workspace = true, features = ["jpeg", "png", "webp"] }
+jiff.workspace = true
+muda.workspace = true
+rand.workspace = true
+raw-window-handle = "0.6"
+rust-embed.workspace = true
+tempfile.workspace = true
+tray-icon.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
+w2g-db = { path = "../w2g-db", features = ["demo"] }
+w2g-gphotos = { path = "../w2g-gphotos" }
+w2g-sync = { path = "../w2g-sync" }
+w2g-weibo = { path = "../w2g-weibo" }
+
+[lints]
+workspace = true

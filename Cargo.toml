@@ -5,9 +5,17 @@ default-members = [
     "crates/w2g-db",
     "crates/w2g-media",
     "crates/w2g-motion-photo",
+    "crates/w2g-platform",
     "crates/w2g-weibo",
     "crates/w2g-gphotos",
     "crates/w2g-sync",
+    "crates/w2g-desktop",
+    "crates/w2g-studio-core",
+    "crates/w2g-studio-albums",
+    "crates/w2g-studio-photos",
+    "crates/w2g-studio-settings",
+    "crates/w2g-studio-monitor",
+    "crates/w2g-studio",
     "crates/weibo2gphotos",
 ]
 resolver = "2"
@@ -172,7 +180,7 @@ rc_mutex = "warn"
 redundant_type_annotations = "warn"
 renamed_function_params = "warn"
 rest_pat_in_fully_bound_structs = "warn"
-self_named_module_files = "warn"
+mod_module_files = "warn"
 semicolon_outside_block = "warn"
 str_to_string = "warn"
 string_add = "warn"

@@ -1,0 +1,392 @@
+use crate::loupe::{Loupe, LoupeDetailsScroll};
+use crate::{Filters, PhotoPickers, PhotosPane, PickerChoices, Selection, gallery_metrics};
+use gpui::{AppContext as _, Context, Entity, Focusable as _, ScrollHandle, Window};
+use gpui_component::WindowExt as _;
+use gpui_component::input::{InputEvent, InputState};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+use w2g_core::shutdown::StopEvent;
+use w2g_db::ReadOnlyPool;
+use w2g_db::queries::PhotoItem;
+use w2g_desktop::dashboard_cache::DashboardState;
+use w2g_desktop::runtime::DesktopRuntime;
+use w2g_studio_core::input::content_viewport;
+use w2g_studio_core::locale::tr;
+use w2g_studio_core::theme::init_kit;
+use w2g_studio_core::thumbnails::cdn_fetcher;
+#[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+use w2g_sync::maint::photo_actions::{PhotoActionKind, PhotoActionSummary};
+
+impl PhotosPane {
+    pub fn new(runtime: DesktopRuntime, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        init_kit(cx);
+        let note = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find by note…")));
+        let jump = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value("1")
+                .placeholder(tr("Page"))
+        });
+        let mut subscriptions = vec![
+            cx.subscribe_in(
+                &note,
+                window,
+                |this, field, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => this.note_changed(field, window, cx),
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    } => this.submit_note(field, window, cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(&jump, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    }
+                ) {
+                    this.jump_to_page(window, cx);
+                }
+            }),
+        ];
+        let pickers = PhotoPickers::new(window, cx, &mut subscriptions);
+        let data = Arc::new(DashboardState::new(
+            runtime.db_path().to_path_buf(),
+            cdn_fetcher(&runtime),
+        ));
+        let loupe_reader = ReadOnlyPool::with_actor(runtime.db_path(), "studio-loupe");
+        let loupe_details_scroll = LoupeDetailsScroll::new(window, cx, &mut subscriptions);
+        // The route owns the initial query. Seed its page size before either a
+        // scoped route or the first frame can submit work for the wrong page.
+        let viewport = content_viewport(window);
+        let (columns, rows, _, _) =
+            gallery_metrics(f32::from(viewport.width), f32::from(viewport.height));
+        Self {
+            runtime,
+            data,
+            loupe_reader,
+            filters: Filters {
+                per_page: columns * rows,
+                ..Filters::default()
+            },
+            page: None,
+            loading: false,
+            retaining_refresh: false,
+            error: None,
+            query_id: 0,
+            search_id: 0,
+            visible_columns: 0,
+            prefetched_query: None,
+            albums: Vec::new(),
+            users: Vec::new(),
+            picker_choices: PickerChoices::Loading,
+            note,
+            pickers,
+            jump,
+            picker_choices_revision: 0,
+            selection: Selection::default(),
+            workspace_active: true,
+            workspace_generation: 0,
+            cleanup_review: None,
+            #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+            cleanup_preview_gate: None,
+            #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+            action_gate: None,
+            cleanup_id: 0,
+            busy: false,
+            loupe: Loupe::default(),
+            preview_active: false,
+            preview_pending: None,
+            focus: cx.focus_handle(),
+            loupe_focus: cx.focus_handle(),
+            cleanup_focus: cx.focus_handle(),
+            cleanup_cancel: cx.focus_handle().tab_stop(true),
+            cleanup_triggers: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            cleanup_dialog_id: None,
+            gallery_scroll: ScrollHandle::new(),
+            wide_gallery_chrome: None,
+            body_scroll: ScrollHandle::new(),
+            loupe_details_scroll,
+            loupe_opener: None,
+            loupe_surface: None,
+            thumbnails: HashMap::new(),
+            queue: VecDeque::new(),
+            fetching: HashSet::new(),
+            face_attempted: HashSet::new(),
+            face_busy: false,
+            stop: Arc::new(StopEvent::new()),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.loading {
+            self.load(true, window, cx);
+            // A settled empty page is still a successful result for this query.
+            self.retaining_refresh = self.page.is_some();
+        }
+    }
+
+    pub fn show_album(&mut self, name: String, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.reset(window, cx);
+        self.filters.album = name;
+        self.load(true, window, cx);
+    }
+
+    pub fn show_status(&mut self, status: String, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.reset(window, cx);
+        self.filters.status = status;
+        self.load(true, window, cx);
+    }
+
+    pub(super) fn reset(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.filters = Filters {
+            per_page: self.filters.per_page,
+            ..Filters::default()
+        };
+        self.note
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.search_id = self.search_id.wrapping_add(1);
+        self.selection.clear();
+        self.close_review(window, cx);
+        self.reset_scroll();
+        self.dismiss_loupe(window, cx);
+    }
+
+    fn reset_scroll(&self) {
+        self.gallery_scroll.set_offset(gpui::Point::default());
+        self.body_scroll.set_offset(gpui::Point::default());
+    }
+
+    fn note_pending(&self, cx: &Context<'_, Self>) -> bool {
+        self.note.read(cx).value().trim() != self.filters.note.trim()
+    }
+
+    pub(super) fn results_loading(&self, cx: &Context<'_, Self>) -> bool {
+        self.loading || self.note_pending(cx)
+    }
+
+    pub(super) fn retaining_refresh_results(&self, cx: &Context<'_, Self>) -> bool {
+        self.retaining_refresh && !self.note_pending(cx)
+    }
+
+    fn note_changed(
+        &mut self,
+        field: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.search_id = self.search_id.wrapping_add(1);
+        let id = self.search_id;
+        let text = field.read(cx).value().trim().to_owned();
+        cx.notify();
+        if self.filters.note.trim() == text.as_str() {
+            return;
+        }
+        let timer = cx.background_executor().timer(Duration::from_millis(250));
+        cx.spawn_in(window, async move |this, cx| {
+            timer.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.search_id == id && this.filters.note.trim() != text.as_str() {
+                    this.filters.note = text;
+                    this.change_filter(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn submit_note(
+        &mut self,
+        field: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.search_id = self.search_id.wrapping_add(1);
+        let text = field.read(cx).value().trim().to_owned();
+        if self.filters.note.trim() == text.as_str() {
+            cx.notify();
+        } else {
+            self.filters.note = text;
+            self.change_filter(window, cx);
+        }
+    }
+
+    pub(super) fn change_filter(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.filters.page = 1;
+        self.filters.resize_anchor = 0;
+        self.reset_scroll();
+        self.load(false, window, cx);
+    }
+
+    pub(super) fn load(
+        &mut self,
+        refresh_choices: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.close_review(window, cx);
+        // A resize can supersede the first page query before it returns. Carry
+        // unresolved choices into its replacement; a successful empty list is ready.
+        let refresh_choices = refresh_choices || self.picker_choices != PickerChoices::Ready;
+        if refresh_choices {
+            self.picker_choices = PickerChoices::Loading;
+        }
+        self.query_id = self.query_id.wrapping_add(1);
+        let query_id = self.query_id;
+        self.loading = true;
+        self.retaining_refresh = false;
+        self.error = None;
+        self.jump.update(cx, |input, cx| {
+            input.set_value(self.filters.page.to_string(), window, cx);
+        });
+        let data = Arc::clone(&self.data);
+        let filters = self.filters.clone();
+        let task = cx.background_spawn(async move {
+            let result = data
+                .photos_blocking(&filters.query())
+                .map_err(|err| err.to_string());
+            let choices = refresh_choices.then(|| {
+                (
+                    data.albums_blocking(false).ok().map(|v| v.as_ref().clone()),
+                    data.photo_accounts_blocking().ok(),
+                )
+            });
+            (result, choices)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (result, choices) = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.query_id != query_id {
+                    return;
+                }
+                if let Some(choices) = choices {
+                    this.picker_choices = if let (Some(albums), Some(users)) = choices {
+                        this.albums = albums;
+                        this.users = users;
+                        this.picker_choices_revision = this.picker_choices_revision.wrapping_add(1);
+                        PickerChoices::Ready
+                    } else {
+                        PickerChoices::Unavailable
+                    };
+                }
+                this.loading = false;
+                this.retaining_refresh = false;
+                match result {
+                    Ok(page) => {
+                        this.filters.page = page.page;
+                        this.jump.update(cx, |input, cx| {
+                            input.set_value(page.page.to_string(), window, cx);
+                        });
+                        this.selection.update_statuses(&page.items);
+                        this.page = Some(page);
+                        this.prepare_thumbnails(cx);
+                    }
+                    Err(error) => {
+                        this.page = None;
+                        this.error = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[must_use]
+    pub fn page_items(&self) -> &[PhotoItem] {
+        self.page.as_ref().map_or(&[], |page| page.items.as_slice())
+    }
+
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
+    pub(super) fn page_items(&self) -> &[PhotoItem] {
+        self.page.as_ref().map_or(&[], |page| page.items.as_slice())
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    pub fn set_page_for_test(
+        &mut self,
+        page: i64,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.set_page(page, window, cx);
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    pub fn focus_search_for_test(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.focus_search(window, cx);
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    pub fn run_action_for_test(
+        &mut self,
+        kind: PhotoActionKind,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        work: impl FnOnce(DesktopRuntime, &StopEvent) -> Result<PhotoActionSummary, String>
+        + Send
+        + 'static,
+    ) {
+        self.run_action(kind, window, cx, work);
+    }
+
+    pub(super) fn set_page(&mut self, page: i64, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let pages = self.page.as_ref().map_or(1, |data| data.pages.max(1));
+        let chosen = page.clamp(1, pages);
+        if chosen != self.filters.page {
+            self.filters.page = chosen;
+            self.reset_scroll();
+            self.load(false, window, cx);
+        }
+    }
+
+    pub(super) fn focus_search(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.note.read(cx).focus_handle(cx).focus(window, cx);
+    }
+}
+
+impl PhotosPane {
+    pub fn enter_workspace(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.workspace_active {
+            self.workspace_active = true;
+            self.load_next_thumbnails(cx);
+            self.backfill_faces(cx);
+            self.prefetch_first_row(cx);
+        }
+    }
+
+    pub(super) fn accepts_rendered_action(
+        &self,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        // Shell overlays keep this route active. Invalidate each transition
+        // as well as checking active layers: a native surface may open and
+        // close before a previous frame's held pointer is released.
+        self.workspace_active
+            && self.workspace_generation == generation
+            && !window.has_active_dialog(cx)
+            && !window.has_active_sheet(cx)
+    }
+
+    pub fn invalidate_workspace_actions(&mut self, cx: &mut Context<'_, Self>) {
+        self.workspace_generation = self.workspace_generation.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub fn leave_workspace(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // Pointer dispatch can still use the previous frame after navigation.
+        // Re-entering before a paint must not revive one of those listeners.
+        self.workspace_active = false;
+        self.invalidate_workspace_actions(cx);
+        self.close_review(window, cx);
+        self.dismiss_loupe(window, cx);
+    }
+}

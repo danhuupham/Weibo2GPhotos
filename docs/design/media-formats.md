@@ -236,5 +236,6 @@ The upload timestamp is the only order Google Photos shows.
 
 **Where it lives.**
 [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs)
-applies the offset. [`batch.rs`](../../crates/w2g-sync/src/commit/batch.rs)
-forwards it on `UploadItem`.
+applies the offset.
+[`prepare.rs`](../../crates/w2g-sync/src/commit/batch/prepare.rs) forwards it on
+`UploadItem`.

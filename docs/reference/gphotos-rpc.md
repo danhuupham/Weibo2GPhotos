@@ -8,9 +8,9 @@
 
 [`w2g-gphotos`](../../crates/w2g-gphotos/src/lib.rs) uses `GP_AUTH_DATA` for
 Google Photos requests. Check
-[`transport.rs`](../../crates/w2g-gphotos/src/rpc/transport.rs) for exact
-endpoint URLs, [`protocol.rs`](../../crates/w2g-gphotos/src/rpc/protocol.rs) for
-wire formats and
+[`endpoints.rs`](../../crates/w2g-gphotos/src/rpc/transport/endpoints.rs) for
+exact endpoint URLs, [`protocol.rs`](../../crates/w2g-gphotos/src/rpc/protocol.rs)
+for wire formats and
 [`search_proto.rs`](../../crates/w2g-gphotos/src/rpc/search_proto.rs) for search
 messages.
 
@@ -39,7 +39,8 @@ messages.
 
 ### Transport and headers
 
-`ReqwestRpcTransport` keeps separate RPC and upload pools and scales the PUT
+[`ReqwestRpcTransport`](../../crates/w2g-gphotos/src/rpc/transport/http.rs)
+keeps separate RPC and upload pools and scales the PUT
 timeout to the payload size.
 
 - **Bearer `User-Agent`** —
@@ -58,8 +59,8 @@ timeout to the payload size.
 · [Collections](#collections-and-covers)
 
 Look up an endpoint by its constant in
-[`transport.rs`](../../crates/w2g-gphotos/src/rpc/transport.rs). Each entry
-lists the caller, payload and retry policy. The `ext` marker indicates
+[`endpoints.rs`](../../crates/w2g-gphotos/src/rpc/transport/endpoints.rs).
+Each entry lists the caller, payload and retry policy. The `ext` marker indicates
 [extension headers](#transport-and-headers).
 
 ### Authentication and upload
@@ -71,13 +72,13 @@ lists the caller, payload and retry policy. The `ext` marker indicates
   - **Batch and retry.** `1` request, `0` retries, strict no-redirect policy.
 - **`AUTH_TOKEN_URL`** · `POST https://android.googleapis.com/auth`
   - **Caller.** `RpcApi::fetch_auth_token`
-    ([`transport.rs`](../../crates/w2g-gphotos/src/rpc/transport.rs)).
+    ([`auth_cache.rs`](../../crates/w2g-gphotos/src/rpc/transport/auth_cache.rs)).
   - **Wire format.** Form-urlencoded.
   - **Batch and retry.** `RETRIES = 2`.
 - **`SCOTTY_UPLOAD_URL`** ·
   `PUT https://photos.googleapis.com/data/upload/uploadmedia/interactive`
   - **Caller.** Stage 1 upload
-    ([`client.rs`](../../crates/w2g-gphotos/src/rpc/client.rs)).
+    ([`upload.rs`](../../crates/w2g-gphotos/src/rpc/client/upload.rs)).
   - **Wire format.** Raw bytes → Protobuf `ScottyTicket`.
   - **Batch and retry.** `1` item, `0` HTTP retries, `[runtime].upload_ceiling`.
 
@@ -89,14 +90,14 @@ For numeric paths, `...` stands for `https://photosdata-pa.googleapis.com`.
 
 - **`COMMIT_UPLOAD_URL`** · `POST .../6439526531001121323/16538846908252377752`
   - **Caller.** Stage 2 commit + field `20` caption
-    ([`client.rs`](../../crates/w2g-gphotos/src/rpc/client.rs)).
+    ([`upload.rs`](../../crates/w2g-gphotos/src/rpc/client/upload.rs)).
   - **Wire format.** Protobuf (`ext`).
   - **Batch and retry.** Up to `50` (`COMMIT_BATCH_SIZE`), `0` transport
     retries, `PriorityGate` priority.
 - **`CREATE_ALBUM_URL`** · `POST .../6439526531001121323/8386163679468898444`
   - **Caller.**
     [`album bind --create`](../../crates/weibo2gphotos/src/cli/album_binding.rs)
-    and [creation with photos](../../crates/w2g-gphotos/src/rpc/client.rs).
+    and [creation with photos](../../crates/w2g-gphotos/src/rpc/client/albums.rs).
   - **Wire format.** Protobuf (`ext`). An empty album sends only the title
     (field 1) and mode `2` (field 3). Mode `1` includes an initial batch of
     media keys (field 4).
@@ -105,27 +106,27 @@ For numeric paths, `...` stands for `https://photosdata-pa.googleapis.com`.
 - **`ADD_MEDIA_TO_ALBUM_URL`** ·
   `POST .../6439526531001121323/484917746253879292`
   - **Caller.** Album append
-    ([`client.rs`](../../crates/w2g-gphotos/src/rpc/client.rs)).
+    ([`albums.rs`](../../crates/w2g-gphotos/src/rpc/client/albums.rs)).
   - **Wire format.** Protobuf (`ext`).
   - **Batch and retry.** Up to `500` (`ALBUM_BATCH_SIZE`), `PriorityGate`
     priority.
 - **`RENAME_ALBUM_URL`** · `POST .../6439526531001121323/16466587394238175348`
   - **Caller.** `Client::rename_album`, album title reconciliation
-    ([`transport.rs`](../../crates/w2g-gphotos/src/rpc/transport.rs),
+    ([`endpoints.rs`](../../crates/w2g-gphotos/src/rpc/transport/endpoints.rs),
     [`collections.rs`](../../crates/w2g-gphotos/src/collections.rs)).
   - **Wire format.** Protobuf (`ext`), fields `1`=album key, `2`=new title,
     `3`=`1`.
   - **Batch and retry.** `1` album, `PriorityGate` priority, idempotent.
 - **`GET_LIBRARY_STATE_URL`** ·
   `POST .../6439526531001121323/18047484249733410717`
-  - **Caller.** `list_albums`, `list_library_dedup_keys`
-    ([`client.rs`](../../crates/w2g-gphotos/src/rpc/client.rs)).
+  - **Caller.** [`list_albums`](../../crates/w2g-gphotos/src/rpc/client/albums.rs)
+    and [`list_library_dedup_keys`](../../crates/w2g-gphotos/src/rpc/client/session.rs).
   - **Wire format.** Protobuf (`ext`).
   - **Batch and retry.** Paginated, `RETRIES = 2`.
 - **`FIND_REMOTE_MEDIA_URL`** ·
   `POST .../6439526531001121323/5084965799730810217`
   - **Caller.** Remote duplicate guard
-    ([`client.rs`](../../crates/w2g-gphotos/src/rpc/client.rs)).
+    ([`upload.rs`](../../crates/w2g-gphotos/src/rpc/client/upload.rs)).
   - **Wire format.** Protobuf (no `ext`).
   - **Batch and retry.** `1` SHA-1, `RETRIES = 2`.
 
@@ -146,7 +147,7 @@ For numeric paths, `...` stands for `https://photosdata-pa.googleapis.com`.
     background. Single and batched favorites use
     [`RETRY_MUTATION`](../../crates/w2g-core/src/pacing.rs). Offline tests can
     disable backoff sleeps with
-    [`Client::with_retry_sleeps(false)`](../../crates/w2g-gphotos/src/rpc/client.rs)
+    [`Client::with_retry_sleeps(false)`](../../crates/w2g-gphotos/src/rpc/client/session.rs)
     while exercising the same retry policy.
 - **`MOVE_TO_TRASH_URL`** · `POST .../6439526531001121323/17490284929287180316`
   - **Caller.** Displaced/search trash and `restore-trash`
@@ -172,7 +173,7 @@ to `.../PhotosFeService/`.
 - **`PHOTOS_FE_SEARCH_ITEMS_URL`** ·
   `POST .../$rpc/social.frontend.photos.data.v1.PhotosFeService/PhotosSearchItems`
   - **Caller.** `search-and-trash`, `search-and-archive`
-    ([`search.rs`](../../crates/w2g-gphotos/src/search.rs),
+    ([`walker.rs`](../../crates/w2g-gphotos/src/search/walker.rs),
     [`search_proto.rs`](../../crates/w2g-gphotos/src/rpc/search_proto.rs)).
   - **Wire format.** JSPB (`ext`, `keywords`, `sort_order = 1` most recent / `2`
     most relevant) and Protobuf (`ext`, `field 8` `SearchQuery`).
@@ -236,14 +237,14 @@ to `.../PhotosFeService/`.
 - **`PHOTOS_FE_REMOVE_COLLECTIONS_URL`** ·
   `POST .../PhotosFeService/PhotosRemoveCollections`
   - **Caller.** `Client::remove_collections`, `album split`
-    ([`transport.rs`](../../crates/w2g-gphotos/src/rpc/transport.rs),
+    ([`endpoints.rs`](../../crates/w2g-gphotos/src/rpc/transport/endpoints.rs),
     [`album_split.rs`](../../crates/w2g-sync/src/maint/album_split.rs)).
   - **Wire format.** JSPB (`ext`).
   - **Batch and retry.** Album ID list.
 - **`PHOTOS_FE_REMOVE_ITEMS_URL`** ·
   `POST .../PhotosFeService/PhotosRemoveItems`
   - **Caller.** `Client::remove_items_from_album`
-    ([`transport.rs`](../../crates/w2g-gphotos/src/rpc/transport.rs)).
+    ([`endpoints.rs`](../../crates/w2g-gphotos/src/rpc/transport/endpoints.rs)).
   - **Wire format.** JSPB (`ext`), payload `[[album_item_keys]]` (`arr[0]` of
     `PhotosGetCollection` rows, distinct from library media keys).
   - **Batch and retry.** Album-item keys; photos survive in the library.
@@ -357,7 +358,7 @@ lists the tags this client uses.
 - Unquoted `-term` tokens in `SearchQuery.text` (`8.1`) or `search_string` (`1`)
   crash Google's parser with `HTTP 500` (`INTERNAL`, code `13`). Quoted
   `"-term"` literals avoid that crash, and
-  [`config_profiles.rs`](../../crates/w2g-core/src/config_profiles.rs) rejects
+  [`cleanup.rs`](../../crates/w2g-core/src/config_profiles/cleanup.rs) rejects
   unquoted `-term` keywords at load time.
 - Uppercase `NOT` and `OR` are tokenized as ordinary positive search words
   rather than boolean operators.

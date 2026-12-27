@@ -1177,11 +1177,11 @@ mod tests {
     fn documented_flags_exist_in_host_cli() {
         let root = temp_dir("flag-guards");
         fs::create_dir_all(root.join("docs/design")).unwrap();
-        fs::create_dir_all(root.join("crates/weibo2gphotos/src/cli")).unwrap();
+        fs::create_dir_all(root.join("crates/weibo2gphotos/src")).unwrap();
         fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
         fs::write(root.join("crates/weibo2gphotos/Cargo.toml"), "[package]\n").unwrap();
         fs::write(
-            root.join("crates/weibo2gphotos/src/cli/mod.rs"),
+            root.join("crates/weibo2gphotos/src/cli.rs"),
             "struct Cli { wall_pages: u32, json: bool }\n",
         )
         .unwrap();

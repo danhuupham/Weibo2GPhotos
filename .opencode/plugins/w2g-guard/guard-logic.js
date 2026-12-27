@@ -2,8 +2,8 @@ import { spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 
-// Shell and file-write tools mapped by guarded_tool_kind in
-// crates/w2g-guard-hook/src/lib.rs (lowercased). Read/search tools are
+// Shell and file-write tools mapped by tool_kind in
+// crates/w2g-guard-hook/src/guard_hook/evaluate.rs (lowercased). Read/search tools are
 // governed natively by opencode.json permissions to avoid per-read spawns.
 export const FORWARDED_TOOLS = new Set([
   "run_command", "shell", "bash", "powershell", "pwsh", "execute",

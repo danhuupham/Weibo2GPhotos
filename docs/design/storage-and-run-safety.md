@@ -115,11 +115,11 @@ indexed scans.
   [index-first discovery and the durable pending queue](./discovery-and-queue.md#index-first-discovery-and-the-durable-pending-queue)
   describes.
 - `sync --dry-run` still runs
-  [discovery](../../crates/w2g-sync/src/discovery/mod.rs), which can persist
+  [discovery](../../crates/w2g-sync/src/discovery.rs), which can persist
   posts, pending photos and page cursors. The preview skips Google Photos
   changes and leaves queued photos available for a later live sync.
-- Upload progress is stored on the pending row itself (`media_key`/`dedup_key`,
-  no extra table); see [`photos.rs`](../../crates/w2g-db/src/photos.rs):
+- [Upload checkpoints](../../crates/w2g-db/src/photos/checkpoints.rs) store
+  progress in the pending row's `media_key` and `dedup_key` columns.
 
   | Stored keys | Meaning |
   | :--- | :--- |
@@ -239,13 +239,13 @@ batch with records already half written.
 
 ### The single-instance lock
 
-[`dispatch.rs`](../../crates/weibo2gphotos/src/cli/dispatch.rs) defines the CLI
-lock policy. [`cli/mod.rs`](../../crates/weibo2gphotos/src/cli/mod.rs) declares
+[`locks.rs`](../../crates/weibo2gphotos/src/cli/dispatch/locks.rs) defines the CLI
+lock policy. [`cli.rs`](../../crates/weibo2gphotos/src/cli.rs) declares
 the flags. Studio sync/watch/album writes follow the same protocol
-([`jobs_sync.rs`](../../crates/weibo2gphotos/src/desktop/jobs_sync.rs),
-[`config_service.rs`](../../crates/weibo2gphotos/src/desktop/config_service.rs));
+([`jobs/sync.rs`](../../crates/w2g-desktop/src/jobs/sync.rs),
+[`config_service.rs`](../../crates/w2g-desktop/src/config_service.rs));
 maintenance follows `classify_and_lock_maint_job` in
-[`jobs_maintenance.rs`](../../crates/weibo2gphotos/src/desktop/jobs_maintenance.rs).
+[`maintenance_lane.rs`](../../crates/w2g-desktop/src/jobs/maintenance_lane.rs).
 
 | CLI job | DB run lock | Maintenance lock |
 | :--- | :--- | :--- |
@@ -272,8 +272,8 @@ maintenance follows `classify_and_lock_maint_job` in
   holder and lock path. Config OS lock: exit `1`.
 - **Search.** Live Search & Trash and Search & Archive hold both locks through
   target selection and the remote write; previews hold neither.
-- **Search budget.** [`RpcBudget`](../../crates/w2g-gphotos/src/search.rs) uses
-  `File::try_lock()` on `.search_rpc_budget.lock` while reserving a call. It
+- **Search budget.** [`RpcBudget`](../../crates/w2g-gphotos/src/search/budget.rs)
+  uses `File::try_lock()` on `.search_rpc_budget.lock` when reserving a call. It
   saves timestamps atomically in `.search_rpc_budget.json` under `app_home`.
   Search previews share this budget.
 
@@ -378,20 +378,20 @@ not exercise a native window, photo uploads or remote mutations.
 
 **Where it lives.**
 
-- [`lock.rs`](../../crates/weibo2gphotos/src/platform/lock.rs) — `ProcessLock`
+- [`lock.rs`](../../crates/w2g-platform/src/lock.rs) — `ProcessLock`
   and lock path resolution.
-- [`cli/mod.rs`](../../crates/weibo2gphotos/src/cli/mod.rs) and
-  [`dispatch.rs`](../../crates/weibo2gphotos/src/cli/dispatch.rs) — lock
+- [`cli.rs`](../../crates/weibo2gphotos/src/cli.rs) and
+  [`locks.rs`](../../crates/weibo2gphotos/src/cli/dispatch/locks.rs) — lock
   acquisition (`with_lock`, `with_db_and_maint_locks`) and contention exit code.
 - [`core.rs`](../../crates/w2g-db/src/core.rs) — schema gate and SQLite handle
   management.
 - [`maintenance.rs`](../../crates/weibo2gphotos/src/cli/maintenance.rs) —
   database maintenance subcommands (`stats`, `status`, `check-db`, `vacuum`,
   `rebuild-indexes`, `reset-account`).
-- [`desktop/ipc.rs`](../../crates/weibo2gphotos/src/desktop/ipc.rs) —
+- [`ipc.rs`](../../crates/w2g-desktop/src/ipc.rs) —
   `.weibo2gphotos.app.lock` endpoint discovery and `stop` IPC, running without
   opening `state.sqlite3`.
 - [`search_trash.rs`](../../crates/w2g-sync/src/maint/search_trash.rs) — keyword
   and collection searches that share the
-  [RPC budget](../../crates/w2g-gphotos/src/search.rs). Live searches acquire
-  the DB run lock before the maintenance lock.
+  [RPC budget](../../crates/w2g-gphotos/src/search/budget.rs). Live searches
+  acquire the DB run lock before the maintenance lock.

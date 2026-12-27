@@ -1,0 +1,488 @@
+use super::super::outcome::{DesktopJobError, JobCompletion};
+use super::super::slots::{JobSlotTarget, MaintLane};
+use super::*;
+
+#[test]
+fn scheduled_archive_keeps_its_kind_counts_and_localized_summary() {
+    let dir = TempDir::new().unwrap();
+    let runner = make_test_runner(dir.path());
+    let db = SyncDatabase::open(&runner.db_path).unwrap();
+    let slot = runner
+        .reserve_slot(
+            JobSlotTarget::Maint {
+                lane: MaintLane::GphotosSearch,
+                kind: JobKind::SearchAndTrash,
+            },
+            false,
+        )
+        .unwrap();
+    let release = start_held_fixture(
+        &runner,
+        slot,
+        JobKind::SearchAndTrash,
+        JobPhase::ArchiveToTrash,
+        || {
+            Ok(JobCompletion::with_text(
+                JobText::new(
+                    "Trashed {} of {} uploaded Archive item(s) ({} total remote)",
+                    ["2".into(), "2".into(), "5".into()],
+                ),
+                JobOutcomeKind::Completed,
+                JobOutcomeCounts {
+                    processed: Some(2),
+                    matched: Some(2),
+                    ..Default::default()
+                },
+            ))
+        },
+    );
+    release.send(()).unwrap();
+    runner.drain_worker_blocking();
+    let rows = db.job_runs.recent(10).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, "archive_to_trash");
+    assert_eq!(rows[0].processed, Some(2));
+    assert_eq!(rows[0].skipped, None);
+    let text: JobText = serde_json::from_str(&rows[0].summary).unwrap();
+    assert_eq!(
+        text.english(),
+        "Trashed 2 of 2 uploaded Archive item(s) (5 total remote)"
+    );
+}
+
+#[test]
+fn search_results_distinguish_stopped_scan_from_zero_matches_and_other_blockers() {
+    use w2g_sync::maint::search_trash::{
+        SearchArchiveSummary, SearchScanStatus, SearchTrashSummary,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let runner = make_test_runner(dir.path());
+    let failures = runner.subscribe_job_failures();
+    for (status, expected) in [
+        (SearchScanStatus::Stopped, JobOutcomeKind::Cancelled),
+        (SearchScanStatus::Unavailable, JobOutcomeKind::MissingSource),
+        (SearchScanStatus::Deferred, JobOutcomeKind::RateLimited),
+        (SearchScanStatus::Partial, JobOutcomeKind::RateLimited),
+        (SearchScanStatus::Stalled, JobOutcomeKind::ScanIncomplete),
+        (SearchScanStatus::Complete, JobOutcomeKind::NoMatches),
+    ] {
+        let trash = SearchTrashSummary {
+            sources_checked: 1,
+            status,
+            ..Default::default()
+        };
+        let archive = SearchArchiveSummary {
+            sources_checked: 1,
+            status,
+            ..Default::default()
+        };
+        for (kind, result) in [
+            (
+                JobKind::SearchAndTrash,
+                JobRunner::search_trash_job_result(&trash, false),
+            ),
+            (
+                JobKind::SearchAndArchive,
+                JobRunner::search_archive_job_result(&archive, false),
+            ),
+        ] {
+            runner.finish_job_slot(1, kind, "fixture".into(), result);
+            let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+            let counts = outcome.details.unwrap().counts;
+            assert_eq!(outcome.outcome_kind(), expected);
+            assert_eq!(outcome.ok, status.is_complete());
+            assert_eq!(outcome.interrupted, expected == JobOutcomeKind::Cancelled);
+            assert_eq!(counts.processed, status.is_complete().then_some(0));
+            assert_eq!(failures.try_recv().is_ok(), outcome.is_failure());
+        }
+    }
+    let no_scope = JobRunner::search_trash_job_result(&SearchTrashSummary::default(), true);
+    runner.finish_job_slot(2, JobKind::SearchAndTrash, "fixture".into(), no_scope);
+    assert_eq!(
+        runner
+            .snapshot_for_app_state()
+            .last_outcome
+            .unwrap()
+            .outcome_kind(),
+        JobOutcomeKind::NoEligibleSource
+    );
+}
+
+fn finish_restore_fixture(
+    runner: &Arc<JobRunner>,
+    report: w2g_sync::maint::search_trash::RestoreReport,
+    keyword: &'static str,
+    dry_run: bool,
+) -> LastJobOutcomeDto {
+    // Exercise the real accepted slot, worker completion, and History write.
+    // Only the completed provider report is synthetic.
+    let slot = runner
+        .reserve_slot(
+            JobSlotTarget::Maint {
+                lane: MaintLane::RestoreTrash,
+                kind: JobKind::RestoreTrash,
+            },
+            dry_run,
+        )
+        .unwrap();
+    let job_id = slot.id;
+    let release = start_held_fixture(
+        runner,
+        slot,
+        JobKind::RestoreTrash,
+        JobPhase::RestoreTrash,
+        move || {
+            Ok(JobRunner::restore_trash_job_result(
+                report, keyword, dry_run,
+            ))
+        },
+    );
+    release
+        .send(())
+        .expect("release the synthetic restore worker");
+    runner.drain_worker_blocking();
+    let last = runner.snapshot_for_app_state().last_outcome.unwrap();
+    assert_eq!(last.id, job_id);
+    last
+}
+
+#[test]
+fn bulk_restore_receipt_distinguishes_remote_acceptance_local_rows_and_unlisted_keys() {
+    use w2g_sync::maint::search_trash::RestoreReport;
+
+    let dir = TempDir::new().unwrap();
+    let runner = make_test_runner(dir.path());
+    SyncDatabase::open(&runner.db_path)
+        .expect("create the disposable history database")
+        .close();
+    let keyword = "fixture {}";
+    for (id, report, dry_run, kind, wire, english) in [
+        (
+            1,
+            RestoreReport {
+                candidate_keys: 2,
+                not_listed_keys: Some(1),
+                accepted_batches: 1,
+                accepted_keys: 1,
+                updated_rows: 2,
+            },
+            false,
+            JobOutcomeKind::Completed,
+            "Restored 2 photo(s) for 'fixture {}'",
+            "Restore for 'fixture {}': 2 unique candidates; 1 not listed in the completed Trash scan (not proof of permanent deletion). Google Photos accepted 1 batch(es) for 1 unique keys; 2 local rows updated. Individual photos were not confirmed.",
+        ),
+        (
+            2,
+            RestoreReport {
+                candidate_keys: 1,
+                not_listed_keys: Some(1),
+                ..RestoreReport::default()
+            },
+            false,
+            JobOutcomeKind::Completed,
+            "Restored 0 photo(s) for 'fixture {}'",
+            "Restore for 'fixture {}': none of 1 unique candidates were listed in the completed Trash scan. No restore requests were sent; permanent deletion was not established.",
+        ),
+        (
+            3,
+            RestoreReport {
+                candidate_keys: 2,
+                ..RestoreReport::default()
+            },
+            true,
+            JobOutcomeKind::Completed,
+            "[dry-run] Would restore 2 photo(s) for 'fixture {}'",
+            "Local Restore candidates for 'fixture {}': 2 unique keys. Google Photos Trash was not checked and no restore requests were sent.",
+        ),
+        (
+            4,
+            RestoreReport::default(),
+            false,
+            JobOutcomeKind::NoMatches,
+            "Restored 0 photo(s) for 'fixture {}'",
+            "Local Restore candidates for 'fixture {}': 0 unique keys. Google Photos Trash was not checked and no restore requests were sent.",
+        ),
+    ] {
+        let last = finish_restore_fixture(&runner, report, keyword, dry_run);
+        assert_eq!(last.outcome_kind(), kind);
+        assert_eq!(last.summary, wire);
+        assert!(last.ok && !last.is_failure());
+        let counts = last.details.unwrap().counts;
+        assert_eq!(
+            counts.processed,
+            (!dry_run).then_some(report.updated_rows as u64)
+        );
+        assert_eq!(
+            counts.matched,
+            dry_run.then_some(report.candidate_keys as u64)
+        );
+        let text = last.local_summary.as_deref().unwrap();
+        assert_eq!(text.english(), english);
+        // Activity uses the local producer copy. History must persist
+        // that actual tagged message rather than the legacy IPC English.
+        let db = w2g_db::ReadOnlyDb::open(&runner.db_path).unwrap();
+        let rows = db.get_recent_job_runs(10).unwrap();
+        assert_eq!(rows.len(), id);
+        let stored = &rows[0];
+        assert_eq!(stored.kind, JobKind::RestoreTrash.as_str());
+        assert_eq!(stored.outcome, kind.as_str());
+        assert_eq!(stored.dry_run, dry_run);
+        assert_eq!(
+            stored.phase.as_deref(),
+            Some(JobPhase::RestoreTrash.as_str())
+        );
+        assert_eq!(stored.processed, counts.processed.map(|n| n as i64));
+        assert_eq!(stored.matched, counts.matched.map(|n| n as i64));
+        let decoded: JobText = serde_json::from_str(&stored.summary).unwrap();
+        assert_eq!(&decoded, text);
+        assert_eq!(decoded.english(), english);
+        let json = serde_json::to_value(&last).unwrap();
+        assert_eq!(json["summary"], wire);
+        assert!(json.get("local_summary").is_none());
+    }
+}
+
+#[test]
+fn scheduled_cleanup_pre_scan_stop_is_not_a_failure_but_partial_restore_is() {
+    let dir = TempDir::new().unwrap();
+    let runner = make_test_runner(dir.path());
+    let failures = runner.subscribe_job_failures();
+    let kind = JobKind::SearchAndTrash;
+    let result = Err(MaintError::ScheduledCleanupStoppedBeforeScan.into());
+    runner.finish_job_slot(1, kind, "fixture".into(), result);
+    let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+    assert!(!outcome.ok && outcome.interrupted && !outcome.is_failure());
+    assert_eq!(
+        outcome.summary,
+        MaintError::ScheduledCleanupStoppedBeforeScan.to_string()
+    );
+    assert!(outcome.error.is_none());
+    assert!(matches!(
+        failures.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    let watch = LiveWatchStatusDto::default();
+    assert_eq!(runner.tray_snapshot(&watch).visual, TrayVisualState::Idle);
+
+    // A partial restore still needs attention: preserve its failure alert and progress detail.
+    runner.finish_job_slot(
+        2,
+        JobKind::RestoreTrash,
+        "fixture".into(),
+        Err(MaintError::RestoreApplyInterrupted { persisted: 2 }.into()),
+    );
+    assert_eq!(failures.try_recv().unwrap().id, 2);
+    let partial = runner.snapshot_for_app_state().last_outcome.unwrap();
+    assert!(partial.is_failure() && !partial.interrupted);
+    assert_eq!(partial.outcome_kind(), JobOutcomeKind::ApplyIncomplete);
+    assert_eq!(partial.details.unwrap().counts.processed, Some(2));
+    assert!(
+        partial
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("2 database row(s) already restored")
+    );
+    assert_eq!(runner.tray_snapshot(&watch).visual, TrayVisualState::Error);
+}
+
+#[test]
+fn archive_scan_cancel_and_partial_apply_have_distinct_activity_outcomes() {
+    use std::num::NonZeroUsize;
+    use w2g_core::config_profiles::ScheduledCleanup;
+    use w2g_sync::maint::search_trash::{
+        ArchiveTrashSummary, AutoTrashSummary, SearchScanStatus, SearchTrashSummary,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let runner = make_test_runner(dir.path());
+    let failures = runner.subscribe_job_failures();
+    let mut summary = AutoTrashSummary::default();
+    let manual = |sum: &AutoTrashSummary| JobRunner::archive_trash_job_result(&sum.archive, false);
+    let scheduled = |sum: &AutoTrashSummary| {
+        JobRunner::auto_trash_job_result(sum, ScheduledCleanup::ArchiveToTrash)
+    };
+    let snapshot = |result| {
+        runner.finish_job_slot(1, JobKind::ArchiveToTrash, "fixture".into(), result);
+        runner.snapshot_for_app_state().last_outcome.unwrap()
+    };
+
+    for result in [manual(&summary), scheduled(&summary)] {
+        let completed = snapshot(result);
+        assert!(completed.ok && !completed.interrupted && completed.error.is_none());
+    }
+    summary.archive.scan_stopped = true;
+    for result in [manual(&summary), scheduled(&summary)] {
+        let stopped = snapshot(result);
+        assert!(!stopped.ok && stopped.interrupted && !stopped.is_failure());
+        assert!(stopped.error.is_none());
+        assert_eq!(stopped.summary, ArchiveTrashSummary::SCAN_STOPPED_MESSAGE);
+    }
+    assert!(matches!(
+        failures.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+
+    summary.search.status = SearchScanStatus::Stopped;
+    let cancelled = snapshot(JobRunner::auto_trash_job_result(
+        &summary,
+        ScheduledCleanup::Both,
+    ));
+    assert_eq!(cancelled.outcome_kind(), JobOutcomeKind::Cancelled);
+    assert!(cancelled.error.is_none() && failures.try_recv().is_err());
+
+    summary.search = SearchTrashSummary {
+        matched: 2,
+        trashed: 2,
+        ..SearchTrashSummary::default()
+    };
+    let both = snapshot(JobRunner::auto_trash_job_result(
+        &summary,
+        ScheduledCleanup::Both,
+    ));
+    assert!(both.is_failure() && !both.interrupted);
+    assert_eq!(both.outcome_kind(), JobOutcomeKind::ApplyIncomplete);
+    assert!(
+        both.summary
+            .contains("Search: Trashed 2 of 2 matched item(s)")
+    );
+    assert!(
+        both.summary
+            .contains(ArchiveTrashSummary::SCAN_STOPPED_MESSAGE)
+    );
+
+    summary.archive = ArchiveTrashSummary {
+        matched_uploaded: 51,
+        trashed: 50,
+        not_completed: Some(NonZeroUsize::MIN),
+        ..ArchiveTrashSummary::default()
+    };
+    for result in [manual(&summary), scheduled(&summary)] {
+        let partial = snapshot(result);
+        assert!(partial.is_failure() && !partial.interrupted);
+        assert!(
+            partial
+                .summary
+                .contains("50 of 51 trashed, 0 failed, 1 not completed")
+        );
+        assert!(
+            !partial
+                .summary
+                .contains(ArchiveTrashSummary::SCAN_STOPPED_MESSAGE)
+        );
+    }
+}
+
+#[test]
+fn interrupted_search_apply_is_not_a_successful_studio_job() {
+    use std::num::NonZeroUsize;
+    use w2g_sync::maint::search_trash::{SearchArchiveSummary, SearchTrashSummary};
+
+    let dir = TempDir::new().unwrap();
+    let runner = make_test_runner(dir.path());
+    for remaining in [Some(NonZeroUsize::MIN), None] {
+        let applied = 51 - remaining.map_or(0, NonZeroUsize::get);
+        let trash = SearchTrashSummary {
+            matched: 51,
+            trashed: applied,
+            not_completed: remaining,
+            ..Default::default()
+        };
+        let archive = SearchArchiveSummary {
+            matched: 51,
+            archived: applied,
+            not_completed: remaining,
+            ..Default::default()
+        };
+        for (kind, action, result) in [
+            (
+                JobKind::SearchAndTrash,
+                "trashed",
+                JobRunner::search_trash_job_result(&trash, false),
+            ),
+            (
+                JobKind::SearchAndArchive,
+                "archived",
+                JobRunner::search_archive_job_result(&archive, false),
+            ),
+        ] {
+            runner.finish_job_slot(1, kind, "fixture".into(), result);
+            let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+            assert_eq!(outcome.kind, kind);
+            assert_eq!(outcome.ok, remaining.is_none());
+            let counts = outcome.details.unwrap().counts;
+            assert_eq!(counts.matched, Some(51));
+            assert_eq!(counts.processed, Some(applied as u64));
+            assert_eq!(counts.remaining, remaining.map(|count| count.get() as u64));
+            if remaining.is_some() {
+                assert_eq!(outcome.outcome_kind(), JobOutcomeKind::ApplyIncomplete);
+                let message =
+                    format!("Search apply stopped: 50 {action}, 0 failed, 1 not completed.");
+                assert_eq!(outcome.summary, message);
+                assert_eq!(outcome.error.as_deref(), Some(message.as_str()));
+            } else {
+                assert!(outcome.error.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn scheduled_gphotos_mutations_hold_both_locks_until_worker_exits() {
+    let dir = TempDir::new().unwrap();
+    let runner = make_test_runner(dir.path());
+    let mut maint = ProcessLock::for_resource(
+        resolve_gphotos_maint_lock_path(dir.path()),
+        GPHOTOS_MAINT_RESOURCE,
+    );
+    let db = ProcessLock::new(runner.config.lock_path_default());
+    let sync = runner.config.acquire_run_lock().unwrap();
+    for error in [
+        runner.start_auto_trash().unwrap_err(),
+        runner.start_repair_job().unwrap_err(),
+    ] {
+        assert_eq!(error.kind, BackendErrorKind::Conflict);
+    }
+    assert!(!maint.probe());
+    drop(sync);
+
+    maint.acquire().unwrap();
+    for error in [
+        runner.start_auto_trash().unwrap_err(),
+        runner.start_repair_job().unwrap_err(),
+    ] {
+        assert_eq!(error.kind, BackendErrorKind::Conflict);
+    }
+    assert!(!db.probe());
+    let maint_path = resolve_gphotos_maint_lock_path(dir.path());
+    drop(maint);
+    let maint = ProcessLock::for_resource(maint_path, GPHOTOS_MAINT_RESOURCE);
+
+    for kind in [JobKind::SearchAndTrash, JobKind::AlbumRepair] {
+        let (started_tx, started_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
+        runner
+            .start_guarded_gphotos_job(kind, move |_, _, _| {
+                started_tx
+                    .send(())
+                    .map_err(|e| DesktopJobError::Message(e.to_string()))?;
+                finish_rx
+                    .recv_timeout(Duration::from_secs(3))
+                    .map_err(|e| DesktopJobError::Message(e.to_string()))?;
+                Ok("offline guarded job finished".to_owned().into())
+            })
+            .unwrap();
+        started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(db.probe());
+        assert!(maint.probe());
+        assert!(runner.config.acquire_run_lock().is_err());
+        finish_tx.send(()).unwrap();
+        let workers = std::mem::take(&mut *w2g_core::lock_mutex(&runner.maint_workers));
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert!(!db.probe());
+        assert!(!maint.probe());
+    }
+}

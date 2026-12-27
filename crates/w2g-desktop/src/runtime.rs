@@ -1,0 +1,239 @@
+//! Thin [`DesktopRuntime`] facade implementing [`AppBackend`] over focused headless collaborators.
+
+mod album_preview;
+mod bootstrap;
+mod credentials;
+mod google_auth;
+mod library;
+mod schedule;
+mod status;
+
+use crate::auth_probe::AuthProbe;
+use crate::config_service::ConfigService;
+use crate::ipc_server::AppBackend;
+pub use crate::jobs::{DesktopJobError, TrayStatusSnapshot, TrayVisualState};
+use crate::jobs::{JobFailure, JobRunner};
+use crate::scheduler::ScheduleLoop;
+use crate::types::{
+    ActionRespDto, AppStateDto, BackendError, JobStartReq, SyncStartReq, SyncStopReq,
+};
+use crate::watcher::LiveWatchLoop;
+pub use album_preview::AlbumPreview;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use w2g_core::config_profiles::ScreeningConfig;
+use w2g_core::credentials::CredentialStore;
+use w2g_core::logging::shutdown_logging;
+use w2g_core::shutdown::StopEvent;
+#[cfg(all(feature = "test-support", debug_assertions))]
+use w2g_gphotos::rpc::client::GPhotosClient;
+use w2g_sync::maint::cover_picker::PickerState;
+use w2g_sync::ports::FaceAnalyzer;
+
+pub use google_auth::{
+    GoogleAccountDecision, GoogleCredentialSnapshot, acquire_google_auth_write_locks,
+    evaluate_google_account_decision, probe_google_auth_locks_busy,
+};
+pub use schedule::{build_schedule_dto, with_cleanup_scope};
+
+pub type PreviewFaceFilter = (Arc<dyn FaceAnalyzer>, ScreeningConfig);
+
+#[cfg(all(feature = "test-support", debug_assertions))]
+type FixtureFirstPage =
+    dyn Fn(&str) -> Result<w2g_weibo::ImageWallPage, w2g_weibo::WeiboError> + Send + Sync;
+
+struct RuntimeInner {
+    app_home: PathBuf,
+    config_path: PathBuf,
+    db_path: PathBuf,
+    credentials: Arc<dyn CredentialStore>,
+    picker: PickerState,
+    config: Arc<ConfigService>,
+    auth: Arc<AuthProbe>,
+    jobs: Arc<JobRunner>,
+    startup_edit: Mutex<()>,
+    scheduler: Arc<ScheduleLoop>,
+    watcher: Arc<LiveWatchLoop>,
+    state_rev: Arc<AtomicU64>,
+    lookup_stop: StopEvent,
+    notify_ui: Arc<dyn Fn() + Send + Sync>,
+    on_show_window: Arc<dyn Fn() + Send + Sync>,
+    quit_flag: Arc<AtomicBool>,
+}
+
+/// Unified Desktop Studio backend driving sync, maintenance jobs, config CRUD, and scheduling.
+#[derive(Clone)]
+pub struct DesktopRuntime {
+    inner: Arc<RuntimeInner>,
+    #[cfg(all(feature = "test-support", debug_assertions))]
+    pub fixture_cdn: Option<Arc<dyn crate::dashboard_cache::CdnFetcher>>,
+    #[cfg(all(feature = "test-support", debug_assertions))]
+    pub fixture_gphotos: Option<Arc<dyn w2g_gphotos::rpc::client::RpcBackend>>,
+    #[cfg(all(feature = "test-support", debug_assertions))]
+    pub fixture_first_page: Option<Arc<FixtureFirstPage>>,
+}
+
+impl std::fmt::Debug for DesktopRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopRuntime")
+            .field("app_home", &self.inner.app_home)
+            .field("config_path", &self.inner.config_path)
+            .field("db_path", &self.inner.db_path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DesktopRuntime {
+    /// Return a cloned handle to the shared cover [`PickerState`] database path.
+    #[must_use]
+    pub fn picker(&self) -> PickerState {
+        self.inner.picker.clone()
+    }
+
+    /// Return the resolved `state.sqlite3` path.
+    #[must_use]
+    pub fn db_path(&self) -> &Path {
+        &self.inner.db_path
+    }
+
+    #[must_use]
+    pub fn preferences_path(&self) -> PathBuf {
+        self.inner.app_home.join("studio-preferences.json")
+    }
+
+    #[must_use]
+    pub fn window_size_path(&self) -> PathBuf {
+        self.inner.app_home.join("studio-window-size.json")
+    }
+
+    #[must_use]
+    pub fn dashboard_cache_path(&self) -> PathBuf {
+        self.inner.app_home.join("studio-dashboard-cache.json")
+    }
+
+    /// Ask the native shell to shut down on its next UI frame.
+    pub fn request_quit(&self) {
+        self.inner.quit_flag.store(true, Ordering::SeqCst);
+        (self.inner.notify_ui)();
+    }
+
+    /// Consume a pending quit request from the native shell.
+    #[must_use]
+    pub fn quit_requested(&self) -> bool {
+        self.inner.quit_flag.swap(false, Ordering::SeqCst)
+    }
+
+    /// Subscribe before starting a foreground service so no early failures are missed.
+    #[must_use]
+    pub fn subscribe_job_failures(&self) -> std::sync::mpsc::Receiver<JobFailure> {
+        self.inner.jobs.subscribe_job_failures()
+    }
+
+    /// Gracefully stop scheduler + any active worker, escalating to force-stop after 20s, and close logging.
+    pub fn shutdown_blocking(&self) {
+        self.inner.lookup_stop.set();
+        self.inner.jobs.begin_shutdown();
+        self.inner.scheduler.stop_and_join();
+        self.inner.watcher.stop_and_join();
+        self.inner.jobs.drain_worker_blocking();
+        shutdown_logging();
+    }
+
+    /// Force the next [`Self::app_state_sync`] call to re-read OS keyring credentials.
+    pub fn invalidate_auth_cache(&self) {
+        self.inner.auth.invalidate();
+    }
+
+    /// Start a background sync job synchronously.
+    pub fn start_sync_sync(&self, req: &SyncStartReq) -> Result<ActionRespDto, BackendError> {
+        self.inner.jobs.start_sync(req)
+    }
+
+    pub fn start_album_sync(
+        &self,
+        req: &SyncStartReq,
+        sources: &[String],
+    ) -> Result<ActionRespDto, BackendError> {
+        self.inner.jobs.start_sync_checked(req, Some(sources))
+    }
+
+    /// Request graceful or force stop on an active sync or maintenance job synchronously.
+    pub fn stop_sync_sync(&self, req: &SyncStopReq) -> Result<ActionRespDto, BackendError> {
+        self.inner.jobs.stop_sync(req)
+    }
+
+    /// Preview or apply covers to one exact local album or persisted shard slot.
+    pub fn start_exact_cover_job(
+        &self,
+        scope: w2g_sync::maint::set_covers::ExactCoverScope,
+        dry_run: bool,
+        force: bool,
+    ) -> Result<ActionRespDto, BackendError> {
+        self.inner.config.require_live()?;
+        self.inner.jobs.start_exact_cover_job(scope, dry_run, force)
+    }
+
+    /// Start a background maintenance (or scoped sync) job synchronously.
+    pub fn start_job_sync(&self, req: JobStartReq) -> Result<ActionRespDto, BackendError> {
+        self.inner.config.require_live()?;
+        self.inner.jobs.start_job(req)
+    }
+
+    #[cfg(all(feature = "test-support", debug_assertions))]
+    pub fn install_fixture_sync(&mut self, fixture: crate::jobs::sync::FixtureSyncPorts) {
+        self.fixture_gphotos = Some(Arc::clone(&fixture.gphotos));
+        *w2g_core::lock_mutex(&self.inner.jobs.fixture_sync) = Some(fixture);
+    }
+
+    #[cfg(all(feature = "test-support", debug_assertions))]
+    pub fn drain_fixture_workers(&self, disconnect: impl FnOnce()) {
+        // Publish the run stop before waking a held provider request, and
+        // disconnect before joining so the request cannot block shutdown.
+        self.inner.jobs.begin_shutdown();
+        disconnect();
+        self.inner.jobs.drain_worker_blocking();
+    }
+
+    #[cfg(all(feature = "test-support", debug_assertions))]
+    fn fixture_gphotos_client(&self, auth: &str) -> Option<GPhotosClient> {
+        self.fixture_gphotos.as_ref().map(|backend| {
+            GPhotosClient::with_backend(auth, Arc::clone(backend)).with_retry_sleeps(false)
+        })
+    }
+}
+
+impl AppBackend for DesktopRuntime {
+    fn app_state(&self) -> Result<AppStateDto, BackendError> {
+        Ok(self.app_state_sync())
+    }
+
+    fn start_sync(&self, req: SyncStartReq) -> Result<ActionRespDto, BackendError> {
+        self.inner
+            .jobs
+            .start_sync_from(&req, None, w2g_sync::run_plan::PlanOrigin::Cli)
+    }
+
+    fn stop_sync(&self, req: SyncStopReq) -> Result<ActionRespDto, BackendError> {
+        self.stop_sync_sync(&req)
+    }
+
+    fn show_window(&self) -> Result<ActionRespDto, BackendError> {
+        (self.inner.on_show_window)();
+        Ok(ActionRespDto {
+            ok: true,
+            message: "Window shown".to_owned(),
+        })
+    }
+
+    fn quit(&self) -> Result<ActionRespDto, BackendError> {
+        self.request_quit();
+        Ok(ActionRespDto {
+            ok: true,
+            message: "Quit requested".to_owned(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

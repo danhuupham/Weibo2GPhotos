@@ -68,5 +68,5 @@ source. Neither is required to inspect a run plan.
 Action decisions are **allowed**, **conditional**, **deferred** or **blocked**.
 A conditional action still depends on its stated checks and on work actually
 being found. For controlled execution examples, see the
-[offline policy tests](../../crates/w2g-sync/tests/sync_run_plan.rs) and
-[attachment recovery](../../crates/w2g-sync/tests/first_sync_recovery.rs).
+[offline policy tests](../../crates/w2g-sync/tests/it/sync_run_plan.rs) and
+[attachment recovery](../../crates/w2g-sync/tests/it/first_sync_recovery.rs).

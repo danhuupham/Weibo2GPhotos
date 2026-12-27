@@ -1,0 +1,34 @@
+[package]
+name = "w2g-desktop"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Headless Desktop Studio backend runtime, job runner, scheduler, watcher, IPC, and services"
+
+[features]
+demo = ["w2g-db/demo", "dep:image"]
+test-support = []
+
+[dependencies]
+w2g-core = { path = "../w2g-core", features = ["net"] }
+w2g-db = { path = "../w2g-db" }
+w2g-gphotos = { path = "../w2g-gphotos" }
+w2g-platform = { path = "../w2g-platform" }
+w2g-sync = { path = "../w2g-sync" }
+w2g-weibo = { path = "../w2g-weibo" }
+image = { workspace = true, features = ["jpeg"], optional = true }
+jiff.workspace = true
+rand.workspace = true
+reqwest = { workspace = true, features = ["blocking", "form", "json", "native-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
+tempfile.workspace = true
+w2g-db = { path = "../w2g-db", features = ["demo"] }
+
+[lints]
+workspace = true

@@ -41,7 +41,7 @@
   **Configured** means each required field has a value.
 
 Studio and `weibo2gphotos auth status` on either platform
-[check the settings locally](../crates/weibo2gphotos/src/desktop/auth_probe.rs).
+[check the settings locally](../crates/w2g-desktop/src/auth_probe.rs).
 Opening Accounts sends no requests to either service.
 
 | Status | What it means |

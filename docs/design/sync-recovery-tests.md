@@ -2,7 +2,7 @@
 
 [Reproduce](#reproduce) · [What can be guaranteed](#what-can-be-guaranteed)
 
-The [campaign](../../crates/w2g-sync/tests/recovery_stress.rs) drives the real
+The [campaign](../../crates/w2g-sync/tests/it/recovery_stress.rs) drives the real
 album commit path with already-screened synthetic bytes. It creates two
 disposable SQLite databases. One uses the application's schema and stores
 queue state. The other belongs to the fake provider. A second forced commit of
@@ -48,7 +48,7 @@ scheduled requests at the real job lock. They do not use live services.
 Run the default campaign:
 
 ```sh
-cargo test --locked -p w2g-sync --test recovery_stress
+cargo test --locked -p w2g-sync --test it recovery_stress::
 ```
 
 The default gate uses four separate tests of 32 independent synthetic
@@ -59,8 +59,8 @@ the decimal seed printed by a failing assertion. Filter to the named campaign
 entry point when replaying or expanding it:
 
 ```sh
-W2G_RECOVERY_SEED=5339689 cargo test --locked -p w2g-sync --test recovery_stress seeded_partial_batches
-W2G_RECOVERY_BATCHES=2048 cargo test --locked -p w2g-sync --test recovery_stress seeded_partial_batches
+W2G_RECOVERY_SEED=5339689 cargo test --locked -p w2g-sync --test it recovery_stress::seeded_partial_batches
+W2G_RECOVERY_BATCHES=2048 cargo test --locked -p w2g-sync --test it recovery_stress::seeded_partial_batches
 ```
 
 The smallest permanent case is the single-item accepted commit followed by an
