@@ -255,12 +255,12 @@ fn count_scope(
     conn: &Connection,
     scope: QueryScope<'_>,
     extra_conds: &[String],
-    extra_values: Vec<Value>,
+    extra_values: &[Value],
 ) -> Result<i64, DbError> {
     if scope.album_missing {
         return Ok(0);
     }
-    count_built_scope(conn, &build_scope(scope), extra_conds, &extra_values)
+    count_built_scope(conn, &build_scope(scope), extra_conds, extra_values)
 }
 
 fn count_built_scope(
@@ -936,7 +936,7 @@ fn fetch_pair_page(
     let phase1_total = if offset == 0 {
         limit
     } else {
-        count_scope(conn, scope, &[phase1_cond(kind).to_owned()], Vec::new())?
+        count_scope(conn, scope, &[phase1_cond(kind).to_owned()], &[])?
     };
     if offset < phase1_total {
         let take = limit.min(phase1_total - offset);
@@ -1079,7 +1079,7 @@ pub(crate) fn query_photos_with_cursor(
         let total = match known_total {
             Some(total) => total.max(0),
             None if invalid_status => 0,
-            None => count_scope(conn, scope, &conds, values.clone())?,
+            None => count_scope(conn, scope, &conds, &values)?,
         };
         let pages = page_count(total, per_page);
         if offset_i64 >= total || scope.album_missing || invalid_status {
@@ -1123,7 +1123,7 @@ pub(crate) fn query_photos_with_cursor(
 
     let total = match known_total {
         Some(total) => total.max(0),
-        None => count_scope(conn, scope, &[], Vec::new())?,
+        None => count_scope(conn, scope, &[], &[])?,
     };
     let pages = page_count(total, per_page);
     if offset_i64 >= total
@@ -1390,7 +1390,7 @@ pub(crate) fn query_photos_by_post(
         conds.push(c);
         values.extend(note_values);
     }
-    let total = count_scope(conn, scope, &conds, values.clone())?;
+    let total = count_scope(conn, scope, &conds, &values)?;
     let pages = page_count(total, per_page);
     let offset_i64 = page.saturating_sub(1).saturating_mul(per_page);
     if offset_i64 >= total {
