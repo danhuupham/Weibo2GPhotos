@@ -72,7 +72,6 @@ pub fn next_album_pending_chunk_with_budget(
     state: &mut AlbumRunState,
     budget: usize,
     attempts_by_uid: Option<&PendingAttemptsByUid>,
-    scoped_run: bool,
 ) -> Result<Option<PendingChunk>, DbError> {
     let budget = budget.max(1);
     let chunk = db.discovery.collect_album_pending_chunk_filtered(
@@ -80,7 +79,7 @@ pub fn next_album_pending_chunk_with_budget(
         budget,
         &[&state.attempted_posts, &state.in_flight_posts],
         attempts_by_uid,
-        scoped_run.then_some(state.uids.as_slice()),
+        Some(&state.uids),
     )?;
     if chunk.is_empty() {
         return Ok(None);
@@ -144,7 +143,7 @@ pub fn next_album_pending_chunk(
     let budget = photos_per_batch(&state.filters);
     // Compat/test wrapper: the streaming feeder uses the Result form so DB
     // errors become recorded aborts instead of a silent "no work".
-    next_album_pending_chunk_with_budget(db, state, budget, None, false)
+    next_album_pending_chunk_with_budget(db, state, budget, None)
         .ok()
         .flatten()
 }

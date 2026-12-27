@@ -2188,6 +2188,7 @@ mod tests {
             None,
             true,
             SyncRunOptions {
+                origin: w2g_sync::run_plan::PlanOrigin::Watch,
                 trigger_name: Some("watch"),
                 skip_discovery: true,
                 skip_startup_metadata: true,
@@ -2454,6 +2455,7 @@ mod tests {
             None,
             true,
             SyncRunOptions {
+                origin: w2g_sync::run_plan::PlanOrigin::Cli,
                 trigger_name: None,
                 skip_discovery: false,
                 skip_startup_metadata: true,
@@ -2557,6 +2559,7 @@ mod tests {
             None,
             true,
             SyncRunOptions {
+                origin: w2g_sync::run_plan::PlanOrigin::Cli,
                 trigger_name: None,
                 skip_discovery: false,
                 skip_startup_metadata: true,
@@ -2667,6 +2670,7 @@ mod tests {
             None,
             true,
             SyncRunOptions {
+                origin: w2g_sync::run_plan::PlanOrigin::Cli,
                 trigger_name: None,
                 skip_discovery: true,
                 skip_startup_metadata: true,
@@ -2761,6 +2765,7 @@ mod tests {
                 None,
                 true,
                 SyncRunOptions {
+                    origin: w2g_sync::run_plan::PlanOrigin::Watch,
                     trigger_name: Some("watch"),
                     skip_discovery: true,
                     skip_startup_metadata: true,

@@ -263,6 +263,16 @@ pub fn backfill_dedup_keys(
     max_pages: usize,
 ) -> Result<usize, RpcError> {
     let photos = db.get_photos_missing_dedup_key(limit)?;
+    backfill_selected_dedup_keys(gp_client, db, photos, max_pages)
+}
+
+/// Resolve just the authorized local rows; an empty input never scans the library.
+pub fn backfill_selected_dedup_keys(
+    gp_client: &Client,
+    db: &dyn MetadataStore,
+    photos: Vec<crate::metadata::MissingDedupPhotoRow>,
+    max_pages: usize,
+) -> Result<usize, RpcError> {
     if photos.is_empty() {
         return Ok(0);
     }

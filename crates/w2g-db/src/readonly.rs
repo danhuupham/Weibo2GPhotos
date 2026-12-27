@@ -321,6 +321,15 @@ pub struct ReadOnlyDb {
 }
 
 impl ReadOnlyDb {
+    /// Read plan inputs in one transaction; counts are unnecessary on the execution path.
+    pub fn sync_plan_inventory(
+        &self,
+        count_pending: bool,
+        watch: Option<&crate::PendingAttemptsByUid>,
+    ) -> Result<crate::plan_inventory::PlanInventory, DbError> {
+        self.with_read(|conn| crate::plan_inventory::read(conn, count_pending, watch))
+    }
+
     /// Read the clicked photo only if the pick and its exclusive binding still match.
     pub fn pinned_cover_detail(
         &self,

@@ -384,7 +384,7 @@ pub(crate) fn attach_album(
         AttachAlbumRequest {
             items,
             album_name,
-            db: &DbAlbumStore(committer.db),
+            db: &DbAlbumStore(committer.db, committer.selected_album_uids),
             batch: batch_num,
             stop_event: committer.stop_event,
             started_at: Instant::now(),

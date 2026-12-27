@@ -45,6 +45,7 @@ impl LauncherJob {
 pub(super) enum LauncherAction {
     Navigate(StudioRoute),
     Sync(LauncherJob),
+    InspectSyncPlan,
     CycleTheme,
     Refresh,
     Activity,
@@ -77,6 +78,12 @@ fn matching_entries(
         entries.push(Entry {
             text: tr(job.text()).into(),
             action: LauncherAction::Sync(job),
+        });
+    }
+    if matches("Inspect sync plan") || matches(tr("Inspect sync plan")) {
+        entries.push(Entry {
+            text: tr("Inspect sync plan").into(),
+            action: LauncherAction::InspectSyncPlan,
         });
     }
     if matches("Activity") || matches(tr("Activity")) || matches("jobs diagnostics") {
@@ -349,6 +356,7 @@ impl Launcher {
                     LauncherAction::Sync(_) | LauncherAction::Refresh => IconName::RefreshCw,
                     LauncherAction::CycleTheme => IconName::Palette,
                     LauncherAction::Activity => IconName::Calendar,
+                    LauncherAction::InspectSyncPlan => IconName::Search,
                     LauncherAction::Close => IconName::Close,
                 };
                 CommandItem::new()
@@ -651,6 +659,13 @@ fn translation_summary(value: SinoLookupRespDto) -> String {
 mod tests {
     use super::*;
     use crate::desktop::types::AlbumOverrides;
+
+    #[test]
+    fn plan_command_does_not_require_an_available_job_or_dispatch_live_sync() {
+        let entries = matching_entries("inspect sync plan", Some(&[]), None);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].action, LauncherAction::InspectSyncPlan);
+    }
 
     #[test]
     fn folded_query_keeps_exact_saved_album_and_never_widens_to_all() {

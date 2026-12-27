@@ -2,10 +2,12 @@
 
 use std::collections::HashSet;
 
+use w2g_core::constants::ATTACH_PENDING_ERROR;
 use w2g_core::logging::{LogFieldValue, log_warn};
 use w2g_core::models::PhotoStatus;
 use w2g_db::UploadCheckpoint;
-use w2g_gphotos::error::google_http_status;
+use w2g_gphotos::dedup::dedup_key_to_sha1_bytes;
+use w2g_gphotos::error::{RpcError, google_http_status, is_auth_failure};
 use w2g_gphotos::uploader::{LibraryUploadRequest, UploadItem, UploadResult};
 use w2g_media::phash_index::Reservation;
 
@@ -19,6 +21,71 @@ use super::lifecycle::{
 use super::records::{photo_record_from_result, resolve_cand_uid};
 use crate::error::SyncError;
 use crate::models::CandidateResult;
+
+enum HashRecovery {
+    Missing,
+    Deferred(&'static str),
+}
+
+/// A readable album does not prove a media object is gone. Probe the
+/// *persisted* content identity, not newly downloaded bytes. An unknown
+/// answer defers only this item without clearing or replaying its upload.
+fn probe_recovered_key(
+    committer: &BatchCommitter<'_>,
+    input: &InternalBatchInput<'_>,
+    item: &UploadItem,
+    library: &UploadResult,
+) -> Result<HashRecovery, SyncError> {
+    let stored = library.dedup_keys.get(&item.filename);
+    let Some(hash) = stored.and_then(|key| dedup_key_to_sha1_bytes(key)) else {
+        return Ok(HashRecovery::Deferred(
+            "Album attachment returned HTTP 404 and the saved content hash is invalid",
+        ));
+    };
+    let found = match committer.gp_client.api.find_remote_media_by_hash(&hash) {
+        Ok(None) => return Ok(HashRecovery::Missing),
+        Ok(Some(key)) => key,
+        Err(err) if is_auth_failure(&err) => return Err(SyncError::from_gphotos(err)),
+        Err(
+            RpcError::Transport { .. }
+            | RpcError::WireDecode(_)
+            | RpcError::HttpStatus {
+                status: 404 | 408 | 429 | 500..=599,
+                ..
+            },
+        ) => {
+            return Ok(HashRecovery::Deferred(
+                "Album attachment returned HTTP 404; the saved content hash could not be verified",
+            ));
+        }
+        Err(err) => return Err(SyncError::from_gphotos(err)),
+    };
+    if !found.is_empty() && library.media_keys.get(&item.filename) != Some(&found) {
+        // The service knows this same payload under a different ID. Checkpoint
+        // it without rewriting the original hash; normal recovery attaches it
+        // after repeating the destination and trash checks.
+        let candidate = input
+            .results
+            .iter()
+            .find(|result| result.filename.as_deref() == Some(item.filename.as_str()))
+            .ok_or_else(|| SyncError::InvalidInput("Missing recovery candidate".into()))?;
+        committer.db.photos.checkpoint_uploads(&[UploadCheckpoint {
+            album_name: input.album_name,
+            uid: resolve_cand_uid(candidate, input.fallback_uid),
+            photo: photo_record_from_result(
+                candidate,
+                PhotoStatus::Pending,
+                Some(found),
+                stored.cloned(),
+                Some(ATTACH_PENDING_ERROR.to_owned()),
+                false,
+            ),
+        }])?;
+    }
+    Ok(HashRecovery::Deferred(
+        "Album attachment returned HTTP 404; the saved content hash did not confirm absence",
+    ))
+}
 
 /// A 404 for a fresh key must not trigger another forced upload.
 fn isolate_dead_items(
@@ -35,29 +102,36 @@ fn isolate_dead_items(
             continue;
         }
         let recovered = !fresh.iter().any(|new| new.filename == item.filename);
-        if recovered && library.media_keys.len() == 1 {
-            dead.push(item.clone());
-            continue;
-        }
-        match attach_album(
-            committer,
-            input.album_name,
-            input.batch_num,
-            std::slice::from_ref(item),
-            library,
-        ) {
-            Ok(res) => merge_upload_result(merged, res),
-            Err(err) if recovered && google_http_status(&err) == Some(404) => {
-                dead.push(item.clone());
+        if !recovered || library.media_keys.len() > 1 {
+            match attach_album(
+                committer,
+                input.album_name,
+                input.batch_num,
+                std::slice::from_ref(item),
+                library,
+            ) {
+                Ok(res) => {
+                    merge_upload_result(merged, res);
+                    continue;
+                }
+                Err(err) if recovered && google_http_status(&err) == Some(404) => {}
+                Err(err) => {
+                    log_attach_pending(library, input.album_name, &err.to_string());
+                    return Err(input.attach_error(
+                        committer,
+                        std::slice::from_ref(item),
+                        library,
+                        err,
+                    ));
+                }
             }
-            Err(err) => {
-                log_attach_pending(library, input.album_name, &err.to_string());
-                return Err(input.attach_error(
-                    committer,
-                    std::slice::from_ref(item),
-                    library,
-                    err,
-                ));
+        }
+        match probe_recovered_key(committer, input, item, library)? {
+            HashRecovery::Missing => dead.push(item.clone()),
+            HashRecovery::Deferred(reason) => {
+                merged
+                    .item_errors
+                    .insert(item.filename.clone(), reason.to_owned());
             }
         }
     }

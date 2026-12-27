@@ -21,6 +21,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+rusqlite.workspace = true
 image = { workspace = true, features = ["jpeg", "png"] }
 tempfile.workspace = true
 

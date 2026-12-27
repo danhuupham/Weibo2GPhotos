@@ -20,7 +20,7 @@ use w2g_gphotos::uploader::{LibraryUploadRequest, UploadItem};
 use w2g_media::exif_mutate::mutate_image_for_fresh_upload;
 use w2g_media::phash_index::AlbumHashIndex;
 
-use crate::commit::batch::{BatchCommitter, log_attach_pending, upload_item};
+use crate::commit::batch::{BatchCommitter, BatchOwners, log_attach_pending, upload_item};
 use crate::commit::lifecycle::{AlbumGroup, attach_album, upload_to_library_with_checkpoints};
 use crate::error::{SyncError, split_non_auth_rpc};
 use crate::models::{CandidateResult, DisplacedPhoto, SyncStats};
@@ -206,22 +206,53 @@ pub fn retire_displaced_items(
     stop_event: Option<&StopEvent>,
     allow_remote_trash: bool,
 ) -> Result<(), SyncError> {
+    retire_displaced_items_for_owners(
+        gp_client,
+        db,
+        displaced_items,
+        BatchOwners {
+            album: album_name,
+            selected_uids: None,
+        },
+        hash_index,
+        post_batch,
+        stop_event,
+        allow_remote_trash,
+    )
+}
+
+pub(crate) fn retire_displaced_items_for_owners(
+    gp_client: &GPhotosClient,
+    db: &SyncDatabase,
+    displaced_items: &[DisplacedPhoto],
+    owners: BatchOwners<'_>,
+    hash_index: Option<&AlbumHashIndex>,
+    post_batch: Option<&PostBatchWorker>,
+    stop_event: Option<&StopEvent>,
+    allow_remote_trash: bool,
+) -> Result<(), SyncError> {
+    let album_name = owners.album;
     if displaced_items.is_empty() {
         return Ok(());
     }
 
-    if let Some(index) = hash_index {
-        for item in displaced_items {
-            index.unregister(&item.pid, Some(&item.uid));
-        }
-    }
-
+    let allowed = owners.displaced_owners(db, displaced_items.iter())?;
     let replaced_note = format!("Replaced by higher-quality duplicate in {album_name}");
     let pending_note = format!("{DISPLACED_TRASH_PENDING_PREFIX}{replaced_note}");
     let mut pending_pairs = Vec::new();
     let mut settled_pairs = Vec::new();
     let mut trash_targets = Vec::new();
     for item in displaced_items {
+        if allowed
+            .as_ref()
+            .is_some_and(|uids| !uids.contains(item.uid.as_str()))
+        {
+            continue;
+        }
+        // A PID may appear under multiple UIDs. Only release this exact owner's hash.
+        if let Some(index) = hash_index {
+            index.unregister(&item.pid, Some(&item.uid));
+        }
         let pair = (item.uid.as_str(), item.pid.as_str());
         if item.dedup_key.is_empty() {
             settled_pairs.push(pair);
@@ -246,13 +277,11 @@ pub fn retire_displaced_items(
         return Ok(());
     }
 
-    if gp_client.has_album_binding_run() {
-        let keys = trash_targets.iter().map(|t| t.dedup_key.as_str()).collect();
-        let owned = db.photos.dedup_keys_owned_by_album(&keys, album_name)?;
-        trash_targets.retain(|t| owned.contains(&t.dedup_key));
-        if trash_targets.is_empty() {
-            return Ok(());
-        }
+    owners.retain_owned_keys(db, gp_client, &mut trash_targets, |target| {
+        &target.dedup_key
+    })?;
+    if trash_targets.is_empty() {
+        return Ok(());
     }
     let context = format!("displaced in {album_name}");
     let note = format!("Displaced in {album_name}");
@@ -277,11 +306,12 @@ pub struct IdenticalReplacementInput<'a> {
 struct ReuploadTarget<'a> {
     record_idx: usize,
     uid: &'a str,
-    displaced: &'a [DisplacedPhoto],
+    displaced: Vec<&'a DisplacedPhoto>,
 }
 
 fn plan_identical_reuploads<'a>(
     input: &IdenticalReplacementInput<'a>,
+    selected_uids: Option<&HashSet<&str>>,
     records: &mut [PhotoRecord],
 ) -> (
     Vec<DisplacedPhoto>,
@@ -311,9 +341,13 @@ fn plan_identical_reuploads<'a>(
         let Some(new_mk) = rec.media_key.as_deref().filter(|k| !k.is_empty()) else {
             continue;
         };
-        let identical = candidate.displaced.iter().any(|d| d.media_key == new_mk);
-        if !identical {
-            deferred_displaced.extend(candidate.displaced.iter().cloned());
+        let displaced: Vec<_> = candidate
+            .displaced
+            .iter()
+            .filter(|photo| selected_uids.is_none_or(|uids| uids.contains(photo.uid.as_str())))
+            .collect();
+        if !displaced.iter().any(|photo| photo.media_key == new_mk) {
+            deferred_displaced.extend(displaced.into_iter().cloned());
             continue;
         }
         let Some(mut item) = upload_item(candidate) else {
@@ -348,7 +382,7 @@ fn plan_identical_reuploads<'a>(
         targets.push(ReuploadTarget {
             record_idx: idx,
             uid,
-            displaced: &candidate.displaced,
+            displaced,
         });
         // Grouped settlement must never restore the displaced copy's keys.
         rec.status = PhotoStatus::Pending;
@@ -390,8 +424,15 @@ pub fn replace_identical_items(
     records: &mut [PhotoRecord],
     stats: &mut SyncStats,
 ) -> Result<Vec<DisplacedPhoto>, SyncError> {
+    let allowed = committer.owners(input.album_name).displaced_owners(
+        committer.db,
+        input
+            .matched
+            .iter()
+            .flat_map(|candidate| &candidate.displaced),
+    )?;
     let (mut deferred_displaced, targets, reupload_items) =
-        plan_identical_reuploads(input, records);
+        plan_identical_reuploads(input, allowed.as_ref(), records);
     if targets.is_empty() {
         return Ok(deferred_displaced);
     }
@@ -473,7 +514,7 @@ pub fn replace_identical_items(
             if item.caption.is_some() {
                 rec.caption_status = CaptionStatus::Applied;
             }
-            for d in target.displaced {
+            for &d in &target.displaced {
                 if d.media_key != *new_mk && rec.dedup_key.as_ref() != Some(&d.dedup_key) {
                     deferred_displaced.push(d.clone());
                 }
