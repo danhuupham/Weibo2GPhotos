@@ -29,7 +29,7 @@ use gpui::{
 use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_core::shutdown::StopEvent;
 use w2g_db::ReadOnlyPool;
-use w2g_db::queries::{AlbumRow, PhotoDetail, PhotoItem, PhotosPage, UserRow};
+use w2g_db::queries::{AlbumRow, PhotoAccount, PhotoDetail, PhotoItem, PhotosPage};
 use w2g_db::records::CoverSlotSnapshot;
 use w2g_sync::maint::photo_actions::{
     PhotoActionKind, PhotoActionOutcome, PhotoActionSummary, PhotoCleanupPreview,
@@ -190,7 +190,7 @@ pub(crate) struct PhotosPane {
     visible_columns: usize,
     prefetched_query: Option<(u64, usize)>,
     albums: Vec<AlbumRow>,
-    users: Vec<UserRow>,
+    users: Vec<PhotoAccount>,
     picker_choices: PickerChoices,
     note: Entity<InputState>,
     pickers: view::PhotoPickers,
@@ -279,11 +279,19 @@ impl PhotosPane {
         ));
         let loupe_reader = ReadOnlyPool::with_actor(runtime.db_path(), "studio-loupe");
         let loupe_details_scroll = LoupeDetailsScroll::new(window, cx, &mut subscriptions);
-        let mut photos = Self {
+        // The route owns the initial query. Seed its page size before either a
+        // scoped route or the first frame can submit work for the wrong page.
+        let viewport = super::content_viewport(window);
+        let (columns, rows, _, _) =
+            view::gallery_metrics(f32::from(viewport.width), f32::from(viewport.height));
+        Self {
             runtime,
             data,
             loupe_reader,
-            filters: Filters::default(),
+            filters: Filters {
+                per_page: columns * rows,
+                ..Filters::default()
+            },
             page: None,
             loading: false,
             retaining_refresh: false,
@@ -332,9 +340,7 @@ impl PhotosPane {
             face_busy: false,
             stop: Arc::new(StopEvent::new()),
             _subscriptions: subscriptions,
-        };
-        photos.refresh(window, cx);
-        photos
+        }
     }
 
     pub(crate) fn refresh(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -472,7 +478,7 @@ impl PhotosPane {
             let choices = refresh_choices.then(|| {
                 (
                     data.albums_blocking(false).ok().map(|v| v.as_ref().clone()),
-                    data.users_blocking(false).ok().map(|v| v.as_ref().clone()),
+                    data.photo_accounts_blocking().ok(),
                 )
             });
             (result, choices)
@@ -559,6 +565,9 @@ impl PhotosPane {
     }
 
     fn load_next_thumbnails(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.workspace_active || self.loading {
+            return;
+        }
         while self.fetching.len() < THUMB_WORKERS {
             let Some((key, ext)) = self.queue.pop_front() else {
                 break;
@@ -590,7 +599,8 @@ impl PhotosPane {
 
     fn prefetch_first_row(&mut self, cx: &mut Context<'_, Self>) {
         let query = (self.query_id, self.visible_columns);
-        if self.loading
+        if !self.workspace_active
+            || self.loading
             || self.visible_columns == 0
             || self.prefetched_query == Some(query)
             || !self.queue.is_empty()
@@ -629,7 +639,7 @@ impl PhotosPane {
     }
 
     fn backfill_faces(&mut self, cx: &mut Context<'_, Self>) {
-        if self.face_busy || self.loading {
+        if !self.workspace_active || self.face_busy || self.loading {
             return;
         }
         let work: Vec<_> = self
@@ -709,6 +719,10 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        // A first-entry deep link also needs a gallery behind its dialog.
+        if self.query_id == 0 {
+            self.refresh(window, cx);
+        }
         self.close_review(window, cx);
         self.loupe_opener = None;
         self.load_loupe_photo(uid, pid, cx);
@@ -877,8 +891,13 @@ impl PhotosPane {
         };
     }
 
-    pub(super) fn enter_workspace(&mut self) {
-        self.workspace_active = true;
+    pub(super) fn enter_workspace(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.workspace_active {
+            self.workspace_active = true;
+            self.load_next_thumbnails(cx);
+            self.backfill_faces(cx);
+            self.prefetch_first_row(cx);
+        }
     }
 
     fn accepts_rendered_action(
@@ -1306,13 +1325,139 @@ mod gpui_tests {
         build: impl FnOnce(&mut Window, &mut Context<'_, PhotosPane>) -> PhotosPane,
     ) -> Result<(Entity<PhotosPane>, &mut gpui::VisualTestContext), String> {
         let (root, cx) = cx.add_window_view(|window, cx| {
-            let pane = cx.new(|cx| build(window, cx));
+            let pane = cx.new(|cx| {
+                let mut pane = build(window, cx);
+                if pane.query_id == 0 {
+                    pane.refresh(window, cx);
+                }
+                pane
+            });
             gpui_component::Root::new(pane, window, cx)
         });
         let pane = root
             .read_with(cx, |root, _| root.view().clone().downcast::<PhotosPane>())
             .map_err(|error| format!("Kit Root did not contain Photos: {error:?}"))?;
         Ok((pane, cx))
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn first_scoped_entry_queries_only_the_requested_album_and_viewport(cx: &mut TestAppContext) {
+        use crate::desktop::gpui_ui::{StudioRoot, StudioRoute};
+        use gpui::{px, size};
+        use w2g_core::config_profiles::AlbumEntry;
+
+        let home = tempfile::tempdir().expect("create synthetic Studio home");
+        let path = home.path().join("state.sqlite3");
+        let db = w2g_db::SyncDatabase::open(&path).expect("create synthetic library");
+        db.albums
+            .upsert_album_entry(None, AlbumEntry::new("Bờ biển", vec!["31000".to_owned()]))
+            .expect("seed the scoped route");
+        drop(db);
+        let runtime = offline_runtime(DesktopRuntime::with_credential_store(
+            home.path().to_path_buf(),
+            home.path().join("config.toml"),
+            path,
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        ));
+        cx.update(StudioRoot::init_kit);
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .expect("mount Studio inside Kit");
+        cx.simulate_resize(size(px(960.), px(560.)));
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            studio.update(app, |studio, cx| {
+                studio.navigate(StudioRoute::PhotosAlbum("Bờ biển".to_owned()), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let pane = studio.read_with(cx, |studio, _| studio.photos.as_ref().unwrap().clone());
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.filters.album, "Bờ biển");
+            assert_eq!(pane.picker_choices, PickerChoices::Ready);
+            assert_eq!(pane.page.as_ref().unwrap().per_page, pane.filters.per_page);
+            assert_eq!(
+                pane.query_id, 1,
+                "one load generation for first scoped navigation"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn thumbnail_workers_pause_after_leaving_photos_and_resume_on_return(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct SyntheticThumbs {
+            requests: AtomicUsize,
+            png: Vec<u8>,
+        }
+        impl crate::desktop::dashboard_cache::CdnFetcher for SyntheticThumbs {
+            fn fetch_bytes(&self, _: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
+                self.requests.fetch_add(1, Ordering::SeqCst);
+                Ok(self.png.clone())
+            }
+        }
+
+        let home = tempfile::tempdir().expect("synthetic cache home");
+        let db_path = home.path().join("state.sqlite3");
+        drop(w2g_db::SyncDatabase::open(&db_path).unwrap());
+        let mut runtime = DesktopRuntime::with_credential_store(
+            home.path().to_path_buf(),
+            home.path().join("config.toml"),
+            db_path,
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(360, 360, image::Rgba([72, 81, 90, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let cdn = Arc::new(SyntheticThumbs {
+            requests: AtomicUsize::new(0),
+            png: png.into_inner(),
+        });
+        runtime.fixture_cdn = Some(Arc::<SyntheticThumbs>::clone(&cdn));
+        cx.update(gpui_component::init);
+        let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx))
+            .expect("mount Photos");
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            pane.update(app, |pane, cx| {
+                pane.queue = (0..18)
+                    .map(|i| {
+                        (
+                            ("fixture".to_owned(), format!("sample-{i}")),
+                            ".png".to_owned(),
+                        )
+                    })
+                    .collect();
+                pane.load_next_thumbnails(cx);
+                assert_eq!(pane.fetching.len(), THUMB_WORKERS);
+                pane.leave_workspace(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let retained: usize = pane.read_with(cx, |pane, _| {
+            pane.thumbnails
+                .values()
+                .filter_map(|image| image.as_ref().ok()?.as_bytes(0))
+                .map(<[u8]>::len)
+                .sum()
+        });
+        assert_eq!(
+            (cdn.requests.load(Ordering::SeqCst), retained),
+            (THUMB_WORKERS, THUMB_WORKERS * 360 * 360 * 4),
+            "only already-dispatched work may finish while Photos is hidden"
+        );
+        pane.update(cx, PhotosPane::enter_workspace);
+        cx.run_until_parked();
+        assert_eq!(cdn.requests.load(Ordering::SeqCst), 18);
     }
 
     #[gpui::test]
@@ -1343,6 +1488,7 @@ mod gpui_tests {
         cx.update(gpui_component::init);
         let (pane, cx) = mount_photos(cx, |window, cx| {
             let mut pane = PhotosPane::new(runtime, window, cx);
+            pane.refresh(window, cx);
             assert_eq!(pane.picker_choices, PickerChoices::Loading);
             let first = pane.query_id;
             // Queue the replacement before yielding to either background load.

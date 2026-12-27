@@ -84,6 +84,14 @@ pub struct AlbumRow {
     pub uids: Option<String>,
 }
 
+/// Account fields displayed by the Photos filter; no progress rollups are needed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhotoAccount {
+    pub uid: String,
+    pub screen_name: Option<String>,
+    pub album: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UserRow {
     pub uid: String,
@@ -254,41 +262,28 @@ pub(crate) fn query_failures_with_cap(
 
 /// List every album with its uploaded count and owning account UIDs.
 pub(crate) fn query_albums(conn: &Connection) -> Result<Vec<AlbumRow>, DbError> {
-    let mut by_album: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
+    let mut by_album: HashMap<i64, (Vec<String>, i64)> = HashMap::new();
     {
+        // Count each UID's contiguous uploaded index range without passing every
+        // photo through GROUP BY or reading the ordered account roster twice.
         let mut stmt = conn.prepare(
-            "SELECT uid, album_num, uid_rank FROM users WHERE album_num IS NOT NULL \
-             ORDER BY album_num, uid_rank, uid",
+            "SELECT u.uid, u.album_num, (SELECT COUNT(*) FROM photos p \
+             WHERE p.uid = u.uid AND p.status = 'uploaded') \
+             FROM users u WHERE u.album_num IS NOT NULL ORDER BY u.album_num, u.uid_rank, u.uid",
         )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
-            let uid: String = row.get(0)?;
-            let album_num: i64 = row.get(1)?;
-            let rank: i64 = row.get(2)?;
-            by_album.entry(album_num).or_default().push((rank, uid));
+            let group = by_album.entry(row.get(1)?).or_default();
+            group.0.push(row.get(0)?);
+            group.1 += row.get::<_, i64>(2)?;
         }
     }
-    let mut uploaded_by_album: HashMap<i64, i64> = HashMap::new();
-    {
-        let mut stmt = conn.prepare(
-            "SELECT u.album_num, COUNT(*) FROM photos p JOIN users u ON u.uid = p.uid \
-             WHERE u.album_num IS NOT NULL AND p.status = 'uploaded' GROUP BY u.album_num",
-        )?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            uploaded_by_album.insert(row.get(0)?, row.get(1)?);
-        }
-    }
-
     let mut stmt = conn.prepare("SELECT album_num, name FROM albums ORDER BY album_num")?;
     let mut rows = stmt.query([])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
         let album_num: i64 = row.get(0)?;
-        let uploaded = uploaded_by_album.get(&album_num).copied().unwrap_or(0);
-        let uids: Vec<String> = by_album.get(&album_num).map_or_else(Vec::new, |list| {
-            list.iter().map(|(_, uid)| uid.clone()).collect()
-        });
+        let (uids, uploaded) = by_album.remove(&album_num).unwrap_or_default();
         out.push(AlbumRow {
             album_name: row.get(1)?,
             uploaded,
@@ -297,6 +292,23 @@ pub(crate) fn query_albums(conn: &Connection) -> Result<Vec<AlbumRow>, DbError> 
     }
     out.sort_by_key(|row| vietnamese_sort_key(&row.album_name));
     Ok(out)
+}
+
+/// Project account-picker rows without visiting the photo or post tables.
+pub(crate) fn query_photo_accounts(conn: &Connection) -> Result<Vec<PhotoAccount>, DbError> {
+    let mut statement = conn.prepare(
+        "SELECT u.uid, u.screen_name, NULLIF(a.name, '') FROM users u \
+         LEFT JOIN albums a ON a.album_num = u.album_num \
+         ORDER BY u.updated_at DESC, u.uid",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(PhotoAccount {
+            uid: row.get(0)?,
+            screen_name: row.get(1)?,
+            album: row.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Per-account discovery progress, photo counters, and owning album name.
@@ -386,6 +398,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn photo_account_choices_need_no_photo_or_post_table() {
+        // If this label-only path ever starts reading library-wide rollups,
+        // it must fail here rather than silently scaling with library size.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE albums(album_num INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE users(uid TEXT PRIMARY KEY, screen_name TEXT, album_num INTEGER, updated_at TEXT);
+             INSERT INTO albums VALUES (7, 'Biển');
+             INSERT INTO users VALUES
+                 ('u2', 'Hải', 7, '2024-03-01'),
+                 ('u1', NULL, NULL, '2024-03-01'),
+                 ('u3', '', NULL, '2024-02-01');",
+        )
+        .unwrap();
+        let choices = query_photo_accounts(&conn).unwrap();
+        let rows: Vec<_> = choices
+            .iter()
+            .map(|account| {
+                (
+                    account.uid.as_str(),
+                    account.screen_name.as_deref(),
+                    account.album.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("u1", None, None),
+                ("u2", Some("Hải"), Some("Biển")),
+                ("u3", Some(""), None)
+            ]
+        );
+    }
+
+    #[test]
     fn classify_error_matches_all_buckets_and_preserves_priority() {
         assert_eq!(classify_error(None), "unknown");
         assert_eq!(classify_error(Some("   ")), "unknown");
@@ -436,6 +484,40 @@ mod tests {
         assert_eq!(
             classify_error(Some("HTTP 503 timeout connection refused")),
             "http 503"
+        );
+    }
+}
+
+#[cfg(test)]
+mod album_roster_tests {
+    use super::*;
+
+    #[test]
+    fn album_upload_totals_preserve_ranked_owners_and_empty_historical_albums() {
+        let db = Connection::open_in_memory().unwrap();
+        crate::schema::create_fresh(&db).unwrap();
+        db.execute_batch(
+            "INSERT INTO albums(album_num, name, configured) VALUES
+                (1, 'Alpha', 1), (2, 'Beta', 0), (3, 'Gamma', 1);
+             INSERT INTO users(uid, album_num, uid_rank) VALUES
+                ('z',1,0), ('b',1,1), ('a',1,1), ('n',3,0), ('orphan',NULL,0);
+             INSERT INTO photos(uid,pid,post_id,status) VALUES
+                ('a','1','s','uploaded'), ('a','2','s','uploaded'), ('b','3','s','uploaded'),
+                ('z','4','s','pending'), ('n','5','s','failed'), ('orphan','6','s','uploaded');",
+        )
+        .unwrap();
+        let albums = query_albums(&db).unwrap();
+        let actual: Vec<_> = albums
+            .iter()
+            .map(|row| (row.album_name.as_str(), row.uploaded, row.uids.as_deref()))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("Alpha", 3, Some("z,a,b")),
+                ("Beta", 0, None),
+                ("Gamma", 0, Some("n"))
+            ]
         );
     }
 }

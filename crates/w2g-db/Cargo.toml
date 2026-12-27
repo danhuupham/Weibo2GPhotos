@@ -20,6 +20,7 @@ thiserror.workspace = true
 w2g-core = { path = "../w2g-core" }
 
 [dev-dependencies]
+rusqlite = { workspace = true, features = ["hooks"] }
 tempfile.workspace = true
 
 [lints]
