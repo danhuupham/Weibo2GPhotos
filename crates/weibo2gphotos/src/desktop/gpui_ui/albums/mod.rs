@@ -450,6 +450,7 @@ impl AlbumsPane {
     }
 
     pub(crate) fn refresh(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.resume_cover_thumbnails(cx);
         if self.loading || self.writing {
             return;
         }
