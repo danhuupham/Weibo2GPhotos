@@ -109,6 +109,11 @@ pub(super) fn sync_input_placeholder(
     }
 }
 
+pub(super) fn modal_open(window: &mut Window, cx: &mut App) -> bool {
+    window.root::<Root>().flatten().is_some()
+        && (window.has_active_dialog(cx) || window.has_active_sheet(cx))
+}
+
 pub(super) fn studio_input(
     state: &Entity<InputState>,
     label: &'static str,
@@ -120,7 +125,7 @@ pub(super) fn studio_input(
     sync_input_placeholder(state, placeholder, window, cx);
     KitInput::new(state)
         .aria_label(tr(label))
-        .disabled(disabled)
+        .disabled(disabled || modal_open(window, cx))
 }
 
 /// Secret credential input built on GPUI Kit's `InputContentType::Password`.
@@ -561,7 +566,20 @@ impl StudioRoot {
                 LauncherAction::CycleTheme => root.cycle_theme(window, cx),
                 LauncherAction::Refresh => root.refresh_status(window, cx),
                 LauncherAction::InspectSyncPlan => {
-                    sync_plan::open(root.runtime.clone(), None, window, cx);
+                    let owner = cx.weak_entity();
+                    if sync_plan::open(
+                        root.runtime.clone(),
+                        None,
+                        move |cx| {
+                            let _ = owner.update(cx, |root, cx| {
+                                root.invalidate_workspace_actions(cx);
+                            });
+                        },
+                        window,
+                        cx,
+                    ) {
+                        root.invalidate_workspace_actions(cx);
+                    }
                 }
                 LauncherAction::Sync(job) => {
                     root.dashboard
@@ -695,6 +713,7 @@ impl StudioRoot {
                 cx,
                 PhotosPane::invalidate_workspace_actions,
             ),
+            Workspace::Settings => refresh(self.settings.as_ref(), cx, |_, cx| cx.notify()),
             _ => {}
         }
     }
@@ -3920,6 +3939,305 @@ mod interaction_tests {
         assert_eq!(
             studio.read_with(cx, |root, _| root.page),
             Workspace::Settings
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    fn supports_a11y_action(
+        cx: &mut gpui::VisualTestContext,
+        label: &str,
+        action: &str,
+    ) -> Option<bool> {
+        let raw = screen(cx)?;
+        let tree: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let found = tree["nodes"].as_object()?.values().any(|node| {
+            node["aria"]["label"].as_str() == Some(label)
+                && node["aria"]["on_action"]
+                    .as_array()
+                    .is_some_and(|actions| actions.iter().any(|item| item.as_str() == Some(action)))
+        });
+        Some(found)
+    }
+
+    #[cfg(debug_assertions)]
+    fn window_set_value_labels(cx: &mut gpui::VisualTestContext) -> Option<Vec<String>> {
+        let raw = screen(cx)?;
+        let tree: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let labels = tree["nodes"]
+            .as_object()?
+            .values()
+            .filter(|node| {
+                node["aria"]["on_action"].as_array().is_some_and(|actions| {
+                    actions.iter().any(|item| item.as_str() == Some("SetValue"))
+                })
+            })
+            .filter_map(|node| node["aria"]["label"].as_str().map(str::to_owned))
+            .collect();
+        Some(labels)
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn background_draft_inputs_are_inert_for_accessibility_while_modal_is_open(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::EntityInputHandler as _;
+
+        let _locale = locale::lock_component_locale_for_test();
+        let temp = tempfile::tempdir().expect("isolated Studio home");
+        let runtime = fixture_runtime(temp.path());
+        runtime
+            .upsert_album_sync(crate::desktop::types::AlbumUpsertReq {
+                original_name: None,
+                name: "Stable Album".to_owned(),
+                han: None,
+                uids: vec!["123456".to_owned()],
+                overrides: w2g_core::config_profiles::AlbumOverrides::default(),
+            })
+            .expect("seed album");
+        cx.update(|app| {
+            let mut style = preferences::Style::default();
+            style.language = preferences::Language::En;
+            app.set_global(style);
+        });
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).expect("StudioRoot"));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+
+        // 1. Albums -> Profile dirty draft behind Discard dialog.
+        cx.simulate_keystrokes("5");
+        cx.run_until_parked();
+        click(cx, "album-stage-1");
+        let album_name = studio
+            .read_with(cx, |root, _| root.albums.clone())
+            .expect("AlbumsPane")
+            .read_with(cx, |pane, _| pane.test_name_input());
+        cx.update(|window, app| {
+            album_name.update(app, |input, cx| {
+                input.focus(window, cx);
+                input.replace_text_in_range(None, " Edited", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            album_name.read_with(cx, |input, _| input.value().to_string()),
+            "Stable Album Edited"
+        );
+        assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
+
+        assert_eq!(
+            supports_a11y_action(cx, "Album name", "SetValue"),
+            Some(true),
+            "Album name exposes SetValue before modal opens"
+        );
+
+        // Open Discard over Albums -> Profile; keep layout mounted but make a11y actions inert.
+        assert!(!cx.simulate_close());
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |root, _| root.discard_dialog.is_some()));
+        assert_eq!(
+            window_set_value_labels(cx),
+            Some(Vec::<String>::new()),
+            "no background input may expose SetValue while Discard is open over Albums -> Profile"
+        );
+        assert!(
+            album_name.read_with(cx, |input, _| input.presentation().is_disabled()),
+            "Album name input must be disabled behind Discard"
+        );
+
+        // Attempt a direct background edit while Discard is open; draft must stay untouched.
+        cx.update(|window, app| {
+            album_name.update(app, |input, cx| {
+                input.replace_text_in_range(None, " MUTATED", window, cx);
+            });
+        });
+        cx.simulate_input(" TYPED");
+        cx.run_until_parked();
+        assert_eq!(
+            album_name.read_with(cx, |input, _| input.value().to_string()),
+            "Stable Album Edited",
+            "background draft must ignore direct edits while Discard is open"
+        );
+
+        // Keep editing restores the exact draft and re-enables SetValue.
+        click(cx, "keep-editing");
+        assert!(studio.read_with(cx, |root, _| root.discard_dialog.is_none()));
+        assert_eq!(
+            album_name.read_with(cx, |input, _| input.value().to_string()),
+            "Stable Album Edited"
+        );
+        assert_eq!(
+            supports_a11y_action(cx, "Album name", "SetValue"),
+            Some(true),
+            "Keep editing restores SetValue on Album name"
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn settings_background_inputs_and_pickers_are_inert_while_modal_is_open(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::EntityInputHandler as _;
+
+        let _locale = locale::lock_component_locale_for_test();
+        let temp = tempfile::tempdir().expect("isolated Studio home");
+        let runtime = fixture_runtime(temp.path());
+        cx.update(|app| {
+            let mut style = preferences::Style::default();
+            style.language = preferences::Language::En;
+            app.set_global(style);
+        });
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).expect("StudioRoot"));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+
+        // 1. Settings -> Schedule timer draft stays inert behind Discard.
+        cx.simulate_keystrokes("6");
+        settings::select_page(cx, settings::Section::Schedule);
+        let sync_times = studio
+            .read_with(cx, |root, _| root.settings.clone())
+            .expect("SettingsPane")
+            .read_with(cx, |pane, _| pane.test_sync_times_input());
+        click(cx, "timer-1");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("12:34");
+        cx.run_until_parked();
+        assert_eq!(
+            supports_a11y_action(cx, "Daily sync times", "SetValue"),
+            Some(true)
+        );
+
+        assert!(!cx.simulate_close());
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |root, _| root.discard_dialog.is_some()));
+        assert_eq!(
+            supports_a11y_action(cx, "Daily sync times", "SetValue"),
+            Some(false),
+            "Daily sync times must not expose SetValue behind Discard"
+        );
+        cx.update(|window, app| {
+            sync_times.update(app, |input, cx| {
+                input.replace_text_in_range(None, "99:99", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            sync_times.read_with(cx, |input, _| input.value().to_string()),
+            "12:34"
+        );
+        click(cx, "keep-editing");
+        assert!(studio.read_with(cx, |root, _| root.discard_dialog.is_none()));
+        assert_eq!(
+            supports_a11y_action(cx, "Daily sync times", "SetValue"),
+            Some(true),
+            "Keep editing restores SetValue on Daily sync times"
+        );
+        studio.update_in(cx, |root, window, cx| {
+            root.navigate(StudioRoute::Workspace(Workspace::Dashboard), window, cx);
+        });
+        cx.run_until_parked();
+        click(cx, "discard");
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn settings_pickers_search_and_sync_plan_disable_and_restore_cleanly(cx: &mut TestAppContext) {
+        let _locale = locale::lock_component_locale_for_test();
+        let temp = tempfile::tempdir().expect("isolated Studio home");
+        let runtime = fixture_runtime(temp.path());
+        cx.update(|app| {
+            let mut style = preferences::Style::default();
+            style.language = preferences::Language::En;
+            app.set_global(style);
+        });
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).expect("StudioRoot"));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+
+        // 1. Appearance pickers and Settings search lock while Activity is open.
+        cx.simulate_keystrokes("6");
+        settings::select_page(cx, settings::Section::Appearance);
+        let settings_state = studio
+            .read_with(cx, |root, _| root.settings.clone())
+            .expect("SettingsPane")
+            .read_with(cx, |pane, _| pane.test_settings_state());
+        assert_eq!(
+            supports_a11y_action(cx, "Color scheme", "Expand"),
+            Some(true)
+        );
+        cx.simulate_keystrokes("ctrl-j");
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |root, _| root.activity_open));
+        for picker in ["Color scheme", "Light theme", "Dark theme"] {
+            for action in ["Expand", "Collapse", "Click"] {
+                assert_eq!(
+                    supports_a11y_action(cx, picker, action),
+                    Some(false),
+                    "{picker} must not expose {action} while Activity is open"
+                );
+            }
+        }
+        cx.update(|window, app| {
+            settings_state.update(app, |state, cx| state.set_query("blocked", window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            settings_state.read_with(cx, |state, app| state.query(app).to_string()),
+            "",
+            "Settings search query snaps back while modal is open"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            supports_a11y_action(cx, "Color scheme", "Expand"),
+            Some(true)
+        );
+        cx.update(|window, app| {
+            settings_state.update(app, |state, cx| state.set_query("theme", window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            settings_state.read_with(cx, |state, app| state.query(app).to_string()),
+            "theme",
+            "Settings search unlocks after modal closes"
+        );
+
+        // 2. Sync plan dialog disables background pickers on open and re-enables them on Escape.
+        let owner = studio.downgrade();
+        cx.update(|window, app| {
+            assert!(sync_plan::open(
+                studio.read(app).runtime.clone(),
+                None,
+                move |cx| {
+                    let _ = owner.update(cx, |root, cx| root.invalidate_workspace_actions(cx));
+                },
+                window,
+                app,
+            ));
+            studio.update(app, |root, cx| root.invalidate_workspace_actions(cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            supports_a11y_action(cx, "Color scheme", "Expand"),
+            Some(false),
+            "Color scheme must stay disabled behind Sync Plan dialog"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            supports_a11y_action(cx, "Color scheme", "Expand"),
+            Some(true),
+            "Closing Sync Plan dialog re-enables Color scheme"
         );
     }
 

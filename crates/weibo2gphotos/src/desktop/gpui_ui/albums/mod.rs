@@ -419,6 +419,11 @@ impl AlbumsPane {
         cx.notify();
     }
 
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    pub(super) fn test_name_input(&self) -> gpui::Entity<InputState> {
+        self.fields[Field::Name as usize].clone()
+    }
+
     pub(super) fn leave_workspace(&mut self, cx: &mut Context<'_, Self>) {
         self.workspace_active = false;
         self.invalidate_workspace_actions(cx);
@@ -1655,12 +1660,22 @@ impl AlbumsPane {
                             && let Some(album) = pane.albums.iter().find(|album| album.name == name)
                         {
                             match scoped_sync_request(name) {
-                                Ok(_) => super::sync_plan::open(
-                                    pane.runtime.clone(),
-                                    Some((album.name.clone(), album.uids.clone())),
-                                    window,
-                                    cx,
-                                ),
+                                Ok(_) => {
+                                    let weak = cx.weak_entity();
+                                    if super::sync_plan::open(
+                                        pane.runtime.clone(),
+                                        Some((album.name.clone(), album.uids.clone())),
+                                        move |cx| {
+                                            let _ = weak.update(cx, |pane, cx| {
+                                                pane.invalidate_workspace_actions(cx);
+                                            });
+                                        },
+                                        window,
+                                        cx,
+                                    ) {
+                                        pane.invalidate_workspace_actions(cx);
+                                    }
+                                }
                                 Err(error) => {
                                     pane.notice = Some(Err(AlbumProblem::Label(error)));
                                     cx.notify();
@@ -2003,7 +2018,7 @@ impl Render for AlbumsPane {
                     )
                     .when(
                         self.stage == Stage::Covers && (!self.albums.is_empty() || self.loading),
-                        |workspace| workspace.child(self.render_cover_actions(compact, cx)),
+                        |workspace| workspace.child(self.render_cover_actions(compact, window, cx)),
                     ),
             )
     }
@@ -2851,14 +2866,40 @@ mod gpui_tests {
         use crate::desktop::gpui_ui::preferences::Language;
 
         review_first_binding(pane, cx, FIRST, first_num, DESTINATION)?;
-        type_binding_id(pane, cx, MALFORMED)?;
+        require(
+            pane.read_with(cx, |pane, app| {
+                pane.destination.read(app).presentation().is_disabled()
+            }),
+            "background destination input is disabled while the Bind review dialog is open",
+        )?;
+        let destination_input = pane.read_with(cx, |pane, _| pane.destination.clone());
+        cx.update(|window, app| {
+            use gpui::EntityInputHandler as _;
+            destination_input.update(app, |input, cx| {
+                input.replace_text_in_range(None, MALFORMED, window, cx);
+            });
+        });
+        cx.simulate_input(MALFORMED);
+        cx.run_until_parked();
+        require_equal(
+            pane.read_with(cx, |pane, app| {
+                pane.destination.read(app).value().to_string()
+            })
+            .as_str(),
+            DESTINATION,
+        )?;
+        require(
+            pane.read_with(cx, |pane, _| pane.confirmation.is_some()),
+            "blocked background edit leaves the open review dialog intact",
+        )?;
+        click_album_action(cx, "album-confirm-cancel")?;
         require(
             pane.read_with(cx, |pane, _| pane.confirmation.is_none()),
-            "edited review was cleared",
+            "cancelling the review closes the dialog",
         )?;
         require(
             cx.debug_bounds("album-confirm").is_none(),
-            "edited review can no longer be confirmed",
+            "cancelled review can no longer be confirmed",
         )?;
         remote.assert_reads(&[]);
         require_equal(w2g_db::db_version_token(&db.db_path).as_str(), saved)?;

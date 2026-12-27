@@ -1027,6 +1027,7 @@ fn schedule_status_slot(
 /// All data access uses the current typed runtime API on a background task.
 pub(crate) struct SettingsPane {
     settings: Entity<SettingsState>,
+    modal_locked_query: Option<gpui::SharedString>,
     pickers: AppearancePickers,
     visible_page: Rc<std::cell::Cell<Option<Section>>>,
     original: Option<Style>,
@@ -1146,6 +1147,7 @@ impl SettingsPane {
         }
         let mut pane = Self {
             settings,
+            modal_locked_query: None,
             pickers,
             visible_page: Rc::default(),
             original: None,
@@ -1434,7 +1436,18 @@ impl SettingsPane {
             || self.credentials.as_ref().is_some_and(|c| c.dirty)
     }
 
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    pub(super) fn test_sync_times_input(&self) -> Entity<InputState> {
+        self.timers[TimerField::SyncTimes as usize].clone()
+    }
+
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    pub(super) fn test_settings_state(&self) -> Entity<SettingsState> {
+        self.settings.clone()
+    }
+
     pub(crate) fn revert(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.modal_locked_query = None;
         self.cancel_style(cx);
         self.revert_schedule(window, cx);
         self.revert_general(cx);
@@ -2499,6 +2512,7 @@ impl SettingsPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.modal_locked_query = None;
         self.settings.update(cx, |state, cx| {
             state.set_query("", window, cx);
             state.set_selected_index(section.index(), cx);
@@ -2586,7 +2600,7 @@ impl SettingsPane {
                 &form.inputs[i],
                 service.name(),
                 service.placeholder(),
-                form.saving,
+                form.saving || super::modal_open(window, cx),
                 window,
                 cx,
             );
@@ -2744,6 +2758,7 @@ impl SettingsPane {
         id: &'static str,
         label: &'static str,
         toggle: Toggle,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Switch {
         let checked = self.flags.selected(toggle);
@@ -2766,7 +2781,7 @@ impl SettingsPane {
             .label(caption)
             .accessibility_label(label)
             .checked(checked)
-            .disabled(!self.flag_editable(toggle))
+            .disabled(!self.flag_editable(toggle) || super::modal_open(window, cx))
             .on_change(cx.listener(move |this, checked, _, cx| {
                 this.set_schedule_flag(toggle, *checked, cx);
             }))
@@ -2815,6 +2830,7 @@ impl SettingsPane {
                         "watch-toggle",
                         tr("Live Feed Watch"),
                         Toggle::Watch,
+                        window,
                         cx,
                     )),
             )
@@ -2914,7 +2930,7 @@ impl SettingsPane {
                     .gap_2()
                     .flex_wrap()
                     .justify_between()
-                    .child(self.toggle_control(id, label, toggle, cx))
+                    .child(self.toggle_control(id, label, toggle, window, cx))
                     .children(next.map(|s| note(message("Next {}", &[&display_stamp(s)]), cx))),
             )
             .child(
@@ -2947,7 +2963,10 @@ impl SettingsPane {
                                 Select::new(&self.cleanup_mode_select)
                                     .id("settings-cleanup-mode-select")
                                     .w_full()
-                                    .disabled(!self.schedule_flags_editable())
+                                    .disabled(
+                                        !self.schedule_flags_editable()
+                                            || super::modal_open(window, cx),
+                                    )
                                     .accessibility_label(tr(CLEANUP_MODE_LABEL)),
                             ),
                     ),
@@ -2988,7 +3007,7 @@ impl SettingsPane {
         self.schedule_rule(Some(cleanup), window, cx)
     }
 
-    fn general(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn general(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let result = v_flex().gap_3();
         if cfg!(windows) {
             let unavailable = self
@@ -3029,6 +3048,7 @@ impl SettingsPane {
                                 "at-login",
                                 tr("Start in the tray when I sign in to Windows"),
                                 Toggle::StartAtLogin,
+                                window,
                                 cx,
                             ),
                         ))
@@ -3039,6 +3059,7 @@ impl SettingsPane {
                                     "close-to-tray",
                                     tr("Keep Studio in the tray when I close the window"),
                                     Toggle::CloseToTray,
+                                    window,
                                     cx,
                                 )),
                         ),
@@ -3460,7 +3481,13 @@ impl SettingsPane {
         cx.notify();
     }
 
-    fn page(&self, section: Section, style: &Style, cx: &Context<'_, Self>) -> SettingPage {
+    fn page(
+        &self,
+        section: Section,
+        style: &Style,
+        modal_inert: bool,
+        cx: &Context<'_, Self>,
+    ) -> SettingPage {
         let dirty = match section {
             Section::General => self.general_dirty(),
             Section::Connections => self.credentials.as_ref().is_some_and(|form| form.dirty),
@@ -3525,7 +3552,9 @@ impl SettingsPane {
                     } else {
                         group
                     })
-                    .item(custom("general", |pane, _, cx| pane.general(cx))),
+                    .item(custom("general", |pane, window, cx| {
+                        pane.general(window, cx)
+                    })),
                 ),
             Section::Connections => page
                 .icon(IconName::Network)
@@ -3558,7 +3587,7 @@ impl SettingsPane {
             Section::Appearance => page
                 .icon(IconName::Palette)
                 .description(preview)
-                .group(self.appearance(cx)),
+                .group(self.appearance(modal_inert, cx)),
             Section::Storage => page
                 .icon(IconName::HardDrive)
                 .description(tr("Local database, configuration file and diagnostics."))
@@ -3568,7 +3597,7 @@ impl SettingsPane {
         }
     }
 
-    fn appearance(&self, cx: &Context<'_, Self>) -> SettingGroup {
+    fn appearance(&self, modal_inert: bool, cx: &Context<'_, Self>) -> SettingGroup {
         let pane = cx.entity();
         let reset = pane.clone();
         let items = [
@@ -3621,6 +3650,7 @@ impl SettingsPane {
                     },
                 ),
             )
+            .disabled(modal_inert)
             .id("reduce-motion"),
             SettingItem::render(move |_, _, cx| {
                 let _palette = paint_scope(cx);
@@ -3656,7 +3686,7 @@ fn picker<D: gpui_component::select::SelectDelegate + 'static>(
     let title = tr(label);
     SettingItem::new(
         title,
-        SettingField::render(move |_, _, _| {
+        SettingField::render(move |_, window, cx| {
             div()
                 .w_48()
                 .max_w_full()
@@ -3665,6 +3695,7 @@ fn picker<D: gpui_component::select::SelectDelegate + 'static>(
                     Select::new(&state)
                         .id(id)
                         .w_full()
+                        .disabled(super::modal_open(window, cx))
                         .accessibility_label(title)
                         .when_some(search, Select::search_placeholder),
                 )
@@ -3676,6 +3707,23 @@ fn picker<D: gpui_component::select::SelectDelegate + 'static>(
 impl Render for SettingsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
+        let modal_inert = super::modal_open(window, cx);
+        // GPUI Kit 1.1.0 renders SettingsState's internal search input without a
+        // disabled prop (hiding it via searchable(false) shifts the sidebar), so
+        // snap back any query mutation attempted while a modal is active.
+        if modal_inert {
+            let current = self.settings.read(cx).query(cx);
+            if let Some(locked) = self.modal_locked_query.clone() {
+                if current != locked {
+                    self.settings
+                        .update(cx, |state, cx| state.set_query(locked, window, cx));
+                }
+            } else {
+                self.modal_locked_query = Some(current);
+            }
+        } else {
+            self.modal_locked_query = None;
+        }
         let style = Style::current(cx);
         self.pickers.sync(&style, window, cx);
         self.sync_cleanup_mode_picker(&style, window, cx);
@@ -3685,7 +3733,7 @@ impl Render for SettingsPane {
         visible.set(None);
         let settings = Settings::new("studio-settings")
             .state(&self.settings)
-            .pages(Section::ALL.map(|section| self.page(section, &style, cx)));
+            .pages(Section::ALL.map(|section| self.page(section, &style, modal_inert, cx)));
         v_flex()
             .debug_selector(|| "settings-workspace".into())
             .size_full()
@@ -4366,7 +4414,11 @@ mod tests {
         }
 
         impl Render for ScheduleControl {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut Context<'_, Self>,
+            ) -> impl IntoElement {
                 let saves = Rc::clone(&self.saves);
                 self.pane.update(cx, |pane, cx| {
                     div()
@@ -4383,6 +4435,7 @@ mod tests {
                                     "watch-toggle",
                                     "Live Feed Watch",
                                     Toggle::Watch,
+                                    window,
                                     cx,
                                 )),
                         )

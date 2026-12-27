@@ -845,10 +845,9 @@ impl AlbumsPane {
         let label = self.cover_binding_label();
         div()
             .debug_selector(|| "cover-binding".into())
-            .w(px(260.))
-            .max_w_full()
-            .h(gpui::rems(1.5))
-            .min_h(px(22.))
+            .w_full()
+            .min_w_0()
+            .min_h(gpui::rems(1.5))
             .flex_none()
             .flex()
             .items_center()
@@ -865,10 +864,7 @@ impl AlbumsPane {
                     .role(Role::Status)
                     .aria_label(label)
                     .w_full()
-                    .truncate()
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(label).max_w(px(400.)).build(window, cx)
-                    })
+                    .whitespace_normal()
                     .into_any_element()
             })
     }
@@ -907,6 +903,7 @@ impl AlbumsPane {
                     )
                 },
             )
+            .child(self.render_cover_binding_badge(cx))
             .child(
                 div()
                     .flex()
@@ -923,15 +920,7 @@ impl AlbumsPane {
                             .child(self.render_cover_targets(cx))
                             .when_some(current_cover, ParentElement::child),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(self.render_cover_binding_badge(cx))
-                            .when_some(pagination, ParentElement::child),
-                    ),
+                    .when_some(pagination, ParentElement::child),
             )
             .child(if let Some(album) = gallery {
                 self.render_cover_grid(album, visible, available, cx)
@@ -1400,9 +1389,11 @@ impl AlbumsPane {
     pub(super) fn render_cover_actions(
         &self,
         compact: bool,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Stateful<Div> {
         let scope_ready = self.cover_scope_ready();
+        let modal_inert = super::super::modal_open(window, cx);
         div()
             .id("album-cover-actions")
             .debug_selector(|| "album-cover-actions".into())
@@ -1424,7 +1415,7 @@ impl AlbumsPane {
                             .items_center()
                             .gap_2()
                             .when(!compact, |row| row.child(eyebrow(tr("Apply"), cx)))
-                            .child(self.render_cover_scope(compact, cx)),
+                            .child(self.render_cover_scope(compact, modal_inert, cx)),
                     )
                     .child(
                         button(
@@ -1444,7 +1435,12 @@ impl AlbumsPane {
             )
     }
 
-    fn render_cover_scope(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
+    fn render_cover_scope(
+        &self,
+        compact: bool,
+        modal_inert: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
         div()
             .flex()
             .flex_wrap()
@@ -1483,13 +1479,14 @@ impl AlbumsPane {
                 .debug_selector(|| "cover-all-albums".into())
                 .toggled(self.covers.all_albums),
             )
-            .child(self.render_force_toggle(cx))
+            .child(self.render_force_toggle(modal_inert, cx))
     }
 
-    fn render_force_toggle(&self, cx: &mut Context<'_, Self>) -> Checkbox {
+    fn render_force_toggle(&self, modal_inert: bool, cx: &mut Context<'_, Self>) -> Checkbox {
         Checkbox::new("cover-force")
             .label(tr("Force re-apply"))
             .checked(self.covers.force)
+            .disabled(modal_inert)
             .debug_selector(|| "cover-force".into())
             .on_change(cx.listener(|pane, checked, window, cx| {
                 pane.change_cover_force(*checked, cx);
@@ -4353,6 +4350,73 @@ mod tests {
                 on_cover,
                 "{width}x{height}: switching Profile -> Cover must not shift tabs, roster, or stage top"
             );
+        }
+    }
+
+    #[gpui::test]
+    fn cover_binding_status_renders_untruncated_at_18px_serif_in_english_and_vietnamese(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::desktop::gpui_ui::{
+            preferences::{Language, Style, Typeface},
+            theme,
+        };
+
+        const ALBUM: &str = "Typography Cover Album";
+
+        let _locale = crate::desktop::gpui_ui::locale::lock_component_locale_for_test();
+        let (_home, db_path, albums, cx) =
+            open_cover_fixture(cx, &[(ALBUM, "500002")]).expect("mount Cover fixture");
+        cx.update(|_, app| {
+            let _ = app.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
+                crate::platform::assets::DISPLAY_FONT_TTF,
+            )]);
+        });
+        seed_cover_sheet_candidates(&db_path, ALBUM, &albums, cx).expect("seed candidates");
+
+        for language in [Language::En, Language::Vi] {
+            cx.update(|window, app| {
+                let mut style = Style::default();
+                style.language = language;
+                style.font = Typeface::Serif;
+                style.size = 18;
+                theme::update(app, style, window.appearance());
+            });
+            for (width, height) in [(960., 560.), (1440., 900.)] {
+                cx.simulate_resize(size(px(width), px(height)));
+                draw_album_frame(cx);
+                let stage = cx
+                    .debug_bounds("album-stage-content")
+                    .expect("album-stage-content");
+                let binding = cx.debug_bounds("cover-binding").expect("cover-binding");
+                let label = albums.read_with(cx, |pane, _| pane.cover_binding_label());
+                let shaped_width = cx.update(|window, _| {
+                    let mut run_font = gpui::font(Typeface::Serif.family());
+                    run_font.weight = gpui::FontWeight::SEMIBOLD;
+                    let font_size = window.rem_size() * 0.75;
+                    let run = gpui::TextRun {
+                        len: label.len(),
+                        font: run_font,
+                        color: gpui::black(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    window
+                        .text_system()
+                        .shape_line(label.into(), font_size, &[run], None)
+                        .width
+                });
+                assert!(
+                    binding.right() <= stage.right() + px(1.),
+                    "{language:?} {width}x{height}: cover-binding {binding:?} overflows stage {stage:?}"
+                );
+                assert!(
+                    binding.size.width >= shaped_width,
+                    "{language:?} {width}x{height}: cover-binding width {:?} must fit full 18px IBM Plex Serif label ({label:?}, {shaped_width:?}) without truncation",
+                    binding.size.width
+                );
+            }
         }
     }
 }
