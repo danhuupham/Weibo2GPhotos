@@ -1540,6 +1540,37 @@ mod tests {
     }
 
     #[test]
+    fn known_note_count_limits_a_warm_search_to_the_requested_rows() {
+        let mut db = Connection::open_in_memory().unwrap();
+        crate::schema::create_fresh(&db).unwrap();
+        db.execute_batch(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<10000)
+             INSERT INTO photos(uid,pid,post_id,taken_ts,note_fold)
+             SELECT 'u',printf('p%05d',n),'post',n,'synthetic note' FROM ids;
+             ANALYZE;",
+        )
+        .unwrap();
+        // A page and its small offset finish comfortably below this bound.
+        // Counting every folded substring match again does not.
+        db.progress_handler(12_000, Some(|| true)).unwrap();
+        let result = query_photos_with_cursor(
+            &db,
+            &PhotoFilterParams {
+                q: Some("note:synth"),
+                page: 2,
+                per_page: 21,
+                ..Default::default()
+            },
+            Some(10000),
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.page.total, 10000);
+        assert_eq!(result.page.items.len(), 21);
+        assert_eq!(result.page.items[0].pid, "p09979");
+    }
+
+    #[test]
     fn a_cached_note_count_never_fabricates_items_in_a_missing_scope_or_page() {
         let conn = Connection::open_in_memory().unwrap();
         crate::schema::create_fresh(&conn).unwrap();
