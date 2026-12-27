@@ -55,7 +55,7 @@ and schema definitions.
 | :--- | :--- |
 | Google Photos | [Authentication](reference/gphotos-rpc.md#authentication-and-request-headers) · [RPC endpoints](reference/gphotos-rpc.md#endpoint-catalog) · [Rate limits](reference/gphotos-rpc.md#quota-buckets-and-rate-limits) · [Where limits are set](reference/gphotos-rpc.md#where-limits-and-pacing-are-set) · [Search schema](reference/gphotos-rpc.md#search-query-schema-and-server-behavior) |
 | Sina CDN (`sinaimg.cn`) | [Image sizes](reference/sina-cdn.md#size-prefixes) · [URL format](reference/sina-cdn.md#request-shape) · [Where sizes are set](reference/sina-cdn.md#where-the-sizes-are-set) |
-| CLI | [Commands and flags](../crates/weibo2gphotos/src/cli/mod.rs) |
+| CLI | [Commands and flags](../crates/weibo2gphotos/src/cli.rs) |
 | Global settings (`config.toml`) | [Example TOML](../config.example.toml) · [Loader](../crates/w2g-core/src/config.rs) · [Profiles](../crates/w2g-core/src/config_profiles.rs) · [Desktop preferences](../crates/weibo2gphotos/src/platform/desktop_config.rs) |
 | SQLite (`state.sqlite3`) | [Schema and indexes](../crates/w2g-db/src/schema.rs) · [`SCHEMA_VERSION`](../crates/w2g-core/src/constants.rs) · [`require_current_schema`](../crates/w2g-db/src/readonly.rs) |
 
@@ -133,7 +133,7 @@ tables or code.
 
 - Link to the source of truth: [global defaults](../config.example.toml),
   [workspace members](../Cargo.toml) and
-  [CLI commands](../crates/weibo2gphotos/src/cli/mod.rs). Avoid copying counts
+  [CLI commands](../crates/weibo2gphotos/src/cli.rs). Avoid copying counts
   or lists that can go stale.
 - Keep RPC constants on their owner page. A decision can list the settings it
   owns. A standalone skill may repeat operational values it needs; link to
@@ -153,8 +153,8 @@ against the repository.
 
 | What can drift | Check |
 | :--- | :--- |
-| Example settings and `ConfigDocument::default()` | [Configuration tests](../crates/w2g-core/tests/config_and_sort_tests.rs) |
-| README subcommands and Clap's `Cli` | [CLI tests](../crates/weibo2gphotos/tests/progress_maintenance_cli.rs) |
+| Example settings and `ConfigDocument::default()` | [Configuration tests](../crates/w2g-core/tests/it/config_and_sort.rs) |
+| README subcommands and Clap's `Cli` | [CLI tests](../crates/weibo2gphotos/tests/it/progress_maintenance_cli.rs) |
 | Markdown links, path separators, anchors, source paths, crate table and page indexes | [`cargo check-docs`](../crates/xtask/src/check_docs.rs) |
 | Private album labels, UIDs, and media IDs in fixtures | [`cargo xtask check-fixtures`](../crates/xtask/src/check_fixtures.rs) |
 | Links to Rust symbols | `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS = "-D warnings"` |

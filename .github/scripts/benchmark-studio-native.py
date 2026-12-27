@@ -93,7 +93,9 @@ SCENARIOS = {"normal": 500, "large": 2_000_000, "edge": 900, "empty": 0, "errors
 
 def prepare(worktree):
     """Instrument ONLY an archived build copy; keep production UI/data paths unchanged."""
-    path = worktree / "crates/weibo2gphotos/src/desktop/demo/mod.rs"
+    path = worktree / "crates/weibo2gphotos/src/desktop/demo.rs"
+    if not path.is_file():
+        path = worktree / "crates/weibo2gphotos/src/desktop/demo/mod.rs"
     source = path.read_text()
     old = '''    let home = tempfile::Builder::new().prefix("w2g-demo-").tempdir()?;
     let path = home.path().join("demo.sqlite3");

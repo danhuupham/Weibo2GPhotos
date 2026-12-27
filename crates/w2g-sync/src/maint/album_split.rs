@@ -1,10 +1,5 @@
 //! Year-sharded overflow album planning, inspection, and live Google Photos split/rebalance.
 
-#![expect(
-    clippy::self_named_module_files,
-    reason = "album_split.rs is the documented public module path; submodules live in album_split/ per the module split"
-)]
-
 mod exec;
 mod membership;
 mod plan;

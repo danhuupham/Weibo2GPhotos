@@ -10,6 +10,11 @@
 //!   / `#![forbid(...)]`.
 //! - `#[ignore]` attributes only appear on explicitly allowlisted, separately run
 //!   tests and always carry a non-empty reason string (`#[ignore = "..."]`).
+//! - All crates use Rust 2024 self-named module files (`foo.rs` + `foo/`) with
+//!   no `mod.rs` files and no `clippy::mod_module_files` suppressions.
+//! - Each crate consolidates its Cargo integration tests into a single
+//!   `tests/it/main.rs` binary (plus an optional `tests/ui/main.rs` binary for
+//!   Studio UI crates).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -32,7 +37,7 @@ const REQUIRED_CAST_LINTS: &[&str] = &[
 
 /// Exhaustive allowlist of `(repo-relative path, expected #[ignore] count)`.
 const ALLOWED_IGNORED_TESTS: &[(&str, usize)] = &[
-    ("crates/w2g-weibo/tests/feed.rs", 1),
+    ("crates/w2g-weibo/tests/it/feed.rs", 1),
     // The native keyboard fixture needs a separate, guarded OS input driver.
     // The Windows and X11 jobs each run this exact ignored libtest by name.
     (
@@ -372,6 +377,265 @@ fn check_ignore_allowlist(files: &[(String, String)], allowlist: &[(&str, usize)
     issues
 }
 
+/// Reject any `mod.rs` file anywhere under `crates/*/src` or `crates/*/tests`.
+fn check_no_mod_rs_files(files: &[(String, String)]) -> Vec<String> {
+    let mut issues = Vec::new();
+    for (rel, _) in files {
+        if rel.ends_with("/mod.rs") {
+            issues.push(format!(
+                "{rel}: use Rust 2024 self-named module layout (`foo.rs` + `foo/`) instead of `mod.rs`"
+            ));
+        }
+    }
+    issues
+}
+
+/// Strip Rust comments and string/char literals from `source` while preserving
+/// newlines and structure, replacing literal contents with spaces so attribute
+/// scanning never matches text inside comments or strings.
+fn mask_comments_and_literals(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0_usize;
+    let mut block_depth = 0_usize;
+
+    while i < bytes.len() {
+        if block_depth > 0 {
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                block_depth += 1;
+                out.push_str("  ");
+                i += 2;
+            } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                block_depth -= 1;
+                out.push_str("  ");
+                i += 2;
+            } else if bytes[i] == b'\n' {
+                out.push('\n');
+                i += 1;
+            } else {
+                out.push(' ');
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                out.push(' ');
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            block_depth = 1;
+            out.push_str("  ");
+            i += 2;
+            continue;
+        }
+        if let Some(next) = skip_literal(bytes, i) {
+            for &b in &bytes[i..next] {
+                out.push(if b == b'\n' { '\n' } else { ' ' });
+            }
+            i = next;
+            continue;
+        }
+        let ch = source
+            .get(i..)
+            .and_then(|s| s.chars().next())
+            .unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Split top-level comma-separated items inside a parenthesized attribute list.
+fn split_top_level_args(body: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0_usize;
+    let mut start = 0_usize;
+    for (idx, ch) in body.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                if let Some(part) = body.get(start..idx) {
+                    parts.push(part.trim());
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = body.get(start..).unwrap_or("").trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+/// Return `true` when an attribute body suppresses `mod_module_files` via
+/// `allow(...)` or `expect(...)`, directly or nested inside `cfg_attr(...)`.
+fn attr_suppresses_mod_module_files(raw_attr: &str) -> bool {
+    let trimmed = raw_attr.trim();
+    let Some(open) = trimmed.find('(') else {
+        return false;
+    };
+    if !trimmed.ends_with(')') {
+        return false;
+    }
+    let head = trimmed.get(..open).unwrap_or("").trim();
+    let inner = trimmed
+        .get(open + 1..trimmed.len().saturating_sub(1))
+        .unwrap_or("");
+    match head {
+        "allow" | "expect" => split_top_level_args(inner).into_iter().any(|arg| {
+            let compact: String = arg.chars().filter(|c| !c.is_whitespace()).collect();
+            compact == "mod_module_files" || compact == "clippy::mod_module_files"
+        }),
+        "cfg_attr" => split_top_level_args(inner)
+            .into_iter()
+            .skip(1)
+            .any(attr_suppresses_mod_module_files),
+        _ => false,
+    }
+}
+
+/// Reject any `allow` or `expect` attribute suppressing `clippy::mod_module_files`.
+fn check_no_mod_module_files_suppression(files: &[(String, String)]) -> Vec<String> {
+    let mut issues = Vec::new();
+    for (rel, content) in files {
+        let masked = mask_comments_and_literals(content);
+        let bytes = masked.as_bytes();
+        let mut i = 0_usize;
+        let mut line = 1_usize;
+        while i < bytes.len() {
+            if bytes[i] == b'\n' {
+                line += 1;
+                i += 1;
+                continue;
+            }
+            let attr_open = if bytes[i] == b'#' && bytes.get(i + 1) == Some(&b'[') {
+                Some((i + 2, line))
+            } else if bytes[i] == b'#'
+                && bytes.get(i + 1) == Some(&b'!')
+                && bytes.get(i + 2) == Some(&b'[')
+            {
+                Some((i + 3, line))
+            } else {
+                None
+            };
+            let Some((start, start_line)) = attr_open else {
+                i += 1;
+                continue;
+            };
+            let mut j = start;
+            let mut depth = 1_usize;
+            while j < bytes.len() && depth > 0 {
+                match bytes[j] {
+                    b'\n' => line += 1,
+                    b'[' => depth += 1,
+                    b']' => depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if depth == 0
+                && let Some(body) = masked.get(start..j - 1)
+                && attr_suppresses_mod_module_files(body)
+            {
+                issues.push(format!(
+                    "{rel}:{start_line}: `clippy::mod_module_files` cannot be suppressed"
+                ));
+            }
+            i = j;
+        }
+    }
+    issues
+}
+
+/// Verify root `Cargo.toml` enforces `mod_module_files` in `[workspace.lints.clippy]`.
+fn check_root_manifest_enforces_mod_module_files(content: &str) -> Option<String> {
+    let mut in_clippy = false;
+    for raw_line in content.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            in_clippy = line == "[workspace.lints.clippy]";
+            continue;
+        }
+        if in_clippy
+            && let Some((key, val)) = line.split_once('=')
+            && key.trim() == "mod_module_files"
+        {
+            let v = val.trim();
+            let enforced = matches!(v, "\"warn\"" | "\"deny\"" | "\"forbid\"")
+                || (v.starts_with('{')
+                    && (v.contains("\"warn\"")
+                        || v.contains("\"deny\"")
+                        || v.contains("\"forbid\"")));
+            if enforced {
+                return None;
+            }
+        }
+    }
+    Some(
+        "Cargo.toml must enforce `mod_module_files` (`warn`/`deny`/`forbid`) in `[workspace.lints.clippy]`"
+            .to_owned(),
+    )
+}
+
+/// Reject explicit `[[test]]` declarations in crate manifests so integration
+/// tests stay consolidated in `tests/it/main.rs`.
+fn check_no_explicit_test_targets(manifest_rel: &str, content: &str) -> Option<String> {
+    let has_test_table = content
+        .lines()
+        .map(|raw| raw.split('#').next().unwrap_or("").trim())
+        .any(|line| line == "[[test]]");
+    has_test_table.then(|| {
+        format!(
+            "{manifest_rel} must not declare extra `[[test]]` targets; consolidate integration tests into `tests/it/main.rs`"
+        )
+    })
+}
+
+/// Enforce at most one Cargo integration test binary (`tests/it/main.rs`) per
+/// crate, plus an optional `tests/ui/main.rs` binary for Studio UI suites.
+fn check_single_integration_test_binary(root: &Path, crate_dirs: &[String]) -> Vec<String> {
+    let mut issues = Vec::new();
+    for crate_name in crate_dirs {
+        let tests_dir = root.join("crates").join(crate_name).join("tests");
+        if !tests_dir.is_dir() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&tests_dir) else {
+            continue;
+        };
+        let mut names: Vec<_> = entries.flatten().collect();
+        names.sort_by_key(fs::DirEntry::file_name);
+        for entry in names {
+            let path = entry.path();
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if path.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
+                issues.push(format!(
+                    "crates/{crate_name}/tests/{name}: consolidate integration tests into `tests/it/main.rs`"
+                ));
+            } else if path.is_dir()
+                && path.join("main.rs").is_file()
+                && !matches!(name.as_str(), "it" | "ui")
+            {
+                issues.push(format!(
+                    "crates/{crate_name}/tests/{name}/main.rs: only `tests/it/main.rs` (and optional `tests/ui/main.rs`) integration test binaries are allowed"
+                ));
+            }
+        }
+    }
+    issues
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -380,7 +644,10 @@ mod tests {
         ALLOWED_IGNORED_TESTS, NATIVE_TIME_SOURCE, NATIVE_TIME_UNSAFE_CALL, STRICT_CAST_CRATES,
         UNSAFE_ALLOWED_CRATE, check_cast_lints_in_root, check_forbid_unsafe_in_root,
         check_ignore_allowlist, check_manifest_inherits_workspace_lints,
-        check_native_time_boundary, collect_rs_files,
+        check_native_time_boundary, check_no_explicit_test_targets,
+        check_no_mod_module_files_suppression, check_no_mod_rs_files,
+        check_root_manifest_enforces_mod_module_files, check_single_integration_test_binary,
+        collect_rs_files,
     };
     use crate::check_docs::display_rel;
     use crate::check_docs_guards::list_crate_dirs;
@@ -588,10 +855,17 @@ mod tests {
         assert_ne!(crate_dirs, Vec::<String>::new());
 
         let mut issues = Vec::new();
+        let root_manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        if let Some(msg) = check_root_manifest_enforces_mod_module_files(&root_manifest) {
+            issues.push(msg);
+        }
         for crate_name in &crate_dirs {
             let manifest_rel = format!("crates/{crate_name}/Cargo.toml");
             let manifest = fs::read_to_string(root.join(&manifest_rel)).unwrap();
             if let Some(msg) = check_manifest_inherits_workspace_lints(&manifest_rel, &manifest) {
+                issues.push(msg);
+            }
+            if let Some(msg) = check_no_explicit_test_targets(&manifest_rel, &manifest) {
                 issues.push(msg);
             }
 
@@ -624,11 +898,116 @@ mod tests {
             .collect();
         issues.extend(check_native_time_boundary(&loaded));
         issues.extend(check_ignore_allowlist(&loaded, ALLOWED_IGNORED_TESTS));
+        issues.extend(check_no_mod_rs_files(&loaded));
+        issues.extend(check_no_mod_module_files_suppression(&loaded));
+        issues.extend(check_single_integration_test_binary(&root, &crate_dirs));
 
         assert!(
             issues.is_empty(),
             "workspace guard violations:\n{}",
             issues.join("\n")
         );
+    }
+
+    #[test]
+    fn module_layout_and_single_integration_binary_guards_catch_violations() {
+        let mod_issues = check_no_mod_rs_files(&[
+            ("crates/a/src/foo.rs".to_owned(), String::new()),
+            ("crates/a/src/foo/mod.rs".to_owned(), String::new()),
+        ]);
+        assert_eq!(mod_issues.len(), 1, "{mod_issues:?}");
+        assert!(mod_issues[0].contains("crates/a/src/foo/mod.rs"));
+
+        let suppress_issues = check_no_mod_module_files_suppression(&[
+            (
+                "crates/a/src/foo.rs".to_owned(),
+                "#[expect(clippy::mod_module_files, reason = \"no\")]\n".to_owned(),
+            ),
+            (
+                "crates/a/src/multiline_cfg.rs".to_owned(),
+                "#[cfg_attr(\n    test,\n    allow(clippy::mod_module_files)\n)]\n".to_owned(),
+            ),
+            (
+                "crates/a/src/multi_lint.rs".to_owned(),
+                "#![expect(\n    dead_code, clippy::mod_module_files,\n    reason = \"x\"\n)]\n"
+                    .to_owned(),
+            ),
+            (
+                "crates/a/src/comment_prefix.rs".to_owned(),
+                "/* note */ #[allow(clippy::mod_module_files)]\n".to_owned(),
+            ),
+            (
+                "crates/a/src/bar.rs".to_owned(),
+                concat!(
+                    "// #[allow(clippy::mod_module_files)]\n",
+                    "#![deny(clippy::mod_module_files)]\n",
+                    "#![warn(clippy::mod_module_files)]\n",
+                    "#[allow(dead_code, reason = \"clippy::mod_module_files\")]\n",
+                    "const RAW: &str = r#\"\n#[allow(clippy::mod_module_files)]\n\"#;\n",
+                )
+                .to_owned(),
+            ),
+        ]);
+        assert_eq!(suppress_issues.len(), 4, "{suppress_issues:?}");
+        assert!(suppress_issues.iter().any(|m| m.contains("foo.rs:1")));
+        assert!(
+            suppress_issues
+                .iter()
+                .any(|m| m.contains("multiline_cfg.rs:1"))
+        );
+        assert!(
+            suppress_issues
+                .iter()
+                .any(|m| m.contains("multi_lint.rs:1"))
+        );
+        assert!(
+            suppress_issues
+                .iter()
+                .any(|m| m.contains("comment_prefix.rs:1"))
+        );
+
+        assert!(
+            check_root_manifest_enforces_mod_module_files(
+                "[workspace.lints.clippy]\nmod_module_files = \"warn\"\n"
+            )
+            .is_none()
+        );
+        assert!(
+            check_root_manifest_enforces_mod_module_files(
+                "[workspace.lints.clippy]\nmod_module_files = \"allow\"\n"
+            )
+            .is_some()
+        );
+        assert!(
+            check_root_manifest_enforces_mod_module_files("[workspace.lints.clippy]\n").is_some()
+        );
+        assert!(
+            check_no_explicit_test_targets(
+                "crates/a/Cargo.toml",
+                "[package]\nname = \"a\"\n[[test]]\nname = \"extra\"\n"
+            )
+            .is_some()
+        );
+        assert!(
+            check_no_explicit_test_targets("crates/a/Cargo.toml", "[package]\nname = \"a\"\n")
+                .is_none()
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let tests_dir = root.path().join("crates/demo/tests");
+        fs::create_dir_all(tests_dir.join("it")).unwrap();
+        fs::create_dir_all(tests_dir.join("ui")).unwrap();
+        fs::create_dir_all(tests_dir.join("extra")).unwrap();
+        fs::create_dir_all(tests_dir.join("fixtures")).unwrap();
+        fs::write(tests_dir.join("it/main.rs"), "").unwrap();
+        fs::write(tests_dir.join("ui/main.rs"), "").unwrap();
+        fs::write(tests_dir.join("extra/main.rs"), "").unwrap();
+        fs::write(tests_dir.join("stray.rs"), "").unwrap();
+        fs::write(tests_dir.join("run_shims.ps1"), "").unwrap();
+
+        let it_issues = check_single_integration_test_binary(root.path(), &[String::from("demo")]);
+        assert_eq!(it_issues.len(), 2, "{it_issues:?}");
+        assert!(it_issues.iter().any(|m| m.contains("tests/stray.rs")));
+        assert!(it_issues.iter().any(|m| m.contains("tests/extra/main.rs")));
     }
 }

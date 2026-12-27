@@ -47,8 +47,11 @@ on:
       - 'crates/weibo2gphotos/src/app_ops.rs'
       - 'crates/weibo2gphotos/src/error.rs'
       - 'crates/weibo2gphotos/src/formatting.rs'
+      - 'crates/weibo2gphotos/src/desktop.rs'
       - 'crates/weibo2gphotos/src/desktop/**'
+      - 'crates/weibo2gphotos/src/platform.rs'
       - 'crates/weibo2gphotos/src/platform/**'
+      - 'crates/weibo2gphotos/src/services.rs'
       - 'crates/weibo2gphotos/src/services/**'
   workflow_dispatch:
 

@@ -424,11 +424,11 @@ See [lifecycle and IPC](operations.md#desktop-studio-lifecycle-and-ipc-control)
 for local session controls and lock behavior.
 
 **Where it lives.** The
-[workspace shell](../../crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs) owns
+[workspace shell](../../crates/weibo2gphotos/src/desktop/gpui_ui.rs) owns
 navigation, keyboard shortcuts and confirmation. The
 [native window host](../../crates/weibo2gphotos/src/desktop/shell/window.rs)
 owns GPUI startup and shutdown. The
-[desktop runtime](../../crates/weibo2gphotos/src/desktop/runtime/mod.rs) owns
+[desktop runtime](../../crates/weibo2gphotos/src/desktop/runtime.rs) owns
 shared operations and the authenticated IPC backend.
 
 
@@ -530,12 +530,12 @@ it does not exercise the production tray, a network job or display scaling.
 The offline acceptance tests use a fresh temporary database, synthetic source
 IDs and generated JPEGs. No account or existing library is needed.
 
-- The Studio [workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs)
+- The Studio [workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui.rs)
   exercise the first-run connection and album-library links without starting a
   job or creating a library. The [album preview tests](../../crates/weibo2gphotos/src/desktop/runtime/album_preview.rs)
   inventory a saved profile's first page without staging photos, reading another
   source, or creating a sync record.
-- The [album workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/mod.rs)
+- The [album workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums.rs)
   open New, save a local profile, and cancel or confirm the first binding.
   Confirm uses the production collection verifier and guarded local write with
   scripted collection reads and an empty in-memory credential store. Edited
@@ -558,7 +558,7 @@ IDs and generated JPEGs. No account or existing library is needed.
   Activity after the selection controls disappear, including after a compact
   Vietnamese Restore. The mock provider and offline artwork never access real
   accounts or photos.
-- The [keyboard first-sync integration tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/keyboard_sync_test/mod.rs)
+- The [keyboard first-sync integration tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/keyboard_sync_test.rs)
   use Alt+5, Tab, Enter, typed input and Ctrl+S (in a separate journey)
   to create a new profile, verify its binding, review a read-only Preview,
   and start its scoped Sync Album. The first pending frame after Enter on
@@ -587,7 +587,7 @@ IDs and generated JPEGs. No account or existing library is needed.
   input/UI Automation on a fresh hosted runner, with synthetic providers
   and a temporary SQLite database. A passing portable GPUI test does not
   substitute for either platform result.
-- The [first-sync recovery test](../../crates/w2g-sync/tests/first_sync_recovery.rs)
+- The [first-sync recovery test](../../crates/w2g-sync/tests/it/first_sync_recovery.rs)
   saves two profiles, verifies and binds only the chosen destination with a
   mock provider, and runs a one-page sync through the production runner. It then
   cancels an Archive review, archives and unarchives one uploaded item,
@@ -595,14 +595,14 @@ IDs and generated JPEGs. No account or existing library is needed.
   and checks both a failed restore request and an accepted retry. The peer's
   library state and the other unbound profile remain unchanged. An accepted
   restore batch is not independent confirmation from Google Photos.
-- The existing [photo workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/photos/mod.rs)
+- The existing [photo workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/photos.rs)
   check selections on other pages, Cancel, and the restore receipt.
 
 Run the portable service regression and, on a Studio-capable test build, the
 Studio tests:
 
 ```sh
-cargo test --locked -p w2g-sync --test first_sync_recovery
+cargo test --locked -p w2g-sync --test it first_sync_recovery::
 cargo test --locked -p weibo2gphotos --features gpui-studio,gpui-ui-test --lib
 ```
 

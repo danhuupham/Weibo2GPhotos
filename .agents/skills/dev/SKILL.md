@@ -16,7 +16,7 @@ Start with the affected package, test target, and filter. See
 ```powershell
 cargo gate --docs-only
 python -B .github/scripts/dev-check.py check w2g-db
-python -B .github/scripts/dev-check.py test w2g-sync blocked_binding_never_stages --test destination_bindings
+python -B .github/scripts/dev-check.py test w2g-sync blocked_binding_never_stages --test it
 python -B .github/scripts/dev-check.py studio desktop::gpui_ui::albums
 ```
 
@@ -39,7 +39,7 @@ Request independent review for consequential or ambiguous changes.
 
 ### 1. Add or modify a CLI subcommand
 
-1. Reuse [`OutputArgs`](../../../crates/weibo2gphotos/src/cli/mod.rs) for
+1. Reuse [`OutputArgs`](../../../crates/weibo2gphotos/src/cli.rs) for
    structured reports.
 2. Include the command in `Commands::output_format` and wire locks, logging and
    dispatch in
@@ -48,8 +48,8 @@ Request independent review for consequential or ambiguous changes.
 3. Use `OutputFormat::write` with the same serializable payload for both
    formats. Route handler errors through `CliIo::emit_failure`.
 4. Test both encodings, stderr and exit codes offline with `run_with_args_io` in
-   [`progress_maintenance_cli.rs`](../../../crates/weibo2gphotos/tests/progress_maintenance_cli.rs)
-   or [`cli_weibo.rs` tests](../../../crates/weibo2gphotos/tests/cli_weibo.rs).
+   [`progress_maintenance_cli.rs`](../../../crates/weibo2gphotos/tests/it/progress_maintenance_cli.rs)
+   or [`cli_weibo.rs` tests](../../../crates/weibo2gphotos/tests/it/cli_weibo.rs).
 
 ### 2. Add a global `config.toml` key or DB-native album override
 
@@ -75,8 +75,8 @@ Request independent review for consequential or ambiguous changes.
    aligned with setting ownership. Link to the
    [canonical defaults](../../../config.example.toml).
 5. Add round-trip and validation tests in
-   [`config_and_sort_tests.rs`](../../../crates/w2g-core/tests/config_and_sort_tests.rs)
-   and [`db_tests.rs`](../../../crates/w2g-db/tests/db_tests.rs).
+   [`config_and_sort.rs`](../../../crates/w2g-core/tests/it/config_and_sort.rs)
+   and [`it/main.rs`](../../../crates/w2g-db/tests/it/main.rs).
 
 ### 3. Add a `state.sqlite3` query or secondary index
 
@@ -84,7 +84,7 @@ Request independent review for consequential or ambiguous changes.
    ([`schema.rs`](../../../crates/w2g-db/src/schema.rs)), row types
    ([`rows.rs`](../../../crates/w2g-db/src/rows.rs)), and transactions inside
    `w2g-db`. Add read queries under
-   [`queries/mod.rs`](../../../crates/w2g-db/src/queries/mod.rs) or write
+   [`queries.rs`](../../../crates/w2g-db/src/queries.rs) or write
    methods in the owning store module (store list lives in
    [`lib.rs`](../../../crates/w2g-db/src/lib.rs) exports).
 2. Never full-scan `photos` for routine queries: add any needed index in
@@ -94,7 +94,7 @@ Request independent review for consequential or ambiguous changes.
 3. Re-export public types and methods from
    [`crates/w2g-db/src/lib.rs`](../../../crates/w2g-db/src/lib.rs) and add
    offline `TempDir` tests in
-   [`db_tests.rs`](../../../crates/w2g-db/tests/db_tests.rs).
+   [`it/main.rs`](../../../crates/w2g-db/tests/it/main.rs).
 4. Hold the DB run lock for `SyncDatabase::open` and
    `open_existing_for_upgrade` on shared libraries. Use `open_existing` for
    writes that must never create or upgrade the file. Test migration and
@@ -118,7 +118,7 @@ backend steps below only when the feature needs them.
    `session_token`.
 2. Implement synchronous `*_sync` methods (and `impl AppBackend` delegation) on
    `DesktopRuntime` in
-   [`desktop/runtime/mod.rs`](../../../crates/weibo2gphotos/src/desktop/runtime/mod.rs)
+   [`desktop/runtime.rs`](../../../crates/weibo2gphotos/src/desktop/runtime.rs)
    (plus [`desktop/jobs.rs`](../../../crates/weibo2gphotos/src/desktop/jobs.rs)
    /
    [`desktop/jobs_maintenance.rs`](../../../crates/weibo2gphotos/src/desktop/jobs_maintenance.rs)
@@ -127,14 +127,14 @@ backend steps below only when the feature needs them.
    executor. Apply results through the owning UI entity; do not block the window
    thread or publish stale results.
 4. Update the owning workspace under
-   [`desktop/gpui_ui`](../../../crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs).
+   [`desktop/gpui_ui`](../../../crates/weibo2gphotos/src/desktop/gpui_ui.rs).
    Preserve typed routes, unsaved-edit confirmation and keyboard focus.
 5. Test UI interactions in the owning module without opening live OS windows.
    For backend changes, extend the relevant offline suite, such as
-   [`dashboard_cache_tests.rs`](../../../crates/weibo2gphotos/tests/dashboard_cache_tests.rs),
-   [`cover_picker_tests.rs`](../../../crates/w2g-sync/tests/cover_picker_tests.rs)
+   [`dashboard_cache.rs`](../../../crates/weibo2gphotos/tests/it/dashboard_cache.rs),
+   [`cover_picker.rs`](../../../crates/w2g-sync/tests/it/cover_picker.rs)
    or
-   [`desktop_tests.rs`](../../../crates/weibo2gphotos/tests/desktop_tests.rs).
+   [`desktop.rs`](../../../crates/weibo2gphotos/tests/it/desktop.rs).
 
 ### 5. Add a Google Photos first-party RPC
 
@@ -154,10 +154,10 @@ backend steps below only when the feature needs them.
    [`archive.rs`](../../../crates/w2g-gphotos/src/archive.rs),
    [`trash.rs`](../../../crates/w2g-gphotos/src/trash.rs)).
 4. Add wire-format tests in
-   [`rpc_protocol_test.rs`](../../../crates/w2g-gphotos/tests/rpc_protocol_test.rs)
+   [`rpc_protocol.rs`](../../../crates/w2g-gphotos/tests/it/rpc_protocol.rs)
    and mocked transport tests in
-   [`rpc_transport_test.rs`](../../../crates/w2g-gphotos/tests/rpc_transport_test.rs)
+   [`rpc_transport.rs`](../../../crates/w2g-gphotos/tests/it/rpc_transport.rs)
    or
-   [`fe_maintenance_rpc_test.rs`](../../../crates/w2g-gphotos/tests/fe_maintenance_rpc_test.rs).
+   [`fe_maintenance_rpc.rs`](../../../crates/w2g-gphotos/tests/it/fe_maintenance_rpc.rs).
 5. Document endpoint, wire format, and quota bucket in
    [`gphotos-rpc.md`](../../../docs/reference/gphotos-rpc.md).

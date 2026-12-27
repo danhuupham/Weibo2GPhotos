@@ -146,7 +146,7 @@ accepted faces.
   [`image_ops.rs`](../../crates/w2g-media/src/image_ops.rs) — orientation-aware
   RGB decoding (`decode_rgb8`), JPEG segment walking, and
   `resize_inter_area_u8`.
-- [`screen/mod.rs`](../../crates/w2g-sync/src/screen/mod.rs) and
+- [`screen.rs`](../../crates/w2g-sync/src/screen.rs) and
   [`screen/candidate.rs`](../../crates/w2g-sync/src/screen/candidate.rs) —
   verdict-to-`ScreenOutcome` mapping, per-candidate screening, and reservation
   hand-off.

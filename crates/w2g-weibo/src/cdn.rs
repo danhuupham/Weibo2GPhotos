@@ -1,10 +1,5 @@
 //! Sina CDN HTTP media transport with shard rotation, size caps, Live Photo pacing, and magic validation.
 
-#![expect(
-    clippy::self_named_module_files,
-    reason = "cdn.rs is the documented public module path; submodules live in cdn/ per the module split"
-)]
-
 mod fetch;
 mod transport;
 

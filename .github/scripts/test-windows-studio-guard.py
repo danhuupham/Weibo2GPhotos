@@ -284,9 +284,12 @@ class GuardTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             positive_paths(hidden_exclusion)
         for path, expected in (
-                ("crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs", True),
+                ("crates/weibo2gphotos/src/desktop.rs", True),
+                ("crates/weibo2gphotos/src/platform.rs", True),
+                ("crates/weibo2gphotos/src/services.rs", True),
+                ("crates/weibo2gphotos/src/desktop/gpui_ui.rs", True),
                 ("crates/weibo2gphotos/src/desktop/gpui_ui/theme.rs", True),
-                ("crates/weibo2gphotos/src/desktop/gpui_ui/albums/mod.rs", True),
+                ("crates/weibo2gphotos/src/desktop/gpui_ui/albums.rs", True),
                 ("crates/weibo2gphotos/src/desktop/gpui_ui/settings.rs", True),
                 ("crates/weibo2gphotos/src/desktop/gpui_ui/future/nested/component.rs", True),
                 ("crates/weibo2gphotos/src/desktop/types.rs", True),
@@ -306,7 +309,7 @@ class GuardTests(unittest.TestCase):
                 ("crates/w2g-core/src/pacing.rs", True),
                 ("crates/w2g-core/src/shutdown.rs", True),
                 ("crates/w2g-core/src/sina_cdn.rs", True),
-                ("crates/w2g-core/src/net/mod.rs", True),
+                ("crates/w2g-core/src/net.rs", True),
                 ("crates/w2g-gphotos/src/error.rs", True),
                 ("crates/w2g-weibo/src/lib.rs", True),
                 ("crates/w2g-media/Cargo.toml", True),
@@ -323,13 +326,13 @@ class GuardTests(unittest.TestCase):
                 (".cargo/config.toml", True),
                 ("crates/weibo2gphotos/Cargo.toml", True),
                 ("crates/xtask/src/main.rs", False),
-                ("crates/weibo2gphotos/src/cli/mod.rs", False),
+                ("crates/weibo2gphotos/src/cli.rs", False),
                 ("docs/design/desktop-studio-ui.md", False),
                 ("Cargo.lock", True),
                 ("Cargo.toml", True),
-                ("crates/weibo2gphotos/src/desktop_extra/mod.rs", False),
+                ("crates/weibo2gphotos/src/desktop_extra.rs", False),
                 ("crates/w2g-core/src_extra/future.rs", False),
-                ("crates/w2g-sync/tests/maintenance_tests.rs", False),
+                ("crates/w2g-sync/tests/it/maintenance.rs", False),
                 ("crates/w2g-motion-photo/README.md", False),
                 ("", False)):
             with self.subTest(path=path):

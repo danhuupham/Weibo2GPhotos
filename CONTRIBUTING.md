@@ -79,7 +79,7 @@ system. For example:
 
 ```sh
 python -B .github/scripts/dev-check.py check weibo2gphotos --studio --tests
-python -B .github/scripts/dev-check.py test w2g-sync blocked_binding_never_stages --test destination_bindings
+python -B .github/scripts/dev-check.py test w2g-sync blocked_binding_never_stages --test it
 python -B .github/scripts/dev-check.py studio desktop::gpui_ui::albums
 ```
 

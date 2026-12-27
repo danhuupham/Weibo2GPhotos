@@ -115,7 +115,7 @@ indexed scans.
   [index-first discovery and the durable pending queue](./discovery-and-queue.md#index-first-discovery-and-the-durable-pending-queue)
   describes.
 - `sync --dry-run` still runs
-  [discovery](../../crates/w2g-sync/src/discovery/mod.rs), which can persist
+  [discovery](../../crates/w2g-sync/src/discovery.rs), which can persist
   posts, pending photos and page cursors. The preview skips Google Photos
   changes and leaves queued photos available for a later live sync.
 - Upload progress is stored on the pending row itself (`media_key`/`dedup_key`,
@@ -240,7 +240,7 @@ batch with records already half written.
 ### The single-instance lock
 
 [`dispatch.rs`](../../crates/weibo2gphotos/src/cli/dispatch.rs) defines the CLI
-lock policy. [`cli/mod.rs`](../../crates/weibo2gphotos/src/cli/mod.rs) declares
+lock policy. [`cli.rs`](../../crates/weibo2gphotos/src/cli.rs) declares
 the flags. Studio sync/watch/album writes follow the same protocol
 ([`jobs_sync.rs`](../../crates/weibo2gphotos/src/desktop/jobs_sync.rs),
 [`config_service.rs`](../../crates/weibo2gphotos/src/desktop/config_service.rs));
@@ -380,7 +380,7 @@ not exercise a native window, photo uploads or remote mutations.
 
 - [`lock.rs`](../../crates/weibo2gphotos/src/platform/lock.rs) — `ProcessLock`
   and lock path resolution.
-- [`cli/mod.rs`](../../crates/weibo2gphotos/src/cli/mod.rs) and
+- [`cli.rs`](../../crates/weibo2gphotos/src/cli.rs) and
   [`dispatch.rs`](../../crates/weibo2gphotos/src/cli/dispatch.rs) — lock
   acquisition (`with_lock`, `with_db_and_maint_locks`) and contention exit code.
 - [`core.rs`](../../crates/w2g-db/src/core.rs) — schema gate and SQLite handle

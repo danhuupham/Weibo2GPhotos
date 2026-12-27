@@ -84,7 +84,7 @@ of the following.
 
 **Where it lives.**
 
-- [`discovery/mod.rs`](../../crates/w2g-sync/src/discovery/mod.rs) —
+- [`discovery.rs`](../../crates/w2g-sync/src/discovery.rs) —
   `discover_uid`, `discover_pages`, and `fetch_post_detail_with_client`.
 - [`rotation.rs`](../../crates/w2g-sync/src/scheduler/rotation.rs) — two-tier
   discovery scheduling, adaptive freshness backoff, and completion checks.
@@ -300,7 +300,7 @@ timestamps, and no Live Photo companion, so every entry needs a second request.
   `parse_image_wall_response`, `parse_post_str`, `scraper`-backed
   `clean_html_text`, and media extraction (cursor normalization lives in
   `w2g_core::models`).
-- [`discovery/mod.rs`](../../crates/w2g-sync/src/discovery/mod.rs) —
+- [`discovery.rs`](../../crates/w2g-sync/src/discovery.rs) —
   `discover_uid`, `discover_pages`, and `fetch_post_detail_with_client`.
 - [`discovery.rs`](../../crates/w2g-db/src/discovery.rs) —
   `record_discovery_page`.
@@ -459,7 +459,7 @@ stopped run from losing work or re-crawling from page 1.
   helpers.
 - [`run.rs`](../../crates/w2g-sync/src/scheduler/run.rs) —
   `sync_all_albums_discovery_first`.
-- [`discovery/mod.rs`](../../crates/w2g-sync/src/discovery/mod.rs) —
+- [`discovery.rs`](../../crates/w2g-sync/src/discovery.rs) —
   `discover_uid` and `discover_pages`.
 - [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs)
   — builds post captions, normalized `/large/` candidates, and pending

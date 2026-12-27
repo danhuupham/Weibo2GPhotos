@@ -177,6 +177,25 @@ The developer crates sit outside `default-members`.
 | [`xtask`](../../crates/xtask/Cargo.toml) | None | [Quality gate and hooks](#quality-gate) |
 | [`w2g-guard-hook`](../../crates/w2g-guard-hook/Cargo.toml) | Layer 0 | The [`guard_hook` module](../../crates/w2g-guard-hook/src/lib.rs) implements `w2g-guard-hook.exe`. The [client integrations](../README.md#workspace-rust-mcp-servers) use it to guard commands, file edits and patch targets. [guard_command.ps1](../../.agents/hooks/guard_command.ps1) supplies a minimal fallback when the binary is unavailable. |
 
+### Modules and tests
+
+- All crates use Rust 2024 self-named module files (a parent source file next
+  to its child directory, such as
+  [`cdn.rs`](../../crates/w2g-weibo/src/cdn.rs) and
+  [`album_split.rs`](../../crates/w2g-sync/src/maint/album_split.rs)),
+  enforced workspace-wide by `clippy::mod_module_files` and
+  [`workspace_guards.rs`](../../crates/xtask/src/workspace_guards.rs) with no
+  `mod.rs` files under `crates/*/src` or `crates/*/tests`.
+- Keep short unit tests inline (`#[cfg(test)] mod tests { ... }`). Extract a
+  sibling test module (such as
+  [`cdn/tests.rs`](../../crates/w2g-weibo/src/cdn/tests.rs)) only when a test
+  suite grows large or the module already uses a child directory.
+- Consolidate each crate's Cargo integration tests into a single `it` binary
+  (such as [`w2g-sync` integration tests](../../crates/w2g-sync/tests/it/main.rs),
+  plus an optional `ui` binary for Studio UI crates) so Cargo links each
+  crate's integration suite once while keeping per-domain submodules filterable
+  (`cargo test -p <crate> --test it <mod>::`).
+
 ### Cross-cutting invariants
 
 - Every crate builds on Rust edition 2024 with `cargo`; SQLite (`rusqlite`) is
@@ -254,7 +273,7 @@ correctly. Keep these checks distinct:
 | :--- | :--- |
 | CLI and native smoke | The packaged headless CLI runs independently of the GUI. [Native Linux smoke](../../.github/scripts/smoke-linux-studio.sh) shows a mapped X11 window from the launched PID, reads a synthetic album through authenticated IPC, and checks two clean shutdown paths: authenticated IPC and a window-manager Close with no unsaved edits. Both leave the fixture config unchanged. Neither signs in or syncs. |
 | GPUI interaction | Drive a real control (click, key, edit, or confirm) in the test window. Assert the exact request and selected scope or the blocked action, not just a title, a widget, or a success toast. Capture the typed intent at an injected edge; never send it to a live service. |
-| Workflow behavior | Invoke the real CLI command handler or job entry point against temporary SQLite and a stateful fake for external calls. Assert the selected and untouched items, stored database state, number and order of side effects, and the result of a safe retry after a partial failure. [Destination binding](../../crates/w2g-sync/tests/destination_bindings.rs) and [repair fencing](../../crates/w2g-sync/tests/repair_fencing.rs) are examples of workflow fixtures, not startup checks. |
+| Workflow behavior | Invoke the real CLI command handler or job entry point against temporary SQLite and a stateful fake for external calls. Assert the selected and untouched items, stored database state, number and order of side effects, and the result of a safe retry after a partial failure. [Destination binding](../../crates/w2g-sync/tests/it/destination_bindings.rs) and [repair fencing](../../crates/w2g-sync/tests/it/repair_fencing.rs) are examples of workflow fixtures, not startup checks. |
 
 For risky rules, pair the blocked outcome with a valid action that must
 succeed. For example, a conflicting album must send no writes while a valid

@@ -289,7 +289,7 @@ The default level is `INFO`. Each line follows the format
   `LoggerInitOptions`, `DEFAULT_LOG_FILE`, midnight gzip rotation, redaction,
   `tail_log`, `parse_log_line`, `read_parsed_log_entries`, and
   `with_log_context`.
-- [`cli/mod.rs`](../../crates/weibo2gphotos/src/cli/mod.rs) and
+- [`cli.rs`](../../crates/weibo2gphotos/src/cli.rs) and
   [`dispatch.rs`](../../crates/weibo2gphotos/src/cli/dispatch.rs) skip logger
   setup for read-only commands.
 - [`config.rs`](../../crates/w2g-core/src/config.rs) owns BOM-safe `config.toml`
@@ -596,7 +596,7 @@ IPC and scheduled jobs can still start.
 
 See [CLI dispatch](../../crates/weibo2gphotos/src/cli/dispatch.rs),
 [IPC client](../../crates/weibo2gphotos/src/desktop/ipc.rs),
-[DesktopRuntime](../../crates/weibo2gphotos/src/desktop/runtime/mod.rs) and the
+[DesktopRuntime](../../crates/weibo2gphotos/src/desktop/runtime.rs) and the
 [GPUI shell](../../crates/weibo2gphotos/src/desktop/shell/window.rs) for the
 implementation.
 

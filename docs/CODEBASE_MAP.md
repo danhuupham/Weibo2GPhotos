@@ -11,7 +11,7 @@ verification.
 
 ## Source of truth
 
-- **CLI flags** — [`cli/mod.rs`](../crates/weibo2gphotos/src/cli/mod.rs)
+- **CLI flags** — [`cli.rs`](../crates/weibo2gphotos/src/cli.rs)
 - **`config.toml`** — [`config.rs`](../crates/w2g-core/src/config.rs),
   [`config_profiles.rs`](../crates/w2g-core/src/config_profiles.rs) and
   [`desktop_config.rs`](../crates/weibo2gphotos/src/platform/desktop_config.rs)
@@ -32,13 +32,13 @@ verification.
 | **Choose albums, UIDs and follows** (`album`, `--album`, `--uids`)<br>[Profiles](design/configuration-and-profiles.md#per-album-profiles) | `w2g-core` › [`config_profiles.rs`](../crates/w2g-core/src/config_profiles.rs)<br>`w2g-db` › [`albums.rs`](../crates/w2g-db/src/albums.rs)<br>`w2g-weibo` › [`find_uid.rs`](../crates/w2g-weibo/src/find_uid.rs) |
 | **Look up Sino-Vietnamese names**<br>[Profiles](design/configuration-and-profiles.md#per-album-profiles) | `weibo2gphotos` › [`sino_vietnamese.rs`](../crates/weibo2gphotos/src/services/sino_vietnamese.rs) |
 | **Authenticate and fetch media** (`auth`)<br>[Sessions](design/operations.md#pacing-and-session-verification) · [CDN requests](design/operations.md#sina-cdn-ingestion) · [Sizes](reference/sina-cdn.md) | `w2g-core` › [`credentials.rs`](../crates/w2g-core/src/credentials.rs) · [`sina_cdn.rs`](../crates/w2g-core/src/sina_cdn.rs)<br>`w2g-weibo` › [`session.rs`](../crates/w2g-weibo/src/session.rs) · [`qr_login.rs`](../crates/w2g-weibo/src/qr_login.rs) · [`client.rs`](../crates/w2g-weibo/src/client.rs) · [`cdn.rs`](../crates/w2g-weibo/src/cdn.rs)<br>`w2g-gphotos` › [`auth.rs`](../crates/w2g-gphotos/src/auth.rs) · [`embedded_auth.rs`](../crates/w2g-gphotos/src/embedded_auth.rs)<br>`weibo2gphotos` › [`platform/keyring.rs`](../crates/weibo2gphotos/src/platform/keyring.rs) · [`cli/auth.rs`](../crates/weibo2gphotos/src/cli/auth.rs) · [`desktop/gpui_ui/weibo_qr.rs`](../crates/weibo2gphotos/src/desktop/gpui_ui/weibo_qr.rs) · [`desktop/gpui_ui/google_auth.rs`](../crates/weibo2gphotos/src/desktop/gpui_ui/google_auth.rs) |
-| **Index walls and drain the queue**<br>[Resumption](design/discovery-and-queue.md#incremental-catch-up-and-discovery-resumption) · [Queue](design/discovery-and-queue.md#index-first-discovery-and-the-durable-pending-queue) | `w2g-sync` › [`discovery/mod.rs`](../crates/w2g-sync/src/discovery/mod.rs)<br>`w2g-weibo` › [`feed.rs`](../crates/w2g-weibo/src/feed.rs) |
+| **Index walls and drain the queue**<br>[Resumption](design/discovery-and-queue.md#incremental-catch-up-and-discovery-resumption) · [Queue](design/discovery-and-queue.md#index-first-discovery-and-the-durable-pending-queue) | `w2g-sync` › [`discovery.rs`](../crates/w2g-sync/src/discovery.rs)<br>`w2g-weibo` › [`feed.rs`](../crates/w2g-weibo/src/feed.rs) |
 
 ### Media and uploads
 
 | Task and design | Crates and entry points |
 | :--- | :--- |
-| **Screen previews before `/large`**<br>[YuNet](design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection) · [Ratios](design/screening-and-deduplication.md#photographic-aspect-ratio-filtering) · [GIFs](design/screening-and-deduplication.md#gif-filtering) | `w2g-sync` › [`screen/mod.rs`](../crates/w2g-sync/src/screen/mod.rs)<br>`w2g-media` › [`decode.rs`](../crates/w2g-media/src/decode.rs) · [`yunet.rs`](../crates/w2g-media/src/yunet.rs) |
+| **Screen previews before `/large`**<br>[YuNet](design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection) · [Ratios](design/screening-and-deduplication.md#photographic-aspect-ratio-filtering) · [GIFs](design/screening-and-deduplication.md#gif-filtering) | `w2g-sync` › [`screen.rs`](../crates/w2g-sync/src/screen.rs)<br>`w2g-media` › [`decode.rs`](../crates/w2g-media/src/decode.rs) · [`yunet.rs`](../crates/w2g-media/src/yunet.rs) |
 | **Find visual duplicates**<br>[pHash](design/screening-and-deduplication.md#visual-deduplication-via-phash) | `w2g-media` › [`phash_index.rs`](../crates/w2g-media/src/phash_index.rs)<br>`w2g-sync` › [`arbitrate.rs`](../crates/w2g-sync/src/dedup/arbitrate.rs) |
 | **Name and date files**<br>[Names](design/media-formats.md#file-names) · [EXIF](design/media-formats.md#exif-timestamps-and-the-display-time-zone) · [Order](design/media-formats.md#photo-order-inside-a-post) | `w2g-core` › [`media_magic.rs`](../crates/w2g-core/src/media_magic.rs)<br>`w2g-media` › [`exif_mutate.rs`](../crates/w2g-media/src/exif_mutate.rs) |
 | **Package Live Photos**<br>[Muxing](design/media-formats.md#live-photo-muxing) · [Failures](design/media-formats.md#companion-clip-failures) · [Sources](design/media-formats.md#companion-clip-sources) | `w2g-motion-photo` › [`lib.rs`](../crates/w2g-motion-photo/src/lib.rs)<br>`w2g-sync` › [`screen/live.rs`](../crates/w2g-sync/src/screen/live.rs) |
@@ -50,9 +50,9 @@ verification.
 
 | Task and design | Crates and entry points |
 | :--- | :--- |
-| **Build the UI or inspect progress**<br>[Studio architecture](design/desktop-studio-ui.md#studio-architecture) · [Runtime and verification](design/desktop-studio-ui.md#runtime-and-verification) · [Window/tray safety](design/desktop-studio-ui.md#window-tray-and-loopback-ipc-safety) · [Reports](design/operations.md#the-periodic-progress-report) · [Logs](design/operations.md#logging-and-encoding) | `weibo2gphotos` › [`desktop/gpui_ui/mod.rs`](../crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs) · [`desktop/dashboard_cache.rs`](../crates/weibo2gphotos/src/desktop/dashboard_cache.rs)<br>`w2g-sync` › [`progress/report.rs`](../crates/w2g-sync/src/progress/report.rs) |
+| **Build the UI or inspect progress**<br>[Studio architecture](design/desktop-studio-ui.md#studio-architecture) · [Runtime and verification](design/desktop-studio-ui.md#runtime-and-verification) · [Window/tray safety](design/desktop-studio-ui.md#window-tray-and-loopback-ipc-safety) · [Reports](design/operations.md#the-periodic-progress-report) · [Logs](design/operations.md#logging-and-encoding) | `weibo2gphotos` › [`desktop/gpui_ui.rs`](../crates/weibo2gphotos/src/desktop/gpui_ui.rs) · [`desktop/dashboard_cache.rs`](../crates/weibo2gphotos/src/desktop/dashboard_cache.rs)<br>`w2g-sync` › [`progress/report.rs`](../crates/w2g-sync/src/progress/report.rs) |
 | **Use Studio data and Live Feed Watch from the CLI**<br>[Commands](cli-and-automation.md#use-studio-workflows-from-the-cli) | `weibo2gphotos` › [`cli/headless.rs`](../crates/weibo2gphotos/src/cli/headless.rs) · [`desktop/watcher.rs`](../crates/weibo2gphotos/src/desktop/watcher.rs) |
-| **Control Studio sync** (`sync --background`, `stop`)<br>[Shutdown](design/operations.md#graceful-shutdown) · [IPC](design/operations.md#desktop-studio-lifecycle-and-ipc-control) · [Prefetch](design/discovery-and-queue.md#the-prefetched-batch-pipeline) | `w2g-sync` › [`scheduler/run.rs`](../crates/w2g-sync/src/scheduler/run.rs)<br>`weibo2gphotos` › [`desktop/runtime/mod.rs`](../crates/weibo2gphotos/src/desktop/runtime/mod.rs) · [`desktop/ipc.rs`](../crates/weibo2gphotos/src/desktop/ipc.rs) |
+| **Control Studio sync** (`sync --background`, `stop`)<br>[Shutdown](design/operations.md#graceful-shutdown) · [IPC](design/operations.md#desktop-studio-lifecycle-and-ipc-control) · [Prefetch](design/discovery-and-queue.md#the-prefetched-batch-pipeline) | `w2g-sync` › [`scheduler/run.rs`](../crates/w2g-sync/src/scheduler/run.rs)<br>`weibo2gphotos` › [`desktop/runtime.rs`](../crates/weibo2gphotos/src/desktop/runtime.rs) · [`desktop/ipc.rs`](../crates/weibo2gphotos/src/desktop/ipc.rs) |
 | **Schedule jobs and maintenance**<br>[Trash](design/configuration-and-profiles.md#search-based-trash) · [Startup](design/operations.md#built-in-scheduler-and-windows-startup) · [RPCs](reference/gphotos-rpc.md) | `w2g-sync` › [`search_trash.rs`](../crates/w2g-sync/src/maint/search_trash.rs)<br>`w2g-gphotos` › [`search.rs`](../crates/w2g-gphotos/src/search.rs)<br>`weibo2gphotos` › [`cli/maintenance.rs`](../crates/weibo2gphotos/src/cli/maintenance.rs) · [`desktop/scheduler.rs`](../crates/weibo2gphotos/src/desktop/scheduler.rs) · [`platform/startup.rs`](../crates/weibo2gphotos/src/platform/startup.rs) |
 | **Change storage or locking**<br>[Database](design/storage-and-run-safety.md#the-state-database) · [Schema gate](design/storage-and-run-safety.md#the-schema-gate) · [Locks](design/storage-and-run-safety.md#run-safety) | `w2g-db` › [`schema.rs`](../crates/w2g-db/src/schema.rs) · [`core.rs`](../crates/w2g-db/src/core.rs)<br>`weibo2gphotos` › [`platform/lock.rs`](../crates/weibo2gphotos/src/platform/lock.rs) |
 
@@ -84,7 +84,7 @@ offline check.
 [`abort.rs`](../crates/w2g-sync/src/scheduler/abort.rs)
 
 ```powershell
-cargo test -p w2g-sync --test streaming_ready_pool
+cargo test -p w2g-sync --test it streaming_ready_pool::
 ```
 
 ### Upload recovery
@@ -94,8 +94,8 @@ cargo test -p w2g-sync --test streaming_ready_pool
 [`photos.rs`](../crates/w2g-db/src/photos.rs)
 
 ```powershell
-cargo test -p w2g-sync --test scheduler_rotation lost_commit_reply
-cargo test -p w2g-sync --test batch_commit attach
+cargo test -p w2g-sync --test it scheduler_rotation::tests::lost_commit_reply
+cargo test -p w2g-sync --test it batch_commit::
 ```
 
 ### Album overrides
@@ -106,7 +106,7 @@ span the editor and persistence layers.
 - **Editor** —
   [`albums/draft.rs`](../crates/weibo2gphotos/src/desktop/gpui_ui/albums/draft.rs)
   (`AlbumDraft`) and
-  [`albums/mod.rs`](../crates/weibo2gphotos/src/desktop/gpui_ui/albums/mod.rs)
+  [`albums.rs`](../crates/weibo2gphotos/src/desktop/gpui_ui/albums.rs)
 - **Profiles and storage** —
   [`config_profiles.rs`](../crates/w2g-core/src/config_profiles.rs),
   [`rows.rs`](../crates/w2g-db/src/rows.rs)
@@ -114,8 +114,8 @@ span the editor and persistence layers.
   [`face_filter.rs`](../crates/w2g-media/src/face_filter.rs)
 
 ```powershell
-cargo test -p w2g-core --test config_and_sort_tests
-cargo test -p w2g-sync --test album_screening
+cargo test -p w2g-core --test it config_and_sort::
+cargo test -p w2g-sync --test it album_screening::
 cargo test -p weibo2gphotos --features gpui-studio --lib albums::draft
 ```
 
@@ -127,9 +127,9 @@ cargo test -p weibo2gphotos --features gpui-studio --lib albums::draft
 [`repair_jobs.rs`](../crates/w2g-db/src/repair_jobs.rs)
 
 ```powershell
-cargo test -p w2g-sync --test maintenance_tests album_repair
-cargo test -p w2g-sync --test repair_fencing
-cargo test -p w2g-db --test db_tests repair_jobs
+cargo test -p w2g-sync --test it maintenance::tests::split_repair::album_repair
+cargo test -p w2g-sync --test it repair_fencing::
+cargo test -p w2g-db --test it repair_jobs
 ```
 
 ## Offline tests
@@ -139,11 +139,11 @@ repository root. Most integration tests live under `crates/<crate>/tests/`.
 
 | Area | Selected test suites |
 | :--- | :--- |
-| Core, settings and database | [`runtime_tests.rs`](../crates/w2g-core/tests/runtime_tests.rs) · [`config_and_sort_tests.rs`](../crates/w2g-core/tests/config_and_sort_tests.rs) · [`db_tests.rs`](../crates/w2g-db/tests/db_tests.rs) |
-| Sync pipeline | [`pipeline_and_screen.rs`](../crates/w2g-sync/tests/pipeline_and_screen.rs) · [`batch_commit.rs`](../crates/w2g-sync/tests/batch_commit.rs) · [`dedup_rollback.rs`](../crates/w2g-sync/tests/dedup_rollback.rs) · [`streaming_ready_pool.rs`](../crates/w2g-sync/tests/streaming_ready_pool.rs) |
-| Media and RPCs | [`phash_and_yunet.rs`](../crates/w2g-media/tests/phash_and_yunet.rs) · [`rpc_protocol_test.rs`](../crates/w2g-gphotos/tests/rpc_protocol_test.rs) · [`rpc_transport_test.rs`](../crates/w2g-gphotos/tests/rpc_transport_test.rs) · [`fe_maintenance_rpc_test.rs`](../crates/w2g-gphotos/tests/fe_maintenance_rpc_test.rs) |
-| Weibo client | [`feed.rs`](../crates/w2g-weibo/tests/feed.rs) · [`find_uid.rs`](../crates/w2g-weibo/tests/find_uid.rs) · [`parser.rs`](../crates/w2g-weibo/tests/parser.rs) · [`session_and_client.rs`](../crates/w2g-weibo/tests/session_and_client.rs) · [`weibo_follow.rs`](../crates/w2g-weibo/tests/weibo_follow.rs) |
-| CLI, Studio and guard | [`progress_maintenance_cli.rs`](../crates/weibo2gphotos/tests/progress_maintenance_cli.rs) · [`desktop_tests.rs`](../crates/weibo2gphotos/tests/desktop_tests.rs) · [`dashboard_cache_tests.rs`](../crates/weibo2gphotos/tests/dashboard_cache_tests.rs) · [`guard_hook_tests.rs`](../crates/w2g-guard-hook/tests/guard_hook_tests.rs) |
+| Core, settings and database | [`runtime.rs`](../crates/w2g-core/tests/it/runtime.rs) · [`config_and_sort.rs`](../crates/w2g-core/tests/it/config_and_sort.rs) · [`it/main.rs`](../crates/w2g-db/tests/it/main.rs) |
+| Sync pipeline | [`pipeline_and_screen.rs`](../crates/w2g-sync/tests/it/pipeline_and_screen.rs) · [`batch_commit.rs`](../crates/w2g-sync/tests/it/batch_commit.rs) · [`dedup_rollback.rs`](../crates/w2g-sync/tests/it/dedup_rollback.rs) · [`streaming_ready_pool.rs`](../crates/w2g-sync/tests/it/streaming_ready_pool.rs) |
+| Media and RPCs | [`it/main.rs`](../crates/w2g-media/tests/it/main.rs) · [`rpc_protocol.rs`](../crates/w2g-gphotos/tests/it/rpc_protocol.rs) · [`rpc_transport.rs`](../crates/w2g-gphotos/tests/it/rpc_transport.rs) · [`fe_maintenance_rpc.rs`](../crates/w2g-gphotos/tests/it/fe_maintenance_rpc.rs) |
+| Weibo client | [`feed.rs`](../crates/w2g-weibo/tests/it/feed.rs) · [`find_uid.rs`](../crates/w2g-weibo/tests/it/find_uid.rs) · [`parser.rs`](../crates/w2g-weibo/tests/it/parser.rs) · [`session_and_client.rs`](../crates/w2g-weibo/tests/it/session_and_client.rs) · [`weibo_follow.rs`](../crates/w2g-weibo/tests/it/weibo_follow.rs) |
+| CLI, Studio and guard | [`progress_maintenance_cli.rs`](../crates/weibo2gphotos/tests/it/progress_maintenance_cli.rs) · [`desktop.rs`](../crates/weibo2gphotos/tests/it/desktop.rs) · [`dashboard_cache.rs`](../crates/weibo2gphotos/tests/it/dashboard_cache.rs) · [`it/main.rs`](../crates/w2g-guard-hook/tests/it/main.rs) |
 
 The full set lives under `crates/*/tests/`.
 

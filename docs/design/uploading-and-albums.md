@@ -443,7 +443,7 @@ remains in SQLite until all its tracked owners can be verified.
 
 **Where it lives.**
 
-- [`post_batch/mod.rs`](../../crates/w2g-sync/src/post_batch/mod.rs),
+- [`post_batch.rs`](../../crates/w2g-sync/src/post_batch.rs),
   [`post_batch/pool.rs`](../../crates/w2g-sync/src/post_batch/pool.rs), and
   [`post_batch/backlog.rs`](../../crates/w2g-sync/src/post_batch/backlog.rs) —
   `PostBatchWorker` (`w2g-metadata`), shared pool, trash queue, startup backlog

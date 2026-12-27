@@ -5,7 +5,7 @@ on:
     paths:
       - '.github/workflows/windows-studio-minimized.yml'
       - '.github/scripts/smoke-windows-studio-minimized.py'
-      - 'crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs'
+      - 'crates/weibo2gphotos/src/desktop/gpui_ui.rs'
       - 'crates/weibo2gphotos/src/desktop/shell/window.rs'
   workflow_dispatch:
 
