@@ -4483,6 +4483,153 @@ mod interaction_tests {
         );
     }
 
+    #[cfg(debug_assertions)]
+    fn drag_settings_no_results_divider(
+        cx: &mut gpui::VisualTestContext,
+        target_width: Pixels,
+    ) -> Option<(Pixels, Pixels)> {
+        let viewport = cx.debug_bounds("settings-form-viewport")?;
+        let boundary = cx.debug_bounds("settings-no-results")?.left();
+        let drag_y = viewport.top() + px(120.);
+        let target_x = viewport.left() + target_width;
+        cx.simulate_mouse_down(
+            gpui::point(boundary - px(1.), drag_y),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            gpui::point(boundary + px(8.), drag_y),
+            Some(gpui::MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            gpui::point(target_x, drag_y),
+            Some(gpui::MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_up(
+            gpui::point(target_x, drag_y),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        let after = cx.debug_bounds("settings-no-results")?.left();
+        Some((after, after - viewport.left()))
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn settings_no_results_sidebar_resize_keeps_search_mirror_aligned_behind_modals(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = locale::lock_component_locale_for_test();
+        let temp = tempfile::tempdir().expect("isolated Studio home");
+        let runtime = fixture_runtime(temp.path());
+        cx.update(|app| {
+            let mut style = preferences::Style::default();
+            style.language = preferences::Language::En;
+            app.set_global(style);
+        });
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).expect("StudioRoot"));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+
+        // Enter Settings and search nonsense so zero pages match.
+        cx.simulate_keystrokes("6");
+        cx.run_until_parked();
+        let settings_state = studio
+            .read_with(cx, |root, _| root.settings.clone())
+            .expect("SettingsPane")
+            .read_with(cx, |pane, _| pane.test_settings_state());
+        let search_focus = settings_state.read_with(cx, gpui::Focusable::focus_handle);
+        cx.update(|window, app| search_focus.focus(window, app));
+        cx.simulate_input("zzzz-no-match");
+        cx.run_until_parked();
+        let viewport = cx
+            .debug_bounds("settings-form-viewport")
+            .expect("settings-form-viewport");
+        let initial_width = cx
+            .debug_bounds("settings-no-results")
+            .expect("no-results state")
+            .left()
+            - viewport.left();
+        assert!(
+            (initial_width - px(250.)).abs() <= px(2.),
+            "expected ~250px default sidebar, got {initial_width:?}"
+        );
+
+        // 1. Drag divider narrower in no-results, then open Activity.
+        let (narrow_edge, narrow_width) =
+            drag_settings_no_results_divider(cx, px(180.)).expect("narrow drag");
+        assert!(
+            narrow_width < initial_width - px(40.),
+            "divider must move narrower: initial={initial_width:?}, after={narrow_width:?}"
+        );
+        cx.simulate_keystrokes("ctrl-j");
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |root, _| root.activity_open));
+        assert_eq!(window_set_value_labels(cx), Some(Vec::<String>::new()));
+        let mirror = cx
+            .debug_bounds("settings-search-mirror")
+            .expect("mirror behind Activity");
+        assert_eq!(mirror.left(), viewport.left());
+        assert!(
+            (mirror.right() - narrow_edge).abs() <= px(0.5),
+            "mirror right {:?} must match narrower sidebar edge {:?}",
+            mirror.right(),
+            narrow_edge
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // 2. Drag divider wider in no-results, then open Quick Launcher.
+        let (wide_edge, wide_width) =
+            drag_settings_no_results_divider(cx, px(330.)).expect("wide drag");
+        assert!(
+            wide_width > initial_width + px(40.),
+            "divider must move wider: initial={initial_width:?}, after={wide_width:?}"
+        );
+        cx.simulate_keystrokes(LAUNCHER_KEY);
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |root, _| root.launcher.is_some()));
+        let mirror = cx
+            .debug_bounds("settings-search-mirror")
+            .expect("mirror behind Launcher");
+        assert_eq!(mirror.left(), viewport.left());
+        assert!(
+            (mirror.right() - wide_edge).abs() <= px(0.5),
+            "mirror right {:?} must match wider sidebar edge {:?}",
+            mirror.right(),
+            wide_edge
+        );
+
+        // 3. Resize window while Quick Launcher is open in no-results; mirror tracks live split.
+        cx.simulate_resize(size(px(960.), px(700.)));
+        cx.run_until_parked();
+        let resized_edge = cx
+            .debug_bounds("settings-no-results")
+            .expect("no-results after resize")
+            .left();
+        let resized_mirror = cx
+            .debug_bounds("settings-search-mirror")
+            .expect("mirror after resize");
+        assert!(
+            (resized_mirror.right() - resized_edge).abs() <= px(0.5),
+            "mirror right {:?} must track resized sidebar edge {:?}",
+            resized_mirror.right(),
+            resized_edge
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            settings_state.read_with(cx, |state, app| state.query(app).to_string()),
+            "zzzz-no-match"
+        );
+    }
+
     #[test]
     fn scaled_sidebar_logo_matches_physical_pixels_with_clean_bgra_alpha() {
         assert_eq!(logo_target_px(px(14.), 1.0), 28);

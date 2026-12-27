@@ -1027,8 +1027,6 @@ fn schedule_status_slot(
 /// All data access uses the current typed runtime API on a background task.
 pub(crate) struct SettingsPane {
     settings: Entity<SettingsState>,
-    viewport_left: Rc<std::cell::Cell<gpui::Pixels>>,
-    sidebar_width: Rc<std::cell::Cell<gpui::Pixels>>,
     pickers: AppearancePickers,
     visible_page: Rc<std::cell::Cell<Option<Section>>>,
     original: Option<Style>,
@@ -1148,8 +1146,6 @@ impl SettingsPane {
         }
         let mut pane = Self {
             settings,
-            viewport_left: Rc::new(std::cell::Cell::new(px(0.))),
-            sidebar_width: Rc::new(std::cell::Cell::new(px(250.))),
             pickers,
             visible_page: Rc::default(),
             original: None,
@@ -3528,27 +3524,13 @@ impl SettingsPane {
         let custom =
             |id: &'static str, render: fn(&Self, &mut Window, &mut Context<'_, Self>) -> Div| {
                 let owner = cx.entity();
-                let weak = cx.weak_entity();
                 let settings = self.settings.clone();
-                let viewport_left = Rc::clone(&self.viewport_left);
-                let sidebar_width = Rc::clone(&self.sidebar_width);
                 SettingItem::render(move |_, window, cx| {
                     let _palette = paint_scope(cx);
                     let settings = settings.clone();
-                    let weak = weak.clone();
-                    let viewport_left = Rc::clone(&viewport_left);
-                    let sidebar_width = Rc::clone(&sidebar_width);
                     owner
                         .update(cx, |this, cx| render(this, window, cx))
-                        .on_children_prepainted(move |bounds, window, cx| {
-                            sync_settings_sidebar_width(
-                                &bounds,
-                                &viewport_left,
-                                &sidebar_width,
-                                &weak,
-                                window,
-                                cx,
-                            );
+                        .on_children_prepainted(move |_, window, cx| {
                             // GPUI 0.3's List retries autoscroll in the same frame,
                             // duplicating accessibility nodes. Let Kit reveal the field.
                             let Some(target) = window.take_autoscroll() else {
@@ -3679,42 +3661,23 @@ impl SettingsPane {
             )
             .disabled(modal_inert)
             .id("reduce-motion"),
-            SettingItem::render({
-                let weak = cx.weak_entity();
-                let viewport_left = Rc::clone(&self.viewport_left);
-                let sidebar_width = Rc::clone(&self.sidebar_width);
-                move |_, _, cx| {
-                    let _palette = paint_scope(cx);
-                    let weak = weak.clone();
-                    let viewport_left = Rc::clone(&viewport_left);
-                    let sidebar_width = Rc::clone(&sidebar_width);
-                    h_flex()
-                        .child(reset.update(cx, |_, cx| {
-                            button(
-                                "reset-style",
-                                tr(RESET_STYLE_LABEL),
-                                true,
-                                cx.listener(|this, _, _, cx| {
-                                    this.preview(
-                                        Style::default().with_language(Style::current(cx).language),
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .outline()
-                            .debug_selector(|| "reset-style".into())
-                        }))
-                        .on_children_prepainted(move |bounds, window, cx| {
-                            sync_settings_sidebar_width(
-                                &bounds,
-                                &viewport_left,
-                                &sidebar_width,
-                                &weak,
-                                window,
+            SettingItem::render(move |_, _, cx| {
+                let _palette = paint_scope(cx);
+                h_flex().child(reset.update(cx, |_, cx| {
+                    button(
+                        "reset-style",
+                        tr(RESET_STYLE_LABEL),
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            this.preview(
+                                Style::default().with_language(Style::current(cx).language),
                                 cx,
                             );
-                        })
-                }
+                        }),
+                    )
+                    .outline()
+                    .debug_selector(|| "reset-style".into())
+                }))
             })
             .id("reset"),
         ];
@@ -3750,32 +3713,49 @@ fn picker<D: gpui_component::select::SelectDelegate + 'static>(
     .id(id)
 }
 
-fn sync_settings_sidebar_width(
-    bounds: &[gpui::Bounds<gpui::Pixels>],
-    viewport_left: &std::cell::Cell<gpui::Pixels>,
-    sidebar_width: &std::cell::Cell<gpui::Pixels>,
-    pane: &gpui::WeakEntity<SettingsPane>,
+const SETTINGS_ID: &str = "studio-settings";
+const SETTINGS_SIDEBAR_DEFAULT_WIDTH: gpui::Pixels = px(250.);
+const SETTINGS_SIDEBAR_MIN_WIDTH: gpui::Pixels = px(160.);
+const SETTINGS_SIDEBAR_MAX_WIDTH: gpui::Pixels = px(360.);
+const RESIZABLE_PANEL_MIN_SIZE: gpui::Pixels = px(100.);
+
+/// Resolve the exact laid-out width of Kit `Settings`'s sidebar panel from
+/// `h_resizable(SETTINGS_ID)`'s live `ResizableState`, independent of whether
+/// any setting pages match the current search query.
+fn settings_sidebar_width(sizes: &[gpui::Pixels], container_width: gpui::Pixels) -> gpui::Pixels {
+    let [raw_sidebar, raw_content, ..] = sizes else {
+        return SETTINGS_SIDEBAR_DEFAULT_WIDTH
+            .min((container_width - RESIZABLE_PANEL_MIN_SIZE).max(SETTINGS_SIDEBAR_MIN_WIDTH));
+    };
+    if *raw_sidebar == RESIZABLE_PANEL_MIN_SIZE
+        && *raw_content == RESIZABLE_PANEL_MIN_SIZE
+        && container_width > RESIZABLE_PANEL_MIN_SIZE * 2.
+    {
+        return SETTINGS_SIDEBAR_DEFAULT_WIDTH;
+    }
+    let basis0 = (*raw_sidebar).clamp(SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_MAX_WIDTH);
+    let basis1 = (*raw_content).max(RESIZABLE_PANEL_MIN_SIZE);
+    if basis0 + basis1 > container_width {
+        (container_width - basis1).clamp(SETTINGS_SIDEBAR_MIN_WIDTH, basis0)
+    } else {
+        basis0
+    }
+}
+
+fn settings_resizable_state(
     window: &mut Window,
     cx: &mut App,
-) {
-    let Some(first) = bounds.first() else {
-        return;
-    };
-    // Kit's resizable handle is position:absolute (0px in flex flow) and
-    // SettingPage wraps content groups in px_4() (1rem). When search yields
-    // zero pages Kit renders its built-in empty state without user callbacks,
-    // so sidebar_width retains its last measured width until a page matches.
-    let width =
-        (first.origin.x - viewport_left.get() - window.rem_size()).clamp(px(160.), px(360.));
-    if (width - sidebar_width.get()).abs() > px(0.5) {
-        sidebar_width.set(width);
-        if super::modal_open(window, cx) {
-            let pane = pane.clone();
-            window.defer(cx, move |_, cx| {
-                let _ = pane.update(cx, |_, cx| cx.notify());
-            });
-        }
-    }
+) -> Entity<gpui_component::resizable::ResizableState> {
+    window.with_id(std::any::type_name::<Settings>(), |window| {
+        window.with_id(
+            std::any::type_name::<gpui_component::resizable::ResizablePanelGroup>(),
+            |window| {
+                window.use_keyed_state(SETTINGS_ID, cx, |_, _| {
+                    gpui_component::resizable::ResizableState::default()
+                })
+            },
+        )
+    })
 }
 
 impl Render for SettingsPane {
@@ -3799,12 +3779,11 @@ impl Render for SettingsPane {
             sidebar_style.margin.top = Some(gpui::rems(2.75).into());
             sidebar_style.size.height = Some(gpui::Length::Auto);
         }
-        let settings = Settings::new("studio-settings")
+        let settings = Settings::new(SETTINGS_ID)
             .state(&self.settings)
             .searchable(!modal_inert)
             .sidebar_style(&sidebar_style)
             .pages(Section::ALL.map(|section| self.page(section, &style, modal_inert, cx)));
-        let viewport_left = Rc::clone(&self.viewport_left);
         v_flex()
             .debug_selector(|| "settings-workspace".into())
             .size_full()
@@ -3815,16 +3794,6 @@ impl Render for SettingsPane {
                     .flex_1()
                     .min_h_0()
                     .debug_selector(|| "settings-form-viewport".into())
-                    .child(
-                        gpui::canvas(
-                            move |bounds, _, _| viewport_left.set(bounds.origin.x),
-                            |_, (), _, _| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_0(),
-                    )
                     .child(settings)
                     .when(modal_inert, |viewport| {
                         let query = self.settings.read(cx).query(cx);
@@ -3832,26 +3801,37 @@ impl Render for SettingsPane {
                             &gpui_component::locale(),
                             "Settings.search_placeholder",
                         );
+                        // Reads the exact keyed ResizableState that Kit's
+                        // `Settings -> h_resizable(SETTINGS_ID)` uses (matching
+                        // GPUI's stateless-component type_name stack), after
+                        // `settings` has prepainted its panels.
                         viewport.child(
-                            div()
-                                .debug_selector(|| "settings-search-mirror".into())
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .w(self.sidebar_width.get())
-                                .h(gpui::rems(2.75))
-                                .pt_3()
-                                .px_3()
-                                .bg(cx.theme().tokens.sidebar)
-                                .child(super::inert_text_mirror(
-                                    query.as_ref(),
-                                    placeholder.as_ref(),
-                                    false,
-                                    false,
-                                    gpui_component::Size::Medium,
-                                    Some(IconName::Search),
-                                    cx,
-                                )),
+                            gpui::container_query(move |size, window, cx| {
+                                let resizable = settings_resizable_state(window, cx);
+                                let width =
+                                    settings_sidebar_width(resizable.read(cx).sizes(), size.width);
+                                div()
+                                    .debug_selector(|| "settings-search-mirror".into())
+                                    .w(width)
+                                    .h_full()
+                                    .pt_3()
+                                    .px_3()
+                                    .bg(cx.theme().tokens.sidebar)
+                                    .child(super::inert_text_mirror(
+                                        query.as_ref(),
+                                        placeholder.as_ref(),
+                                        false,
+                                        false,
+                                        gpui_component::Size::Medium,
+                                        Some(IconName::Search),
+                                        cx,
+                                    ))
+                            })
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w_full()
+                            .h(gpui::rems(2.75)),
                         )
                     })
                     .child(
