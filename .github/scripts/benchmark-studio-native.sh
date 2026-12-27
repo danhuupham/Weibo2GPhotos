@@ -30,6 +30,7 @@ for side in before after; do
   rm -rf -- "$target"
 done
 
+failed=0
 for side in before after; do
   if [[ $side == before ]]; then ref=$base; else ref=$(git rev-parse HEAD); fi
   for suite in large:en normal:vi edge:en empty:en errors:en; do
@@ -40,13 +41,19 @@ for side in before after; do
     mkdir -m 700 -- "$home/tmp" "$home/runtime"
     touch "$home/tmp/offline-benchmark-marker"
     for phase in cold warm; do
-      env -i PATH="$PATH" HOME="$home" XDG_CONFIG_HOME="$home" TMPDIR="$home/tmp" \
+      if ! env -i PATH="$PATH" HOME="$home" XDG_CONFIG_HOME="$home" TMPDIR="$home/tmp" \
         XDG_RUNTIME_DIR="$home/runtime" GSETTINGS_BACKEND=memory LANG="$lang" \
         LANGUAGE="$locale" W2G_CREDENTIALS_DIR="$home/no-credentials" BENCH_ANCHOR="$anchor" \
         VK_DRIVER_FILES="${icd[0]}" xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' \
         dbus-run-session -- timeout --kill-after=5 1800 /usr/bin/python3 "$driver" run \
-        "$root/$side-demo" "$ref" "$scenario" "$locale" "$phase" | tee -a "$output"
+        "$root/$side-demo" "$ref" "$scenario" "$locale" "$phase" | tee -a "$output"; then
+        # Preserve independent scenario/revision observations, but never let
+        # partial output turn a failed required pair into a passing benchmark.
+        failed=1
+        printf 'Native benchmark incomplete: %s %s %s %s\n' "$side" "$scenario" "$locale" "$phase" >&2
+      fi
     done
     rm -rf -- "$home"
   done
 done
+exit "$failed"

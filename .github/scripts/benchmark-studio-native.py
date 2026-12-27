@@ -31,6 +31,52 @@ def settled_thumbnail_counts(descriptions, expected):
     return ready, failed
 
 
+STATUS_LABELS = {
+    "en": ("Uploaded", "Pending", "Failed", "Open album library"),
+    "vi": ("Đã tải lên", "Đang chờ", "Lỗi", "Mở thư viện album"),
+}
+
+
+def dashboard_buttons(counts, total, locale):
+    if sum(counts.values()) != total:
+        raise ValueError("synthetic fixture cardinality changed")
+    *statuses, empty = STATUS_LABELS[locale]
+    if total == 0:
+        return {empty}
+    expected = set()
+    for status, label in zip(("uploaded", "pending", "failed"), statuses, strict=True):
+        count = counts.get(status, 0)
+        percent = 100.0 * count / total
+        share = "<0.1%" if count and percent < 0.1 else f"{percent:.1f}%"
+        expected.add(f"{label}: {count:,} ({share})")
+    return expected
+
+
+def dashboard_ready(labels, button, expected):
+    # The ring total is plain rendered text, not an AT-SPI name. Its sibling
+    # status routes expose the actual query counts and percentages as buttons.
+    return all((button, name) in labels for name in expected)
+
+
+def roster_titles(list_rows):
+    # Each virtualized Kit List exposes only mounted rows. A complete folded
+    # match fits on this viewport; never mistake unrelated list rows for albums.
+    mounted = []
+    for rows in list_rows.values():
+        titles = [re.fullmatch(r"(.+ · [0-9]{3}) · .+", name) for name, _ in rows]
+        if titles and all(titles):
+            mounted.append({m[1] for m in titles})
+    return mounted[0] if len(mounted) == 1 else set()
+
+
+def cover_page(labels, button, first):
+    ranks = {int(match[1]) for role, name in labels if role == button
+             and (match := re.fullmatch(r"Cover candidate ([0-9]+): (?:local pick|pick locally)", name))}
+    # The rendered 18-cell page might be clipped, but a stale or mixed page
+    # cannot satisfy the exact first rank plus the exclusive range.
+    return first in ranks and ranks <= set(range(first, first + 18))
+
+
 def pr_base(event_path):
     with event_path.open() as event:
         body = json.load(event)["pull_request"].get("body") or ""
@@ -143,15 +189,22 @@ def run(args):
         fresh = not (root / ("fixture-" + args.scenario.title())).exists()
         if fresh != (args.launch == "cold"):
             raise RuntimeError("fixture did not match requested fresh/reopen phase")
+        db = root / ("fixture-" + args.scenario.title()) / "demo.sqlite3"
+        reference = root / "status-counts.json"
         if fresh:
             subprocess.run([str(args.binary), args.scenario, "--check"], check=True, timeout=1200,
                            env={**os.environ, "BENCH_PHASE": "seed"},
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            db = root / ("fixture-" + args.scenario.title()) / "demo.sqlite3"
+            # Obtain the oracle before asking the OS to evict fixture pages,
+            # outside the measured process. The reopen does not reread the DB.
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+                counts = dict(conn.execute("SELECT status, COUNT(*) FROM photos GROUP BY status"))
+            reference.write_text(json.dumps(counts))
             with db.open("rb") as fixture:
                 os.fsync(fixture.fileno())
                 os.posix_fadvise(fixture.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
 
+        expected = dashboard_buttons(json.loads(reference.read_text()), SCENARIOS[args.scenario], args.locale)
         tick_path = root / "foreground-ticks"
         tick_path.unlink(missing_ok=True)
         # Both samples start a fresh process with no fixture-builder allocator history.
@@ -163,15 +216,12 @@ def run(args):
         report("mapped-window", start)
         helper.command("xdotool", "windowactivate", "--sync", str(xid))
         journey = helper.Journey(app, xid, wm)
-        expected = str(SCENARIOS[args.scenario])
 
         def chart(s):
             return next((name for name in s.names if name.startswith(("Upload activity;", "Hoạt động tải lên;"))), None)
 
         def dash(s):
-            if expected == "0":
-                return bool({"Open album library", "Mở thư viện album"} & s.names)
-            return any(re.sub(r"[\s,.]", "", name) == expected for name in s.names)
+            return dashboard_ready(s.labels, helper.BUTTON, expected)
 
         def observe(name, predicate, action):
             begin = time.monotonic()
@@ -181,26 +231,47 @@ def run(args):
             report(name, begin)
             return state
 
-        state = helper.wait("Dashboard count in native tree",
-                            lambda: (s if (s := journey.state()) and dash(s) else None), (app, wm), seconds=360 if args.scenario == "large" else 90)
-        report("dashboard-content", start, photos=SCENARIOS[args.scenario])
-        if args.locale == "vi" and "Tổng số ảnh" not in state.names:
-            raise RuntimeError("requested Vietnamese Dashboard content not visible")
+        last = None
+
+        def first_dashboard():
+            nonlocal last
+            if (snapshot := journey.state()) is not None:
+                last = snapshot
+                if dash(snapshot):
+                    return snapshot
+            return None
+
+        try:
+            state = helper.wait("Dashboard status controls", first_dashboard, (app, wm),
+                                seconds=360 if args.scenario == "large" else 90)
+        except RuntimeError:
+            # Keep evidence useful without emitting free-form accessibility data.
+            labels = last.labels if last is not None else set()
+            report("dashboard-observer-incomplete", had_snapshot=last is not None, nodes=len(labels),
+                   buttons=sum(r == helper.BUTTON for r, _ in labels),
+                   matching_statuses=sum((helper.BUTTON, n) in labels for n in expected),
+                   expected_statuses=len(expected), chart=bool(last and chart(last)))
+            raise
+        report("dashboard-content", start, fixture_photos=SCENARIOS[args.scenario],
+               matched_status_controls=len(expected))
 
         if args.scenario == "large" and args.locale == "en" and args.launch == "warm":
-            prior = chart(state)
-            if not prior:
-                raise RuntimeError("initial upload chart not visible")
+            prior = chart(state) or helper.wait("initial upload chart",
+                        lambda: (s := journey.state()) and chart(s), (app, wm))
             journey.tab_to("72D range", lambda label: label[1] == "72D")
             observe("chart-72d", lambda s: chart(s) and chart(s) != prior, lambda: journey.keys("Return"))
             heading = (helper.Atspi.Role.HEADING, "Alpine light · 001")
             observe("albums", lambda s: heading in s.labels, lambda: journey.keys("alt+5"))
             journey.tab_to("album search", lambda label: label[1] == "Search titles, Han or Weibo UID")
-            observe("folded album search", lambda s: "5 of 100 albums" in s.names,
+            matches = {f"Bờ biển · {i:03}" for i in range(2, 101, 20)}
+            initial = helper.wait("initial mounted roster", lambda: (s := journey.state())
+                                  and (titles := roster_titles(s.list_rows)) and heading[1] in titles and titles,
+                                  (app, wm))
+            observe("folded album search", lambda s: roster_titles(s.list_rows) == matches,
                     lambda: helper.command("xdotool", "type", "--clearmodifiers", "bo bien"))
             journey.keys("ctrl+a", "BackSpace")
-            helper.wait("unfiltered roster", lambda: (s := journey.state()) and "100 of 100 albums" in s.names,
-                        (app, wm))
+            helper.wait("unfiltered roster", lambda: (s := journey.state()) and
+                        roster_titles(s.list_rows) == initial, (app, wm))
             # Exercise keyboard album switching without relying on pointer coordinates.
             journey.tab_to("album roster", lambda label: label[0] == helper.Atspi.Role.LIST)
             journey.keys("Down")
@@ -214,7 +285,9 @@ def run(args):
             second = helper.wait("different highlighted profile", highlighted, (app, wm))
             observe("switch album", lambda s: (heading[0], second) in s.labels, lambda: journey.keys("Return"))
             journey.tab_to("next cover page", lambda l: l == (helper.BUTTON, "Next"))
-            observe("next cover page", lambda s: any(n.startswith("Page 2 of ") for n in s.names),
+            helper.wait("first page of cover candidates", lambda: (s := journey.state())
+                        and cover_page(s.labels, helper.BUTTON, 1), (app, wm))
+            observe("next cover page", lambda s: cover_page(s.labels, helper.BUTTON, 19),
                     lambda: journey.keys("Return"))
             journey.tab_to("View Photos", lambda l: l == (helper.BUTTON, "View Photos"))
             scoped = lambda s: scoped_photos(s.labels, helper.Atspi.Role, second)

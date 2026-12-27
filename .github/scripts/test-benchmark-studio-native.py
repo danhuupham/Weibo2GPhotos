@@ -15,6 +15,51 @@ class Role:
     PUSH_BUTTON = 2
 
 
+class DashboardTest(unittest.TestCase):
+    def test_queries_must_match_exact_translated_count_controls(self):
+        counts = {"uploaded": 1_199_999, "pending": 800_000, "failed": 1}
+        for locale, names in (
+            ("en", ["Uploaded: 1,199,999 (60.0%)", "Pending: 800,000 (40.0%)", "Failed: 1 (<0.1%)"]),
+            ("vi", ["Đã tải lên: 1,199,999 (60.0%)", "Đang chờ: 800,000 (40.0%)", "Lỗi: 1 (<0.1%)"]),
+        ):
+            expected = bench.dashboard_buttons(counts, 2_000_000, locale)
+            self.assertEqual(expected, set(names))
+            buttons = {(Role.PUSH_BUTTON, n) for n in names}
+            with self.subTest(locale=locale):
+                self.assertTrue(bench.dashboard_ready(buttons, Role.PUSH_BUTTON, expected))
+                for stale in (set(), {(Role.LANDMARK, "2,000,000")},
+                              {(Role.LANDMARK, n) for n in names}, buttons - {(Role.PUSH_BUTTON, names[0])}):
+                    self.assertFalse(bench.dashboard_ready(stale, Role.PUSH_BUTTON, expected))
+                other = bench.dashboard_buttons(counts, 2_000_000, "en" if locale == "vi" else "vi")
+                self.assertFalse(bench.dashboard_ready(buttons, Role.PUSH_BUTTON, other))
+        with self.assertRaises(ValueError):
+            bench.dashboard_buttons(counts, 0, "en")
+
+    def test_empty_waits_for_localized_setup_action_not_initial_placeholder(self):
+        expected = bench.dashboard_buttons({}, 0, "vi")
+        self.assertEqual(expected, {"Mở thư viện album"})
+        self.assertFalse(bench.dashboard_ready({(Role.PUSH_BUTTON, "Open album library")}, Role.PUSH_BUTTON, expected))
+        self.assertTrue(bench.dashboard_ready({(Role.PUSH_BUTTON, "Mở thư viện album")}, Role.PUSH_BUTTON, expected))
+
+
+class MountedAlbumControlsTest(unittest.TestCase):
+    def test_selects_only_one_real_roster_and_preserves_all_filtered_titles(self):
+        titles = {f"Bờ biển · {i:03}" for i in range(2, 101, 20)}
+        roster = [(f"{name} · 1 Weibo source", False) for name in titles]
+        self.assertEqual(bench.roster_titles({1: roster, 2: [("Unrelated", True)]}), titles)
+        for empty in ({}, {1: roster, 2: roster}, {1: [("Bờ biển", True)]}):
+            self.assertFalse(bench.roster_titles(empty))
+        self.assertNotEqual(bench.roster_titles({1: roster[:-1]}), titles)
+
+    def test_cover_page_rejects_mixed_stale_or_just_a_footer(self):
+        def button(rank):
+            return (Role.PUSH_BUTTON, f"Cover candidate {rank}: pick locally")
+        for transient in (set(), {button(1)}, {button(1), button(19)},
+                          {button(20), button(21)}, {(Role.LANDMARK, "Page 2 of 3")}):
+            self.assertFalse(bench.cover_page(transient, Role.PUSH_BUTTON, 19))
+        self.assertTrue(bench.cover_page({button(19), button(20)}, Role.PUSH_BUTTON, 19))
+
+
 class ScopedPhotosTest(unittest.TestCase):
     def test_requires_visible_gallery_and_exclusively_the_requested_photos(self):
         region = Role.LANDMARK, "Photo results"
