@@ -28,10 +28,7 @@ const CHILD_CUT: &str = "W2G_RECOVERY_TEST_CUT";
 const FRESH_SEED: &str = "W2G_RECOVERY_SEED";
 
 fn exit_worker_without_cleanup() -> ! {
-    #[expect(
-        clippy::exit,
-        reason = "the disposable subprocess must die without Rust drops"
-    )]
+    // Simulate process loss without running Rust destructors.
     std::process::exit(71);
 }
 

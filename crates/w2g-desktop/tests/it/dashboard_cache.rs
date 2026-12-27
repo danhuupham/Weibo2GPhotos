@@ -1,8 +1,4 @@
 //! Integration tests for the pure-Rust dashboard query engine, versioned caches, and Sina CDN helpers.
-#![expect(
-    clippy::expect_used,
-    reason = "integration test assertions and mock CDN"
-)]
 
 use std::path::Path;
 use std::sync::Arc;

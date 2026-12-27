@@ -38,10 +38,6 @@ fn test_schema_version_gates_and_readonly_handles() {
     assert_incompatible_schema_gates(dir.path());
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "integration test schema gate fixture helper"
-)]
 fn assert_incompatible_schema_gates(dir: &Path) {
     let v16 = dir.join("v16.sqlite3");
     create_custom_sqlite(&v16, Some(16), &ALL_TABLES).unwrap();
@@ -73,10 +69,6 @@ fn assert_incompatible_schema_gates(dir: &Path) {
     assert_missing_and_corrupt_schema_gates(dir);
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "integration test schema gate fixture helper"
-)]
 fn assert_missing_and_corrupt_schema_gates(dir: &Path) {
     let v0 = dir.join("v0.sqlite3");
     create_custom_sqlite(&v0, None, &["legacy"]).unwrap();

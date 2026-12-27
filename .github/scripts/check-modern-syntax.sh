@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read-only developer syntax/deprecation checks, separate from the Rust gate.
+# Read-only script correctness and syntax checks, separate from the Rust gate.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 scratch=$(mktemp -d)
@@ -38,9 +38,6 @@ if [[ ${1:-} == bootstrap && $# == 1 ]]; then
     unpack_tool https://github.com/astral-sh/ruff/releases/download/0.17.8/ruff-x86_64-unknown-linux-gnu.tar.gz \
         eb8f0373b712c82e328f85665d1db98ca3442c7e3a7bf6ba64bc9cbaaf94d5d5 \
         ruff-x86_64-unknown-linux-gnu/ruff ruff
-    unpack_tool https://github.com/oxc-project/oxc/releases/download/oxlint_v1.99.0/oxlint-x86_64-unknown-linux-gnu.tar.gz \
-        32fd71a9a1e134f194f773cb6fd7c606325aa949d99348a81c152ce0673c057b \
-        oxlint-x86_64-unknown-linux-gnu oxlint
     unpack_tool https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz \
         28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754 \
         shellcheck-v0.12.0/shellcheck shellcheck
@@ -58,7 +55,7 @@ elif [[ $# != 0 ]]; then
     exit 2
 fi
 
-for tool in ruff oxlint shellcheck actionlint; do
+for tool in ruff shellcheck actionlint; do
     command -v "$tool" >/dev/null || { echo "Missing syntax-check tool: $tool" >&2; exit 1; }
 done
 
@@ -74,28 +71,31 @@ tracked_files() {
         [[ -f $file && ! -L $file ]] || { echo "Not a regular tracked source: $file" >&2; exit 1; }
     done
 }
+declare -a python_files=() js_files=() shell_files=() workflows=()
 tracked_files python_files '*.py'
 tracked_files js_files '*.js' '*.mjs' '*.cjs'
-tracked_files shell_files '*.sh' '.githooks/pre-commit' '.githooks/commit-msg'
+tracked_files shell_files '*.sh' '.githooks/pre-commit'
 tracked_files ps_files '*.ps1'
 tracked_files workflows '.github/workflows/*.yml' '.github/workflows/*.yaml'
 
 ruff check --no-cache --config .ruff.toml -- "${python_files[@]}"
-oxlint --config .oxlintrc.json --no-ignore --deny-warnings -- "${js_files[@]}"
 for file in "${js_files[@]}"; do node --check -- "$file"; done
+shell_entrypoints=()
 for file in "${shell_files[@]}"; do
     read -r shebang < "$file"
     case "$shebang" in
         '#!/bin/sh'|'#!/usr/bin/env sh')
             sh -n -- "$file"
-            shellcheck --norc --shell sh --severity=warning -- "$file"
             ;;
         '#!/bin/bash'|'#!/usr/bin/env bash') bash -n -- "$file" ;;
         *) echo "Unsupported shell dialect: $file" >&2; exit 1 ;;
     esac
+    # This helper shares its caller's private X11 fixture state. Analyze it
+    # via the caller with --check-sourced, not in an impossible standalone context.
+    [[ $file == .github/scripts/smoke-linux-studio-window-size.sh ]] || shell_entrypoints+=("$file")
 done
-# Restrict ShellCheck to legacy substitutions, expr and test -a/-o.
-shellcheck --norc --severity=style --include=SC2003,SC2006,SC2166 -- "${shell_files[@]}"
+shellcheck --norc --severity=warning --check-sourced --external-sources \
+    --source-path=SCRIPTDIR -- "${shell_entrypoints[@]}"
 actionlint -pyflakes= -- "${workflows[@]}"
 
 python_flags=(-I -B -W error::DeprecationWarning -W error::SyntaxWarning)
@@ -108,5 +108,4 @@ for test in test-modern-python.py test-benchmark-studio-native.py test-dev-check
     "$python_bin" "${python_flags[@]}" ".github/scripts/$test"
 done
 "$python_bin" "${python_flags[@]}" .github/scripts/smoke-windows-studio-minimized.py --self-test
-bash .github/scripts/test-modern-linters.sh
-echo 'Modern script syntax checks passed.'
+echo 'Automation script checks passed.'

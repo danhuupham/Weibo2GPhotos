@@ -46,7 +46,7 @@ cleanup() {
   fi
   local child
   for child in "$pid" "$wm_pid"; do
-    if [[ -n $child ]] && jobs -pr | grep -Fxq -- "$child"; then
+    if [[ -n $child ]] && jobs -pr | grep -Fx -- "$child" >/dev/null; then
       kill -KILL "$child" 2>/dev/null || true
       wait "$child" 2>/dev/null || true
     fi
@@ -77,7 +77,7 @@ if [[ $mode != ipc ]]; then
   "${app[@]}" openbox --sm-disable >"$home/wm.log" 2>&1 &
   wm_pid=$!
   deadline=$((SECONDS + 10))
-  until timeout 2 wmctrl -m 2>/dev/null | grep -Fxq 'Name: Openbox'; do
+  until timeout 2 wmctrl -m 2>/dev/null | grep -Fx 'Name: Openbox' >/dev/null; do
     kill -0 "$wm_pid" && (( SECONDS < deadline )) || exit 1
     sleep 0.1
   done
@@ -116,10 +116,10 @@ cp -- "$home/config.toml" "$home/config.before"
 # command output private: a status report or application log may include
 # credentials or local metadata. A later successful probe must not pass the test.
 report_probe() {
-  local label=$1 status=0
+  local label=$1 probe_rc=0
   shift
-  "$@" >/dev/null 2>&1 || status=$?
-  printf '  %s: %d\n' "$label" "$status" >&2
+  "$@" >/dev/null 2>&1 || probe_rc=$?
+  printf '  %s: %d\n' "$label" "$probe_rc" >&2
 }
 
 report_startup_failure() {

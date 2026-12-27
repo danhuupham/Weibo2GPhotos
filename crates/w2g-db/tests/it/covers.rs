@@ -152,7 +152,6 @@ fn cover_roster_limits_each_target_and_preserves_rank_across_uids() {
     assert_eq!(recent, all[1..3]);
 }
 
-#[expect(clippy::unwrap_used, reason = "integration test fixture helper")]
 fn seed_cover_album(db: &SyncDatabase, photos: &[(&str, i32)]) {
     db.albums
         .upsert_album_entry(None, AlbumEntry::new("Cover Alb", vec!["u1".to_owned()]))

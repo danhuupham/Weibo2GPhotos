@@ -8,51 +8,19 @@ on:
         type: choice
         options: [focus, remaining, all]
         default: focus
-  pull_request:
-    types: [edited]
-  push:
-    branches: [test/mutation-coverage]
 
 permissions:
   contents: read
 
-# One campaign uses the shared eight-runner budget. A skipped PR edit gets
-# its own group so it cannot replace a queued real audit.
+# Only a manual main-branch run consumes the shared eight-runner budget.
+# A skipped dispatch on another ref cannot replace a queued audit.
 concurrency:
-  group: >-
-    ${{ ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'push' &&
-       github.ref == 'refs/heads/test/mutation-coverage' && github.actor == github.repository_owner &&
-       !github.event.repository.fork && !github.event.created && !github.event.deleted && !github.event.forced &&
-       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
-       github.event.head_commit.message == 'test: close confirmed gaps and run the full mutation audit') ||
-      (github.event_name == 'pull_request' &&
-       github.event.pull_request.head.repo.full_name == github.repository &&
-       github.actor == github.repository_owner &&
-       github.event.pull_request.head.ref == 'test/mutation-coverage' &&
-       github.event.changes.body != null &&
-       contains(github.event.pull_request.body, format('<!-- mutation-audit:{0} -->', github.event.pull_request.head.sha)) &&
-       !contains(github.event.changes.body.from, format('<!-- mutation-audit:{0} -->', github.event.pull_request.head.sha))))
-        && 'mutation-audit-active' || format('mutation-audit-skipped-{0}', github.run_id) }}
+  group: ${{ github.ref == 'refs/heads/main' && 'mutation-audit-active' || format('mutation-audit-skipped-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
   plan:
-    # A normal push, PR, fork, or unrelated description edit starts no runners.
-    if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'push' &&
-       github.ref == 'refs/heads/test/mutation-coverage' && github.actor == github.repository_owner &&
-       !github.event.repository.fork && !github.event.created && !github.event.deleted && !github.event.forced &&
-       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
-       github.event.head_commit.message == 'test: close confirmed gaps and run the full mutation audit') ||
-      (github.event_name == 'pull_request' &&
-       github.event.pull_request.head.repo.full_name == github.repository &&
-       github.actor == github.repository_owner &&
-       github.event.pull_request.head.ref == 'test/mutation-coverage' &&
-       github.event.changes.body != null &&
-       contains(github.event.pull_request.body, format('<!-- mutation-audit:{0} -->', github.event.pull_request.head.sha)) &&
-       !contains(github.event.changes.body.from, format('<!-- mutation-audit:{0} -->', github.event.pull_request.head.sha)))
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
@@ -61,24 +29,13 @@ jobs:
     steps:
       - id: plan
         env:
-          PUSH_EVENT: ${{ github.event_name == 'push' }}
-          PUSH_MESSAGE: ${{ github.event.head_commit.message }}
-          INPUT_COHORT: ${{ github.event_name == 'push' && 'all' || inputs.cohort }}
-          WANT_ALL: ${{ contains(github.event.pull_request.body, '<!-- mutation-audit-all -->') }}
-          WANT_REMAINING: ${{ contains(github.event.pull_request.body, '<!-- mutation-audit-remaining -->') }}
+          INPUT_COHORT: ${{ inputs.cohort }}
         shell: python
         run: |
           import json
           import os
 
-          # GitHub expression string equality is case-insensitive; confirm the exact opt-in before expanding.
-          if (os.environ["PUSH_EVENT"] == "true" and os.environ["PUSH_MESSAGE"] !=
-                  "test: close confirmed gaps and run the full mutation audit"):
-              raise SystemExit("The push did not request this full mutation audit")
-          all_, remaining = (os.environ[key] == "true" for key in ("WANT_ALL", "WANT_REMAINING"))
-          if all_ and remaining:
-              raise SystemExit("Choose only one mutation cohort")
-          cohort = os.environ["INPUT_COHORT"] or ("all" if all_ else "remaining" if remaining else "focus")
+          cohort = os.environ["INPUT_COHORT"]
           if cohort not in {"focus", "remaining", "all"}:
               raise SystemExit("Unknown mutation cohort")
           # The sync suite is much slower per mutation than the other three.
@@ -109,21 +66,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Keep the same harness when testing the PR base
-        env:
-          USE_BASE: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.body, '<!-- mutation-audit-use-base -->') }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      - name: Record the audited revision
         run: |
-          cp .github/scripts/mutation-focus.sh "$RUNNER_TEMP/mutation-focus.sh"
           mkdir -p "$RUNNER_TEMP/audit"
-          git rev-parse HEAD > "$RUNNER_TEMP/audit/harness-revision.txt"
-          if [[ "$USE_BASE" == true ]]; then
-            base=$(git merge-base "$BASE_SHA" HEAD)
-            git switch --detach "$base"
-          fi
           git rev-parse HEAD > "$RUNNER_TEMP/audit/revision.txt"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -158,7 +106,7 @@ jobs:
           unset GP_AUTH_DATA WEIBO_COOKIE W2G_HOME W2G_CREDENTIALS_DIR CREDENTIALS_DIRECTORY
           cargo mutants --version
           status=0
-          timeout --signal=INT --kill-after=30s 65m bash "$RUNNER_TEMP/mutation-focus.sh" \
+          timeout --signal=INT --kill-after=30s 65m bash .github/scripts/mutation-focus.sh \
             "$PACKAGE" "$SHARD" "$RUNNER_TEMP/audit" || status=$?
           # Misses and individual timeouts are observations, not a green mutation score.
           case $status in 0|2|3) ;; *) exit "$status";; esac
@@ -181,7 +129,6 @@ jobs:
           retention-days: 7
           if-no-files-found: error
           path: |
-            ${{ runner.temp }}/audit/harness-revision.txt
             ${{ runner.temp }}/audit/revision.txt
             ${{ runner.temp }}/audit/mutants.out/mutants.json
             ${{ runner.temp }}/audit/mutants.out/outcomes.json

@@ -1,5 +1,4 @@
 //! Integration tests for the DB-backed cover picker blocking API.
-#![expect(clippy::expect_used, reason = "integration test assertions")]
 
 use tempfile::TempDir;
 use w2g_core::datetime::display_year_start_unix_secs;

@@ -1,41 +1,37 @@
 ---
 name: dev
 description: >-
-  Develop and test Weibo2GPhotos. Use for Cargo checks, Git hooks, CLI commands,
+  Develop and verify Weibo2GPhotos. Use for offline regressions, CLI,
   settings, database queries, Studio features, IPC or Google Photos RPCs.
 ---
 
 # Development workflow and change recipes
 
-## Checks and Git hooks
+## Verification
 
-Start with the affected package, test target, and filter. See
-[development checks](../../../CONTRIBUTING.md#development-tools) and
-[Git hooks](../../../README.md#run-checks) for the full workflow.
+Use [development checks](../../../CONTRIBUTING.md#development-tools) for the
+affected package and [GPUI Kit](../gpui-kit/SKILL.md) for UI changes.
+Use synthetic data and real entry points; distinguish mock from native and
+live evidence.
 
-```powershell
-cargo gate --docs-only
-python -B .github/scripts/dev-check.py check w2g-db
-python -B .github/scripts/dev-check.py test w2g-sync blocked_binding_never_stages --test it
-python -B .github/scripts/dev-check.py studio ui_tests::albums
-```
-
-Choose the command matching the current edit. The first checks Markdown and
-fixture privacy together.
-Use `studio --all` to match the full Windows Studio library and UI integration test job.
-The helper is optional; direct Cargo commands remain supported. Keep the same
-checkout, target directory, toolchain and relevant feature set during an
-editing session. Before pushing, run `cargo gate`, keep the normal hooks
-enabled, and require all hosted checks before merging.
-
-For manual verification, check the active build and data paths. Check for
-active work before restarting and verify application state afterward.
+- For pHash, compare with exhaustive Hamming-distance search, generating
+  nearby hashes to exercise cutoffs, owner scope, uniqueness and ordering.
+- For CLI reports, compare strictly decoded TOON with JSON, preserve
+  numeric-looking IDs as strings, and review any snapshot changes.
+- For retries and RPCs, assert transport order, durable state after failure
+  and recovery. Replay failing seeds from the
+  [offline sync campaign](../../../docs/design/sync-recovery-tests.md).
+- For async work, control completion order; the latest valid user action
+  should win. For query performance, exercise representative synthetic data
+  with production SQL and verify query results as well as work done.
+- For Studio, drive the actual control and assert dispatched intent or
+  refusal, focus and visible outcome. Reproduce the reported viewport or
+  scale; use native verification for OS-specific behavior. A launch smoke
+  or a helper's stand-ins are not end-to-end behavior evidence.
 
 ## Change recipes
 
-When changing a contract, search for old and new terms across the README,
-agent guide, docs and skills. Verify affected claims against behavior and tests.
-Request independent review for consequential or ambiguous changes.
+For existing contracts, trace callers and tests; update affected guidance.
 
 ### 1. Add or modify a CLI subcommand
 
@@ -106,10 +102,8 @@ Request independent review for consequential or ambiguous changes.
 
 ### 4. Change the native GPUI Desktop Studio UI or IPC
 
-For layout or interaction fixes, use
-[w2g-test-quality](../w2g-test-quality/SKILL.md#test-studio-layout-and-interactions)
-to reproduce the bug with Studio's style before changing the UI. Follow the
-backend steps below only when the feature needs them.
+For UI changes, start with the affected control and preserve native behavior.
+Follow the backend steps only when the feature needs them.
 
 1. Define DTOs in the owning [types module](../../../crates/w2g-desktop/src/types),
    re-export them from [`types.rs`](../../../crates/w2g-desktop/src/types.rs) and
@@ -133,7 +127,7 @@ backend steps below only when the feature needs them.
    `w2g-studio-settings`, `w2g-studio-monitor`) or shell
    ([`w2g-studio`](../../../crates/w2g-studio/src/root.rs)).
    Preserve typed routes, unsaved-edit confirmation and keyboard focus.
-5. Test UI interactions in the owning module without opening live OS windows.
+5. Test UI interactions in the owning module with synthetic data.
    For backend changes, extend the relevant offline suite, such as
    [`dashboard_cache.rs`](../../../crates/w2g-desktop/tests/it/dashboard_cache.rs),
    [`cover_picker.rs`](../../../crates/w2g-sync/tests/it/cover_picker.rs)

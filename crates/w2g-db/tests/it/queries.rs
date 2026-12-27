@@ -672,7 +672,6 @@ fn test_uploads_order_tie_break_scoped_and_null_tail_parity() {
     assert_eq!(tail_page.items[0].pid, "p_pend");
 }
 
-#[expect(clippy::unwrap_used, reason = "test parity helper")]
 fn assert_sort_cursor_parity(pool: &ReadOnlyPool, order: PhotoSortOrder, album: Option<&str>) {
     let full = pool
         .query_photos(&PhotoFilterParams {

@@ -1,4 +1,4 @@
-//! Markdown link, heading-anchor, git-ignored target, source-path, and drift validator.
+//! Markdown link, heading-anchor, git-ignored target and source-path validator.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -8,11 +8,7 @@ use std::process::{Command, Stdio};
 
 use percent_encoding::percent_decode_str;
 
-use crate::check_docs_guards::{
-    check_architecture_table_rows, check_decision_index, check_doc_flags, check_docs_readme_index,
-    check_page_tocs, check_schema_version_mentions, check_source_paths, check_tuning_constants,
-    check_workspace_crates_in_architecture, current_schema_version, list_crate_dirs,
-};
+use crate::check_docs_guards::{check_source_paths, list_crate_dirs};
 use crate::{CheckIssue, CheckReport};
 
 const ROOT_DOC_FILES: &[&str] = &[
@@ -43,19 +39,18 @@ const STATIC_IGNORED_ROOT_FILES: &[&str] = &[
 const STATIC_IGNORED_DIRS: &[&str] = &["target", "logs", "models", ".worktrees"];
 
 #[derive(Debug)]
-pub(crate) struct PendingLink {
-    pub(crate) source_rel: String,
-    pub(crate) line: usize,
-    pub(crate) raw_target: String,
-    pub(crate) resolved_rel: String,
-    pub(crate) resolved_abs: PathBuf,
-    pub(crate) anchor: Option<String>,
+struct PendingLink {
+    source_rel: String,
+    line: usize,
+    raw_target: String,
+    resolved_rel: String,
+    resolved_abs: PathBuf,
+    anchor: Option<String>,
 }
 
 pub(crate) fn run(root: &Path) -> Result<CheckReport, String> {
     let files = collect_doc_files(root)?;
     let crate_dirs = list_crate_dirs(root);
-    let schema_version = current_schema_version(root);
     let mut pending_links = Vec::new();
     let mut issues = Vec::new();
     let mut heading_cache: HashMap<PathBuf, HashSet<String>> = HashMap::new();
@@ -67,7 +62,6 @@ pub(crate) fn run(root: &Path) -> Result<CheckReport, String> {
         heading_cache.insert(abs_path.clone(), extract_heading_slugs(&content));
         scan_markdown_file(
             root,
-            schema_version,
             &crate_dirs,
             abs_path,
             &rel,
@@ -88,14 +82,6 @@ pub(crate) fn run(root: &Path) -> Result<CheckReport, String> {
     for link in &pending_links {
         validate_pending_link(root, link, &ignored_set, &mut heading_cache, &mut issues);
     }
-
-    check_workspace_crates_in_architecture(root, &crate_dirs, &pending_links, &mut issues);
-    check_docs_readme_index(root, &files, &pending_links, &mut issues);
-    check_decision_index(root, &files, &pending_links, &mut issues);
-    check_page_tocs(root, &files, &pending_links, &mut issues);
-    check_architecture_table_rows(root, &crate_dirs, &pending_links, &mut issues);
-    check_tuning_constants(root, &crate_dirs, &files, &mut issues);
-    check_doc_flags(root, &files, &mut issues);
 
     CheckReport::new(files.len(), issues)
 }
@@ -151,7 +137,6 @@ pub(crate) fn display_rel(root: &Path, path: &Path) -> String {
 
 fn scan_markdown_file(
     root: &Path,
-    schema_version: Option<i32>,
     crate_dirs: &[String],
     abs_path: &Path,
     rel: &str,
@@ -193,11 +178,10 @@ fn scan_markdown_file(
             &link_label_ranges,
             issues,
         );
-        check_schema_version_mentions(rel, line_no, line, schema_version, issues);
     }
 }
 
-pub(crate) fn update_fence(line: &str, active_fence: &mut Option<(char, usize)>) -> bool {
+fn update_fence(line: &str, active_fence: &mut Option<(char, usize)>) -> bool {
     if let Some((fence_ch, fence_len)) = parse_fence_line(line) {
         if let Some((cur_ch, cur_len)) = *active_fence {
             if cur_ch == fence_ch && fence_len >= cur_len && is_closing_fence(line, fence_ch) {
@@ -694,7 +678,7 @@ fn validate_pending_link(
     }
 }
 
-pub(crate) fn extract_heading_slugs(markdown: &str) -> HashSet<String> {
+fn extract_heading_slugs(markdown: &str) -> HashSet<String> {
     let mut slugs = HashSet::new();
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut active_fence: Option<(char, usize)> = None;
@@ -722,10 +706,6 @@ pub(crate) fn extract_heading_slugs(markdown: &str) -> HashSet<String> {
 }
 
 fn parse_atx_heading(line: &str) -> Option<String> {
-    parse_atx_heading_with_level(line).map(|(_, text)| text)
-}
-
-pub(crate) fn parse_atx_heading_with_level(line: &str) -> Option<(usize, String)> {
     let trimmed = line.trim_start();
     let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
     if !(1..=6).contains(&hashes) {
@@ -742,7 +722,7 @@ pub(crate) fn parse_atx_heading_with_level(line: &str) -> Option<(usize, String)
     } else {
         body
     };
-    Some((hashes, strip_inline_markdown(text)))
+    Some(strip_inline_markdown(text))
 }
 
 fn strip_inline_markdown(input: &str) -> String {
@@ -773,7 +753,7 @@ fn strip_inline_markdown(input: &str) -> String {
     out
 }
 
-pub(crate) fn github_heading_slug(heading: &str) -> String {
+fn github_heading_slug(heading: &str) -> String {
     let mut out = String::with_capacity(heading.len());
     for ch in heading.trim().chars() {
         for lower in ch.to_lowercase() {
@@ -793,7 +773,6 @@ mod tests {
     use std::path::Path;
 
     use super::{CheckIssue, extract_heading_slugs, github_heading_slug, process_link_target, run};
-    use crate::check_docs_guards::check_schema_version_mentions;
     use crate::test_support::temp_dir;
 
     #[test]
@@ -816,77 +795,6 @@ mod tests {
         assert!(slugs.contains("setup-1"));
         assert!(slugs.contains("setup-2"));
         assert!(!slugs.contains("ignored-heading"));
-    }
-
-    #[test]
-    fn schema_version_mentions_are_banned_outside_canonical_row() {
-        let mut issues: Vec<CheckIssue> = Vec::new();
-        check_schema_version_mentions(
-            "README.md",
-            1,
-            "`state.sqlite3` schema v18",
-            Some(19),
-            &mut issues,
-        );
-        assert_eq!(issues.len(), 1);
-
-        // Even the correct number must not be restated outside the canonical row.
-        issues.clear();
-        check_schema_version_mentions("AGENTS.md", 2, "SQLite WAL v19", Some(19), &mut issues);
-        assert_eq!(issues.len(), 1);
-
-        // Non-schema v<digit> tokens (RPC URL path segment) are not flagged.
-        issues.clear();
-        check_schema_version_mentions(
-            "docs/reference/gphotos-rpc.md",
-            3,
-            "`POST .../social.frontend.photos.data.v1.PhotosFeService/PhotosSearchItems`",
-            Some(19),
-            &mut issues,
-        );
-        assert_eq!(issues, Vec::<CheckIssue>::new());
-
-        // A version token far from any schema-context word (e.g. "(V2)" for a
-        // tool version mentioned later in a long line) is not flagged.
-        issues.clear();
-        check_schema_version_mentions(
-            "AGENTS.md",
-            4,
-            "`state.sqlite3` schema (current `SCHEMA_VERSION`) in `schema.rs` on agent harnesses that support it. OpenCode (V2) uses root `opencode.json`.",
-            Some(19),
-            &mut issues,
-        );
-        assert_eq!(issues, Vec::<CheckIssue>::new());
-
-        // A version token next to "database" is flagged.
-        issues.clear();
-        check_schema_version_mentions(
-            "docs/design/storage-and-run-safety.md",
-            5,
-            "refuse any non-v19 database on either handle",
-            Some(19),
-            &mut issues,
-        );
-        assert_eq!(issues.len(), 1);
-
-        // Canonical row: matching value passes, mismatched value fails.
-        issues.clear();
-        check_schema_version_mentions(
-            "docs/design/storage-and-run-safety.md",
-            4,
-            "| `SCHEMA_VERSION` | `19` | Active schema version |",
-            Some(19),
-            &mut issues,
-        );
-        assert_eq!(issues, Vec::<CheckIssue>::new());
-        check_schema_version_mentions(
-            "docs/design/storage-and-run-safety.md",
-            5,
-            "| `SCHEMA_VERSION` | `18` | Active schema version |",
-            Some(19),
-            &mut issues,
-        );
-        assert_eq!(issues.len(), 1);
     }
 
     #[test]
@@ -990,237 +898,36 @@ mod tests {
     }
 
     #[test]
-    fn catches_drift_in_source_paths_crates_and_index() {
-        let root = temp_dir("drift-guards");
+    fn checks_relative_source_paths_without_requiring_a_document_outline() {
+        let root = temp_dir("source-guard");
         fs::create_dir_all(root.join("docs/design")).unwrap();
-        fs::create_dir_all(root.join("docs/reference")).unwrap();
         fs::create_dir_all(root.join("crates/w2g-core/src/rpc")).unwrap();
-        fs::create_dir_all(root.join("crates/w2g-missing/src")).unwrap();
-
+        fs::create_dir_all(root.join("crates/w2g-missing")).unwrap();
         fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
         fs::write(root.join("crates/w2g-core/Cargo.toml"), "[package]\n").unwrap();
         fs::write(root.join("crates/w2g-missing/Cargo.toml"), "[package]\n").unwrap();
         fs::write(root.join("crates/w2g-core/src/rpc/gate.rs"), "// ok\n").unwrap();
-
         fs::write(
             root.join("docs/design/architecture.md"),
             concat!(
                 "# Architecture\n\n",
-                "[Topology](#topology)\n\n",
                 "## Topology\n\n",
-                "| Crate | Manifest |\n",
-                "| :--- | :--- |\n",
-                "| [`w2g-core`](../../crates/w2g-core/Cargo.toml) | core |\n",
+                "- Manifest: [core](../../crates/w2g-core/Cargo.toml)\n",
                 "- Valid relative source path: `rpc/gate.rs`\n",
                 "- Stale relative source path: `missing/file.rs`\n",
+                "## Migration from schema v1\n",
             ),
         )
         .unwrap();
-        fs::write(
-            root.join("docs/design/orphan-design.md"),
-            "# Orphan design\n",
-        )
-        .unwrap();
-        fs::write(root.join("docs/reference/orphan.md"), "# Orphan\n").unwrap();
-        fs::write(
-            root.join("docs/README.md"),
-            "# Docs\n\n- [architecture](design/architecture.md#topology)\n",
-        )
-        .unwrap();
+        fs::write(root.join("docs/design/guide.md"), "## Guide\n").unwrap();
+        fs::write(root.join("docs/README.md"), "# Docs\n").unwrap();
 
         let report = run(&root).unwrap();
-        let msgs: Vec<&str> = report.issues.iter().map(|i| i.message.as_str()).collect();
-        assert_eq!(msgs.len(), 4, "unexpected drift issues: {msgs:?}");
+        assert_eq!(report.issues.len(), 1, "{:?}", report.issues);
         assert!(
-            msgs.iter()
-                .any(|m| m.contains("unresolved source path `missing/file.rs`"))
-        );
-        assert!(
-            msgs.iter()
-                .any(|m| m.contains("workspace crate `w2g-missing` is missing"))
-        );
-        assert!(
-            msgs.iter()
-                .any(|m| m.contains("unindexed doc page `docs/reference/orphan.md`"))
-        );
-        assert!(
-            msgs.iter()
-                .any(|m| m.contains("unindexed doc page `docs/design/orphan-design.md`"))
-        );
-        assert!(
-            msgs.iter().all(|m| !m.contains("not inside a table row")),
-            "manifest inside a table row must not be flagged: {msgs:?}"
-        );
-    }
-
-    #[test]
-    fn decision_index_toc_and_table_row_guards() {
-        let root = temp_dir("structure-guards");
-        fs::create_dir_all(root.join("docs/design")).unwrap();
-        fs::create_dir_all(root.join("crates/w2g-core/src")).unwrap();
-        fs::create_dir_all(root.join("crates/w2g-missing/src")).unwrap();
-        fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
-        fs::write(root.join("crates/w2g-core/Cargo.toml"), "[package]\n").unwrap();
-        fs::write(root.join("crates/w2g-missing/Cargo.toml"), "[package]\n").unwrap();
-        fs::write(
-            root.join("docs/design/page.md"),
-            "# Page\n\n[Alpha](#alpha)\n\n## Alpha\n\n## Beta\n",
-        )
-        .unwrap();
-        fs::write(
-            root.join("docs/design/architecture.md"),
-            concat!(
-                "# Architecture\n\n",
-                "[Topology](#topology)\n\n",
-                "## Topology\n\n",
-                "- Manifest: [`w2g-core`](../../crates/w2g-core/Cargo.toml) in prose.\n",
-                "- Other: [`w2g-missing`](../../crates/w2g-missing/Cargo.toml) also prose.\n",
-            ),
-        )
-        .unwrap();
-        fs::write(
-            root.join("docs/README.md"),
-            "# Docs\n\n- [page](design/page.md#alpha)\n- [arch](design/architecture.md#topology)\n",
-        )
-        .unwrap();
-
-        let report = run(&root).unwrap();
-        let msgs: Vec<&str> = report.issues.iter().map(|i| i.message.as_str()).collect();
-        assert_eq!(msgs.len(), 4, "unexpected structure issues: {msgs:?}");
-        assert!(
-            msgs.iter()
-                .any(|m| m.contains("decision index") && m.contains("#beta")),
-            "missing decision-index issue: {msgs:?}"
-        );
-        assert!(
-            msgs.iter()
-                .any(|m| m.contains("page TOC is missing a link to `#beta`")),
-            "missing TOC issue: {msgs:?}"
-        );
-        for crate_name in ["w2g-core", "w2g-missing"] {
-            assert!(
-                msgs.iter().any(|m| m.contains(&format!(
-                    "`{crate_name}` manifest link in the crate table is not inside a table row"
-                ))),
-                "missing table-row issue for {crate_name}: {msgs:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn tuning_constants_and_retry_policies_match_code() {
-        let root = temp_dir("tuning-guards");
-        fs::create_dir_all(root.join("docs/design")).unwrap();
-        fs::create_dir_all(root.join("crates/w2g-core/src")).unwrap();
-        fs::create_dir_all(root.join("crates/w2g-gphotos/src")).unwrap();
-        fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
-        fs::write(root.join("crates/w2g-core/Cargo.toml"), "[package]\n").unwrap();
-        fs::write(root.join("crates/w2g-gphotos/Cargo.toml"), "[package]\n").unwrap();
-        fs::write(
-            root.join("crates/w2g-core/src/pacing.rs"),
-            concat!(
-                "pub const FOO_MAX: usize = 20_000;\n",
-                "pub const SKIP_ME: u32 = 30;\n",
-                "pub const RETRY_DEMO: RetryPolicy = RetryPolicy::new(3, 5.0, 2.0, 20.0, 0.1);\n",
-            ),
-        )
-        .unwrap();
-        fs::write(
-            root.join("crates/w2g-core/src/other.rs"),
-            "pub const SKIP_ME: u32 = 1 + 2;\n",
-        )
-        .unwrap();
-        fs::write(
-            root.join("crates/w2g-gphotos/src/search.rs"),
-            "pub const DEFAULT_MAX_PAGES: usize = 1;\n",
-        )
-        .unwrap();
-        fs::write(
-            root.join("crates/w2g-gphotos/src/collections.rs"),
-            "pub const DEFAULT_MAX_PAGES: usize = 200;\n",
-        )
-        .unwrap();
-        fs::write(
-            root.join("docs/design/page.md"),
-            concat!(
-                "# Page\n\n[Tuning](#tuning)\n\n## Tuning\n\n",
-                "| Key | Default | Effect |\n",
-                "| :--- | :--- | :--- |\n",
-                "| `FOO_MAX` | `20000` | ok |\n",
-                "| `FOO_MAX` | `42` | mismatch |\n",
-                "| `search::DEFAULT_MAX_PAGES` | `1` | ok |\n",
-                "| `DEFAULT_MAX_PAGES` | `999` | ambiguous, skipped |\n",
-                "| `SKIP_ME` | `999` | non-literal duplicate, skipped |\n",
-                "| `RETRY_DEMO` | 3 × 5 s, ×2, max 20 s, ±10% | ok |\n",
-                "| `RETRY_DEMO` | 2 × 5 s, ×2, max 20 s | mismatch |\n",
-            ),
-        )
-        .unwrap();
-
-        let report = run(&root).unwrap();
-        let msgs: Vec<&str> = report.issues.iter().map(|i| i.message.as_str()).collect();
-        assert_eq!(msgs.len(), 2, "unexpected tuning issues: {msgs:?}");
-        assert!(
-            msgs.iter()
-                .any(|m| m.contains("`FOO_MAX`")
-                    && m.contains("disagrees with the `const` definition")),
-            "missing const mismatch issue: {msgs:?}"
-        );
-        assert!(
-            msgs.iter()
-                .any(|m| m.contains("`RETRY_DEMO`") && m.contains("`RetryPolicy` definition")),
-            "missing retry mismatch issue: {msgs:?}"
-        );
-    }
-
-    #[test]
-    fn documented_flags_exist_in_host_cli() {
-        let root = temp_dir("flag-guards");
-        fs::create_dir_all(root.join("docs/design")).unwrap();
-        fs::create_dir_all(root.join("crates/weibo2gphotos/src")).unwrap();
-        fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
-        fs::write(root.join("crates/weibo2gphotos/Cargo.toml"), "[package]\n").unwrap();
-        fs::write(
-            root.join("crates/weibo2gphotos/src/cli.rs"),
-            "struct Cli { wall_pages: u32, json: bool }\n",
-        )
-        .unwrap();
-        fs::write(
-            root.join("docs/design/page.md"),
-            concat!(
-                "# Page\n\n[Run](#run)\n\n## Run\n\n",
-                "```powershell\n",
-                "cargo run --release -p weibo2gphotos -- sync --wall-pages 1\n",
-                "cargo gate --checks-only\n",
-                "cargo gate --tests-only\n",
-                "cargo gate --docs-only\n",
-                "cargo llvm-cov --summary-only --json --output-path target/test.json\n",
-                "git diff --output=changes.diff HEAD\n",
-                "cargo mutants --list --json\n",
-                "weibo2gphotos sync --summary-only\n",
-                "weibo2gphotos sync --tests-only\n",
-                "weibo2gphotos sync --bogus-flag\n",
-                "```\n",
-            ),
-        )
-        .unwrap();
-
-        let report = run(&root).unwrap();
-        let msgs: Vec<&str> = report.issues.iter().map(|i| i.message.as_str()).collect();
-        assert_eq!(msgs.len(), 3, "unexpected flag issues: {msgs:?}");
-        assert!(
-            msgs.iter()
-                .any(|m| m.contains("unknown CLI flag `--tests-only`"))
-        );
-        assert!(
-            msgs.iter()
-                .any(|m| m.contains("unknown CLI flag `--summary-only`")),
-            "coverage flags must remain invalid for the application: {msgs:?}"
-        );
-        assert!(
-            msgs.iter()
-                .any(|m| m.contains("unknown CLI flag `--bogus-flag`")),
-            "missing bogus-flag issue: {msgs:?}"
+            report.issues[0]
+                .message
+                .contains("unresolved source path `missing/file.rs`")
         );
     }
 

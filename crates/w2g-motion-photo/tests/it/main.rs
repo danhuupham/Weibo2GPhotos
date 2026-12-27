@@ -7,10 +7,6 @@ const CLIP: &[u8] = include_bytes!("../fixtures/clip.mp4");
 const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const EXTENDED_XMP: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "fixture segments fit the JPEG length field"
-)]
 fn segment(kind: u8, fields: &[&[u8]]) -> Vec<u8> {
     let size: usize = fields.iter().map(|field| field.len()).sum();
     let mut segment = vec![0xff, kind];

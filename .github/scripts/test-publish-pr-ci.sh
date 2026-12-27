@@ -32,6 +32,7 @@ gh() {
 head=abc
 RUN_PRS='[9]'
 prs='[{"number":9,"base":{"ref":"main"}}]'
+# shellcheck source=publish-pr-ci.sh
 report=$(source "$publisher" 42 2)
 [[ $report == *'commit_oid=abc'* && $report == *'body=## CI · failure'* ]]
 [[ $report != *'Rerun'* ]]
@@ -40,6 +41,7 @@ report=$(source "$publisher" 42 2)
 
 assert_skipped() {
   local result
+  # shellcheck source=publish-pr-ci.sh
   result=$(source "$publisher" 42 2)
   [[ $result == 'Skipping the report.'* ]]
 }

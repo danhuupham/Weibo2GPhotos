@@ -61,12 +61,9 @@ and schema definitions.
 
 ## For agents
 
-Start with [project rules](../AGENTS.md), then choose a [skill](#shared-agent-skills).
-The [task map](CODEBASE_MAP.md#task-map) links code to design decisions.
-Check names against the [source](#reference) and use the
-[focused routes](CODEBASE_MAP.md#focused-routes) or
-[offline tests](CODEBASE_MAP.md#offline-tests) for verification. For docs, see
-[writing rules](#writing-rules) and run `cargo check-docs`.
+Start with [AGENTS.md](../AGENTS.md) and the [task map](CODEBASE_MAP.md#task-map).
+Use the [task-specific skills](#shared-agent-skills) and
+[offline tests](CODEBASE_MAP.md#offline-tests) as needed.
 
 ## Shared agent skills
 
@@ -78,9 +75,7 @@ Antigravity, Codex and OpenCode discover these workflows in
 | [auth-and-verify](../.agents/skills/auth-and-verify/SKILL.md) | Verify access and set up credentials in the Windows keyring or as mounted files on Linux. |
 | [sync-ops](../.agents/skills/sync-ops/SKILL.md) | Run or scope a sync, inspect status and logs, and stop a run on Windows or Linux. |
 | [library-ops](../.agents/skills/library-ops/SKILL.md) | Verify names, choose UIDs, curate covers, maintain the database and manage trash or restores. |
-| [dev](../.agents/skills/dev/SKILL.md) | Run checks and hooks or change the CLI, settings, database queries, GPUI Studio or RPCs. |
-| [w2g-impact-review](../.agents/skills/w2g-impact-review/SKILL.md) | Trace a proposed change through callers, mocks, tests and documentation. |
-| [w2g-test-quality](../.agents/skills/w2g-test-quality/SKILL.md) | Assess test gaps, scope mutations and test pHash, Studio and CLI behavior offline. |
+| [dev](../.agents/skills/dev/SKILL.md) | Develop and test CLI, settings, database queries, GPUI Studio and RPCs. |
 | [gpui-kit](../.agents/skills/gpui-kit/SKILL.md) | Build GPUI Kit Studio screens: components, state, theming, window overlays and UI tests. Vendored from `longbridge/gpui-kit`; see [`skills-lock.json`](../skills-lock.json). |
 | [gpui-kit-design-guides](../.agents/skills/gpui-kit-design-guides/SKILL.md) | Apply the GPUI Kit design guides to Studio layout, spacing, hierarchy, color, density and interaction states. Vendored from `longbridge/gpui-kit`; see [`skills-lock.json`](../skills-lock.json). |
 
@@ -117,44 +112,10 @@ is unavailable, the fallback denies known sensitive targets and returns
 Antigravity receives the native decision. These hooks cover specific tool calls
 and cannot isolate other processes.
 
-## How a decision is written
-
-State the decision, why it was made and where the code lives. Include rules,
-tuning or trade-offs only when they help explain what to implement or change.
-For an example, see the [architecture decisions](design/architecture.md).
-
 ## Writing rules
 
-Use the [Google developer documentation style guide](https://developers.google.com/style)
-for general style. Wrap prose at 80 columns without splitting links, headings,
-tables or code.
-
-### Keep facts in one place
-
-- Link to the source of truth: [global defaults](../config.example.toml),
-  [workspace members](../Cargo.toml) and
-  [CLI commands](../crates/weibo2gphotos/src/cli.rs). Avoid copying counts
-  or lists that can go stale.
-- Keep RPC constants on their owner page. A decision can list the settings it
-  owns. A standalone skill may repeat operational values it needs; link to
-  their source and verify the values when editing.
-- Explain design decisions in Markdown and function contracts in Rustdoc.
-
-### Make pages easy to scan
-
-Put warnings before the action they affect. Use relative links to the current
-source, keep commands and flags searchable, and explain diagrams in nearby
-text.
-
-### Automated drift checks (`cargo gate`)
-
-The [quality gate](design/architecture.md#quality-gate) checks documentation
-against the repository.
-
-| What can drift | Check |
-| :--- | :--- |
-| Example settings and `ConfigDocument::default()` | [Configuration tests](../crates/w2g-core/tests/it/config_and_sort.rs) |
-| README subcommands and Clap's `Cli` | [CLI tests](../crates/weibo2gphotos/tests/it/maintenance_cli.rs) |
-| Markdown links, path separators, anchors, source paths, crate table and page indexes | [`cargo check-docs`](../crates/xtask/src/check_docs.rs) |
-| Private album labels, UIDs, and media IDs in fixtures | [`cargo xtask check-fixtures`](../crates/xtask/src/check_fixtures.rs) |
-| Links to Rust symbols | `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS = "-D warnings"` |
+Explain design decisions, trade-offs and relevant limits. Link to
+the source of truth rather than duplicating settings, commands or API
+contracts in multiple places. Put safety warnings before the actions
+they affect. Run `cargo check-docs` to check local Markdown links, anchors
+and explicit source paths; check fixture privacy with `cargo gate --docs-only`.

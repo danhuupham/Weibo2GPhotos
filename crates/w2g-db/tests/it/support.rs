@@ -39,12 +39,10 @@ pub(crate) fn create_custom_sqlite(
     Ok(())
 }
 
-#[expect(clippy::unwrap_used, reason = "test raw-sqlite helper")]
 pub(crate) fn raw_sqlite(db_path: &Path) -> SqliteConnection {
     SqliteConnection::open(db_path).unwrap()
 }
 
-#[expect(clippy::unwrap_used, reason = "test raw-sqlite helper")]
 pub(crate) fn sqlite_index_exists(conn: &SqliteConnection, name: &str) -> bool {
     let count: i64 = conn
         .query_row(
@@ -126,7 +124,6 @@ pub(crate) fn sample_job_run(summary: &str) -> NewJobRun {
     }
 }
 
-#[expect(clippy::unwrap_used, reason = "integration test fixture helper")]
 pub(crate) fn seed_multi_year_shard_album(db: &SyncDatabase) {
     use w2g_core::config_profiles::AlbumEntry;
     use w2g_core::datetime::display_year_start_unix_secs;
