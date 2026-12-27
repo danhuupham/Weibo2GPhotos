@@ -10,6 +10,8 @@ on:
         default: focus
   pull_request:
     types: [edited]
+  push:
+    branches: [test/mutation-coverage]
 
 permissions:
   contents: read
@@ -19,6 +21,11 @@ permissions:
 concurrency:
   group: >-
     ${{ ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'push' &&
+       github.ref == 'refs/heads/test/mutation-coverage' && github.actor == github.repository_owner &&
+       !github.event.repository.fork && !github.event.created && !github.event.deleted && !github.event.forced &&
+       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
+       github.event.head_commit.message == 'test: close confirmed gaps and run the full mutation audit') ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        github.actor == github.repository_owner &&
@@ -34,6 +41,11 @@ jobs:
     # A normal push, PR, fork, or unrelated description edit starts no runners.
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'push' &&
+       github.ref == 'refs/heads/test/mutation-coverage' && github.actor == github.repository_owner &&
+       !github.event.repository.fork && !github.event.created && !github.event.deleted && !github.event.forced &&
+       github.event.after == github.sha && github.event.head_commit.id == github.sha &&
+       github.event.head_commit.message == 'test: close confirmed gaps and run the full mutation audit') ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        github.actor == github.repository_owner &&
@@ -49,7 +61,9 @@ jobs:
     steps:
       - id: plan
         env:
-          INPUT_COHORT: ${{ inputs.cohort }}
+          PUSH_EVENT: ${{ github.event_name == 'push' }}
+          PUSH_MESSAGE: ${{ github.event.head_commit.message }}
+          INPUT_COHORT: ${{ github.event_name == 'push' && 'all' || inputs.cohort }}
           WANT_ALL: ${{ contains(github.event.pull_request.body, '<!-- mutation-audit-all -->') }}
           WANT_REMAINING: ${{ contains(github.event.pull_request.body, '<!-- mutation-audit-remaining -->') }}
         shell: python
@@ -57,6 +71,10 @@ jobs:
           import json
           import os
 
+          # GitHub expression string equality is case-insensitive; confirm the exact opt-in before expanding.
+          if (os.environ["PUSH_EVENT"] == "true" and os.environ["PUSH_MESSAGE"] !=
+                  "test: close confirmed gaps and run the full mutation audit"):
+              raise SystemExit("The push did not request this full mutation audit")
           all_, remaining = (os.environ[key] == "true" for key in ("WANT_ALL", "WANT_REMAINING"))
           if all_ and remaining:
               raise SystemExit("Choose only one mutation cohort")

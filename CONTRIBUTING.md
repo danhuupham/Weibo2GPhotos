@@ -219,6 +219,15 @@ cohort. Add `<!-- mutation-audit-use-base -->` to run the head's harness on
 the merge base instead. Remove the markers before requesting another run.
 Normal PR updates start no audit runners.
 
+If a merge conflict prevents GitHub from delivering the PR event, the owner
+can finish the paired comparison on the frozen source before integrating
+`main`. On the existing `test/mutation-coverage` branch, fast-forward the
+reviewed and gated candidate with the following **exact whole commit message**
+(no body): `test: close confirmed gaps and run the full mutation audit`.
+Only this explicit push requests the full catalog at that push's immutable
+commit; an ordinary push, fork, branch creation/deletion or force-push cannot
+request it. This does not merge the PR or satisfy the current-`main` checks.
+
 Wait for an audit to finish before requesting the next; GitHub may replace
 an older pending request. One active campaign uses up to eight standard Linux
 runners to process 16 focused
