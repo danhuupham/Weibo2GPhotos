@@ -7,8 +7,13 @@ publish = false
 description = "GPUI Studio Photos workspace: virtual gallery, filter pickers, loupe inspector, face backfill, and cleanup dialogs"
 
 [features]
-# Linux headless workspace checks do not link GPUI.
+# Linux headless builds disable the Studio library and its normal dependencies.
 gpui-studio = [
+    "dep:w2g-core",
+    "dep:w2g-db",
+    "dep:w2g-desktop",
+    "dep:w2g-sync",
+    "dep:w2g-studio-core",
     "w2g-studio-core/gpui-studio",
     "dep:async-channel",
     "dep:gpui",
@@ -22,19 +27,22 @@ gpui-ui-test = [
     "w2g-desktop/test-support",
 ]
 
-[dependencies]
-w2g-core = { path = "../w2g-core", features = ["net"] }
-w2g-db = { path = "../w2g-db" }
-w2g-desktop = { path = "../w2g-desktop" }
-w2g-studio-core = { path = "../w2g-studio-core" }
-w2g-sync = { path = "../w2g-sync" }
-
 [target.'cfg(target_os = "linux")'.dependencies]
+w2g-core = { path = "../w2g-core", features = ["net"], optional = true }
+w2g-db = { path = "../w2g-db", optional = true }
+w2g-desktop = { path = "../w2g-desktop", optional = true }
+w2g-sync = { path = "../w2g-sync", optional = true }
+w2g-studio-core = { path = "../w2g-studio-core", optional = true }
 async-channel = { workspace = true, optional = true }
 gpui = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
+w2g-core = { path = "../w2g-core", features = ["net"] }
+w2g-db = { path = "../w2g-db" }
+w2g-desktop = { path = "../w2g-desktop" }
+w2g-sync = { path = "../w2g-sync" }
+w2g-studio-core = { path = "../w2g-studio-core" }
 async-channel.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
