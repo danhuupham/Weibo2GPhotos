@@ -2237,6 +2237,58 @@ fn primary_threshold_recounts_aliases_after_a_same_total_backfill() {
 }
 
 #[test]
+fn album_filters_and_backlog_include_every_owner_of_a_shared_media_key() {
+    let dir = TempDir::new().unwrap();
+    let db = SyncDatabase::open(dir.path().join("album-owners.sqlite3")).unwrap();
+    for (uid, album, pid, media, key) in [
+        ("u1", "Selected", "plain", "media-plain", Some("plain")),
+        ("u1", "Selected", "shared", "media-shared", Some("shared")),
+        ("u2", "Excluded", "alias", "media-shared", None),
+        (
+            "u2",
+            "Excluded",
+            "outside",
+            "media-outside",
+            Some("outside"),
+        ),
+        (
+            "u3",
+            "Unrelated",
+            "unrelated",
+            "media-unrelated",
+            Some("unrelated"),
+        ),
+    ] {
+        let mut photo = PhotoRecord::new(pid, pid, PhotoStatus::Uploaded);
+        photo.media_key = Some(media.into());
+        photo.dedup_key = key.map(str::to_owned);
+        db.photos
+            .record_batch_sync(uid, 1, &[pid], &[photo], Some(album), &[])
+            .unwrap();
+    }
+
+    // Backlog has only the shared key: the media-only alias is an owner, too.
+    assert_eq!(
+        db.photos
+            .dedup_key_owner_albums(&HashSet::from(["shared", "missing"]))
+            .unwrap(),
+        HashSet::from(["Selected".to_owned(), "Excluded".to_owned()])
+    );
+
+    // Even explicit inclusion cannot override an excluded owner. An unrelated
+    // album and a nonexistent key cannot become eligible merely by not being excluded.
+    let keys = HashSet::from(["plain", "shared", "outside", "unrelated", "missing"]);
+    let included = ["Selected".to_owned(), "Excluded".to_owned()];
+    let excluded = ["Excluded".to_owned()];
+    assert_eq!(
+        db.photos
+            .dedup_keys_owned_by_albums(&keys, Some(&included), &excluded)
+            .unwrap(),
+        HashSet::from(["plain".to_owned()])
+    );
+}
+
+#[test]
 fn attachment_history_resolves_keys_only_for_confirmed_posts_in_this_album() {
     let dir = TempDir::new().unwrap();
     let db = SyncDatabase::open(dir.path().join("reposts.sqlite3")).unwrap();
@@ -4107,6 +4159,52 @@ fn watch_queue_keeps_account_identity_and_exact_expiry_across_reopen() {
             .claim_watch_recheck(&claimed, NOW + 2400)
             .unwrap()
             .is_none()
+    );
+}
+
+#[test]
+fn watch_recheck_persists_only_new_photos_for_its_claimed_post() {
+    const NOW: i64 = 100_000;
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("late-photos.sqlite3");
+    let db = SyncDatabase::open(&path).unwrap();
+    db.albums
+        .upsert_album_entry(None, AlbumEntry::new("Watch", vec!["u1".into()]))
+        .unwrap();
+    let mut post = PostRecord::new("watched");
+    post.posted_ts = Some(NOW as f64);
+    let photo = |pid: &str, post_id: &str| PendingPhoto::new(pid, post_id, None, 1, 1);
+    db.discovery
+        .add_watch_discovery("u1", &post, &[photo("original", "watched")], NOW)
+        .unwrap();
+    let now = NOW + 1800;
+    let tickets = db
+        .read_view()
+        .due_watch_rechecks(&HashSet::from(["u1".to_owned()]), now, 1)
+        .unwrap();
+    let claim = db
+        .discovery
+        .claim_watch_recheck(&tickets[0], now)
+        .unwrap()
+        .unwrap();
+    let batch = [
+        photo("foreign", "another-post"),
+        photo("late-a", "watched"),
+        photo("late-a", "watched"),
+        photo("original", "watched"),
+        photo("late-b", "watched"),
+    ];
+    assert_eq!(
+        db.discovery
+            .commit_watch_recheck(&claim, &batch, now, None)
+            .unwrap(),
+        2
+    );
+    drop(db);
+    let db = SyncDatabase::open_existing(&path).unwrap();
+    assert_eq!(
+        db.discovery.get_known_pids("u1").unwrap(),
+        ["original", "late-a", "late-b"].map(str::to_owned).into()
     );
 }
 

@@ -194,6 +194,57 @@ mod tests {
         )
         .unwrap();
         assert_eq!((caps, favs), (1, 1));
+        assert!(
+            backend
+                .captioned_items
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(key, caption)| key == "dk1" && caption.starts_with("Batch caption"))
+        );
+        assert_eq!(
+            backend.favorited_keys.lock().unwrap().as_slice(),
+            &[("dk1".into(), true)]
+        );
+    }
+
+    #[test]
+    fn caption_retry_updates_only_the_owner_whose_request_failed() {
+        let dir = TempDir::new().unwrap();
+        let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+        for (uid, key) in [("100", "retry-key"), ("200", "applied-key")] {
+            let mut post = PostRecord::new("post");
+            post.content = Some(format!("caption for {uid}"));
+            let mut photo = PhotoRecord::new("same-pid", "post", PhotoStatus::Uploaded);
+            photo.media_key = Some(format!("media-{uid}"));
+            photo.dedup_key = Some(key.into());
+            db.photos
+                .record_batch_sync(uid, 1, &["post"], &[photo], None, &[post])
+                .unwrap();
+        }
+        let backend = Arc::new(MockRpcBackend::default());
+        *backend.rejected_caption_key.lock().unwrap() = Some("retry-key".into());
+        let gp = MockRpcBackend::client(Arc::clone(&backend));
+        let sync = || sync_missing_captions(&gp, &DbMetadataStore(&db), 0, None, 1).unwrap();
+        let state = |uid| {
+            let photo = db.query_photo_detail(uid, "same-pid").unwrap().unwrap();
+            (photo.item.caption_status, photo.caption_attempts)
+        };
+
+        assert_eq!(sync(), 1);
+        assert_eq!(state("100"), ("failed".into(), 1));
+        assert_eq!(state("200"), ("applied".into(), 1));
+        *backend.rejected_caption_key.lock().unwrap() = None;
+        assert_eq!(sync(), 1);
+        assert_eq!(state("100"), ("applied".into(), 2));
+        assert_eq!(state("200"), ("applied".into(), 1));
+        assert_eq!(
+            backend.captioned_items.lock().unwrap().as_slice(),
+            &[
+                ("applied-key".into(), "caption for 200".into()),
+                ("retry-key".into(), "caption for 100".into())
+            ]
+        );
     }
 
     #[test]

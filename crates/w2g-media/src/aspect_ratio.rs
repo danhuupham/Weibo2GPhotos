@@ -306,6 +306,29 @@ mod tests {
     }
 
     #[test]
+    fn screen_encoded_photos_with_the_configured_ratio_policy() {
+        // A portrait photo is valid for a landscape ratio only when rotation is allowed.
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(3, 4)
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        for (enabled, auto_orient, is_valid, dimensions) in [
+            (true, false, false, Some((3, 4))),
+            (true, true, true, Some((3, 4))),
+            (false, false, true, None),
+        ] {
+            let filter = AspectRatioFilter::new(Some(&["4:3"]), enabled, auto_orient);
+            assert_eq!(
+                filter.evaluate_bytes(encoded.get_ref()),
+                AspectRatioEvaluation {
+                    is_valid,
+                    dimensions,
+                }
+            );
+        }
+    }
+
+    #[test]
     fn test_tolerance_and_no_auto_orient() {
         let no_orient = AspectRatioFilter::new(Some(&["16:9"]), true, false);
         assert!(no_orient.matches(1920, 1080));

@@ -563,6 +563,18 @@ aspect_ratios = [" 3:2, 4:3 ", "", "1:1"]
 }
 
 #[test]
+fn equal_same_and_cross_owner_phash_limits_are_valid() {
+    let dir = TempDir::new().unwrap();
+    let settings = load_with_overrides(
+        dir.path(),
+        "[phash]\nsame_uid_threshold = 4\ncross_uid_threshold = 4",
+    )
+    .unwrap();
+    assert_eq!(settings.phash.same_uid_threshold, 4);
+    assert_eq!(settings.phash.cross_uid_threshold, 4);
+}
+
+#[test]
 fn test_phash_and_path_helpers() {
     let dir = TempDir::new().unwrap();
     assert!(
@@ -830,6 +842,49 @@ fn scheduled_cleanup_requires_explicit_scope() {
         doc.search_trash.effective_scheduled_cleanup(),
         Some(ScheduledCleanup::ArchiveToTrash)
     );
+}
+
+#[test]
+fn scheduled_cleanup_respects_selected_pass_and_excluded_album() {
+    use w2g_core::config_profiles::ScheduledCleanup;
+
+    let dir = TempDir::new().unwrap();
+    for (mode, excluded, expected) in [
+        ("search_and_trash", "Album A", None),
+        (
+            "search_and_trash",
+            "Album B",
+            Some(ScheduledCleanup::SearchAndTrash),
+        ),
+        (
+            "archive_to_trash",
+            "Album B",
+            Some(ScheduledCleanup::ArchiveToTrash),
+        ),
+    ] {
+        let config = format!(
+            r#"[search_trash]
+scheduled_cleanup = "{mode}"
+scheduled_search_allow_all_albums = true
+scheduled_archive_allow_all_albums = true
+exclude_albums = ["{excluded}"]
+[search_trash.keywords]
+poster = {{ only = ["Album A"] }}
+"#
+        );
+        let settings = load_with_overrides(dir.path(), &config).unwrap();
+        let search = &settings.search_trash;
+        assert_eq!(
+            search.effective_scheduled_cleanup(),
+            expected,
+            "{mode}/{excluded}"
+        );
+        assert_eq!(
+            search.has_scheduled_targets(),
+            expected.is_some(),
+            "{mode}/{excluded}"
+        );
+    }
 }
 
 #[test]

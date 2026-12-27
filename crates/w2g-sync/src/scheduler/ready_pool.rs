@@ -561,6 +561,64 @@ mod tests {
     }
 
     #[test]
+    fn atomic_in_pool_eviction_preserves_unselected_ready_photos() {
+        let pool = ReadyPool::new(1024);
+        let idx = AlbumHashIndex::with_defaults("Alb");
+        let h = 0x1111_2222_3333_4444;
+
+        let loser = make_item("shared_pid", 100, Some(&idx), h);
+        let loser_key = loser.uid_pid_key();
+        let neighbor = make_item("distinct_pid", 60, Some(&idx), !h);
+        // Each configured UID belongs to one album. The same PID may be tracked by
+        // a different UID in another album, which must remain independent.
+        let mut other = make_item("shared_pid", 80, None, h);
+        other.album_idx = 1;
+        other.album_num = 2;
+        other.album_name = "Other".to_owned();
+        other.uids = vec!["u2".to_owned()];
+        other.result.cand.uid = "u2".to_owned();
+        other.result.filename = Some("u2_p1_shared_pid.jpg".to_owned());
+        other.quality.as_mut().unwrap().uid = "u2".to_owned();
+
+        for item in [loser, neighbor, other] {
+            pool.push_admitted(item).unwrap();
+        }
+
+        let winner = make_item("winner", 150, None, h);
+        let evicted = pool
+            .try_evict_keys_and_push(1, &[loser_key], winner)
+            .unwrap();
+
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0].album_num, 1);
+        assert_eq!(evicted[0].resolved_uid(), "u1");
+        assert_eq!(evicted[0].result.cand.pid, "shared_pid");
+        assert_eq!(evicted[0].result.status, ScreenOutcome::Duplicate);
+        assert!(evicted[0].result.data.is_none());
+        assert!(idx.get_hash("shared_pid", Some("u1")).is_none());
+        assert_eq!(idx.get_hash("distinct_pid", Some("u1")), Some(!h));
+
+        assert_eq!(pool.used_bytes(), 290);
+        let (ready, non_upload) = pool.drain_all_remaining();
+        assert!(non_upload.is_empty());
+        assert_eq!(ready.len(), 3);
+        for (item, (album, uid, pid, size)) in ready.iter().zip([
+            (1, "u1", "distinct_pid", 60),
+            (2, "u2", "shared_pid", 80),
+            (1, "u1", "winner", 150),
+        ]) {
+            assert_eq!(item.album_num, album);
+            assert_eq!(item.resolved_uid(), uid);
+            assert_eq!(item.result.cand.pid, pid);
+            assert_eq!(item.result.status, ScreenOutcome::Matched);
+            assert_eq!(
+                item.result.data.as_deref(),
+                Some(vec![0xAB; size].as_slice())
+            );
+        }
+    }
+
+    #[test]
     fn atomic_in_pool_eviction_releases_loser_and_rejects_if_already_popped() {
         let abort = Arc::new(RunAbort::new(Arc::new(GracefulShutdown::new())));
         let pool = ReadyPool::new(1024);

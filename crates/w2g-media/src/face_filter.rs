@@ -949,6 +949,49 @@ mod tests {
     }
 
     #[test]
+    fn screen_clipped_face_at_original_and_cached_dimensions() {
+        // The detector sees the 1024x512 preview, half the original dimensions.
+        let filter = ClearFaceFilter::with_detector(
+            MockDetector::new(vec![vec![face_row(224.0, 480.0, 128.0, 128.0, 0.95)]]),
+            0.85,
+            0.055,
+            true,
+            0.87,
+        );
+        let rgb = [11, 99, 201].repeat(2048 * 1024);
+        let analysis = filter.analyze_rgb(&rgb, 2048, 1024);
+        // A 192x64 part of the 256x256 face survives the square crop:
+        // 0.5859375% of the frame (2.895 points), 3/16 of the face (1.758).
+        assert_eq!(analysis.verdict, FaceVerdict::Ok);
+        assert_eq!(analysis.photo_score, 4.65);
+        assert_eq!(analysis.score_for_dimensions(2048, 1024), 4.65);
+    }
+
+    #[test]
+    fn solo_filter_counts_distinct_faces_at_the_minimum_size() {
+        let rgb = [11, 99, 201].repeat(256 * 128);
+        // Two 100x100 detections: intersection-over-union is 3/7 or 1/4,
+        // respectively above or below the 0.3 same-face cutoff.
+        for (offset, verdict, count) in [
+            (40.0, FaceVerdict::Ok, 1),
+            (60.0, FaceVerdict::MultiFace, 2),
+        ] {
+            let filter = ClearFaceFilter::with_detector(
+                MockDetector::new(vec![vec![
+                    face_row(0.0, 10.0, 100.0, 100.0, 0.875),
+                    face_row(offset, 10.0, 100.0, 100.0, 0.875),
+                ]]),
+                0.85,
+                100.0 / 256.0,
+                true,
+                0.87,
+            );
+            let analysis = filter.analyze_rgb(&rgb, 256, 128);
+            assert_eq!((analysis.verdict, analysis.face_count), (verdict, count));
+        }
+    }
+
+    #[test]
     fn test_monochrome_and_min_dim_scoring_gates() {
         // Below 960px scores 0.0
         let f_small = ClearFaceFilter::with_detector(

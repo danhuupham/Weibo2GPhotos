@@ -362,6 +362,98 @@ mod tests {
     }
 
     #[test]
+    fn replacement_retires_only_photos_distinct_from_both_confirmed_keys() {
+        use w2g_gphotos::dedup::{calculate_sha1_hash, sha1_bytes_to_dedup_key};
+        use w2g_media::exif_mutate::mutate_image_for_fresh_upload;
+
+        let dir = TempDir::new().unwrap();
+        let (_, db) = temp_settings_and_db(
+            dir.path(),
+            vec![("Alb".into(), vec!["100".into(), "200".into()])],
+        );
+        db.albums.set_album_id("Alb", "destination").unwrap();
+        let img = make_patterned_jpeg(160, 200, 4);
+        let new_key = sha1_bytes_to_dedup_key(
+            &calculate_sha1_hash(&mutate_image_for_fresh_upload(&img).unwrap()).0,
+        );
+        let mut winner = make_matched_result("post", "winner", "winner.jpg", img, None, 95.0);
+        for (pid, media, key) in [
+            ("media-alias", "shared-media", "old-key"),
+            ("dedup-alias", "other-media", new_key.as_str()),
+            ("distinct", "obsolete-media", "obsolete-key"),
+        ] {
+            let old = make_uploaded_record(pid, pid, media, key, None, None);
+            db.photos
+                .record_batch_sync(
+                    "200",
+                    1,
+                    &[pid],
+                    &[old],
+                    Some("Alb"),
+                    &[PostRecord::new(pid)],
+                )
+                .unwrap();
+            winner.displaced.push(DisplacedPhoto {
+                uid: "200".into(),
+                pid: pid.into(),
+                media_key: media.into(),
+                dedup_key: key.into(),
+            });
+        }
+        let backend = Arc::new(MockMobileBackend::default());
+        *backend.fixed_media_key.lock().unwrap() = Some("shared-media".into());
+        let gp = MockMobileBackend::client(Arc::clone(&backend));
+        let committer = make_committer(&gp, &db, None, None);
+        commit_batch(
+            &committer,
+            &CommitBatchInput {
+                uid: "100",
+                album_name: "Alb",
+                batch_num: 1,
+                seen_posts: &["post".into()],
+                results: &[winner],
+                post_records: &[PostRecord::new("post")],
+                threads: 1,
+                force_upload: true,
+                staged: None,
+                favorite_min_score: None,
+            },
+            &mut SyncStats::default(),
+            &mut [],
+        )
+        .unwrap();
+
+        assert_eq!(backend.committed_items.lock().unwrap().len(), 2);
+        let saved = db.query_photo_detail("100", "winner").unwrap().unwrap();
+        assert_eq!(saved.item.status, "uploaded");
+        assert_eq!(saved.media_key.as_deref(), Some("shared-media"));
+        assert_eq!(saved.dedup_key.as_deref(), Some(new_key.as_str()));
+        for (pid, expected) in [
+            ("media-alias", "uploaded"),
+            ("dedup-alias", "uploaded"),
+            ("distinct", "duplicate"),
+        ] {
+            assert_eq!(
+                db.query_photo_detail("200", pid)
+                    .unwrap()
+                    .unwrap()
+                    .item
+                    .status,
+                expected,
+                "{pid}"
+            );
+        }
+        assert_eq!(
+            backend.trashed_keys.lock().unwrap().as_slice(),
+            ["obsolete-key"]
+        );
+        assert_eq!(
+            db.photos.pending_displaced_trash_targets().unwrap(),
+            Vec::new()
+        );
+    }
+
+    #[test]
     fn replace_identical_items_rollback_keeps_winner_pending_on_reupload_failure() {
         let dir = TempDir::new().unwrap();
         let (_settings, db) = temp_settings_and_db(
