@@ -148,7 +148,7 @@ repository root. Most integration tests live under `crates/<crate>/tests/`.
 | Sync pipeline | [`pipeline_and_screen.rs`](../crates/w2g-sync/tests/it/pipeline_and_screen.rs) · [`batch_commit.rs`](../crates/w2g-sync/tests/it/batch_commit.rs) · [`dedup_rollback.rs`](../crates/w2g-sync/tests/it/dedup_rollback.rs) · [`streaming_ready_pool.rs`](../crates/w2g-sync/tests/it/streaming_ready_pool.rs) |
 | Media and RPCs | [`it/main.rs`](../crates/w2g-media/tests/it/main.rs) · [`rpc_protocol.rs`](../crates/w2g-gphotos/tests/it/rpc_protocol.rs) · [`rpc_transport.rs`](../crates/w2g-gphotos/tests/it/rpc_transport.rs) · [`fe_maintenance_rpc.rs`](../crates/w2g-gphotos/tests/it/fe_maintenance_rpc.rs) |
 | Weibo client | [`feed.rs`](../crates/w2g-weibo/tests/it/feed.rs) · [`find_uid.rs`](../crates/w2g-weibo/tests/it/find_uid.rs) · [`parser.rs`](../crates/w2g-weibo/tests/it/parser.rs) · [`session_and_client.rs`](../crates/w2g-weibo/tests/it/session_and_client.rs) · [`weibo_follow.rs`](../crates/w2g-weibo/tests/it/weibo_follow.rs) |
-| CLI, Studio and guard | [`progress_maintenance_cli.rs`](../crates/weibo2gphotos/tests/it/progress_maintenance_cli.rs) · [`desktop.rs`](../crates/w2g-desktop/tests/it/desktop.rs) · [`dashboard_cache.rs`](../crates/w2g-desktop/tests/it/dashboard_cache.rs) · [`it/main.rs`](../crates/w2g-guard-hook/tests/it/main.rs) |
+| CLI, Studio and guard | [`maintenance_cli.rs`](../crates/weibo2gphotos/tests/it/maintenance_cli.rs) · [`desktop.rs`](../crates/w2g-desktop/tests/it/desktop.rs) · [`dashboard_cache.rs`](../crates/w2g-desktop/tests/it/dashboard_cache.rs) · [`ui/main.rs`](../crates/w2g-studio/tests/ui/main.rs) · [`it/main.rs`](../crates/w2g-guard-hook/tests/it/main.rs) |
 
 The full set lives under `crates/*/tests/`.
 

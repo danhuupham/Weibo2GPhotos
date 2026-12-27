@@ -43,8 +43,8 @@ state, account data and credentials out of all reports.
    `#[gpui::test]` for rendered behavior. See
    [scoped development checks](../../../CONTRIBUTING.md#development-tools).
    For cover interactions, use the
-   [Cover Sheet suite](../../../crates/w2g-studio-albums/src/cover/ui_tests.rs)
-   with the filter `cover::ui_tests::`. For localized job receipts, the
+   [Cover Sheet suite](../../../crates/w2g-studio-albums/src/ui_tests/cover.rs)
+   with the filter `ui_tests::cover::`. For localized job receipts, the
    [catalog test](../../../crates/w2g-studio-core/src/locale.rs) scans all
    [desktop job modules](../../../crates/w2g-desktop/src/jobs).
 2. Drive the actual control with synthetic data. Check the exact typed request

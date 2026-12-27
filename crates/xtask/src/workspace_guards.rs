@@ -41,7 +41,7 @@ const ALLOWED_IGNORED_TESTS: &[(&str, usize)] = &[
     ("crates/w2g-weibo/tests/it/feed.rs", 1),
     // The native keyboard fixture needs a separate, guarded OS input driver.
     // The Windows and X11 jobs each run this exact ignored libtest by name.
-    ("crates/w2g-studio/src/ui_tests/keyboard_sync/native.rs", 1),
+    ("crates/w2g-studio/tests/ui/keyboard_sync/native.rs", 1),
 ];
 
 /// If a Rust string, raw string, or char/byte literal begins at `bytes[start]`,
@@ -584,26 +584,117 @@ fn check_root_manifest_enforces_mod_module_files(content: &str) -> Option<String
     )
 }
 
+fn is_studio_crate(crate_name: &str) -> bool {
+    crate_name == "w2g-studio" || crate_name.starts_with("w2g-studio-")
+}
+
+fn is_test_array_header(line: &str) -> bool {
+    line.strip_prefix("[[")
+        .and_then(|rest| rest.strip_suffix("]]"))
+        .is_some_and(|inner| inner.trim() == "test")
+}
+
+fn is_gpui_ui_test_feature_list(val: &str) -> bool {
+    val.strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .is_some_and(|inner| {
+            let items: Vec<&str> = inner
+                .split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .collect();
+            items == ["\"gpui-ui-test\""]
+        })
+}
+
+fn parse_explicit_test_blocks(content: &str) -> Result<Vec<Vec<(&str, &str)>>, ()> {
+    let mut blocks: Vec<Vec<(&str, &str)>> = Vec::new();
+    let mut in_table = false;
+    let mut in_test = false;
+    for raw in content.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if is_test_array_header(line) {
+            blocks.push(Vec::new());
+            in_table = true;
+            in_test = true;
+            continue;
+        }
+        if line.starts_with('[') {
+            in_table = true;
+            in_test = false;
+            continue;
+        }
+        if !in_table
+            && line
+                .split_once('=')
+                .is_some_and(|(k, _)| k.trim() == "test")
+        {
+            return Err(());
+        }
+        if in_test
+            && let Some((key, val)) = line.split_once('=')
+            && let Some(current) = blocks.last_mut()
+        {
+            current.push((key.trim(), val.trim()));
+        }
+    }
+    Ok(blocks)
+}
+
+fn is_valid_studio_ui_test_block(entries: &[(&str, &str)]) -> bool {
+    entries.len() == 3
+        && entries.iter().any(|&(k, v)| k == "name" && v == "\"ui\"")
+        && entries
+            .iter()
+            .any(|&(k, v)| k == "path" && v == "\"tests/ui/main.rs\"")
+        && entries
+            .iter()
+            .any(|&(k, v)| k == "required-features" && is_gpui_ui_test_feature_list(v))
+}
+
+fn manifest_declares_studio_ui_test(content: &str) -> bool {
+    parse_explicit_test_blocks(content)
+        .is_ok_and(|blocks| blocks.len() == 1 && is_valid_studio_ui_test_block(&blocks[0]))
+}
+
 /// Reject explicit `[[test]]` declarations in crate manifests so integration
-/// tests stay consolidated in `tests/it/main.rs`.
-fn check_no_explicit_test_targets(manifest_rel: &str, content: &str) -> Option<String> {
-    let has_test_table = content
-        .lines()
-        .map(|raw| raw.split('#').next().unwrap_or("").trim())
-        .any(|line| line == "[[test]]");
-    has_test_table.then(|| {
+/// tests stay consolidated in `tests/it/main.rs`, permitting only the feature-gated
+/// `tests/ui/main.rs` target (`required-features = ["gpui-ui-test"]`) in `w2g-studio*` crates.
+fn check_no_explicit_test_targets(
+    crate_name: &str,
+    manifest_rel: &str,
+    content: &str,
+) -> Option<String> {
+    let err = || {
         format!(
-            "{manifest_rel} must not declare extra `[[test]]` targets; consolidate integration tests into `tests/it/main.rs`"
+            "{manifest_rel} must not declare extra `[[test]]` targets; consolidate integration tests into `tests/it/main.rs` (only `w2g-studio*` may declare `name = \"ui\"`, `path = \"tests/ui/main.rs\"`, `required-features = [\"gpui-ui-test\"]`)"
         )
-    })
+    };
+    let Ok(blocks) = parse_explicit_test_blocks(content) else {
+        return Some(err());
+    };
+    if blocks.is_empty() {
+        return None;
+    }
+    if is_studio_crate(crate_name) && blocks.len() == 1 && is_valid_studio_ui_test_block(&blocks[0])
+    {
+        None
+    } else {
+        Some(err())
+    }
 }
 
 /// Enforce at most one Cargo integration test binary (`tests/it/main.rs`) per
-/// crate, plus an optional `tests/ui/main.rs` binary for Studio UI suites.
+/// crate, plus an optional feature-gated `tests/ui/main.rs` binary exclusively
+/// for `w2g-studio*` crates.
 fn check_single_integration_test_binary(root: &Path, crate_dirs: &[String]) -> Vec<String> {
     let mut issues = Vec::new();
     for crate_name in crate_dirs {
-        let tests_dir = root.join("crates").join(crate_name).join("tests");
+        let crate_dir = root.join("crates").join(crate_name);
+        let tests_dir = crate_dir.join("tests");
         if !tests_dir.is_dir() {
             continue;
         }
@@ -621,12 +712,22 @@ fn check_single_integration_test_binary(root: &Path, crate_dirs: &[String]) -> V
                 issues.push(format!(
                     "crates/{crate_name}/tests/{name}: consolidate integration tests into `tests/it/main.rs`"
                 ));
-            } else if path.is_dir()
-                && path.join("main.rs").is_file()
-                && !matches!(name.as_str(), "it" | "ui")
-            {
+            } else if path.is_dir() && path.join("main.rs").is_file() {
+                if name == "it" {
+                    continue;
+                }
+                if name == "ui" && is_studio_crate(crate_name) {
+                    let manifest =
+                        fs::read_to_string(crate_dir.join("Cargo.toml")).unwrap_or_default();
+                    if !manifest_declares_studio_ui_test(&manifest) {
+                        issues.push(format!(
+                            "crates/{crate_name}/tests/ui/main.rs requires a `[[test]]` entry with `name = \"ui\"`, `path = \"tests/ui/main.rs\"`, and `required-features = [\"gpui-ui-test\"]` in `crates/{crate_name}/Cargo.toml`"
+                        ));
+                    }
+                    continue;
+                }
                 issues.push(format!(
-                    "crates/{crate_name}/tests/{name}/main.rs: only `tests/it/main.rs` (and optional `tests/ui/main.rs`) integration test binaries are allowed"
+                    "crates/{crate_name}/tests/{name}/main.rs: only `tests/it/main.rs` (and feature-gated `tests/ui/main.rs` in `w2g-studio*` crates) integration test binaries are allowed"
                 ));
             }
         }
@@ -863,7 +964,8 @@ mod tests {
             if let Some(msg) = check_manifest_inherits_workspace_lints(&manifest_rel, &manifest) {
                 issues.push(msg);
             }
-            if let Some(msg) = check_no_explicit_test_targets(&manifest_rel, &manifest) {
+            if let Some(msg) = check_no_explicit_test_targets(crate_name, &manifest_rel, &manifest)
+            {
                 issues.push(msg);
             }
 
@@ -997,33 +1099,108 @@ mod tests {
         assert!(
             check_root_manifest_enforces_mod_module_files("[workspace.lints.clippy]\n").is_some()
         );
-        assert!(
-            check_no_explicit_test_targets(
-                "crates/a/Cargo.toml",
-                "[package]\nname = \"a\"\n[[test]]\nname = \"extra\"\n"
-            )
-            .is_some()
+    }
+
+    #[test]
+    fn single_integration_binary_guard_enforces_it_and_studio_ui_only() {
+        let valid_studio_ui = concat!(
+            "[package]\nname = \"w2g-studio\"\n",
+            "[[test]]\nname = \"ui\"\npath = \"tests/ui/main.rs\"\n",
+            "required-features = [\"gpui-ui-test\"]\n",
         );
-        assert!(
-            check_no_explicit_test_targets("crates/a/Cargo.toml", "[package]\nname = \"a\"\n")
-                .is_none()
-        );
+        for (crate_name, manifest, rejected) in [
+            ("demo", "[package]\nname = \"demo\"\n", false),
+            (
+                "demo",
+                "[package]\nname = \"demo\"\n[[test]]\nname = \"extra\"\n",
+                true,
+            ),
+            (
+                "demo",
+                "[package]\nname = \"demo\"\n[[ test ]]\nname = \"extra\"\n",
+                true,
+            ),
+            (
+                "demo",
+                "test = [{ name = \"extra\", path = \"tests/extra.rs\" }]\n[package]\nname = \"demo\"\n",
+                true,
+            ),
+            ("demo", valid_studio_ui, true),
+            ("w2g-studio", valid_studio_ui, false),
+            (
+                "w2g-studio",
+                "[package]\nname = \"w2g-studio\"\n[[test]]\nname = \"ui\"\npath = \"tests/ui/main.rs\"\n",
+                true,
+            ),
+            (
+                "w2g-studio",
+                "[package]\nname = \"w2g-studio\"\n[[test]]\nname = \"ui\"\npath = \"tests/ui/main.rs\"\nrequired-features = [\"gpui-ui-test\"]\nharness = false\n",
+                true,
+            ),
+            (
+                "w2g-studio",
+                "[package]\nname = \"w2g-studio\"\n[[test]]\nname = \"ui\"\npath = \"tests/ui/main.rs\"\nrequired-features = [\"gpui-ui-test\"]\n[[test]]\nname = \"extra\"\n",
+                true,
+            ),
+        ] {
+            let rel = format!("crates/{crate_name}/Cargo.toml");
+            assert_eq!(
+                check_no_explicit_test_targets(crate_name, &rel, manifest).is_some(),
+                rejected,
+                "{crate_name}: {manifest}"
+            );
+        }
 
         let root = tempfile::tempdir().unwrap();
-        let tests_dir = root.path().join("crates/demo/tests");
-        fs::create_dir_all(tests_dir.join("it")).unwrap();
-        fs::create_dir_all(tests_dir.join("ui")).unwrap();
-        fs::create_dir_all(tests_dir.join("extra")).unwrap();
-        fs::create_dir_all(tests_dir.join("fixtures")).unwrap();
-        fs::write(tests_dir.join("it/main.rs"), "").unwrap();
-        fs::write(tests_dir.join("ui/main.rs"), "").unwrap();
-        fs::write(tests_dir.join("extra/main.rs"), "").unwrap();
-        fs::write(tests_dir.join("stray.rs"), "").unwrap();
-        fs::write(tests_dir.join("run_shims.ps1"), "").unwrap();
+        let demo_tests = root.path().join("crates/demo/tests");
+        fs::create_dir_all(demo_tests.join("it")).unwrap();
+        fs::create_dir_all(demo_tests.join("ui")).unwrap();
+        fs::create_dir_all(demo_tests.join("extra")).unwrap();
+        fs::create_dir_all(demo_tests.join("fixtures")).unwrap();
+        fs::write(demo_tests.join("it/main.rs"), "").unwrap();
+        fs::write(demo_tests.join("ui/main.rs"), "").unwrap();
+        fs::write(demo_tests.join("extra/main.rs"), "").unwrap();
+        fs::write(demo_tests.join("stray.rs"), "").unwrap();
+        fs::write(demo_tests.join("run_shims.ps1"), "").unwrap();
 
-        let it_issues = check_single_integration_test_binary(root.path(), &[String::from("demo")]);
-        assert_eq!(it_issues.len(), 2, "{it_issues:?}");
-        assert!(it_issues.iter().any(|m| m.contains("tests/stray.rs")));
-        assert!(it_issues.iter().any(|m| m.contains("tests/extra/main.rs")));
+        let studio_dir = root.path().join("crates/w2g-studio");
+        fs::create_dir_all(studio_dir.join("tests/ui")).unwrap();
+        fs::write(studio_dir.join("Cargo.toml"), valid_studio_ui).unwrap();
+        fs::write(studio_dir.join("tests/ui/main.rs"), "").unwrap();
+
+        let ungated_studio = root.path().join("crates/w2g-studio-albums");
+        fs::create_dir_all(ungated_studio.join("tests/ui")).unwrap();
+        fs::write(
+            ungated_studio.join("Cargo.toml"),
+            "[package]\nname = \"w2g-studio-albums\"\n",
+        )
+        .unwrap();
+        fs::write(ungated_studio.join("tests/ui/main.rs"), "").unwrap();
+
+        let it_issues = check_single_integration_test_binary(
+            root.path(),
+            &[
+                String::from("demo"),
+                String::from("w2g-studio"),
+                String::from("w2g-studio-albums"),
+            ],
+        );
+        assert_eq!(it_issues.len(), 4, "{it_issues:?}");
+        assert!(it_issues.iter().any(|m| m.contains("demo/tests/stray.rs")));
+        assert!(
+            it_issues
+                .iter()
+                .any(|m| m.contains("demo/tests/extra/main.rs"))
+        );
+        assert!(
+            it_issues
+                .iter()
+                .any(|m| m.contains("demo/tests/ui/main.rs"))
+        );
+        assert!(
+            it_issues
+                .iter()
+                .any(|m| m.contains("w2g-studio-albums/tests/ui/main.rs"))
+        );
     }
 }

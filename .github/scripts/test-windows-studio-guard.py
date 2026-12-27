@@ -352,6 +352,7 @@ class GuardTests(unittest.TestCase):
                 "crates/w2g-studio-core/locales", "crates/w2g-studio-albums/src",
                 "crates/w2g-studio-photos/src", "crates/w2g-studio-settings/src",
                 "crates/w2g-studio-monitor/src", "crates/w2g-studio/src",
+                "crates/w2g-studio/tests/ui",
                 "crates/weibo2gphotos/assets"):
             files = [path.relative_to(repo).as_posix() for path in (repo / source_dir).rglob("*")
                      if path.is_file()]

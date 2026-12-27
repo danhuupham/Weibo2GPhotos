@@ -22,7 +22,7 @@ python -B .github/scripts/dev-check.py studio ui_tests::albums
 
 Choose the command matching the current edit. The first checks Markdown and
 fixture privacy together.
-Use `studio --all` to match the full Windows Studio library test job.
+Use `studio --all` to match the full Windows Studio library and UI integration test job.
 The helper is optional; direct Cargo commands remain supported. Keep the same
 checkout, target directory, toolchain and relevant feature set during an
 editing session. Before pushing, run `cargo gate`, keep the normal hooks
@@ -48,7 +48,7 @@ Request independent review for consequential or ambiguous changes.
 3. Use `OutputFormat::write` with the same serializable payload for both
    formats. Route handler errors through `CliIo::emit_failure`.
 4. Test both encodings, stderr and exit codes offline with `run_with_args_io` in
-   [`progress_maintenance_cli.rs`](../../../crates/weibo2gphotos/tests/it/progress_maintenance_cli.rs)
+   [`maintenance_cli.rs`](../../../crates/weibo2gphotos/tests/it/maintenance_cli.rs)
    or [`cli_weibo.rs` tests](../../../crates/weibo2gphotos/tests/it/cli_weibo.rs).
 
 ### 2. Add a global `config.toml` key or DB-native album override

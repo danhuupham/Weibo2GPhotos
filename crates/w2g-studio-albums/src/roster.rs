@@ -11,17 +11,17 @@ use super::{AlbumsPane, source_count};
 use w2g_studio_core::locale::tr;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct RosterEntry {
+pub(crate) struct RosterEntry {
     name: String,
     detail: String,
-    cover_needs: Option<bool>,
+    pub(crate) cover_needs: Option<bool>,
     /// Kept only for deterministic existing synthetic UI test selectors.
     source_index: usize,
 }
 
 #[derive(Default, PartialEq, Eq)]
-pub(super) struct RosterSnapshot {
-    rows: Vec<RosterEntry>,
+pub(crate) struct RosterSnapshot {
+    pub(crate) rows: Vec<RosterEntry>,
     active: Option<String>,
     workspace_active: bool,
     workspace_generation: u64,
@@ -330,70 +330,4 @@ impl AlbumsPane {
             cx.notify();
         });
     }
-}
-
-#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
-#[gpui::test]
-fn roster_cover_badges_and_filter_agree_across_year_shards(cx: &mut gpui::TestAppContext) {
-    use super::{
-        AlbumConfigDto, RailFilter, test_window::add_album_view, ui_tests::preview_test_runtime,
-    };
-    use w2g_desktop::types::AlbumOverrides;
-    use w2g_sync::maint::cover_picker::PickerAlbum;
-
-    cx.update(gpui_component::init);
-    let (_home, runtime) = preview_test_runtime(&[]).unwrap();
-    let (pane, cx) = add_album_view(cx, |window, cx| AlbumsPane::new(runtime, window, cx)).unwrap();
-    cx.run_until_parked();
-    pane.update(cx, |pane, cx| {
-        pane.albums = (1..=1_000)
-            .map(|n| AlbumConfigDto {
-                name: format!("Fixture {n}"),
-                han: None,
-                uids: vec![n.to_string()],
-                overrides: AlbumOverrides::default(),
-            })
-            .collect();
-        pane.albums[1].name = "Fixture 1 2024".into();
-        assert!(
-            pane.roster_snapshot(cx)
-                .rows
-                .iter()
-                .all(|row| row.cover_needs.is_none())
-        );
-
-        let targets = &mut pane.covers.roster.albums;
-        for (album_num, album) in (1..=999).zip(&pane.albums) {
-            targets.push(PickerAlbum {
-                album_num,
-                album_name: album.name.clone(),
-                start_year: i32::MIN,
-                end_year: i32::MAX,
-                cells: vec![],
-                cover: None,
-                cover_cell: None,
-                picked: true,
-            });
-        }
-        targets.push(PickerAlbum {
-            album_name: pane.albums[1].name.clone(),
-            start_year: 2024,
-            picked: false,
-            ..targets[0].clone()
-        });
-        let rows = pane.roster_snapshot(cx).rows;
-        assert_eq!(rows.len(), 1_000);
-        assert_eq!(rows[0].cover_needs, Some(true));
-        assert!(
-            rows[1..999]
-                .iter()
-                .all(|row| row.cover_needs == Some(false))
-        );
-        assert_eq!(rows[999].cover_needs, Some(true));
-        pane.filter = RailFilter::NeedsCover;
-        assert_eq!(
-            pane.roster_snapshot(cx).rows,
-            [rows[0].clone(), rows[999].clone()]
-        );
-    });
 }

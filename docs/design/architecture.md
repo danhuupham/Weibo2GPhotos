@@ -245,7 +245,8 @@ The developer crates sit outside `default-members`.
   suite grows large or the module already uses a child directory.
 - Consolidate each crate's Cargo integration tests into a single `it` binary
   (such as [`w2g-sync` integration tests](../../crates/w2g-sync/tests/it/main.rs),
-  plus an optional `ui` binary for Studio UI crates) so Cargo links each
+  plus a feature-gated [`ui` binary](../../crates/w2g-studio/tests/ui/main.rs)
+  for `w2g-studio*` crates) so Cargo links each
   crate's integration suite once while keeping per-domain submodules filterable
   (`cargo test -p <crate> --test it <mod>::`).
 

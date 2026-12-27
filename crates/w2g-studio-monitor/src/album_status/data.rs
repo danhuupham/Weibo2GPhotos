@@ -9,7 +9,7 @@ use w2g_db::{ReadOnlyDb, queries::UserRow};
 use w2g_desktop::runtime::DesktopRuntime;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Discovery {
+pub(crate) enum Discovery {
     NotStarted,
     Partial,
     Backfill,
@@ -18,7 +18,7 @@ pub(super) enum Discovery {
 }
 
 impl Discovery {
-    pub(super) fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::NotStarted => tr("Not started"),
             Self::Partial => tr("Partial"),
@@ -30,33 +30,33 @@ impl Discovery {
 }
 
 #[derive(Debug)]
-pub(super) struct AlbumStatus {
-    pub(super) name: String,
-    pub(super) han: Option<String>,
-    pub(super) accounts: Vec<String>,
-    pub(super) uploaded: i64,
-    pub(super) pending: i64,
-    pub(super) posts: i64,
-    pub(super) discovery: Discovery,
-    pub(super) cursor: String,
-    pub(super) last_full_sync: Option<String>,
-    pub(super) covers: (usize, usize),
-    pub(super) overrides: bool,
+pub(crate) struct AlbumStatus {
+    pub(crate) name: String,
+    pub(crate) han: Option<String>,
+    pub(crate) accounts: Vec<String>,
+    pub(crate) uploaded: i64,
+    pub(crate) pending: i64,
+    pub(crate) posts: i64,
+    pub(crate) discovery: Discovery,
+    pub(crate) cursor: String,
+    pub(crate) last_full_sync: Option<String>,
+    pub(crate) covers: (usize, usize),
+    pub(crate) overrides: bool,
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Snapshot {
-    pub(super) rows: Arc<[AlbumStatus]>,
-    pub(super) config_warning: Option<String>,
+pub(crate) struct Snapshot {
+    pub(crate) rows: Arc<[AlbumStatus]>,
+    pub(crate) config_warning: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SavedDestination {
+pub(crate) enum SavedDestination {
     Unbound,
     Saved { shard_count: usize },
 }
 
-pub(super) trait StatusReader: Send + Sync + 'static {
+pub(crate) trait StatusReader: Send + Sync + 'static {
     fn status(&self) -> Result<Snapshot, String>;
     fn destination(&self, album: &str) -> Result<SavedDestination, String>;
 }

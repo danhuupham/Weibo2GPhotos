@@ -126,7 +126,8 @@ impl StudioRoot {
         }
     }
 
-    pub(crate) fn close_launcher(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    #[doc(hidden)]
+    pub fn close_launcher(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.launcher = None;
         if let Some(id) = self.launcher_dialog.take() {
             window.close_dialog_by_id(id, cx);
@@ -137,7 +138,8 @@ impl StudioRoot {
         cx.notify();
     }
 
-    pub(crate) fn navigate(
+    #[doc(hidden)]
+    pub fn navigate(
         &mut self,
         route: StudioRoute,
         window: &mut Window,

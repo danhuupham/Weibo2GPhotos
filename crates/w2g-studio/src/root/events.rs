@@ -18,7 +18,8 @@ use w2g_studio_photos::PhotosPane;
 use w2g_studio_settings::SettingsPane;
 
 impl StudioRoot {
-    pub(crate) fn change_style(
+    #[doc(hidden)]
+    pub fn change_style(
         &mut self,
         style: preferences::Style,
         window: &Window,
@@ -29,7 +30,8 @@ impl StudioRoot {
         cx.refresh_windows();
     }
 
-    pub(crate) fn save_style(&mut self, saved: preferences::Style, cx: &mut Context<'_, Self>) {
+    #[doc(hidden)]
+    pub fn save_style(&mut self, saved: preferences::Style, cx: &mut Context<'_, Self>) {
         let writes = Arc::clone(&self.preferences);
         writes.stage(saved);
         let previous = self.style_write.take();
@@ -45,7 +47,8 @@ impl StudioRoot {
         }));
     }
 
-    pub(crate) fn in_kit(
+    #[doc(hidden)]
+    pub fn in_kit(
         runtime: DesktopRuntime,
         initially_visible: bool,
         window: &mut Window,
@@ -66,13 +69,15 @@ impl StudioRoot {
         }
     }
 
-    pub(crate) fn on_window_shown(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    #[doc(hidden)]
+    pub fn on_window_shown(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.hydration_started = true;
         self.refresh_status(window, cx);
     }
 
     /// Coalescable notification from the scheduler/runtime, dispatched by the shell.
-    pub(crate) fn refresh_status(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    #[doc(hidden)]
+    pub fn refresh_status(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.hydration_started {
             return;
         }
@@ -112,7 +117,8 @@ impl StudioRoot {
         })
     }
 
-    pub(crate) fn invalidate_workspace_actions(&self, cx: &mut Context<'_, Self>) {
+    #[doc(hidden)]
+    pub fn invalidate_workspace_actions(&self, cx: &mut Context<'_, Self>) {
         match self.page {
             Workspace::Albums => refresh(
                 self.albums.as_ref(),

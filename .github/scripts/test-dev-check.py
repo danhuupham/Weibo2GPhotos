@@ -33,11 +33,11 @@ class DevCheckTests(unittest.TestCase):
               "--bin", "xtask", "--", "gate", "--format", "pretty", "--color", "never"]),
             (["studio", "ui_tests::albums"],
              ["cargo", "test", "--locked", *STUDIO_PKG_FLAGS, "--color", "never",
-              "--features", "gpui-ui-test,studio-demo", "--lib", "--",
+              "--features", "gpui-ui-test,studio-demo", "--lib", "--tests", "--",
               "ui_tests::albums", "--format", "pretty", "--color", "never"]),
             (["studio", "--all"],
              ["cargo", "test", "--locked", *STUDIO_PKG_FLAGS, "--color", "never",
-              "--features", "gpui-ui-test,studio-demo", "--lib", "--",
+              "--features", "gpui-ui-test,studio-demo", "--lib", "--tests", "--",
               "--format", "pretty", "--color", "never"]),
         ]
         for argv, expected in cases:
@@ -93,13 +93,13 @@ class DevCheckTests(unittest.TestCase):
         argv = ["studio", "--all"]
         studio_line = "test ui_tests::albums::retains ... ok\n"
         summary = "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s\n"
-        all_summaries = summary * len(dev.STUDIO_PACKAGES)
-        self.assertEqual(self.run_stand_in(argv, studio_line + all_summaries, 0, "Scoped tests passed: 12\n"), 0)
-        self.assertEqual(self.run_stand_in(argv, studio_line + summary, 0), 1)
+        all_summaries = summary * dev.STUDIO_ALL_TARGET_COUNT
+        self.assertEqual(self.run_stand_in(argv, studio_line + all_summaries, 0, "Scoped tests passed: 14\n"), 0)
+        self.assertEqual(self.run_stand_in(argv, studio_line + summary * len(dev.STUDIO_PACKAGES), 0), 1)
         self.assertEqual(self.run_stand_in(argv, all_summaries, 0), 1)
-        filtered = summary.replace("0 filtered out", "43 filtered out") + summary * (len(dev.STUDIO_PACKAGES) - 1)
+        filtered = summary.replace("0 filtered out", "43 filtered out") + summary * (dev.STUDIO_ALL_TARGET_COUNT - 1)
         self.assertEqual(self.run_stand_in(argv, studio_line + filtered, 0), 1)
-        zero = summary.replace("2 passed", "0 passed") + summary * (len(dev.STUDIO_PACKAGES) - 1)
+        zero = summary.replace("2 passed", "0 passed") + summary * (dev.STUDIO_ALL_TARGET_COUNT - 1)
         self.assertEqual(self.run_stand_in(argv, studio_line + zero, 0), 1)
         self.assertEqual(self.run_stand_in(argv, studio_line + all_summaries, 101), 101)
 

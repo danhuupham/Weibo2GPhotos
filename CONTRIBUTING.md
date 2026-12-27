@@ -59,7 +59,7 @@ when choosing a library or upgrading Rust and dependencies.
 | Iterating on one package | `python -B .github/scripts/dev-check.py check w2g-db` | Type-check that package and its dependencies, no final app/test binary link or test execution |
 | Focused regression | `python -B .github/scripts/dev-check.py test <package> <filter> --lib` | One explicitly selected test target and filter; fails if no test passes |
 | Studio regression | `python -B .github/scripts/dev-check.py studio <filter>` | Scoped Studio workspace tests with the same features as Windows CI |
-| Full Studio matrix | `python -B .github/scripts/dev-check.py studio --all` | All library tests enabled by the Windows Studio CI feature set |
+| Full Studio matrix | `python -B .github/scripts/dev-check.py studio --all` | All library and UI integration tests enabled by the Windows Studio CI feature set |
 | Editing non-Rust scripts or workflow YAML | `bash .github/scripts/check-modern-syntax.sh` | Python, JavaScript, shell, PowerShell and Actions workflow syntax |
 | Broader local check | `cargo gate --fast` | Workspace formatting, Clippy, tests, docs and fixtures |
 | Diagnosing Rust or Cargo versions (optional) | `cargo check-versions` | [Online diagnostic](docs/design/architecture.md#local-version-check) for the stable toolchain, direct dependencies and the lockfile |
@@ -90,8 +90,9 @@ execute tests; run the actual regression before considering a behavior change
 verified. Windows CI runs `studio --all` with `gpui-ui-test,studio-demo`
 after the workspace tests. It runs all six Studio crate library suites
 (`w2g-studio-core`, `w2g-studio-albums`, `w2g-studio-photos`,
-`w2g-studio-settings`, `w2g-studio-monitor`, and `w2g-studio`) and requires
-zero filtered-out tests across every crate. Both Studio modes
+`w2g-studio-settings`, `w2g-studio-monitor`, and `w2g-studio`) plus the
+cross-workspace `w2g-studio --test ui` integration suite, and requires
+zero filtered-out tests across every target. Both Studio modes
 require at least one passing Studio test. Choose an actual `#[gpui::test]`
 for rendered behavior. For other feature combinations or targets, invoke
 Cargo directly. To verify the helper without compiling Rust, run

@@ -535,12 +535,12 @@ it does not exercise the production tray, a network job or display scaling.
 The offline acceptance tests use a fresh temporary database, synthetic source
 IDs and generated JPEGs. No account or existing library is needed.
 
-- The Studio [workspace tests](../../crates/w2g-studio/src/ui_tests/root.rs)
+- The Studio [workspace tests](../../crates/w2g-studio/tests/ui/root.rs)
   exercise the first-run connection and album-library links without starting a
   job or creating a library. The [album preview tests](../../crates/w2g-desktop/src/runtime/album_preview.rs)
   inventory a saved profile's first page without staging photos, reading another
   source, or creating a sync record.
-- The [album workspace tests](../../crates/w2g-studio/src/ui_tests/albums.rs)
+- The [album workspace tests](../../crates/w2g-studio/tests/ui/albums.rs)
   open New, save a local profile, and cancel or confirm the first binding.
   Confirm uses the production collection verifier and guarded local write with
   scripted collection reads and an empty in-memory credential store. Edited
@@ -563,7 +563,7 @@ IDs and generated JPEGs. No account or existing library is needed.
   Activity after the selection controls disappear, including after a compact
   Vietnamese Restore. The mock provider and offline artwork never access real
   accounts or photos.
-- The [keyboard first-sync integration tests](../../crates/w2g-studio/src/ui_tests/keyboard_sync.rs)
+- The [keyboard first-sync integration tests](../../crates/w2g-studio/tests/ui/keyboard_sync.rs)
   use Alt+5, Tab, Enter, typed input and Ctrl+S (in a separate journey)
   to create a new profile, verify its binding, review a read-only Preview,
   and start its scoped Sync Album. The first pending frame after Enter on
@@ -582,7 +582,7 @@ IDs and generated JPEGs. No account or existing library is needed.
   profile and its account state stay unchanged. The GPUI tests simulate
   keyboard input in a headless window; they do not validate native desktop
   input or a live Weibo or Google Photos account.
-- The [native first-sync host](../../crates/w2g-studio/src/ui_tests/keyboard_sync/native.rs)
+- The [native first-sync host](../../crates/w2g-studio/tests/ui/keyboard_sync/native.rs)
   is available only in the debug Studio test binary. The
   [desktop journey](../../.github/scripts/first_sync_journey.py) types the
   profile, cancels and confirms the exact binding, previews its source and
@@ -600,7 +600,7 @@ IDs and generated JPEGs. No account or existing library is needed.
   and checks both a failed restore request and an accepted retry. The peer's
   library state and the other unbound profile remain unchanged. An accepted
   restore batch is not independent confirmation from Google Photos.
-- The existing [photo workspace tests](../../crates/w2g-studio/src/ui_tests/photos.rs)
+- The existing [photo workspace tests](../../crates/w2g-studio/tests/ui/photos.rs)
   check selections on other pages, Cancel, and the restore receipt.
 
 Run the portable service regression and, on a Studio-capable test build, the

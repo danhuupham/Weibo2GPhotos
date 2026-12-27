@@ -9,6 +9,9 @@ pub mod album_status;
 pub mod dashboard;
 pub mod history;
 pub mod issues;
+#[cfg(test)]
+#[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+mod ui_tests;
 
 pub use album_status::AlbumStatusPane;
 pub use dashboard::DashboardPane;

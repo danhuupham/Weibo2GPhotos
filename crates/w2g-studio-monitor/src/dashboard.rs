@@ -3,7 +3,7 @@
 mod controls;
 mod metrics;
 mod overview;
-mod view;
+pub(crate) mod view;
 
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
 use controls::JobAction;

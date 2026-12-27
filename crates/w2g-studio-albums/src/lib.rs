@@ -12,9 +12,6 @@ mod view;
 
 #[cfg(test)]
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-mod test_window;
-#[cfg(test)]
-#[cfg(all(feature = "gpui-ui-test", debug_assertions))]
 mod ui_tests;
 
 use crate::state::RailFilter;

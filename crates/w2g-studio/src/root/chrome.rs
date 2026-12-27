@@ -275,7 +275,9 @@ impl StudioRoot {
             }))
     }
 
-    pub(crate) fn active_pane(&self) -> Option<AnyView> {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn active_pane(&self) -> Option<AnyView> {
         match self.page {
             Workspace::Dashboard => Some(self.dashboard.clone().into()),
             Workspace::AlbumStatus => self.status.clone().map(AnyView::from),
@@ -429,7 +431,19 @@ impl StudioRoot {
     }
 }
 
-pub(crate) fn logo_target_px(rem_size: Pixels, scale_factor: f32) -> u32 {
+#[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+#[doc(hidden)]
+#[must_use]
+pub fn logo_target_px(rem_size: Pixels, scale_factor: f32) -> u32 {
+    logo_target_px_inner(rem_size, scale_factor)
+}
+
+#[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
+fn logo_target_px(rem_size: Pixels, scale_factor: f32) -> u32 {
+    logo_target_px_inner(rem_size, scale_factor)
+}
+
+fn logo_target_px_inner(rem_size: Pixels, scale_factor: f32) -> u32 {
     let physical = f32::from(rem_size) * 2. * scale_factor.max(1.);
     #[expect(
         clippy::cast_possible_truncation,
@@ -452,7 +466,19 @@ fn decoded_logo_source() -> &'static image::RgbaImage {
 /// Pre-scale the bundled 512x512 logo to exact physical pixels using
 /// premultiplied-alpha Lanczos3 resampling so GPUI renders smooth edges at
 /// every text size and display scale factor without haloing.
-pub(crate) fn render_scaled_logo(target_px: u32) -> Arc<gpui::RenderImage> {
+#[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+#[doc(hidden)]
+#[must_use]
+pub fn render_scaled_logo(target_px: u32) -> Arc<gpui::RenderImage> {
+    render_scaled_logo_inner(target_px)
+}
+
+#[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
+fn render_scaled_logo(target_px: u32) -> Arc<gpui::RenderImage> {
+    render_scaled_logo_inner(target_px)
+}
+
+fn render_scaled_logo_inner(target_px: u32) -> Arc<gpui::RenderImage> {
     let source = decoded_logo_source();
     let resized_bgra = if source.width() == target_px && source.height() == target_px {
         let mut bgra = source.clone();

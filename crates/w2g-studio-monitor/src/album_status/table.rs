@@ -24,7 +24,7 @@ use super::{
     data::{AlbumStatus, Discovery},
 };
 
-pub(super) const ROW_H: f32 = 44.;
+pub(crate) const ROW_H: f32 = 44.;
 
 #[derive(Clone, Copy)]
 enum StatusColumn {
@@ -193,11 +193,11 @@ impl StatusColumn {
     }
 }
 
-pub(super) struct StatusTable {
+pub(crate) struct StatusTable {
     pub(super) rows: Arc<[AlbumStatus]>,
     pane: WeakEntity<AlbumStatusPane>,
     scale: f32,
-    pub(super) language: Language,
+    pub(crate) language: Language,
 }
 
 impl StatusTable {

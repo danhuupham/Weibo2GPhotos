@@ -5,10 +5,15 @@ mod close_review;
 mod events;
 mod navigation;
 
-#[cfg(test)]
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-pub(crate) use chrome::{logo_target_px, render_scaled_logo};
+#[doc(hidden)]
+pub use chrome::{logo_target_px, render_scaled_logo};
 #[cfg(windows)]
+#[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+#[doc(hidden)]
+pub use w2g_studio_core::locale::Language as TrayLanguage;
+#[cfg(windows)]
+#[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
 pub(crate) use w2g_studio_core::locale::Language as TrayLanguage;
 
 use crate::launcher::Launcher;
@@ -42,8 +47,19 @@ pub(crate) fn tray_language(cx: &App) -> TrayLanguage {
 }
 
 // Preference previews, Apply and Cancel can all change the language while every job is idle.
-#[cfg(windows)]
+#[cfg(all(windows, feature = "gpui-ui-test", debug_assertions))]
+#[doc(hidden)]
+pub fn observe_tray_language(cx: &mut App, notify: impl Fn() + 'static) -> Subscription {
+    observe_tray_language_inner(cx, notify)
+}
+
+#[cfg(all(windows, not(all(feature = "gpui-ui-test", debug_assertions))))]
 pub(crate) fn observe_tray_language(cx: &mut App, notify: impl Fn() + 'static) -> Subscription {
+    observe_tray_language_inner(cx, notify)
+}
+
+#[cfg(windows)]
+fn observe_tray_language_inner(cx: &mut App, notify: impl Fn() + 'static) -> Subscription {
     let mut previous = tray_language(cx);
     cx.observe_global::<preferences::Style>(move |cx| {
         let next = tray_language(cx);
@@ -69,38 +85,122 @@ pub(crate) struct CloseReview {
 
 /// The window shell owns `DesktopRuntime` lifetime. The root owns each pane's UI state.
 pub struct StudioRoot {
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub runtime: DesktopRuntime,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) runtime: DesktopRuntime,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub focus: FocusHandle,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) focus: FocusHandle,
     logo: Option<(u32, Arc<gpui::RenderImage>)>,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub page: Workspace,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) page: Workspace,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub pending_route: Option<StudioRoute>,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) pending_route: Option<StudioRoute>,
     pub(crate) close_review: Option<CloseReview>,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub discard_dialog: Option<DialogId>,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) discard_dialog: Option<DialogId>,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub discard_keep_focus: FocusHandle,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) discard_keep_focus: FocusHandle,
     pub(crate) discard_action_focus: FocusHandle,
     window_size_observation: Option<Rc<SizeObservation>>,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub dashboard: Entity<DashboardPane>,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) dashboard: Entity<DashboardPane>,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub notices: Entity<Notices>,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) notices: Entity<Notices>,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub status: Option<Entity<AlbumStatusPane>>,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) status: Option<Entity<AlbumStatusPane>>,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub albums: Option<Entity<AlbumsPane>>,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) albums: Option<Entity<AlbumsPane>>,
     pub(crate) issues: Option<Entity<IssuesPane>>,
     pub(crate) history: Option<Entity<HistoryPane>>,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub photos: Option<Entity<PhotosPane>>,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) photos: Option<Entity<PhotosPane>>,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub settings: Option<Entity<SettingsPane>>,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) settings: Option<Entity<SettingsPane>>,
     subscriptions: Vec<Subscription>,
     pub(crate) launcher: Option<(Entity<Launcher>, Subscription)>,
     pub(crate) launcher_dialog: Option<DialogId>,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub launcher_button_focus: FocusHandle,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) launcher_button_focus: FocusHandle,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub activity_open: bool,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) activity_open: bool,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub activity_button_focus: FocusHandle,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) activity_button_focus: FocusHandle,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub copied_activity: bool,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) copied_activity: bool,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub activity_panel_focus: FocusHandle,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) activity_panel_focus: FocusHandle,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub activity_copy_focus: FocusHandle,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) activity_copy_focus: FocusHandle,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub activity_notice_focus: FocusHandle,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) activity_notice_focus: FocusHandle,
     pub(crate) return_focus: Option<ReturnFocus>,
     pub(crate) hydration_started: bool,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub color_scheme: theme::Preference,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) color_scheme: theme::Preference,
     preferences: Arc<preferences::PreferenceWrites>,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub style_write: Option<gpui::Task<()>>,
+    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) style_write: Option<gpui::Task<()>>,
     pub(crate) style_failed: bool,
 }
@@ -125,11 +225,28 @@ impl StudioRoot {
         preferences::load_into_app(runtime)
     }
 
-    pub(crate) fn entity(root: &Root) -> Option<Entity<Self>> {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn entity(root: &Root) -> Option<Entity<Self>> {
         root.view().clone().downcast::<Self>().ok()
     }
 
-    pub(crate) fn new(
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn launcher_open(&self) -> bool {
+        self.launcher.is_some()
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn close_review_open(&self) -> bool {
+        self.close_review.is_some()
+    }
+
+    #[doc(hidden)]
+    pub fn new(
         runtime: DesktopRuntime,
         initially_visible: bool,
         window: &mut Window,

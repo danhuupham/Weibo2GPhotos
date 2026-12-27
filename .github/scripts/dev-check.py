@@ -19,6 +19,8 @@ STUDIO_PACKAGES = (
     "w2g-studio",
 )
 STUDIO_CHECK_PACKAGES = (*STUDIO_PACKAGES, "weibo2gphotos")
+# Six Studio crate --lib targets plus the cross-workspace w2g-studio --test ui binary.
+STUDIO_ALL_TARGET_COUNT = len(STUDIO_PACKAGES) + 1
 SUMMARY = re.compile(r"^test result: ok\. (\d+) passed;")
 UNFILTERED_SUMMARY = re.compile(r"; 0 filtered out(?:;|$)")
 PASSING_TEST = re.compile(r"^test .+ \.\.\. ok$")
@@ -50,10 +52,10 @@ def parse_args(argv):
     target.add_argument("--lib", action="store_true")
     target.add_argument("--bin", type=cargo_name, metavar="NAME")
     target.add_argument("--test", type=cargo_name, metavar="NAME")
-    studio = commands.add_parser("studio", help="execute filtered or all Studio crate library tests with the Studio CI feature set")
+    studio = commands.add_parser("studio", help="execute filtered or all Studio crate library and UI integration tests with the Studio CI feature set")
     scope = studio.add_mutually_exclusive_group(required=True)
     scope.add_argument("filter", nargs="?", type=test_filter)
-    scope.add_argument("--all", action="store_true", help="execute the entire Studio library test suite")
+    scope.add_argument("--all", action="store_true", help="execute the entire Studio library and UI integration test suite")
     args = parser.parse_args(argv)
     if args.mode == "check" and args.studio and args.package not in STUDIO_CHECK_PACKAGES:
         parser.error("--studio requires a w2g-studio* crate or weibo2gphotos")
@@ -75,7 +77,9 @@ def cargo_command(args):
         if args.tests:
             command.append("--tests")
     else:
-        if args.mode == "studio" or args.lib:
+        if args.mode == "studio":
+            command += ["--lib", "--tests"]
+        elif args.lib:
             command.append("--lib")
         elif args.bin:
             command += ["--bin", args.bin]
@@ -132,9 +136,9 @@ def run(args):
         print("No Studio workspace tests passed; check the filter.", file=sys.stderr)
         return 1
     if args.mode == "studio" and args.all and (
-        summaries < len(STUDIO_PACKAGES) or zero_passed_summary or not all_unfiltered
+        summaries < STUDIO_ALL_TARGET_COUNT or zero_passed_summary or not all_unfiltered
     ):
-        print("Full Studio library tests must report every Studio crate with zero filtered-out tests.", file=sys.stderr)
+        print("Full Studio tests must report every Studio crate and the UI suite with zero filtered-out tests.", file=sys.stderr)
         return 1
     if args.mode == "check":
         print("Type-check passed; no tests were executed.")

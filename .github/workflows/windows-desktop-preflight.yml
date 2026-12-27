@@ -54,6 +54,7 @@ on:
       - 'crates/w2g-studio-monitor/src/**'
       - 'crates/w2g-studio/Cargo.toml'
       - 'crates/w2g-studio/src/**'
+      - 'crates/w2g-studio/tests/ui/**'
       - 'crates/w2g-weibo/Cargo.toml'
       - 'crates/w2g-weibo/src/**'
       - 'crates/weibo2gphotos/Cargo.toml'

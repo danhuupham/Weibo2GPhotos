@@ -522,15 +522,15 @@ pub(super) fn cover_tile_id(slot: CoverSlotKey, cell: &PickerCell) -> ElementId 
     ElementId::from((slot_id, cell.pid.clone()))
 }
 
-pub(super) const COVER_GRID_GAP: f32 = 8.;
-pub(super) const MIN_COVER_TILE: f32 = 72.;
+pub(crate) const COVER_GRID_GAP: f32 = 8.;
+pub(crate) const MIN_COVER_TILE: f32 = 72.;
 const FALLBACK_COVER_TILE: f32 = 96.;
-pub(super) const MAX_COVER_TILE: f32 = 224.;
-pub(super) const MAX_COVER_COLUMNS: usize = 8;
+pub(crate) const MAX_COVER_TILE: f32 = 224.;
+pub(crate) const MAX_COVER_COLUMNS: usize = 8;
 
 /// Match the exact saved source photo `(uid, pid)` when `cover_cell` is present;
 /// fall back to matching by Google Photos `media_key` only for legacy payloads without `cover_cell`.
-pub(super) fn cell_matches_saved_cover(album: &PickerAlbum, cell: &PickerCell) -> bool {
+pub(crate) fn cell_matches_saved_cover(album: &PickerAlbum, cell: &PickerCell) -> bool {
     if let Some(saved) = &album.cover_cell {
         cell.uid == saved.uid && cell.pid == saved.pid
     } else {
@@ -580,7 +580,7 @@ fn current_cover_tooltip(
     .build(window, cx)
 }
 
-pub(super) fn cover_grid_metrics(width: f32, height: f32, count: usize) -> (usize, f32) {
+pub(crate) fn cover_grid_metrics(width: f32, height: f32, count: usize) -> (usize, f32) {
     let count = count.max(1);
     let max_cols = count.clamp(1, MAX_COVER_COLUMNS);
     let mut best: Option<(usize, f32)> = None;
@@ -606,7 +606,7 @@ pub(super) fn cover_grid_metrics(width: f32, height: f32, count: usize) -> (usiz
     (cols, tile)
 }
 
-pub(super) const COVER_PREVIEW_IMAGE_SELECTOR: &str = "cover-preview-image";
+pub(crate) const COVER_PREVIEW_IMAGE_SELECTOR: &str = "cover-preview-image";
 
 fn current_cover_pill_labels(
     cell_count: usize,
@@ -687,7 +687,7 @@ fn cover_grid_placeholder(available: (f32, f32), cx: &gpui::App) -> Div {
     )
 }
 
-pub(super) fn cover_candidate_preview(
+pub(crate) fn cover_candidate_preview(
     thumbnail: Option<&Option<Arc<RenderImage>>>,
     pulse: bool,
     cx: &gpui::App,

@@ -11,9 +11,15 @@ pub(crate) mod launcher;
 pub(crate) mod native_typography;
 pub mod root;
 pub(crate) mod shell;
-#[cfg(test)]
-#[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-mod ui_tests;
 
 pub use root::StudioRoot;
 pub use shell::window::run_desktop_app;
+
+#[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+#[doc(hidden)]
+pub mod test_support {
+    #[cfg(windows)]
+    pub use crate::root::{TrayLanguage, observe_tray_language};
+    pub use crate::root::{logo_target_px, render_scaled_logo};
+    pub use crate::shell::window::window_options;
+}

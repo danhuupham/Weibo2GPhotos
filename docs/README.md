@@ -154,7 +154,7 @@ against the repository.
 | What can drift | Check |
 | :--- | :--- |
 | Example settings and `ConfigDocument::default()` | [Configuration tests](../crates/w2g-core/tests/it/config_and_sort.rs) |
-| README subcommands and Clap's `Cli` | [CLI tests](../crates/weibo2gphotos/tests/it/progress_maintenance_cli.rs) |
+| README subcommands and Clap's `Cli` | [CLI tests](../crates/weibo2gphotos/tests/it/maintenance_cli.rs) |
 | Markdown links, path separators, anchors, source paths, crate table and page indexes | [`cargo check-docs`](../crates/xtask/src/check_docs.rs) |
 | Private album labels, UIDs, and media IDs in fixtures | [`cargo xtask check-fixtures`](../crates/xtask/src/check_fixtures.rs) |
 | Links to Rust symbols | `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS = "-D warnings"` |

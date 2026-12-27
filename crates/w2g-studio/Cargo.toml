@@ -6,6 +6,11 @@ license.workspace = true
 publish = false
 description = "GPUI Desktop Studio shell: StudioRoot, launcher, native window, tray, demo, and cross-workspace UI tests"
 
+[[test]]
+name = "ui"
+path = "tests/ui/main.rs"
+required-features = ["gpui-ui-test"]
+
 [features]
 # Linux headless workspace checks do not link GPUI.
 gpui-studio = [

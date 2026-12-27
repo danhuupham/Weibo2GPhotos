@@ -280,7 +280,19 @@ impl ShellSignals {
     }
 }
 
+#[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+#[doc(hidden)]
+#[must_use]
+pub fn window_options(cx: &App, minimized: bool) -> WindowOptions {
+    window_options_inner(cx, minimized)
+}
+
+#[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
 pub(crate) fn window_options(cx: &App, minimized: bool) -> WindowOptions {
+    window_options_inner(cx, minimized)
+}
+
+fn window_options_inner(cx: &App, minimized: bool) -> WindowOptions {
     use std::borrow::Cow;
     use w2g_studio_core::assets::{DISPLAY_FONT_TTF, MONO_FONT_TTF, UI_FONT_TTF};
     if let Err(err) = cx.text_system().add_fonts(vec![

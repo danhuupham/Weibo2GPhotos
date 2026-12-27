@@ -14,7 +14,8 @@ use w2g_studio_core::theme::paint_scope;
 use w2g_studio_settings::SettingsPane;
 
 impl StudioRoot {
-    pub(crate) fn install_close_guard(
+    #[doc(hidden)]
+    pub fn install_close_guard(
         studio: &Entity<Self>,
         window: &Window,
         cx: &App,
@@ -43,7 +44,8 @@ impl StudioRoot {
         });
     }
 
-    pub(crate) fn request_window_close(
+    #[doc(hidden)]
+    pub fn request_window_close(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -135,7 +137,9 @@ impl StudioRoot {
             .focus(window, cx);
     }
 
-    pub(crate) fn has_unsaved_form(&self, cx: &App) -> bool {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_unsaved_form(&self, cx: &App) -> bool {
         match self.page {
             Workspace::Albums => self
                 .albums
@@ -149,7 +153,8 @@ impl StudioRoot {
         }
     }
 
-    pub(crate) fn open_discard(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    #[doc(hidden)]
+    pub fn open_discard(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.invalidate_workspace_actions(cx);
         let owner = cx.weak_entity();
         let keep = self.discard_keep_focus.clone();
@@ -245,7 +250,8 @@ impl StudioRoot {
         }
     }
 
-    pub(crate) fn resolve_discard(
+    #[doc(hidden)]
+    pub fn resolve_discard(
         &mut self,
         id: DialogId,
         discard: bool,

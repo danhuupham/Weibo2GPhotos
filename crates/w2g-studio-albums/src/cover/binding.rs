@@ -274,7 +274,7 @@ impl AlbumsPane {
             })
     }
 
-    pub(super) fn cover_binding_label(&self) -> &'static str {
+    pub(crate) fn cover_binding_label(&self) -> &'static str {
         if self.covers.focus_error.is_some() || self.selected.is_none() {
             tr("Destination not available")
         } else if self.covers.focused.primary_id.is_some() {

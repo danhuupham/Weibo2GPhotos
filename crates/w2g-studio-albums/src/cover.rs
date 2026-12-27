@@ -3,7 +3,7 @@
 mod actions;
 mod binding;
 mod feedback;
-mod grid;
+pub(crate) mod grid;
 
 use feedback::cover_feedback_line;
 use gpui::{Div, ElementId, RenderImage, Stateful};
@@ -25,8 +25,8 @@ pub struct FocusedCovers {
     pub album_num: Option<u32>,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     album_num: Option<u32>,
-    primary_id: Option<String>,
-    picker: PickerAlbumsPayload,
+    pub(crate) primary_id: Option<String>,
+    pub(crate) picker: PickerAlbumsPayload,
 }
 
 impl FocusedCovers {
@@ -74,28 +74,28 @@ pub struct CoverSheet {
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     focused: FocusedCovers,
     focus_name: Option<String>,
-    focus_error: Option<String>,
+    pub(crate) focus_error: Option<String>,
     notice: Option<CoverNotice>,
-    feedback_scroll: gpui::ScrollHandle,
-    generation: u64,
-    target: Option<i32>,
-    page: usize,
-    tile_generation: u64,
-    thumbnails_running: usize,
-    thumbnail_queue: Vec<PickerCell>,
-    thumbnails: HashMap<String, Option<Arc<RenderImage>>>,
+    pub(crate) feedback_scroll: gpui::ScrollHandle,
+    pub(crate) generation: u64,
+    pub(crate) target: Option<i32>,
+    pub(crate) page: usize,
+    pub(crate) tile_generation: u64,
+    pub(crate) thumbnails_running: usize,
+    pub(crate) thumbnail_queue: Vec<PickerCell>,
+    pub(crate) thumbnails: HashMap<String, Option<Arc<RenderImage>>>,
     tile_focus: HashMap<ElementId, gpui::FocusHandle>,
-    loading: bool,
-    picking: bool,
-    applying: bool,
+    pub(crate) loading: bool,
+    pub(crate) picking: bool,
+    pub(crate) applying: bool,
     all_albums: bool,
-    force: bool,
+    pub(crate) force: bool,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub job_trace: Option<Vec<(Option<ExactCoverScope>, bool)>>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub thumbnail_stub: Option<ThumbnailStub>,
     #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
-    job_result: Option<async_channel::Receiver<Result<String, String>>>,
+    pub(crate) job_result: Option<async_channel::Receiver<Result<String, String>>>,
 }
 
 impl std::fmt::Debug for CoverSheet {
@@ -160,7 +160,7 @@ impl CoverSheet {
             .collect()
     }
 
-    fn current(&self) -> Option<&PickerAlbum> {
+    pub(crate) fn current(&self) -> Option<&PickerAlbum> {
         self.focused
             .targets()
             .find(|album| Some(album.start_year) == self.target)
@@ -193,7 +193,10 @@ impl CoverSheet {
         }
     }
 
-    fn page_slice<'a>(&self, album: &'a PickerAlbum) -> (usize, usize, &'a [PickerCell]) {
+    pub(crate) fn page_slice<'a>(
+        &self,
+        album: &'a PickerAlbum,
+    ) -> (usize, usize, &'a [PickerCell]) {
         let total_pages = album.cells.len().div_ceil(COVER_PAGE_SIZE).max(1);
         let page = self.page.min(total_pages - 1);
         let start = page * COVER_PAGE_SIZE;
@@ -203,8 +206,4 @@ impl CoverSheet {
     }
 }
 
-pub(super) const COVER_PAGE_SIZE: usize = 18;
-
-#[cfg(test)]
-#[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-mod ui_tests;
+pub(crate) const COVER_PAGE_SIZE: usize = 18;

@@ -107,7 +107,8 @@ impl StudioRoot {
         cx.notify();
     }
 
-    pub(crate) fn close_activity(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    #[doc(hidden)]
+    pub fn close_activity(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.activity_open {
             window.close_sheet(cx);
             self.finish_activity(window, cx);

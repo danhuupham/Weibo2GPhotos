@@ -120,7 +120,7 @@ class GuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             target = Path(temp).resolve() / "target"
             fingerprint = "89c8fee98fba1ab6"
-            name = f"w2g_studio-{fingerprint}.exe"
+            name = f"ui-{fingerprint}.exe"
             for parent in (target / "debug/deps", target / "debug/build/w2g-studio" / fingerprint / "out"):
                 path = parent / name
                 parent.mkdir(parents=True)
@@ -131,7 +131,7 @@ class GuardTests(unittest.TestCase):
                 target / "debug/build/other-crate" / fingerprint / "out" / name,
                 target / "debug/build/w2g-studio" / "deadbeefdeadbeef" / "out" / name,
                 target / "debug/build/w2g-studio" / fingerprint / "bin" / name,
-                target / "debug/deps/w2g_studio-not-a-fingerprint.exe",
+                target / "debug/deps/ui-not-a-fingerprint.exe",
                 target / "release/deps" / name,
                 target.parent / "elsewhere/deps" / name,
             ):

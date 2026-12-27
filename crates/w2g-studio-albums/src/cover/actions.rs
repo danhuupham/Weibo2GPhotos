@@ -110,7 +110,7 @@ impl AlbumsPane {
         matches!(self.confirmation, Some(Confirmation::ApplyCovers { .. }))
     }
 
-    pub(super) fn set_cover_target(&mut self, year: i32, cx: &mut Context<'_, Self>) {
+    pub(crate) fn set_cover_target(&mut self, year: i32, cx: &mut Context<'_, Self>) {
         if self.cover_review_open() || self.covers.target == Some(year) {
             return;
         }
@@ -121,7 +121,7 @@ impl AlbumsPane {
         cx.notify();
     }
 
-    pub(super) fn set_cover_page(&mut self, page: usize, cx: &mut Context<'_, Self>) {
+    pub(crate) fn set_cover_page(&mut self, page: usize, cx: &mut Context<'_, Self>) {
         if self.cover_review_open() {
             return;
         }
@@ -141,7 +141,7 @@ impl AlbumsPane {
         }
     }
 
-    pub(super) fn queue_thumbnails(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn queue_thumbnails(&mut self, cx: &mut Context<'_, Self>) {
         self.covers.tile_generation = self.covers.tile_generation.wrapping_add(1);
         let target = self.covers.target;
         let wanted: HashSet<&str> = self
@@ -190,7 +190,7 @@ impl AlbumsPane {
         self.next_thumbnail(cx);
     }
 
-    pub(super) fn next_thumbnail(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn next_thumbnail(&mut self, cx: &mut Context<'_, Self>) {
         if !self.workspace_active || self.stage != Stage::Covers {
             return;
         }
@@ -233,7 +233,7 @@ impl AlbumsPane {
         .detach();
     }
 
-    pub(super) fn pick_cover(
+    pub(crate) fn pick_cover(
         &mut self,
         cell: PickerCell,
         expected_slot: CoverSlotKey,
