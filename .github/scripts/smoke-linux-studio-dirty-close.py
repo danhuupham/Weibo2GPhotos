@@ -156,7 +156,7 @@ class DirtyClose:
                 len(dialog_nodes) != len(discard_scope)
                 or set(dialog_nodes) != {(label, True) for label in discard_scope}
                 or len(buttons) != 2 or set(buttons) != {self.keep, self.discard}
-                or {self.accounts, self.field, self.schedule} & visible):
+                or len(focused) != 1 or focused[0] not in (self.keep, self.discard)):
             return None
         if removal_review_ready(removal_scopes, len(focused), self.remove_review,
                                 self.remove_detail, self.remove_cancel, self.remove_commit):

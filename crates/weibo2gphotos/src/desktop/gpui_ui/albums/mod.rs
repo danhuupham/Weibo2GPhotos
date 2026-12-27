@@ -1169,16 +1169,12 @@ impl AlbumsPane {
                         .child(list)
                 },
             )
-            .child(
-                self.roster_footer(visible, initial_load, cx)
-                    .when(self.stage == Stage::Covers, |footer| {
-                        footer.child(self.render_cover_feedback(cx))
-                    }),
-            )
+            .child(self.roster_footer(visible, initial_load, cx))
     }
 
     fn roster_footer(&self, visible: usize, initial_load: bool, cx: &gpui::App) -> Div {
         let footer = div()
+            .debug_selector(|| "album-roster-footer".into())
             .flex()
             .flex_col()
             .gap_1()
@@ -1733,9 +1729,6 @@ impl AlbumsPane {
             .justify_between()
             .gap_2()
             .child(tabs)
-            .when(self.stage == Stage::Covers, |row| {
-                row.child(self.render_cover_binding_badge(cx))
-            })
     }
 
     fn review_detail(&self, confirmation: &Confirmation) -> String {
@@ -1914,7 +1907,7 @@ impl Render for AlbumsPane {
             (f32::from(viewport.width) - rail - ROSTER_WIDTH - outer_x - 4.).max(200.);
         // Keep the grid budget independent of notices and confirmation.
         let cover_height =
-            (f32::from(viewport.height) - if compact { 330. } else { 336. }).max(140.);
+            (f32::from(viewport.height) - if compact { 340. } else { 344. }).max(140.);
         self.covers.sync_tile_focus(self.stage == Stage::Covers, cx);
         let content = match self.stage {
             Stage::Covers => self
@@ -1953,21 +1946,6 @@ impl Render for AlbumsPane {
                     .when_some(self.config_error.clone(), |this, err| {
                         this.child(div().text_color(cx.theme().danger).child(err))
                     })
-                    .when_some(
-                        self.notice.as_ref().filter(|_| self.stage != Stage::Covers),
-                        |this, notice| {
-                            let (color, label) = album_notice_label(notice, cx);
-                            this.child(
-                                div()
-                                    .id("album-profile-notice")
-                                    .role(Role::Status)
-                                    .aria_label(label.clone())
-                                    .text_sm()
-                                    .text_color(color)
-                                    .child(label),
-                            )
-                        },
-                    )
                     .child(
                         div()
                             .relative()
@@ -1984,6 +1962,25 @@ impl Render for AlbumsPane {
                             )
                             .vertical_scrollbar(&self.stage_scroll),
                     )
+                    .when_some(
+                        self.notice
+                            .as_ref()
+                            .filter(|_| self.stage == Stage::Profile),
+                        |workspace, notice| {
+                            let (color, label) = album_notice_label(notice, cx);
+                            workspace.child(
+                                div()
+                                    .id("album-profile-notice")
+                                    .debug_selector(|| "album-profile-notice".into())
+                                    .role(Role::Status)
+                                    .aria_label(label.clone())
+                                    .flex_none()
+                                    .text_sm()
+                                    .text_color(color)
+                                    .child(label),
+                            )
+                        },
+                    )
                     .when(
                         self.stage == Stage::Profile
                             && (self.creating || self.draft.original_name.is_some()),
@@ -1995,6 +1992,14 @@ impl Render for AlbumsPane {
                                     .border_color(cx.theme().border),
                             )
                         },
+                    )
+                    .when(
+                        self.stage == Stage::Covers
+                            && (!self.albums.is_empty()
+                                || self.loading
+                                || self.covers.has_notice()
+                                || self.notice.is_some()),
+                        |workspace| workspace.child(self.render_cover_feedback(cx)),
                     )
                     .when(
                         self.stage == Stage::Covers && (!self.albums.is_empty() || self.loading),

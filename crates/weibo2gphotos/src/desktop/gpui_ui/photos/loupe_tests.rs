@@ -1158,7 +1158,7 @@ fn assert_photo_focus_frame(cx: &mut VisualTestContext, pending_thumbnail: bool)
 #[gpui::test]
 fn photo_keyboard_focus_paints_distinct_frame_without_tile_reflow(cx: &mut TestAppContext) {
     use crate::desktop::gpui_ui::{
-        appearance::Choice,
+        appearance::{DarkTheme, LightTheme},
         locale,
         preferences::{Language, Style},
         theme::{self, Preference},
@@ -1189,23 +1189,26 @@ fn photo_keyboard_focus_paints_distinct_frame_without_tile_reflow(cx: &mut TestA
         ]
         .map(|selector| cx.debug_bounds(selector).expect("compact tile layout"))
     };
-    for (palette, scheme, name, selected, pending_thumbnail) in [
+    for (light_theme, dark_theme, scheme, name, selected, pending_thumbnail) in [
         (
-            Choice::AyuLight,
+            LightTheme::AyuLight,
+            DarkTheme::Default,
             Preference::Light,
             "Ayu Light",
             false,
             false,
         ),
         (
-            Choice::SolarizedDark,
+            LightTheme::Default,
+            DarkTheme::SolarizedDark,
             Preference::Dark,
             "Solarized Dark",
             true,
             false,
         ),
         (
-            Choice::Default,
+            LightTheme::Default,
+            DarkTheme::Default,
             Preference::Dark,
             "Default Dark",
             true,
@@ -1215,8 +1218,9 @@ fn photo_keyboard_focus_paints_distinct_frame_without_tile_reflow(cx: &mut TestA
         cx.update(|window, app| {
             studio.update(app, |studio, cx| {
                 let mut style = Style::current(cx);
-                style.palette = palette;
-                style.theme = scheme;
+                style.light_theme = light_theme;
+                style.dark_theme = dark_theme;
+                style.color_scheme = scheme;
                 style.language = Language::En;
                 style.size = 18;
                 style.reduce_motion = true;
@@ -1300,7 +1304,7 @@ fn loupe_traps_real_tab_and_restores_the_original_tile_after_reorder(cx: &mut Te
     cx.simulate_keystrokes("1");
     studio.read_with(cx, |studio, _| {
         assert_eq!(
-            studio.theme,
+            studio.color_scheme,
             crate::desktop::gpui_ui::theme::Preference::Dark
         );
         assert_eq!(studio.page, Workspace::Photos);

@@ -15,7 +15,6 @@ use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    group_box::{GroupBox, GroupBoxVariants as _},
     scroll::ScrollableElement as _,
     skeleton::Skeleton,
     tooltip::Tooltip,
@@ -140,6 +139,10 @@ impl CoverSheet {
             #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
             job_result: None,
         }
+    }
+
+    pub(super) fn has_notice(&self) -> bool {
+        self.notice.is_some()
     }
 
     pub(super) fn picked_album_titles(&self) -> HashSet<&str> {
@@ -842,9 +845,10 @@ impl AlbumsPane {
         let label = self.cover_binding_label();
         div()
             .debug_selector(|| "cover-binding".into())
-            .w(px(224.))
+            .w(px(260.))
             .max_w_full()
-            .h(px(40.))
+            .h(gpui::rems(1.5))
+            .min_h(px(22.))
             .flex_none()
             .flex()
             .items_center()
@@ -861,7 +865,7 @@ impl AlbumsPane {
                     .role(Role::Status)
                     .aria_label(label)
                     .w_full()
-                    .whitespace_normal()
+                    .truncate()
                     .tooltip(move |window, cx| {
                         Tooltip::new(label).max_w(px(400.)).build(window, cx)
                     })
@@ -919,7 +923,15 @@ impl AlbumsPane {
                             .child(self.render_cover_targets(cx))
                             .when_some(current_cover, ParentElement::child),
                     )
-                    .when_some(pagination, ParentElement::child),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(self.render_cover_binding_badge(cx))
+                            .when_some(pagination, ParentElement::child),
+                    ),
             )
             .child(if let Some(album) = gallery {
                 self.render_cover_grid(album, visible, available, cx)
@@ -1227,11 +1239,12 @@ impl AlbumsPane {
         let busy = self.covers.applying || self.covers.picking;
         let has_text =
             cached_error.is_some() || self.covers.notice.is_some() || self.notice.is_some();
-        // Reserve room for a wrapped receipt alongside Retry without moving the gallery.
+        // Reserve room for Working… plus a readable scrollable receipt/error without
+        // clipping single-line text or shifting the gallery or left roster.
         div()
             .debug_selector(|| "cover-feedback-zone".into())
-            .h(gpui::rems(5.))
-            .min_h(px(80.))
+            .h(gpui::rems(2.75))
+            .min_h(px(44.))
             .flex_none()
             .child(
                 div()
@@ -1388,16 +1401,15 @@ impl AlbumsPane {
         &self,
         compact: bool,
         cx: &mut Context<'_, Self>,
-    ) -> GroupBox {
+    ) -> Stateful<Div> {
         let scope_ready = self.cover_scope_ready();
-        GroupBox::new()
+        div()
             .id("album-cover-actions")
-            .outline()
+            .debug_selector(|| "album-cover-actions".into())
             .flex_none()
-            .content_style({
-                let mut style = div().px_3().py_2().when(compact, Styled::p_2);
-                std::mem::take(style.style())
-            })
+            .pt_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
             .child(
                 div()
                     .flex()
@@ -2238,10 +2250,16 @@ mod tests {
         draw_album_frame(cx);
         let before = cover_geometry(&albums, cx)?;
         let first_album = cx.debug_bounds("album-roster-row-0")?;
+        let roster_footer = cx.debug_bounds("album-roster-footer")?;
+        let stage_content = cx.debug_bounds("album-stage-content")?;
         let feedback = cx.debug_bounds("cover-feedback-zone")?;
         assert!(
-            first_album.bottom() <= feedback.top(),
+            first_album.bottom() <= roster_footer.top(),
             "keep the roster usable"
+        );
+        assert!(
+            stage_content.bottom() <= feedback.top(),
+            "keep cover feedback below the stage viewport"
         );
         assert_eq!(before.2, 1);
         let db_token = w2g_db::db_version_token(&db_path);
@@ -2437,6 +2455,12 @@ mod tests {
         let pending = cx.debug_bounds("cover-job-pending")?;
         if cached_warning {
             let warning = cx.debug_bounds("cover-cached-error")?;
+            let viewport = cx.debug_bounds("cover-feedback-viewport")?;
+            let min_line_height = cx.update(|window, _| window.rem_size() * 1.25 + px(2.));
+            assert!(
+                viewport.size.height >= min_line_height,
+                "single-line feedback must not clip while busy: {viewport:?} < {min_line_height:?}"
+            );
             assert!(
                 pending.bottom() <= warning.top(),
                 "progress stays above the retained warning"
@@ -4264,5 +4288,71 @@ mod tests {
             picked: true,
         };
         assert!(cell_matches_saved_cover(&legacy_album, &legacy_cell));
+    }
+
+    #[gpui::test]
+    fn switching_between_cover_and_profile_keeps_tabs_header_and_roster_stationary(
+        cx: &mut TestAppContext,
+    ) {
+        const ALBUM: &str = "Stable Layout Album";
+        let (_home, db_path, albums, cx) =
+            open_cover_fixture(cx, &[(ALBUM, "500001")]).expect("mount Cover fixture");
+        seed_cover_sheet_candidates(&db_path, ALBUM, &albums, cx).expect("seed candidates");
+
+        let stable_geometry = |cx: &mut VisualTestContext| {
+            let stage_content = cx
+                .debug_bounds("album-stage-content")
+                .expect("album-stage-content");
+            (
+                cx.debug_bounds("album-stage-0").expect("Cover tab"),
+                cx.debug_bounds("album-stage-1").expect("Profile tab"),
+                cx.debug_bounds("album-roster-row-0").expect("roster row"),
+                cx.debug_bounds("album-roster-footer")
+                    .expect("roster footer"),
+                stage_content.top(),
+            )
+        };
+
+        for (width, height) in [(960., 560.), (1440., 900.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            draw_album_frame(cx);
+            let on_cover = stable_geometry(cx);
+
+            click_cover_control(cx, "album-stage-1");
+            albums.update(cx, |pane, cx| {
+                pane.notice = Some(Ok(super::super::AlbumReceipt::Label("Profile saved.")));
+                cx.notify();
+            });
+            draw_album_frame(cx);
+            assert_eq!(
+                stable_geometry(cx),
+                on_cover,
+                "{width}x{height}: switching Cover -> Profile must not shift tabs, roster, or stage top"
+            );
+            // Scrolling Profile all the way down must keep the pinned Profile notice visible.
+            let scroll = albums.read_with(cx, |pane, _| pane.stage_scroll.clone());
+            scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+            draw_album_frame(cx);
+            let notice = cx
+                .debug_bounds("album-profile-notice")
+                .expect("pinned profile notice");
+            assert!(
+                notice.top() >= px(0.) && notice.bottom() <= px(height),
+                "{width}x{height}: pinned profile notice {notice:?} must stay visible while scrolled"
+            );
+            assert_eq!(
+                stable_geometry(cx),
+                on_cover,
+                "{width}x{height}: scrolling Profile must keep shared header and roster stationary"
+            );
+
+            click_cover_control(cx, "album-stage-0");
+            draw_album_frame(cx);
+            assert_eq!(
+                stable_geometry(cx),
+                on_cover,
+                "{width}x{height}: switching Profile -> Cover must not shift tabs, roster, or stage top"
+            );
+        }
     }
 }

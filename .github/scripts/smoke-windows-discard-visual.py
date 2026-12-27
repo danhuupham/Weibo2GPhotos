@@ -92,7 +92,7 @@ def modal_ready(state, focus, client, dpi):
                     and stage.matches(nodes, target)[0]["id"] == stage.matches(inside, target)[0]["id"]
                     and stage.matches(nodes, target)[0]["rect"] == stage.matches(inside, target)[0]["rect"]
                     for target in (CONTENT, KEEP, DISCARD))
-            and not any(stage.matches(nodes, target) for target in (TIMER, SCHEDULE, DIRTY, DASHBOARD, ACCOUNTS))):
+            and not any(stage.focused(nodes, target) for target in (TIMER, SCHEDULE, DIRTY, DASHBOARD, ACCOUNTS))):
         return False
     host = stage.matches(nodes, DIALOG)[0]["rect"]
     card = stage.matches(inside, CONTENT)[0]["rect"]

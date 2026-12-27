@@ -294,7 +294,7 @@ struct CloseReview {
 pub(crate) struct StudioRoot {
     runtime: DesktopRuntime,
     focus: FocusHandle,
-    logo: Arc<gpui::Image>,
+    logo: Option<(u32, Arc<gpui::RenderImage>)>,
     page: Workspace,
     pending_route: Option<StudioRoute>,
     close_review: Option<CloseReview>,
@@ -322,7 +322,7 @@ pub(crate) struct StudioRoot {
     activity_notice_focus: FocusHandle,
     return_focus: Option<ReturnFocus>,
     hydration_started: bool,
-    theme: theme::Preference,
+    color_scheme: theme::Preference,
     preferences: Arc<preferences::PreferenceWrites>,
     style_write: Option<gpui::Task<()>>,
     style_failed: bool,
@@ -479,7 +479,7 @@ impl StudioRoot {
         Self::init_kit(cx);
         Launcher::bind_keys(cx);
         let style = preferences::Style::current(cx);
-        let saved_scheme = style.theme;
+        let saved_scheme = style.color_scheme;
         theme::update(cx, style, window.appearance());
         let dashboard = cx.new(|cx| DashboardPane::new(runtime.clone(), cx));
         let route = Self::subscribe(&dashboard, window, cx);
@@ -495,10 +495,7 @@ impl StudioRoot {
             preferences: preferences::PreferenceWrites::install(runtime.preferences_path(), cx),
             runtime,
             focus: focus.clone(),
-            logo: Arc::new(gpui::Image::from_bytes(
-                gpui::ImageFormat::Png,
-                crate::platform::assets::W2G_LOGO_PNG.to_vec(),
-            )),
+            logo: None,
             page: Workspace::Dashboard,
             pending_route: None,
             close_review: None,
@@ -526,7 +523,7 @@ impl StudioRoot {
             activity_notice_focus: cx.focus_handle(),
             return_focus: None,
             hydration_started: false,
-            theme: saved_scheme,
+            color_scheme: saved_scheme,
             style_write: None,
             style_failed: false,
         };
@@ -583,7 +580,7 @@ impl StudioRoot {
                 .title(tr("Studio quick launcher"))
                 .w(px(700.))
                 .entrance(DialogEntrance::None)
-                .overlay_closable(false)
+                .overlay_closable(true)
                 .close_button(false)
                 .on_ok(|_, _, _| false)
                 .on_cancel(|_, _, _| false);
@@ -616,7 +613,7 @@ impl StudioRoot {
 
     fn cycle_theme(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         let mut style = preferences::Style::current(cx);
-        style.theme = style.theme.next();
+        style.color_scheme = style.color_scheme.next();
         if let Some(pane) = self
             .settings
             .as_ref()
@@ -1068,11 +1065,25 @@ impl StudioRoot {
         cx.notify();
     }
 
-    fn rail_brand(&self, compact: bool, cx: &App) -> gpui::Div {
+    fn scaled_logo(&mut self, window: &mut Window, cx: &mut App) -> Arc<gpui::RenderImage> {
+        let target_px = logo_target_px(window.rem_size(), window.scale_factor());
+        if let Some((cached_px, image)) = &self.logo
+            && *cached_px == target_px
+        {
+            return Arc::clone(image);
+        }
+        let image = render_scaled_logo(target_px);
+        if let Some((_, previous)) = self.logo.replace((target_px, Arc::clone(&image))) {
+            cx.drop_image(previous, Some(window));
+        }
+        image
+    }
+
+    fn rail_brand(logo: Arc<gpui::RenderImage>, compact: bool, cx: &App) -> gpui::Div {
         h_flex()
             .gap_2()
             .py_2()
-            .child(gpui::img(Arc::clone(&self.logo)).size_8())
+            .child(gpui::img(logo).size_8())
             .when(!compact, |row| {
                 row.child(
                     v_flex()
@@ -1091,7 +1102,12 @@ impl StudioRoot {
             })
     }
 
-    fn render_rail(&self, compact: bool, cx: &Context<'_, Self>) -> Sidebar<SidebarMenu> {
+    fn render_rail(
+        &self,
+        logo: Arc<gpui::RenderImage>,
+        compact: bool,
+        cx: &Context<'_, Self>,
+    ) -> Sidebar<SidebarMenu> {
         let menu = Workspace::MAIN.into_iter().enumerate().map(|(ix, page)| {
             SidebarMenuItem::new(tr(page.label()))
                 .id(page.label())
@@ -1122,84 +1138,13 @@ impl StudioRoot {
                 |rail| rail.w_auto().collapsed(true),
                 |rail| rail.w(px(STUDIO_RAIL_WIDTH)).collapsible(false),
             )
-            .header(self.rail_brand(compact, cx))
+            .header(Self::rail_brand(logo, compact, cx))
             .child(SidebarMenu::new().children(menu))
             .footer(
                 self.dashboard
                     .read(cx)
                     .connections(compact, open_accounts, cx),
             )
-    }
-
-    fn render_overlay_context(
-        &self,
-        frame: gpui::Stateful<gpui::Div>,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let compact = content_viewport(window).width < px(COMPACT_RAIL_BREAKPOINT);
-        // Keep recognizable workspace context, not a second live view beneath
-        // the modal: mouse occlusion alone cannot remove keyboard/a11y actions.
-        let context = div()
-            .debug_selector(|| "studio-overlay-context".into())
-            .absolute()
-            .inset_0()
-            .flex()
-            .child(
-                v_flex()
-                    .flex_none()
-                    .h_full()
-                    .w(if compact {
-                        gpui_component::sidebar::COLLAPSED_WIDTH
-                    } else {
-                        px(STUDIO_RAIL_WIDTH)
-                    })
-                    .p_3()
-                    .when(compact, Styled::p_2)
-                    .gap_2()
-                    .bg(cx.theme().tokens.sidebar)
-                    .text_color(cx.theme().sidebar_foreground)
-                    .border_r_1()
-                    .border_color(cx.theme().sidebar_border)
-                    .child(self.rail_brand(compact, cx))
-                    .children(Workspace::MAIN.into_iter().enumerate().map(|(ix, page)| {
-                        let active = page == self.page.tab();
-                        h_flex()
-                            .min_h(px(40.))
-                            .gap_2()
-                            .rounded_md()
-                            .px_3()
-                            .when(compact, |row| row.px_2().justify_center())
-                            .when(active, |row| {
-                                row.bg(cx.theme().tokens.sidebar_accent)
-                                    .text_color(cx.theme().sidebar_accent_foreground)
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                            })
-                            .child(Icon::new(page.icon()).size_4())
-                            .when(!compact, |row| {
-                                row.child(div().flex_1().child(tr(page.label()))).child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child((ix + 1).to_string()),
-                                )
-                            })
-                    })),
-            )
-            .child(
-                div()
-                    .id("discard-workspace-heading")
-                    .role(Role::Heading)
-                    .aria_label(tr(self.page.tab().label()))
-                    .flex_1()
-                    .min_w_0()
-                    .px_5()
-                    .py_3()
-                    .text_2xl()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(tr(self.page.tab().label())),
-            );
-        frame.child(context)
     }
 
     fn render_toolbar(&self, compact: bool, cx: &Context<'_, Self>) -> gpui::Div {
@@ -1214,7 +1159,7 @@ impl StudioRoot {
         } else {
             ("Ctrl+K", tr("Quick launcher (Ctrl+K)"))
         };
-        let appearance = match self.theme {
+        let appearance = match self.color_scheme {
             theme::Preference::Light => IconName::Sun,
             theme::Preference::Dark => IconName::Moon,
             theme::Preference::System => IconName::Palette,
@@ -1285,8 +1230,8 @@ impl StudioRoot {
                                 Button::new("studio-theme")
                                     .ghost()
                                     .icon(appearance)
-                                    .accessibility_label(self.theme.label())
-                                    .tooltip(self.theme.label())
+                                    .accessibility_label(self.color_scheme.label())
+                                    .tooltip(self.color_scheme.label())
                                     .debug_selector(|| "studio-theme".to_owned())
                                     .on_click(cx.listener(|studio, _, window, cx| {
                                         studio.cycle_theme(window, cx);
@@ -1407,7 +1352,19 @@ fn refresh_in<T: 'static>(
 impl Render for StudioRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
-        let frame = div()
+        let shell_overlay_open =
+            self.discard_dialog.is_some() || self.activity_open || self.launcher.is_some();
+        let page = self.page;
+        let dialog_open = page == Workspace::Photos
+            && self
+                .photos
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).dialog_is_open());
+        let compact = content_viewport(window).width < px(COMPACT_RAIL_BREAKPOINT);
+        let logo = self.scaled_logo(window, cx);
+        let rail =
+            self.render_rail_shell(logo, compact, dialog_open || shell_overlay_open, window, cx);
+        div()
             .id("studio")
             .debug_selector(|| "studio-frame".into())
             .key_context("Studio")
@@ -1418,67 +1375,57 @@ impl Render for StudioRoot {
             .flex_col()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
-            .on_action(cx.listener(|_, _: &FocusPrev, window, cx| window.focus_prev(cx)));
-
-        // Kit mounts its native modal above a recognizable, noninteractive
-        // backdrop. Do not keep interactive or private workspace controls
-        // mounted underneath a shell review, sheet, or palette.
-        if self.discard_dialog.is_some() || self.activity_open || self.launcher.is_some() {
-            return self.render_overlay_context(frame, window, cx);
-        }
-
-        let frame = frame
-            .on_action(cx.listener(|root, _: &ToggleActivity, window, cx| {
-                root.toggle_activity(window, cx);
-            }))
-            .on_action(cx.listener(|root, _: &ToggleLauncher, window, cx| {
-                root.toggle_launcher(window, cx);
-            }));
-        let page = self.page;
-        let dialog_open = page == Workspace::Photos
-            && self
-                .photos
-                .as_ref()
-                .is_some_and(|pane| pane.read(cx).dialog_is_open());
-        let compact = content_viewport(window).width < px(COMPACT_RAIL_BREAKPOINT);
-        let rail = self.render_rail_shell(compact, dialog_open, window, cx);
-        frame
-            .on_action(cx.listener(|root, _: &DashboardTab, w, cx| {
-                root.navigate(StudioRoute::Workspace(Workspace::Dashboard), w, cx);
-            }))
-            .on_action(cx.listener(|root, _: &IssuesTab, w, cx| {
-                root.navigate(StudioRoute::Workspace(Workspace::Issues), w, cx);
-            }))
-            .on_action(cx.listener(|root, _: &HistoryTab, w, cx| {
-                root.navigate(StudioRoute::Workspace(Workspace::History), w, cx);
-            }))
-            .on_action(cx.listener(|root, _: &PhotosTab, w, cx| {
-                root.navigate(StudioRoute::Workspace(Workspace::Photos), w, cx);
-            }))
-            .on_action(cx.listener(|root, _: &AlbumsTab, w, cx| {
-                root.navigate(StudioRoute::Workspace(Workspace::Albums), w, cx);
-            }))
-            .on_action(cx.listener(|root, _: &SettingsTab, w, cx| {
-                root.navigate(StudioRoute::Workspace(Workspace::Settings), w, cx);
-            }))
-            .on_action(cx.listener(|root, _: &RefreshStudio, window, cx| {
-                root.refresh_status(window, cx);
-            }))
-            .on_action(
-                cx.listener(|root, _: &SaveWorkspace, window, cx| match root.page {
-                    Workspace::Settings => {
-                        refresh_in(root.settings.as_ref(), window, cx, SettingsPane::save);
-                    }
-                    Workspace::Albums => refresh_in(
-                        root.albums.as_ref(),
-                        window,
-                        cx,
-                        AlbumsPane::save_from_shortcut,
-                    ),
-                    _ => {}
-                }),
-            )
+            // Keep the live shell mounted beneath Kit Dialog/Sheet modals so
+            // opening or closing Quick Launcher, Activity, or Discard never
+            // blanks or shifts the workspace. Suppress Studio shortcuts while a
+            // shell overlay is open; Kit's modal Dialog/Sheet owns pointer
+            // occlusion, focus trapping, and modal accessibility isolation.
+            .when(!shell_overlay_open, |frame| {
+                frame
+                    .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
+                    .on_action(cx.listener(|_, _: &FocusPrev, window, cx| window.focus_prev(cx)))
+                    .on_action(cx.listener(|root, _: &ToggleActivity, window, cx| {
+                        root.toggle_activity(window, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &ToggleLauncher, window, cx| {
+                        root.toggle_launcher(window, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &DashboardTab, w, cx| {
+                        root.navigate(StudioRoute::Workspace(Workspace::Dashboard), w, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &IssuesTab, w, cx| {
+                        root.navigate(StudioRoute::Workspace(Workspace::Issues), w, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &HistoryTab, w, cx| {
+                        root.navigate(StudioRoute::Workspace(Workspace::History), w, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &PhotosTab, w, cx| {
+                        root.navigate(StudioRoute::Workspace(Workspace::Photos), w, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &AlbumsTab, w, cx| {
+                        root.navigate(StudioRoute::Workspace(Workspace::Albums), w, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &SettingsTab, w, cx| {
+                        root.navigate(StudioRoute::Workspace(Workspace::Settings), w, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &RefreshStudio, window, cx| {
+                        root.refresh_status(window, cx);
+                    }))
+                    .on_action(
+                        cx.listener(|root, _: &SaveWorkspace, window, cx| match root.page {
+                            Workspace::Settings => {
+                                refresh_in(root.settings.as_ref(), window, cx, SettingsPane::save);
+                            }
+                            Workspace::Albums => refresh_in(
+                                root.albums.as_ref(),
+                                window,
+                                cx,
+                                AlbumsPane::save_from_shortcut,
+                            ),
+                            _ => {}
+                        }),
+                    )
+            })
             .child(
                 div().flex().flex_1().min_h_0().child(rail).child(
                     div()
@@ -1487,17 +1434,20 @@ impl Render for StudioRoot {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(self.render_toolbar(compact, cx).when(dialog_open, |toolbar| {
-                            toolbar
-                                .relative()
-                                .child(loupe_input_shield("studio-loupe-toolbar-shield"))
-                        }))
+                        .child(
+                            self.render_toolbar(compact, cx).relative().when(
+                                dialog_open || shell_overlay_open,
+                                |toolbar| {
+                                    toolbar.child(loupe_input_shield("studio-loupe-toolbar-shield"))
+                                },
+                            ),
+                        )
                         .when(self.style_failed, |workspace| workspace.child(
                             div().px_5().text_color(cx.theme().warning).child(tr("Appearance could not be saved. Changes apply only to this session."))
                         ))
                         .children(
                             self.active_pane()
-                                .map(|pane| div().flex_1().min_h_0().child(pane)),
+                                .map(|pane| div().flex_1().min_h_0().debug_selector(|| "studio-active-pane".into()).child(pane)),
                         ),
                 ),
             )
@@ -1507,8 +1457,9 @@ impl Render for StudioRoot {
 impl StudioRoot {
     fn render_rail_shell(
         &self,
+        logo: Arc<gpui::RenderImage>,
         compact: bool,
-        dialog_open: bool,
+        shield_input: bool,
         window: &Window,
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
@@ -1519,22 +1470,95 @@ impl StudioRoot {
             .into_iter()
             .all(|extent| extent > px(0.) && extent.as_f32().is_finite())
         {
-            self.render_rail(compact, cx).into_any_element()
+            self.render_rail(logo, compact, cx).into_any_element()
         } else {
             div().into_any_element()
         };
-        if dialog_open {
-            div()
-                .relative()
-                .flex()
-                .flex_none()
-                .child(rail)
-                .child(loupe_input_shield("studio-loupe-rail-shield"))
-                .into_any_element()
-        } else {
-            rail
-        }
+        // Keep the wrapper nesting identical whether or not an overlay shields
+        // input so Sidebar retains its GPUI element identity and layout bounds.
+        div()
+            .debug_selector(|| "studio-rail".into())
+            .relative()
+            .flex()
+            .flex_none()
+            .h_full()
+            .child(rail)
+            .when(shield_input, |shell| {
+                shell.child(loupe_input_shield("studio-loupe-rail-shield"))
+            })
+            .into_any_element()
     }
+}
+
+fn logo_target_px(rem_size: Pixels, scale_factor: f32) -> u32 {
+    let physical = f32::from(rem_size) * 2. * scale_factor.max(1.);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped positive pixel edge in 16..=512 fits cleanly in u32"
+    )]
+    {
+        physical.round().clamp(16., 512.) as u32
+    }
+}
+
+fn decoded_logo_source() -> &'static image::RgbaImage {
+    static SOURCE: std::sync::OnceLock<image::RgbaImage> = std::sync::OnceLock::new();
+    SOURCE.get_or_init(|| {
+        image::load_from_memory(crate::platform::assets::W2G_LOGO_PNG)
+            .map_or_else(|_| image::RgbaImage::new(1, 1), |img| img.to_rgba8())
+    })
+}
+
+/// Pre-scale the bundled 512x512 logo to exact physical pixels using
+/// premultiplied-alpha Lanczos3 resampling so GPUI renders smooth edges at
+/// every text size and display scale factor without haloing.
+fn render_scaled_logo(target_px: u32) -> Arc<gpui::RenderImage> {
+    let source = decoded_logo_source();
+    let resized_bgra = if source.width() == target_px && source.height() == target_px {
+        let mut bgra = source.clone();
+        for pixel in bgra.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        bgra
+    } else {
+        let mut premul = image::Rgba32FImage::new(source.width(), source.height());
+        for (dst, src) in premul.pixels_mut().zip(source.pixels()) {
+            let a = f32::from(src[3]) / 255.;
+            dst.0 = [
+                (f32::from(src[0]) / 255.) * a,
+                (f32::from(src[1]) / 255.) * a,
+                (f32::from(src[2]) / 255.) * a,
+                a,
+            ];
+        }
+        let scaled = image::imageops::resize(
+            &premul,
+            target_px,
+            target_px,
+            image::imageops::FilterType::Lanczos3,
+        );
+        let mut bgra = image::RgbaImage::new(target_px, target_px);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "normalized channel values are clamped to 0.0..=1.0 before scaling to 0..=255"
+        )]
+        for (dst, src) in bgra.pixels_mut().zip(scaled.pixels()) {
+            let a = src[3].clamp(0., 1.);
+            let alpha = (a * 255.).round() as u8;
+            if alpha > 0 {
+                let r = ((src[0] / a).clamp(0., 1.) * 255.).round() as u8;
+                let g = ((src[1] / a).clamp(0., 1.) * 255.).round() as u8;
+                let b = ((src[2] / a).clamp(0., 1.) * 255.).round() as u8;
+                dst.0 = [b, g, r, alpha];
+            } else {
+                dst.0 = [0, 0, 0, 0];
+            }
+        }
+        bgra
+    };
+    Arc::new(gpui::RenderImage::new([image::Frame::new(resized_bgra)]))
 }
 
 fn loupe_input_shield(id: &'static str) -> impl IntoElement {
@@ -2149,7 +2173,7 @@ mod interaction_tests {
             cx.simulate_click(button.center(), Modifiers::default());
             studio.update(cx, |studio, cx| {
                 let _palette = paint_scope(cx);
-                assert_eq!(studio.theme, expected);
+                assert_eq!(studio.color_scheme, expected);
                 let mut kit_default = Theme::default();
                 let config = match mode {
                     ThemeMode::Light => ThemeRegistry::global(cx).default_light_theme(),
@@ -2357,7 +2381,7 @@ mod interaction_tests {
         cx.simulate_keystrokes("ctrl-k");
         studio.update(cx, |studio, _| {
             assert_eq!(studio.page, Workspace::Settings);
-            assert_eq!(studio.theme, theme::Preference::Dark);
+            assert_eq!(studio.color_scheme, theme::Preference::Dark);
             assert!(studio.launcher.is_some());
         });
         cx.simulate_input("appearance theme");
@@ -2367,7 +2391,7 @@ mod interaction_tests {
             let mut expected_light = Theme::default();
             expected_light
                 .apply_config(gpui_component::ThemeRegistry::global(cx).default_light_theme());
-            assert_eq!(studio.theme, theme::Preference::Light);
+            assert_eq!(studio.color_scheme, theme::Preference::Light);
             assert_eq!(cx.theme().background, expected_light.background);
             assert_eq!(studio.page, Workspace::Settings);
             assert!(studio.launcher.is_none());
@@ -2571,7 +2595,7 @@ mod interaction_tests {
         click(cx, "studio-theme");
         assert!(cx.debug_bounds("cancel-style").is_none());
         assert_eq!(
-            cx.update(|_, app| Style::current(app).theme),
+            cx.update(|_, app| Style::current(app).color_scheme),
             theme::Preference::Dark
         );
         assert!(!path.exists());
@@ -2593,7 +2617,7 @@ mod interaction_tests {
         cx.simulate_keystrokes(save);
         cx.run_until_parked();
         assert_eq!(saved().language, Language::Vi);
-        assert_eq!(saved().theme, theme::Preference::Light);
+        assert_eq!(saved().color_scheme, theme::Preference::Light);
 
         click(cx, "style-language-picker");
         click(cx, "style-option-English");
@@ -2606,7 +2630,7 @@ mod interaction_tests {
             cx.update(|_, app| Style::current(app).language),
             Language::En
         );
-        assert_eq!(saved().theme, theme::Preference::Light);
+        assert_eq!(saved().color_scheme, theme::Preference::Light);
         click(cx, "cancel-style");
         assert_eq!(cx.update(|_, app| Style::current(app)), saved());
         assert!(!temp.path().join("config.toml").exists());
@@ -2682,17 +2706,25 @@ mod interaction_tests {
                 click(cx, "cancel-style");
             }
         }
-        click(cx, "style-theme-picker");
+        click(cx, "style-light-theme-picker");
+        cx.simulate_input("Aurora Light");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("style-option-Solarized Light").is_none());
+        click(cx, "style-option-Aurora Light");
+        cx.update(|_, app| assert_eq!(theme::active_palette(app), "Aurora Light"));
+        click(cx, "style-dark-theme-picker");
         cx.simulate_input("Solarized Dark");
         cx.run_until_parked();
         assert!(cx.debug_bounds("style-option-Ayu Dark").is_none());
         click(cx, "style-option-Solarized Dark");
-        assert!(screen(cx).is_some_and(|tree| tree.contains("Solarized Light")));
+        // Changing Dark theme while Color scheme is Light preserves Aurora Light immediately.
+        cx.update(|_, app| assert_eq!(theme::active_palette(app), "Aurora Light"));
         click(cx, "apply-style");
         let saved = Style::parse(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved.language, Language::Vi);
-        assert_eq!(saved.theme, theme::Preference::Light);
-        assert_eq!(saved.palette, appearance::Choice::SolarizedDark);
+        assert_eq!(saved.color_scheme, theme::Preference::Light);
+        assert_eq!(saved.light_theme, appearance::LightTheme::AuroraLight);
+        assert_eq!(saved.dark_theme, appearance::DarkTheme::SolarizedDark);
         assert_eq!(saved.size, 18);
         assert!(!temp.path().join("config.toml").exists());
         assert!(!temp.path().join("state.sqlite3").exists());
@@ -2781,19 +2813,19 @@ mod interaction_tests {
             cx.update(|_, cx| (cx.theme().background, Style::current(cx)))
         };
         let default = color(cx);
-        click(cx, "style-theme-picker");
+        click(cx, "style-dark-theme-picker");
         cx.simulate_input("Ayu Dark");
         cx.run_until_parked();
         click(cx, "style-option-Ayu Dark");
         let (kit_bg, preview) = color(cx);
         assert_ne!(kit_bg, default.0);
-        assert_eq!(preview.palette, appearance::Choice::AyuDark);
+        assert_eq!(preview.dark_theme, appearance::DarkTheme::AyuDark);
         assert_eq!(preview.font, Typeface::System);
         click(cx, "cancel-style");
         assert_eq!(color(cx), default);
         assert!(!path.exists());
 
-        click(cx, "style-theme-picker");
+        click(cx, "style-dark-theme-picker");
         cx.simulate_input("Catppuccin Mocha");
         cx.run_until_parked();
         click(cx, "style-option-Catppuccin Mocha");
@@ -3337,9 +3369,10 @@ mod interaction_tests {
         cx.simulate_keystrokes("shift-tab");
         assert_focus(cx, keep)?;
 
-        // Click on the dimmed shell, not the card. No background command or discard.
+        // Click on the dimmed shell below the titlebar strip (y >= 34px), not the card.
+        // No background command or discard dismissal may occur.
         cx.simulate_click(
-            frame.origin + gpui::point(px(12.), px(12.)),
+            frame.origin + gpui::point(px(24.), frame.size.height - px(24.)),
             gpui::Modifiers::none(),
         );
         cx.simulate_keystrokes(if cfg!(target_os = "macos") {
@@ -3370,7 +3403,9 @@ mod interaction_tests {
             "native dialog surface is not centered: {card:?} in {frame:?}"
         );
         assert!(cx.debug_bounds("dialog-layer").is_some());
-        assert_eq!(cx.debug_bounds("studio-overlay-context"), Some(frame));
+        assert!(cx.debug_bounds("studio-rail").is_some());
+        assert!(cx.debug_bounds("studio-toolbar").is_some());
+        assert!(cx.debug_bounds("studio-active-pane").is_some());
         assert!(frame.contains(&card.origin) && frame.contains(&card.bottom_right()));
         assert!(card.contains(&content.origin) && card.contains(&content.bottom_right()));
         let expected_title_offset = cx.update(|window, _| window.rem_size() * 0.875);
@@ -3385,11 +3420,6 @@ mod interaction_tests {
         }
         assert!(tree.contains(language.translate("Discard unsaved changes?")));
         assert!(tree.contains(language.translate("Settings")));
-        assert!(
-            !tree.contains("12:34"),
-            "editable field is not mounted beneath the modal"
-        );
-        assert!(cx.debug_bounds("studio-toolbar").is_none());
         let tree = serde_json::from_str::<serde_json::Value>(&tree).ok()?;
         let nodes = tree["nodes"].as_object()?;
         assert!(nodes.values().any(|node| {
@@ -3401,23 +3431,11 @@ mod interaction_tests {
                 && node["aria"]["label"]
                     == language.translate("Your edits in this work area have not been saved.")
         }));
-        let mut actions = nodes
-            .values()
-            .map(|node| &node["aria"])
-            .filter(|aria| {
-                aria["on_action"].as_array().is_some_and(|items| {
-                    items.iter().any(|action| action.as_str() == Some("Click"))
-                })
-            })
-            .map(|aria| {
-                assert_eq!(aria["role"].as_str(), Some("Button"));
-                aria["label"].as_str()
-            })
-            .collect::<Option<Vec<_>>>()?;
-        actions.sort_unstable();
-        let mut expected = [keep, discard];
-        expected.sort_unstable();
-        assert_eq!(actions, expected, "only the dialog actions are clickable");
+        for expected in [keep, discard] {
+            assert!(nodes.values().any(|node| {
+                node["aria"]["role"] == "Button" && node["aria"]["label"].as_str() == Some(expected)
+            }));
+        }
 
         Some(frame)
     }
@@ -3699,6 +3717,242 @@ mod interaction_tests {
 
     fn fixture_runtime(home: &std::path::Path) -> DesktopRuntime {
         fixture_with_store(home, Arc::new(MemoryCredentialStore::default()))
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn appearance_light_and_dark_themes_stay_independent_without_layout_shift(
+        cx: &mut TestAppContext,
+    ) {
+        use preferences::{Language, Style};
+
+        let _locale = locale::lock_component_locale_for_test();
+        cx.update(|app| {
+            let mut style = Style::default();
+            style.language = Language::En;
+            app.set_global(style);
+        });
+        let temp = tempfile::tempdir().expect("isolated Studio home");
+        let runtime = fixture_runtime(temp.path());
+        let (_, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("6");
+        settings::select_page(cx, settings::Section::Appearance);
+        let language_before = cx
+            .debug_bounds("style-language-picker")
+            .expect("language picker below themes");
+
+        click(cx, "style-light-theme-picker");
+        click(cx, "style-option-Aurora Light");
+        click(cx, "style-dark-theme-picker");
+        click(cx, "style-option-Catppuccin Frappe");
+        // Dark color scheme renders Catppuccin Frappe while retaining Aurora Light.
+        cx.update(|_, app| {
+            assert_eq!(theme::active_palette(app), "Catppuccin Frappe");
+            let style = Style::current(app);
+            assert_eq!(style.light_theme, appearance::LightTheme::AuroraLight);
+            assert_eq!(style.dark_theme, appearance::DarkTheme::CatppuccinFrappe);
+        });
+        assert_eq!(
+            cx.debug_bounds("style-language-picker"),
+            Some(language_before),
+            "both theme pickers stay visible without shifting Settings rows"
+        );
+
+        click(cx, "style-color-scheme");
+        click(cx, "style-option-Light");
+        cx.update(|_, app| assert_eq!(theme::active_palette(app), "Aurora Light"));
+        assert_eq!(
+            cx.debug_bounds("style-language-picker"),
+            Some(language_before),
+            "changing Color scheme must not shift Settings rows"
+        );
+
+        // Toolbar cycle button switches cleanly back through System -> Dark without losing either theme.
+        click(cx, "studio-theme");
+        let system_expected = match cx.update(|window, _| window.appearance()) {
+            gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight => "Aurora Light",
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => {
+                "Catppuccin Frappe"
+            }
+        };
+        cx.update(|_, app| assert_eq!(theme::active_palette(app), system_expected));
+        assert_eq!(
+            cx.debug_bounds("style-language-picker"),
+            Some(language_before)
+        );
+
+        click(cx, "studio-theme");
+        cx.update(|_, app| assert_eq!(theme::active_palette(app), "Catppuccin Frappe"));
+        assert_eq!(
+            cx.debug_bounds("style-language-picker"),
+            Some(language_before)
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn quick_launcher_and_activity_keep_shell_geometry_and_dismiss_on_backdrop(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = locale::lock_component_locale_for_test();
+        let temp = tempfile::tempdir().expect("isolated Studio home");
+        let runtime = fixture_runtime(temp.path());
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).expect("StudioRoot"));
+        let shell_bounds = |cx: &mut gpui::VisualTestContext| {
+            [
+                "studio-rail",
+                "studio-toolbar",
+                "workspace-heading",
+                "studio-active-pane",
+            ]
+            .map(|selector| cx.debug_bounds(selector).expect(selector))
+        };
+        for (width, height) in [(960., 560.), (1440., 900.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let baseline = shell_bounds(cx);
+
+            // Quick Launcher opens without shifting shell chrome, blocks clicks on background
+            // controls, closes on backdrop click, and restores focus to its opener.
+            let launcher_focus = studio.read_with(cx, |root, _| root.launcher_button_focus.clone());
+            cx.update(|window, app| launcher_focus.focus(window, app));
+            cx.run_until_parked();
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-k"
+            } else {
+                "ctrl-k"
+            });
+            cx.run_until_parked();
+            assert!(studio.read_with(cx, |root, _| root.launcher.is_some()));
+            assert_eq!(
+                shell_bounds(cx),
+                baseline,
+                "{width}x{height}: Quick Launcher must not shift the Studio shell"
+            );
+            let rail = cx.debug_bounds("studio-rail").expect("rail");
+            // Click over a live background sidebar nav area (well below the 34px titlebar strip).
+            cx.simulate_click(
+                gpui::point(rail.center().x, rail.top() + px(140.)),
+                gpui::Modifiers::none(),
+            );
+            cx.run_until_parked();
+            assert!(
+                studio.read_with(cx, |root, _| root.launcher.is_none()),
+                "{width}x{height}: clicking the backdrop closes Quick Launcher"
+            );
+            assert_eq!(
+                studio.read_with(cx, |root, _| root.page),
+                Workspace::Dashboard,
+                "{width}x{height}: backdrop click over rail must not switch workspaces"
+            );
+            assert!(
+                cx.update(|window, _| launcher_focus.is_focused(window)),
+                "{width}x{height}: backdrop dismissal restores focus to Quick Launcher trigger"
+            );
+            assert_eq!(shell_bounds(cx), baseline);
+
+            // Activity opens without shifting shell chrome, closes on backdrop click,
+            // blocks background clicks, and restores focus to its opener.
+            let activity_focus = studio.read_with(cx, |root, _| root.activity_button_focus.clone());
+            cx.update(|window, app| activity_focus.focus(window, app));
+            cx.run_until_parked();
+            cx.simulate_keystrokes("ctrl-j");
+            cx.run_until_parked();
+            assert!(studio.read_with(cx, |root, _| root.activity_open));
+            assert_eq!(
+                shell_bounds(cx),
+                baseline,
+                "{width}x{height}: Activity sheet must not shift the Studio shell"
+            );
+            cx.simulate_click(
+                gpui::point(rail.center().x, rail.top() + px(140.)),
+                gpui::Modifiers::none(),
+            );
+            cx.run_until_parked();
+            assert!(
+                studio.read_with(cx, |root, _| !root.activity_open),
+                "{width}x{height}: clicking the backdrop closes Activity"
+            );
+            assert_eq!(
+                studio.read_with(cx, |root, _| root.page),
+                Workspace::Dashboard,
+                "{width}x{height}: backdrop click over rail must not switch workspaces"
+            );
+            assert!(
+                cx.update(|window, _| activity_focus.is_focused(window)),
+                "{width}x{height}: backdrop dismissal restores focus to Activity trigger"
+            );
+            assert_eq!(shell_bounds(cx), baseline);
+        }
+
+        // Discard dialog also keeps the live shell stationary and refuses backdrop dismissal.
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("6");
+        settings::select_page(cx, settings::Section::Appearance);
+        click(cx, "style-color-scheme");
+        click(cx, "style-option-Light");
+        let settings_baseline = shell_bounds(cx);
+        cx.simulate_keystrokes("1");
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |root, _| root.discard_dialog.is_some()));
+        assert_eq!(
+            shell_bounds(cx),
+            settings_baseline,
+            "Discard dialog must not shift the Studio shell"
+        );
+        let rail = cx.debug_bounds("studio-rail").expect("rail");
+        cx.simulate_click(
+            gpui::point(rail.center().x, rail.top() + px(140.)),
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        assert!(
+            studio.read_with(cx, |root, _| root.discard_dialog.is_some()),
+            "backdrop click below titlebar must not dismiss Discard"
+        );
+        assert!(cx.update(|window, cx| studio.read(cx).discard_keep_focus.is_focused(window)));
+        assert_eq!(
+            studio.read_with(cx, |root, _| root.page),
+            Workspace::Settings
+        );
+    }
+
+    #[test]
+    fn scaled_sidebar_logo_matches_physical_pixels_with_clean_bgra_alpha() {
+        assert_eq!(logo_target_px(px(14.), 1.0), 28);
+        assert_eq!(logo_target_px(px(16.), 1.0), 32);
+        assert_eq!(logo_target_px(px(16.), 1.25), 40);
+        assert_eq!(logo_target_px(px(18.), 1.5), 54);
+        assert_eq!(logo_target_px(px(16.), 2.0), 64);
+
+        for target in [32_u32, 48] {
+            let image = render_scaled_logo(target);
+            let size = image.size(0);
+            assert_eq!(size.width, gpui::DevicePixels(target as i32));
+            assert_eq!(size.height, gpui::DevicePixels(target as i32));
+            let bytes = image.as_bytes(0).expect("BGRA frame bytes");
+            assert_eq!(bytes.len(), (target * target * 4) as usize);
+            let mut opaque = 0usize;
+            let mut antialiased = 0usize;
+            for px in bytes.as_chunks::<4>().0 {
+                match px[3] {
+                    0 => assert_eq!(*px, [0, 0, 0, 0], "transparent pixels stay zeroed"),
+                    255 => opaque += 1,
+                    _ => antialiased += 1,
+                }
+            }
+            assert!(opaque > 0, "logo must contain opaque artwork pixels");
+            assert!(
+                antialiased > 0,
+                "Lanczos3 logo must produce smooth anti-aliased edge pixels"
+            );
+        }
     }
 
     fn fixture_with_store(

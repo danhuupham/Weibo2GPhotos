@@ -33,7 +33,7 @@ use w2g_core::config_profiles::{
 use w2g_core::shutdown::StopEvent;
 
 use super::activity::{DIAGNOSTICS_DISCLOSURE, diagnostics_clipboard};
-use super::appearance::Choice;
+use super::appearance::{DarkTheme, LightTheme, ThemeVariant, all_variant_names};
 use super::google_auth::{
     GoogleAuthDialogPhase, GoogleAuthDriver, GoogleDialogActions, GoogleSignInFlow,
     LiveGoogleAuthDriver, render_google_auth_dialog,
@@ -92,7 +92,6 @@ impl<T: Copy + PartialEq> SelectItem for PickerItem<T> {
     }
 }
 
-type ThemeList = SearchableVec<PickerItem<Choice>>;
 type SchemeList = Vec<PickerItem<Preference>>;
 type AppearanceList<T> = SearchableVec<PickerItem<T>>;
 type FontList = SearchableVec<FontItem>;
@@ -174,7 +173,8 @@ impl SelectItem for FontItem {
 }
 
 struct AppearancePickers {
-    theme: Entity<SelectState<ThemeList>>,
+    light_theme: Entity<SelectState<AppearanceList<LightTheme>>>,
+    dark_theme: Entity<SelectState<AppearanceList<DarkTheme>>>,
     scheme: Entity<SelectState<SchemeList>>,
     interface_language: Entity<SelectState<AppearanceList<Language>>>,
     text_size: Entity<SelectState<AppearanceList<u8>>>,
@@ -266,13 +266,17 @@ fn scheme_items(language: Language) -> SchemeList {
     .to_vec()
 }
 
-fn theme_items(language: Language) -> ThemeList {
+fn theme_items<T: Copy + PartialEq>(
+    default: T,
+    variants: &[ThemeVariant<T>],
+    language: Language,
+) -> AppearanceList<T> {
     let default = PickerItem {
-        value: Choice::Default,
+        value: default,
         label: language.translate("Default"),
     };
     let items = std::iter::once(default)
-        .chain(Choice::variants().map(|variant| PickerItem {
+        .chain(variants.iter().map(|variant| PickerItem {
             value: variant.id,
             label: variant.name,
         }))
@@ -353,15 +357,25 @@ impl AppearancePickers {
         let language = style.language.resolved();
         let scheme = cx.new(|cx| {
             let mut state = SelectState::new(scheme_items(language), None, window, cx);
-            state.set_selected_value(&style.theme, window, cx);
+            state.set_selected_value(&style.color_scheme, window, cx);
             state
         });
-        let theme = cx.new(|cx| {
-            let mut state =
-                SelectState::new(theme_items(language), None, window, cx).searchable(true);
-            state.set_selected_value(&style.palette, window, cx);
-            state
-        });
+        let light_theme = new_appearance_picker(
+            theme_items(LightTheme::Default, LightTheme::VARIANTS, language),
+            style.light_theme,
+            |style| &mut style.light_theme,
+            window,
+            cx,
+            subscriptions,
+        );
+        let dark_theme = new_appearance_picker(
+            theme_items(DarkTheme::Default, DarkTheme::VARIANTS, language),
+            style.dark_theme,
+            |style| &mut style.dark_theme,
+            window,
+            cx,
+            subscriptions,
+        );
         let interface_language = new_appearance_picker(
             appearance_items(Language::CHOICES, language),
             style.language,
@@ -384,24 +398,13 @@ impl AppearancePickers {
             |pane, _, event: &SelectEvent<SchemeList>, cx| {
                 if let SelectEvent::Confirm(Some(next)) = event {
                     let mut style = Style::current(cx);
-                    if style.theme != *next {
-                        style.theme = *next;
+                    if style.color_scheme != *next {
+                        style.color_scheme = *next;
                         pane.preview(style, cx);
                     }
                 }
             },
         ));
-        subscriptions.push(
-            cx.subscribe(&theme, |pane, _, event: &SelectEvent<ThemeList>, cx| {
-                if let SelectEvent::Confirm(Some(next)) = event {
-                    let mut style = Style::current(cx);
-                    if style.palette != *next {
-                        style.palette = *next;
-                        pane.preview(style, cx);
-                    }
-                }
-            }),
-        );
         subscriptions.push(cx.subscribe(
             &font.state,
             |pane, _, event: &SelectEvent<FontList>, cx| {
@@ -415,7 +418,8 @@ impl AppearancePickers {
             },
         ));
         Self {
-            theme,
+            light_theme,
+            dark_theme,
             scheme,
             interface_language,
             text_size,
@@ -432,21 +436,29 @@ impl AppearancePickers {
             self.scheme.update(cx, |state, cx| {
                 state.set_items(scheme_items(language), window, cx);
             });
-            self.theme.update(cx, |state, cx| {
-                state.set_items(theme_items(language), window, cx);
-            });
         }
         // set_selected_value clears a Kit search. Do not call it on passive renders.
-        if self.theme.read(cx).selected_value() != Some(&style.palette) {
-            self.theme.update(cx, |state, cx| {
-                state.set_selected_value(&style.palette, window, cx);
-            });
-        }
-        if self.scheme.read(cx).selected_value() != Some(&style.theme) {
+        if self.scheme.read(cx).selected_value() != Some(&style.color_scheme) {
             self.scheme.update(cx, |state, cx| {
-                state.set_selected_value(&style.theme, window, cx);
+                state.set_selected_value(&style.color_scheme, window, cx);
             });
         }
+        sync_appearance_picker(
+            &self.light_theme,
+            style.light_theme,
+            language_changed
+                .then(|| theme_items(LightTheme::Default, LightTheme::VARIANTS, language)),
+            window,
+            cx,
+        );
+        sync_appearance_picker(
+            &self.dark_theme,
+            style.dark_theme,
+            language_changed
+                .then(|| theme_items(DarkTheme::Default, DarkTheme::VARIANTS, language)),
+            window,
+            cx,
+        );
         sync_appearance_picker(
             &self.interface_language,
             style.language,
@@ -3335,12 +3347,10 @@ impl Section {
                     .map(|&(_, label)| label),
             )
             .chain((self == Self::Appearance).then_some("Color scheme"))
+            .chain((self == Self::Appearance).then_some("Light theme"))
+            .chain((self == Self::Appearance).then_some("Dark theme"))
             .chain((self == Self::Appearance).then_some("Default"))
-            .chain(
-                Choice::variants()
-                    .filter(|_| self == Self::Appearance)
-                    .map(|variant| variant.name),
-            );
+            .chain(all_variant_names().filter(|_| self == Self::Appearance));
         let mut terms = terms.to_owned();
         push_search_key(&mut terms, self.label_key());
         if self == Self::Schedule {
@@ -3569,24 +3579,17 @@ impl SettingsPane {
                 None,
             ),
             picker(
-                "Theme",
-                "style-theme-picker",
-                &self.pickers.theme,
+                "Light theme",
+                "style-light-theme-picker",
+                &self.pickers.light_theme,
                 Some(tr("Search themes")),
             ),
-            SettingItem::render(|_, _, cx| {
-                let _palette = paint_scope(cx);
-                note(
-                    gpui::text!(
-                        id = "active-palette-text",
-                        message("Active palette: {}", &[&super::theme::active_palette(cx)])
-                    ),
-                    cx,
-                )
-                .min_w_0()
-                .truncate()
-            })
-            .id("active-palette"),
+            picker(
+                "Dark theme",
+                "style-dark-theme-picker",
+                &self.pickers.dark_theme,
+                Some(tr("Search themes")),
+            ),
             picker(
                 "Language",
                 "style-language-picker",
@@ -4014,7 +4017,7 @@ mod tests {
             (Section::Appearance, RESET_STYLE_LABEL),
         ]
         .into_iter()
-        .chain(Choice::variants().map(|variant| (Section::Appearance, variant.name)))
+        .chain(all_variant_names().map(|name| (Section::Appearance, name)))
         {
             for language in [Language::En, Language::Vi] {
                 let label = language.translate(label);
@@ -4957,7 +4960,7 @@ mod tests {
                     .update(cx, |input, cx| input.set_value("73", window, cx));
                 pane.refresh_dirty(cx);
                 let mut style = Style::current(cx);
-                style.theme = if style.theme == Preference::Light {
+                style.color_scheme = if style.color_scheme == Preference::Light {
                     Preference::Dark
                 } else {
                     Preference::Light
@@ -6044,7 +6047,7 @@ mod tests {
                 assert!(cx.update(|window, _| focus.is_focused(window)), "{query}");
                 for (section, selector) in [
                     (Schedule, "timer-0"),
-                    (Appearance, "style-theme-picker"),
+                    (Appearance, "style-light-theme-picker"),
                     (Connections, "settings-connections-content"),
                 ] {
                     assert_eq!(
@@ -6073,7 +6076,8 @@ mod tests {
             focus_search(cx);
             cx.simulate_input("theme");
             redraw(cx);
-            assert!(cx.debug_bounds("style-theme-picker").is_some());
+            assert!(cx.debug_bounds("style-light-theme-picker").is_some());
+            assert!(cx.debug_bounds("style-dark-theme-picker").is_some());
             let center = cx.debug_bounds("settings-form-viewport")?.center();
             scroll_at(cx, center, -1_500.);
             assert!(
@@ -6132,7 +6136,7 @@ mod tests {
             let (studio, cx, _temp) = compact_settings(cx, Language::Vi)?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
             let focus = pane.read_with(cx, |pane, app| pane.settings.focus_handle(app));
-            let original = cx.update(|_, app| Style::current(app).theme);
+            let original = cx.update(|_, app| Style::current(app).color_scheme);
             select_page(cx, Section::Appearance);
             click(cx, "style-color-scheme")?;
             click(cx, "style-option-Sáng")?;
@@ -6163,17 +6167,21 @@ mod tests {
                 pane.read_with(cx, |pane, app| pane.settings.read(app).query(app)),
                 "cỡ chữ"
             );
-            assert!(cx.debug_bounds("style-theme-picker").is_some());
+            assert!(cx.debug_bounds("style-light-theme-picker").is_some());
+            assert!(cx.debug_bounds("style-dark-theme-picker").is_some());
             assert!(cx.debug_bounds("settings-no-results").is_none());
             assert_eq!(cx.debug_bounds("apply-style"), Some(apply));
             assert_eq!(cx.debug_bounds("cancel-style"), Some(cancel));
             assert_eq!(
-                cx.update(|_, app| Style::current(app).theme),
+                cx.update(|_, app| Style::current(app).color_scheme),
                 Preference::Light
             );
 
             click(cx, "cancel-style")?;
-            assert_eq!(cx.update(|_, app| Style::current(app).theme), original);
+            assert_eq!(
+                cx.update(|_, app| Style::current(app).color_scheme),
+                original
+            );
             Some(())
         }
 
@@ -6357,7 +6365,7 @@ mod tests {
             select_page(cx, Section::Appearance);
             pane.update(cx, |pane, cx| {
                 let mut style = Style::current(cx);
-                style.palette = Choice::AyuDark;
+                style.dark_theme = DarkTheme::AyuDark;
                 pane.preview(style, cx);
             });
             redraw(cx);
@@ -6379,8 +6387,8 @@ mod tests {
             scroll_at(cx, form.center(), -1500.);
             click(cx, "reset-style")?;
             assert_eq!(
-                cx.update(|_, app| Style::current(app).palette),
-                Choice::Default,
+                cx.update(|_, app| Style::current(app).dark_theme),
+                DarkTheme::Default,
                 "the Settings button remains operable with five notices"
             );
             assert!(!tree(cx)?.contains("Appearance completion fixture"));

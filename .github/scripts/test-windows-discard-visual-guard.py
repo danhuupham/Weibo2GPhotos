@@ -125,12 +125,16 @@ class VisualGuardTests(unittest.TestCase):
     def test_modal_requires_exact_scope_focus_and_centered_geometry(self):
         self.assertTrue(visual.modal_ready(modal(), visual.KEEP, CLIENT, 96))
         self.assertTrue(visual.modal_ready(modal(visual.DISCARD), visual.DISCARD, CLIENT, 96))
+        # Live unfocused background controls stay mounted behind the modal dialog.
+        live_behind = modal()
+        live_behind["all"].extend([node(visual.TIMER), node(visual.ACCOUNTS), node(visual.DASHBOARD)])
+        self.assertTrue(visual.modal_ready(live_behind, visual.KEEP, CLIENT, 96))
         for label, change in (
                 ("off center", lambda s: s["all"][0].update(rect=(10, 10, 540, 160))),
                 ("off client", lambda s: s["inside"][0].update(rect=(1000, 310, 124, 34))),
                 ("wrong scope", lambda s: s["inside"][0].update(id="other")),
-                ("background", lambda s: s["all"].append(node(visual.TIMER))),
-                ("background Accounts", lambda s: s["all"].append(node(visual.ACCOUNTS))),
+                ("focused background", lambda s: s["all"].append(node(visual.TIMER, True))),
+                ("focused background Accounts", lambda s: s["all"].append(node(visual.ACCOUNTS, True))),
                 ("foreign content", lambda s: s["inside"].pop(0)),
                 ("duplicate content", lambda s: s["all"].append(s["all"][1].copy())),
                 ("duplicate", lambda s: s["all"].append(node(visual.DISCARD)))):

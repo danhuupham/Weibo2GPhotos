@@ -11,7 +11,7 @@ use w2g_core::paths::write_json_atomic;
 pub(super) use super::locale::Language;
 use super::{
     StudioRoot,
-    appearance::Choice,
+    appearance::{DarkTheme, LightTheme},
     theme::{self, Preference},
 };
 
@@ -20,7 +20,7 @@ const MAX_FONT_FAMILY_BYTES: usize = 160;
 const SYSTEM_FONT_FAMILY: &str = ".SystemUIFont";
 const PLEX_SANS: &str = "IBM Plex Sans";
 const PLEX_SERIF: &str = "IBM Plex Serif";
-const STYLE_VERSION: u8 = 5;
+const STYLE_VERSION: u8 = 6;
 
 static SYSTEM_LANGUAGE: std::sync::OnceLock<Language> = std::sync::OnceLock::new();
 
@@ -147,8 +147,9 @@ impl FontCatalog {
 #[serde(deny_unknown_fields)]
 pub(super) struct Style {
     version: u8,
-    pub(super) theme: Preference,
-    pub(super) palette: Choice,
+    pub(super) color_scheme: Preference,
+    pub(super) light_theme: LightTheme,
+    pub(super) dark_theme: DarkTheme,
     pub(super) language: Language,
     pub(super) font: Typeface,
     pub(super) size: u8,
@@ -159,8 +160,9 @@ impl Default for Style {
     fn default() -> Self {
         Self {
             version: STYLE_VERSION,
-            palette: Choice::Default,
-            theme: Preference::Dark,
+            color_scheme: Preference::Dark,
+            light_theme: LightTheme::Default,
+            dark_theme: DarkTheme::Default,
             language: Language::System,
             font: Typeface::System,
             size: 16,
@@ -281,7 +283,7 @@ impl StudioRoot {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.theme = style.theme;
+        self.color_scheme = style.color_scheme;
         theme::update(cx, style, window.appearance());
         cx.refresh_windows();
     }
@@ -310,8 +312,9 @@ mod tests {
     #[test]
     fn style_round_trips_native_fields_and_rejects_legacy_or_unknown_schemas() {
         let style = Style {
-            theme: Preference::System,
-            palette: Choice::SolarizedDark,
+            color_scheme: Preference::System,
+            light_theme: LightTheme::AuroraLight,
+            dark_theme: DarkTheme::SolarizedDark,
             language: Language::Vi,
             font: Typeface::Serif,
             size: 18,
@@ -339,11 +342,15 @@ mod tests {
         assert!(Style::parse(&serde_json::to_vec(&value).unwrap()).is_none());
 
         for legacy_or_invalid in [
+            r#"{"version":5,"theme":"dark","palette":"solarized-dark","language":"en","font":"system","size":16,"reduce_motion":false}"#,
             r#"{"version":4,"theme":"dark","palette":"classic","language":"en","font":"system","size":16,"compact":false,"contrast":false,"reduce_motion":false}"#,
             r#"{"version":1,"theme":"system","language":"vi","font":"serif","size":18,"compact":true,"contrast":false,"reduce_motion":true,"accent":[7399375,24915]}"#,
+            &String::from_utf8(bytes.clone())
+                .unwrap()
+                .replace("solarized-dark", "aurora-light"),
             &String::from_utf8(bytes)
                 .unwrap()
-                .replace("solarized-dark", "untrusted-custom"),
+                .replace("aurora-light", "untrusted-custom"),
         ] {
             assert!(
                 Style::parse(legacy_or_invalid.as_bytes()).is_none(),

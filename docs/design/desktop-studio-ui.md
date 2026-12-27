@@ -68,18 +68,22 @@ also cover a queued resize that has not been sampled by a frame.
 | `Ctrl+S` | Save the active workspace's eligible edits |
 
 Unsaved album or settings edits prompt before a workspace change discards
-them. A centered GPUI Kit dialog shows dimmed, noninteractive workspace
-context without exposing background controls to keyboard or accessibility input. **Keep editing** has visible
-initial focus; Escape keeps the draft and restores the previous input when
-available. Tab moves only between the two dialog actions, and clicking the
-backdrop does not dismiss the dialog. Holding Enter cannot carry a discard
-into the next confirmation. Quick Launcher hosts command search in a separate
-Kit dialog and routes to the selected workspace or
-album; its sync actions use the same runtime as the visible controls. If you Tab
-to the top-bar launcher button and press Enter, Escape returns focus to that
-button. Press Enter to reopen it. Workspace and refresh shortcuts are available
-after you close the launcher. Activity opens in a right-hand Kit sheet. If you
-open it from the toolbar, Escape or Ctrl+J returns focus to the Activity button.
+them. A centered GPUI Kit modal dialog keeps the live workspace visible beneath
+a dimmed backdrop that occludes pointer input, traps keyboard focus, blocks
+background workspace shortcuts and exposes the dialog as modal (`aria-modal`)
+to assistive technology. **Keep editing** has visible initial focus; Escape
+keeps the draft and restores the previous input when available. Tab moves only
+between the two dialog actions, and clicking the backdrop does not dismiss the
+dialog. Holding Enter cannot carry a discard into the next confirmation. Quick
+Launcher hosts command search in a separate Kit dialog over the live workspace,
+dismisses on Escape or a backdrop click, and routes to the selected workspace
+or album; its sync actions use the same runtime as the visible controls. If you
+Tab to the top-bar launcher button and press Enter, Escape returns focus to
+that button. Press Enter to reopen it. Workspace and refresh shortcuts are
+available after you close the launcher. Activity opens in a right-hand Kit
+sheet over the live workspace and dismisses on Escape, Ctrl+J or a backdrop
+click. If you open it from the toolbar, Escape or Ctrl+J returns focus to the
+Activity button.
 
 #### Active jobs
 
@@ -326,13 +330,15 @@ clear the Settings query and open that page without changing other drafts.
 [Preferences](../../crates/weibo2gphotos/src/desktop/gpui_ui/preferences.rs)
 live in the app home as `studio-preferences.json`. Normal exit flushes the
 latest applied choice even if a previous write is still running. In
-Settings, **Color scheme** selects System, Light or Dark. **Theme** selects
-GPUI Kit's unmodified **Default** light/dark theme or a bundled GPUI Kit JSON
-palette (`Aurora`, `Ayu`, `Catppuccin`, `Solarized`) by name; type to filter
-the dropdown. **Default font** searches the system and bundled font families
-without downloading anything. If a chosen family is unavailable, Studio uses
-the system font without discarding your choice. Album Status count cells use
-tabular digits in the active font when native shaping confirms equal advances;
+Settings, **Color scheme** selects System, Light or Dark. **Light theme** and
+**Dark theme** independently choose GPUI Kit's unmodified **Default** theme or
+a bundled GPUI Kit JSON theme (`Aurora Light`, `Ayu`, `Catppuccin`,
+`Solarized`) for each mode; both pickers stay visible and searchable so
+changing Color scheme never shifts layout or overrides the other mode's pick.
+**Default font** searches the system and bundled font families without
+downloading anything. If a chosen family is unavailable, Studio uses the system
+font without discarding your choice. Album Status count cells use tabular
+digits in the active font when native shaping confirms equal advances;
 otherwise they try the bundled monospace face or GPUI Kit's monospace family.
 Textual cells inherit the active font.
 Select **Apply appearance and language** (or press Ctrl/Cmd+S on **Appearance
@@ -342,9 +348,10 @@ Resetting appearance defaults does not reset the selected language.
 
 ```json
 {
-  "version": 5,
-  "theme": "dark",
-  "palette": "solarized-dark",
+  "version": 6,
+  "color_scheme": "dark",
+  "light_theme": "aurora-light",
+  "dark_theme": "solarized-dark",
   "language": "system",
   "font": "system",
   "size": 16,
@@ -352,16 +359,14 @@ Resetting appearance defaults does not reset the selected language.
 }
 ```
 
-Choose `dark`, `light` or `system` for the color scheme (`theme`), `default`
-or a bundled palette ID for `palette`, `en`, `vi` or `system` for language,
-and 14, 16 or 18 for size. For `font`, use `system`, `sans` (IBM Plex Sans),
-`serif` (IBM Plex Serif), or a named family object (`{"family": "..."}`).
-Only the selected value is saved, never the installed font list.
-A bundled palette follows the color scheme using its own light or dark partner.
-If a family has no partner in that scheme (for example Aurora in Dark), Studio
-uses GPUI Kit's Default theme for that scheme until the matching scheme
-returns. Your saved choice does not change. All palettes work offline.
-An unreadable or legacy preferences file falls back to defaults.
+Choose `dark`, `light` or `system` for `color_scheme`, `default` or a bundled
+light theme ID for `light_theme`, `default` or a bundled dark theme ID for
+`dark_theme`, `en`, `vi` or `system` for language, and 14, 16 or 18 for size.
+For `font`, use `system`, `sans` (IBM Plex Sans), `serif` (IBM Plex Serif), or
+a named family object (`{"family": "..."}`). Only the selected value is saved,
+never the installed font list. All bundled themes work offline and each picker
+only offers themes that match its mode. An unreadable or legacy preferences
+file falls back to defaults.
 
 Studio uses [`rust-i18n`](../../crates/weibo2gphotos/src/lib.rs) following GPUI
 Kit's i18n architecture (`rust_i18n::i18n!("locales", fallback = "en")`,
