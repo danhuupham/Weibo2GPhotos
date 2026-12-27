@@ -1,0 +1,228 @@
+use crate::search::SectionExt;
+use crate::state::Toggle;
+use crate::view::{button, note, warning};
+use crate::{DEFAULT_FONT_LABEL, RESET_STYLE_LABEL, SettingsPane};
+use gpui::prelude::*;
+use gpui::{Context, Div, Entity, Window, div};
+use gpui_component::button::ButtonVariants;
+use gpui_component::select::{Select, SelectState};
+use gpui_component::setting::{SettingField, SettingGroup, SettingItem};
+use gpui_component::{ActiveTheme, h_flex, v_flex};
+use w2g_studio_core::input::modal_open;
+use w2g_studio_core::locale::tr;
+use w2g_studio_core::preferences::Style;
+use w2g_studio_core::route::SettingsSection as Section;
+use w2g_studio_core::theme::paint_scope;
+
+impl SettingsPane {
+    pub(crate) fn general(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
+        let result = v_flex().gap_3();
+        if cfg!(windows) {
+            let unavailable = self
+                .app
+                .as_ref()
+                .is_some_and(|app| app.config_error.is_some());
+            let (status, color) = if let Some(error) = &self.general_error {
+                (error.clone(), cx.theme().warning)
+            } else if self.saving_settings == Some(Section::General) {
+                (tr("Saving…").to_owned(), cx.theme().muted_foreground)
+            } else if unavailable {
+                (
+                    tr("Configuration unavailable. Refresh Studio after fixing config.toml.")
+                        .to_owned(),
+                    cx.theme().warning,
+                )
+            } else if self.general_dirty() {
+                (
+                    tr("Unsaved preferences").to_owned(),
+                    cx.theme().muted_foreground,
+                )
+            } else if self.app.is_none() {
+                (
+                    tr("Checking Studio status…").to_owned(),
+                    cx.theme().muted_foreground,
+                )
+            } else {
+                (tr("Ready").to_owned(), cx.theme().muted_foreground)
+            };
+            let can_save = self.general_dirty() && self.general_flags_editable();
+            let can_revert = (self.general_dirty() || self.general_error.is_some())
+                && self.saving_settings.is_none();
+            result
+                .child(
+                    v_flex().gap_2().items_start()
+                        .child(div().debug_selector(|| "settings-at-login".into()).child(
+                            self.toggle_control(
+                                "at-login",
+                                tr("Start in the tray when I sign in to Windows"),
+                                Toggle::StartAtLogin,
+                                window,
+                                cx,
+                            ),
+                        ))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-close-to-tray".into())
+                                .child(self.toggle_control(
+                                    "close-to-tray",
+                                    tr("Keep Studio in the tray when I close the window"),
+                                    Toggle::CloseToTray,
+                                    window,
+                                    cx,
+                                )),
+                        ),
+                )
+                .child(
+                    h_flex().gap_2()
+                        .flex_wrap()
+                        .child(
+                            button(
+                                "save-general",
+                                tr("Save General"),
+                                can_save,
+                                cx.listener(|this, _, window, cx| this.save_general(window, cx)),
+                            )
+                            .primary()
+                            .debug_selector(|| "settings-save-general".into()),
+                        )
+                        .child(
+                            button(
+                                "revert-general",
+                                tr("Revert Draft"),
+                                can_revert,
+                                cx.listener(|this, _, _, cx| this.revert_general(cx)),
+                            )
+                            .debug_selector(|| "settings-revert-general".into()),
+                        ),
+                )
+                .child(
+                    note(gpui::text!(id = "settings-general-status", status), cx).text_color(color),
+                )
+                .when(unavailable && self.general_error.is_some(), |card| {
+                    card.child(warning(
+                        gpui::text!(
+                            id = "settings-general-config-unavailable",
+                            tr("Configuration unavailable. Refresh Studio after fixing config.toml.")
+                        ),
+                        cx,
+                    ))
+                })
+        } else {
+            result.child(note(
+                gpui::text!(
+                    id = "settings-general-platform",
+                    tr("Recurring jobs run while Studio is open. Linux Studio has no tray or login launcher and quits when you close the window.")
+                ),
+                cx,
+            ))
+        }
+    }
+}
+
+impl SettingsPane {
+    pub(crate) fn appearance(&self, modal_inert: bool, cx: &Context<'_, Self>) -> SettingGroup {
+        let pane = cx.entity();
+        let reset = pane.clone();
+        let items = [
+            picker(
+                "Color scheme",
+                "style-color-scheme",
+                &self.pickers.scheme,
+                None,
+            ),
+            picker(
+                "Light theme",
+                "style-light-theme-picker",
+                &self.pickers.light_theme,
+                Some(tr("Search themes")),
+            ),
+            picker(
+                "Dark theme",
+                "style-dark-theme-picker",
+                &self.pickers.dark_theme,
+                Some(tr("Search themes")),
+            ),
+            picker(
+                "Language",
+                "style-language-picker",
+                &self.pickers.interface_language,
+                Some(tr("Search options")),
+            ),
+            picker(
+                DEFAULT_FONT_LABEL,
+                "style-font-picker",
+                &self.pickers.font.state,
+                Some(tr("Search fonts")),
+            ),
+            picker(
+                "Text size",
+                "style-text-size-picker",
+                &self.pickers.text_size,
+                Some(tr("Search options")),
+            ),
+            SettingItem::new(
+                tr("Reduce motion"),
+                SettingField::switch(
+                    |cx| Style::current(cx).reduce_motion,
+                    move |checked, cx| {
+                        pane.update(cx, |pane, cx| {
+                            let mut style = Style::current(cx);
+                            style.reduce_motion = checked;
+                            pane.preview(style, cx);
+                        });
+                    },
+                ),
+            )
+            .disabled(modal_inert)
+            .id("reduce-motion"),
+            SettingItem::render(move |_, _, cx| {
+                let _palette = paint_scope(cx);
+                h_flex().child(reset.update(cx, |_, cx| {
+                    button(
+                        "reset-style",
+                        tr(RESET_STYLE_LABEL),
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            this.preview(
+                                Style::default().with_language(Style::current(cx).language),
+                                cx,
+                            );
+                        }),
+                    )
+                    .outline()
+                    .debug_selector(|| "reset-style".into())
+                }))
+            })
+            .id("reset"),
+        ];
+        SettingGroup::new().items(items.map(|item| item.keywords(Section::Appearance.keywords())))
+    }
+}
+
+pub(crate) fn picker<D: gpui_component::select::SelectDelegate + 'static>(
+    label: &'static str,
+    id: &'static str,
+    state: &Entity<SelectState<D>>,
+    search: Option<&'static str>,
+) -> SettingItem {
+    let state = state.clone();
+    let title = tr(label);
+    SettingItem::new(
+        title,
+        SettingField::render(move |_, window, cx| {
+            div()
+                .w_48()
+                .max_w_full()
+                .debug_selector(move || id.to_owned())
+                .child(
+                    Select::new(&state)
+                        .id(id)
+                        .w_full()
+                        .disabled(modal_open(window, cx))
+                        .accessibility_label(title)
+                        .when_some(search, Select::search_placeholder),
+                )
+        }),
+    )
+    .id(id)
+}

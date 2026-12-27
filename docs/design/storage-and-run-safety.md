@@ -239,13 +239,13 @@ batch with records already half written.
 
 ### The single-instance lock
 
-[`dispatch.rs`](../../crates/weibo2gphotos/src/cli/dispatch.rs) defines the CLI
+[`locks.rs`](../../crates/weibo2gphotos/src/cli/dispatch/locks.rs) defines the CLI
 lock policy. [`cli.rs`](../../crates/weibo2gphotos/src/cli.rs) declares
 the flags. Studio sync/watch/album writes follow the same protocol
 ([`jobs/sync.rs`](../../crates/w2g-desktop/src/jobs/sync.rs),
 [`config_service.rs`](../../crates/w2g-desktop/src/config_service.rs));
 maintenance follows `classify_and_lock_maint_job` in
-[`jobs/maintenance.rs`](../../crates/w2g-desktop/src/jobs/maintenance.rs).
+[`maintenance_lane.rs`](../../crates/w2g-desktop/src/jobs/maintenance_lane.rs).
 
 | CLI job | DB run lock | Maintenance lock |
 | :--- | :--- | :--- |
@@ -381,7 +381,7 @@ not exercise a native window, photo uploads or remote mutations.
 - [`lock.rs`](../../crates/w2g-platform/src/lock.rs) — `ProcessLock`
   and lock path resolution.
 - [`cli.rs`](../../crates/weibo2gphotos/src/cli.rs) and
-  [`dispatch.rs`](../../crates/weibo2gphotos/src/cli/dispatch.rs) — lock
+  [`locks.rs`](../../crates/weibo2gphotos/src/cli/dispatch/locks.rs) — lock
   acquisition (`with_lock`, `with_db_and_maint_locks`) and contention exit code.
 - [`core.rs`](../../crates/w2g-db/src/core.rs) — schema gate and SQLite handle
   management.

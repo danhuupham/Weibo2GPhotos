@@ -1,0 +1,166 @@
+use super::StudioRoot;
+use crate::shell::window::SizeObservation;
+use gpui::prelude::*;
+use gpui::{App, Context, Entity, EventEmitter, Subscription, Window};
+use gpui_component::Root;
+use std::rc::Rc;
+use std::sync::Arc;
+use w2g_desktop::runtime::DesktopRuntime;
+use w2g_studio_albums::AlbumsPane;
+use w2g_studio_core::notices::NoticeEvent;
+use w2g_studio_core::route::{StudioRoute, Workspace};
+use w2g_studio_core::{preferences, theme};
+use w2g_studio_monitor::album_status::AlbumStatusPane;
+use w2g_studio_monitor::dashboard::DashboardPane;
+use w2g_studio_monitor::history::HistoryPane;
+use w2g_studio_monitor::issues::IssuesPane;
+use w2g_studio_photos::PhotosPane;
+use w2g_studio_settings::SettingsPane;
+
+impl StudioRoot {
+    pub(crate) fn change_style(
+        &mut self,
+        style: preferences::Style,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.color_scheme = style.color_scheme;
+        theme::update(cx, style, window.appearance());
+        cx.refresh_windows();
+    }
+
+    pub(crate) fn save_style(&mut self, saved: preferences::Style, cx: &mut Context<'_, Self>) {
+        let writes = Arc::clone(&self.preferences);
+        writes.stage(saved);
+        let previous = self.style_write.take();
+        self.style_write = Some(cx.spawn(async move |root, cx| {
+            if let Some(task) = previous {
+                task.await;
+            }
+            let result = cx.background_spawn(async move { writes.flush() }).await;
+            let _ = root.update(cx, |root, cx| {
+                root.style_failed = result.is_err();
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn in_kit(
+        runtime: DesktopRuntime,
+        initially_visible: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Root>,
+    ) -> Root {
+        let studio = cx.new(|cx| Self::new(runtime, initially_visible, window, cx));
+        Self::install_close_guard(&studio, window, cx, |_| false);
+        Root::new(studio, window, cx)
+    }
+
+    pub(crate) fn observe_window_size(&mut self, observed: Rc<SizeObservation>) {
+        self.window_size_observation = Some(observed);
+    }
+
+    pub(super) fn capture_pending_window_size(&self, window: &Window) {
+        if let Some(observed) = &self.window_size_observation {
+            observed.capture_pending(window);
+        }
+    }
+
+    pub(crate) fn on_window_shown(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.hydration_started = true;
+        self.refresh_status(window, cx);
+    }
+
+    /// Coalescable notification from the scheduler/runtime, dispatched by the shell.
+    pub(crate) fn refresh_status(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.hydration_started {
+            return;
+        }
+        self.dashboard.update(cx, DashboardPane::refresh);
+        match self.page {
+            Workspace::Dashboard => {}
+            Workspace::Issues => refresh(self.issues.as_ref(), cx, IssuesPane::refresh),
+            Workspace::History => refresh(self.history.as_ref(), cx, HistoryPane::refresh),
+            Workspace::Albums => refresh_in(self.albums.as_ref(), window, cx, AlbumsPane::refresh),
+            Workspace::AlbumStatus => refresh(self.status.as_ref(), cx, AlbumStatusPane::refresh),
+            Workspace::Photos => refresh_in(self.photos.as_ref(), window, cx, PhotosPane::refresh),
+            Workspace::Settings => {
+                refresh_in(self.settings.as_ref(), window, cx, SettingsPane::refresh);
+            }
+        }
+    }
+
+    pub(super) fn subscribe<T: EventEmitter<StudioRoute>>(
+        pane: &Entity<T>,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Subscription {
+        cx.subscribe_in(pane, window, |studio, _, route, window, cx| {
+            studio.navigate(route.clone(), window, cx);
+        })
+    }
+
+    pub(super) fn subscribe_notice<T: EventEmitter<NoticeEvent>>(
+        pane: &Entity<T>,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Subscription {
+        cx.subscribe_in(pane, window, |studio, _, event, window, cx| {
+            studio
+                .notices
+                .update(cx, |notices, cx| notices.update(event, window, cx));
+        })
+    }
+
+    pub(crate) fn invalidate_workspace_actions(&self, cx: &mut Context<'_, Self>) {
+        match self.page {
+            Workspace::Albums => refresh(
+                self.albums.as_ref(),
+                cx,
+                AlbumsPane::invalidate_workspace_actions,
+            ),
+            Workspace::Photos => refresh(
+                self.photos.as_ref(),
+                cx,
+                PhotosPane::invalidate_workspace_actions,
+            ),
+            Workspace::Settings => refresh(self.settings.as_ref(), cx, |_, cx| cx.notify()),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn project_notices(&self, window: &mut Window, cx: &mut App) {
+        let suspended = self.discard_dialog.is_some()
+            || self.launcher.is_some()
+            || self.activity_open
+            || (self.page == Workspace::Photos
+                && self
+                    .photos
+                    .as_ref()
+                    .is_some_and(|pane| pane.read(cx).dialog_is_open()));
+        self.notices.update(cx, |notices, cx| {
+            notices.project(self.page, suspended, window, cx);
+        });
+    }
+}
+
+pub(super) fn refresh<T: 'static>(
+    pane: Option<&Entity<T>>,
+    cx: &mut Context<'_, StudioRoot>,
+    action: impl FnOnce(&mut T, &mut Context<'_, T>),
+) {
+    if let Some(entity) = pane {
+        entity.update(cx, action);
+    }
+}
+
+pub(super) fn refresh_in<T: 'static>(
+    pane: Option<&Entity<T>>,
+    window: &mut Window,
+    cx: &mut Context<'_, StudioRoot>,
+    action: impl FnOnce(&mut T, &mut Window, &mut Context<'_, T>),
+) {
+    if let Some(entity) = pane {
+        entity.update(cx, |pane, cx| action(pane, window, cx));
+    }
+}

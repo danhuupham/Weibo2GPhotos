@@ -1,10 +1,12 @@
 //! Standalone GPUI UI tests for Settings sign-in flows (Weibo QR and Google Photos embedded auth).
 
-use gpui::{Modifiers, TestAppContext, VisualTestContext, Window, size};
-use w2g_core::credentials::MemoryCredentialStore;
-use w2g_studio_core::{notices::Notices, route::Workspace, theme};
-
 use super::*;
+use gpui::{Modifiers, TestAppContext, VisualTestContext, Window, size};
+use gpui::{div, prelude::*, px};
+use w2g_core::credentials::MemoryCredentialStore;
+use w2g_desktop::types::ConnectionStatus;
+use w2g_studio_core::theme::{init_kit, paint_scope};
+use w2g_studio_core::{notices::Notices, route::Workspace, theme};
 
 const CREDENTIALS: (&str, &str) = (
     "studio-notice-credentials",

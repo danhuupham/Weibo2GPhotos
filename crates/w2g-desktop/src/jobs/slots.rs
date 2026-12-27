@@ -1,0 +1,222 @@
+use super::{JobAppStateSnapshot, JobRunner};
+use crate::jobs::sync::sync_progress_from_trackers;
+use crate::scheduler::{ActiveSlots, LaneOccupancy};
+use crate::types::{ActiveJobDto, JobKind, JobPhase, JobProgressDto, LastJobOutcomeDto};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use w2g_core::shutdown::GracefulShutdown;
+use w2g_platform::lock::{GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos_maint_lock_path};
+use w2g_sync::progress::counters::{BatchProgress, RunActivity};
+
+pub(super) struct SpawnReservation {
+    runner: Option<Arc<JobRunner>>,
+}
+
+impl SpawnReservation {
+    pub(super) fn new(runner: Arc<JobRunner>) -> Self {
+        Self {
+            runner: Some(runner),
+        }
+    }
+
+    pub(super) fn finish(mut self) {
+        if let Some(runner) = self.runner.take() {
+            let mut state = w2g_core::lock_mutex(&runner.state);
+            state.spawning_jobs = state.spawning_jobs.saturating_sub(1);
+            if state.spawning_jobs == 0 {
+                runner.spawn_cv.notify_all();
+            }
+        }
+    }
+}
+
+impl Drop for SpawnReservation {
+    fn drop(&mut self) {
+        if let Some(runner) = self.runner.take()
+            && let Ok(mut state) = runner.state.lock()
+        {
+            state.spawning_jobs = state.spawning_jobs.saturating_sub(1);
+            if state.spawning_jobs == 0 {
+                runner.spawn_cv.notify_all();
+            }
+        }
+    }
+}
+
+pub(super) struct ReservedJobSlot {
+    pub(super) id: u64,
+    pub(super) started_at: String,
+    pub(super) shutdown: Arc<GracefulShutdown>,
+    pub(super) progress: Arc<Mutex<JobProgressDto>>,
+    pub(super) spawn_guard: SpawnReservation,
+}
+
+pub(super) enum JobSlotTarget {
+    Sync {
+        batch_progress: BatchProgress,
+        activity: RunActivity,
+    },
+    Maint {
+        lane: MaintLane,
+        kind: JobKind,
+    },
+}
+
+pub(super) struct SpawnJobMeta {
+    pub(super) thread_name: &'static str,
+    pub(super) err_kind: &'static str,
+    pub(super) job_id: u64,
+    pub(super) job_kind: JobKind,
+    pub(super) started_at: String,
+    pub(super) spawn_guard: SpawnReservation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum MaintLane {
+    ExclusiveDb,
+    GphotosSearch,
+    ArchiveTrash,
+    RestoreTrash,
+    SetCovers,
+    SetSortOrder,
+    SearchDryRun,
+    ResetDiscovery,
+    CheckDb,
+}
+
+pub(super) struct ActiveJobState {
+    pub(super) id: u64,
+    pub(super) kind: JobKind,
+    pub(super) started_at: String,
+    pub(super) started_utc: String,
+    pub(super) stop_requested: bool,
+    pub(super) dry_run: bool,
+    pub(super) scope: Option<String>,
+    pub(super) shutdown: Arc<GracefulShutdown>,
+    pub(super) progress: Arc<Mutex<JobProgressDto>>,
+    pub(super) batch_progress: Option<BatchProgress>,
+    pub(super) activity: Option<RunActivity>,
+}
+
+impl ActiveJobState {
+    pub(super) fn progress_snapshot(&self, stop_requested: bool) -> JobProgressDto {
+        let mut progress = w2g_core::lock_mutex(&self.progress).clone();
+        if self.kind == JobKind::Sync {
+            sync_progress_from_trackers(
+                &mut progress,
+                self.batch_progress.as_ref(),
+                self.activity.as_ref(),
+                stop_requested,
+            );
+        } else if stop_requested {
+            progress.phase = JobPhase::Stopping;
+        }
+        progress
+    }
+
+    fn to_dto(&self) -> ActiveJobDto {
+        ActiveJobDto {
+            id: self.id,
+            kind: self.kind,
+            started_at: self.started_at.clone(),
+            stop_requested: self.stop_requested,
+            dry_run: self.dry_run,
+            scope: self.scope.clone(),
+            progress: self.progress_snapshot(self.stop_requested),
+        }
+    }
+}
+
+pub(super) struct JobState {
+    pub(super) sync_job: Option<ActiveJobState>,
+    pub(super) maint_jobs: BTreeMap<MaintLane, ActiveJobState>,
+    pub(super) last_outcome: Option<LastJobOutcomeDto>,
+    pub(super) next_job_id: u64,
+    pub(super) spawning_jobs: usize,
+    pub(super) shutting_down: bool,
+    pub(super) run_at_login: bool,
+}
+
+impl JobRunner {
+    pub(crate) fn snapshot_for_app_state(&self) -> JobAppStateSnapshot {
+        let state = w2g_core::lock_mutex(&self.state);
+        let run_at_login = state.run_at_login;
+        let mut active_jobs = state
+            .sync_job
+            .iter()
+            .chain(state.maint_jobs.values())
+            .map(ActiveJobState::to_dto)
+            .collect::<Vec<_>>();
+        active_jobs.sort_unstable_by_key(|job| job.id);
+        let maintenance_job = active_jobs
+            .iter()
+            .rfind(|job| job.kind != JobKind::Sync)
+            .map(legacy_active_job);
+        let active_job = active_jobs
+            .iter()
+            .find(|job| job.kind == JobKind::Sync)
+            .map(legacy_active_job)
+            .or_else(|| maintenance_job.clone());
+        let last_outcome = state.last_outcome.clone();
+        let holds_process_lock =
+            state.sync_job.is_some() || state.maint_jobs.contains_key(&MaintLane::ExclusiveDb);
+        drop(state);
+        JobAppStateSnapshot {
+            active_job,
+            maintenance_job,
+            active_jobs,
+            last_outcome,
+            holds_process_lock,
+            run_at_login,
+        }
+    }
+
+    pub(crate) fn scheduler_slots(&self) -> ActiveSlots {
+        let state = w2g_core::lock_mutex(&self.state);
+        let sync_active = state.sync_job.is_some();
+        let in_app_sync_blocked = state.maint_jobs.contains_key(&MaintLane::ExclusiveDb);
+        let trash_running = state
+            .maint_jobs
+            .get(&MaintLane::GphotosSearch)
+            .is_some_and(|j| j.kind == JobKind::SearchAndTrash);
+        let in_app_gphotos_busy = state.maint_jobs.contains_key(&MaintLane::GphotosSearch);
+        drop(state);
+
+        let sync = if sync_active {
+            LaneOccupancy::RunningSame
+        } else if in_app_sync_blocked || ProcessLock::new(self.config.lock_path_default()).probe() {
+            LaneOccupancy::BlockedOther
+        } else {
+            LaneOccupancy::Idle
+        };
+
+        let trash = if trash_running {
+            LaneOccupancy::RunningSame
+        } else if in_app_gphotos_busy
+            || ProcessLock::for_resource(
+                resolve_gphotos_maint_lock_path(&self.app_home),
+                GPHOTOS_MAINT_RESOURCE,
+            )
+            .probe()
+        {
+            LaneOccupancy::BlockedOther
+        } else {
+            LaneOccupancy::Idle
+        };
+
+        ActiveSlots { sync, trash }
+    }
+
+    pub(crate) fn is_sync_active(&self) -> bool {
+        w2g_core::lock_mutex(&self.state).sync_job.is_some()
+    }
+}
+
+// Older IPC clients know "starting", but not the more exact "queued" phase.
+fn legacy_active_job(job: &ActiveJobDto) -> ActiveJobDto {
+    let mut job = job.clone();
+    if job.progress.phase == JobPhase::Queued {
+        job.progress.phase = JobPhase::Starting;
+    }
+    job
+}

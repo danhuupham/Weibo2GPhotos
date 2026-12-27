@@ -1,14 +1,16 @@
 //! Standalone GPUI UI tests for `AlbumsPane`.
 
-use std::sync::Arc;
-
+use crate::test_window::{TestAlbumWindow, add_album_view, mount_album};
+use crate::*;
 use gpui::{Entity, Focusable, KeyDownEvent, TestAppContext, VisualTestContext};
+use gpui::{prelude::*, px};
+use gpui_component::WindowExt as _;
+use gpui_component::dialog::DialogEntrance;
+use std::sync::Arc;
 use w2g_core::config::save_config_doc;
 use w2g_core::config_profiles::ConfigDocument;
 use w2g_core::credentials::MemoryCredentialStore;
-
-use crate::test_window::{TestAlbumWindow, add_album_view, mount_album};
-use crate::*;
+use w2g_studio_core::locale::{message, tr};
 
 fn profile_dialog_label(cx: &mut VisualTestContext) -> Result<String, String> {
     fn detail<'a>(

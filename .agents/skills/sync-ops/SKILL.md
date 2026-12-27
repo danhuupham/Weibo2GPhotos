@@ -108,7 +108,7 @@ For a foreground sync, omit `--background` and keep the requested scope.
 ## Stop an active sync
 
 For a Windows Studio job, allow more time than the
-[CLI stop timeout](../../../crates/weibo2gphotos/src/cli/dispatch.rs) so a
+[CLI stop timeout](../../../crates/weibo2gphotos/src/cli/dispatch/ipc_control.rs) so a
 graceful stop can finish the in-flight batch and its metadata.
 
 ```powershell

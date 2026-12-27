@@ -75,9 +75,8 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 - [`face_filter.rs`](../../crates/w2g-media/src/face_filter.rs) — enforces the
   resolution and monochrome gates and calls `compute_photo_score`.
 - [`faces.rs`](../../crates/w2g-studio-photos/src/faces.rs)
-  and
-  [`view.rs`](../../crates/w2g-studio-photos/src/view.rs)
-  — crop grid previews and render the photo viewer.
+  computes crops for [grid previews](../../crates/w2g-studio-photos/src/view/gallery.rs).
+  The [Loupe](../../crates/w2g-studio-photos/src/view/loupe.rs) renders the full photo.
 - [`metadata.rs`](../../crates/w2g-db/src/metadata.rs) — ranks album favorites
   by `photo_score`.
 
@@ -224,7 +223,7 @@ sticker, so the owner picks the cover visually in Desktop Studio.
   album with a pick but no shortlist still leaves `Needs cover` and counts in
   the progress meter.
 - The
-  [Cover Sheet](../../crates/w2g-studio-albums/src/cover.rs)
+  [Cover Sheet](../../crates/w2g-studio-albums/src/cover/actions.rs)
   loads previews for the selected target with limited concurrency. It discards
   results for earlier selections and releases replaced GPU images.
 
@@ -289,7 +288,7 @@ sticker, so the owner picks the cover visually in Desktop Studio.
 - [`album_shards.rs`](../../crates/w2g-db/src/album_shards.rs) — resolves one
   uploaded photo to its cover album title (main album or year shard) and media
   key.
-- [`cover.rs`](../../crates/w2g-studio-albums/src/cover.rs)
+- [`cover/grid.rs`](../../crates/w2g-studio-albums/src/cover/grid.rs)
   and
   [`thumbnails.rs`](../../crates/w2g-studio-core/src/thumbnails.rs)
   — render **Albums** → **Library** → **Cover** and fetch Sina CDN thumbnails.

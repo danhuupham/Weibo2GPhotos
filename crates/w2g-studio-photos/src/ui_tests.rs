@@ -1,9 +1,13 @@
 //! Standalone GPUI UI tests for `PhotosPane`.
 
-use gpui::TestAppContext;
-use w2g_sync::maint::photo_actions::PhotoActionKind;
-
 use super::*;
+use crate::loupe::CoverPickResult;
+use crate::thumbnails::{MAX_THUMB_CACHE, THUMB_WORKERS};
+use gpui::{AppContext as _, Context, TestAppContext, Window};
+use std::time::Duration;
+use w2g_db::queries::{PhotoDetail, PhotoItem};
+use w2g_studio_core::locale::tr;
+use w2g_sync::maint::photo_actions::PhotoActionKind;
 
 fn mount_photos(
     cx: &mut TestAppContext,

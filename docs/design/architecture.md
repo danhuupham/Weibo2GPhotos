@@ -233,6 +233,12 @@ The developer crates sit outside `default-members`.
   enforced workspace-wide by `clippy::mod_module_files` and
   [`workspace_guards.rs`](../../crates/xtask/src/workspace_guards.rs) with no
   `mod.rs` files under `crates/*/src` or `crates/*/tests`.
+- Keep public imports stable when splitting a module. For example,
+  [desktop types](../../crates/w2g-desktop/src/types.rs) re-export the job,
+  library, settings and error types. The
+  [CLI router](../../crates/weibo2gphotos/src/cli/dispatch.rs) delegates to
+  [command handlers](../../crates/weibo2gphotos/src/cli/dispatch) that share
+  the same `CliIo` and lock helpers.
 - Keep short unit tests inline (`#[cfg(test)] mod tests { ... }`). Extract a
   sibling test module (such as
   [`cdn/tests.rs`](../../crates/w2g-weibo/src/cdn/tests.rs)) only when a test

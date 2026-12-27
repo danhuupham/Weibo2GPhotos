@@ -339,8 +339,7 @@ mod tests {
             Path::new("../w2g-studio-settings/src").to_path_buf(),
             Path::new("../w2g-studio-monitor/src").to_path_buf(),
             Path::new("../w2g-studio/src").to_path_buf(),
-            Path::new("../w2g-desktop/src/jobs/sync.rs").to_path_buf(),
-            Path::new("../w2g-desktop/src/jobs/maintenance.rs").to_path_buf(),
+            Path::new("../w2g-desktop/src/jobs").to_path_buf(),
         ];
         while let Some(path) = paths.pop() {
             if path.is_dir() {

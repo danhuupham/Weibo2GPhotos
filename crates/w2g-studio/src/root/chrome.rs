@@ -1,0 +1,505 @@
+use super::StudioRoot;
+use super::events::refresh_in;
+use gpui::prelude::*;
+use gpui::{AnyView, App, Context, Pixels, Render, Role, Window, div, px};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::kbd::Kbd;
+use gpui_component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
+use gpui_component::tab::{Tab, TabBar};
+use gpui_component::toolbar::{Toolbar, ToolbarGroup};
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
+use std::sync::Arc;
+use w2g_studio_albums::AlbumsPane;
+use w2g_studio_core::assets::W2G_LOGO_PNG;
+use w2g_studio_core::input::{COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport};
+use w2g_studio_core::locale::tr;
+use w2g_studio_core::route::{
+    ALBUM_TABS, AlbumsTab, DashboardTab, FocusNext, FocusPrev, HistoryTab, IssuesTab, PhotosTab,
+    RefreshStudio, SaveWorkspace, SettingsSection, SettingsTab, StudioRoute, ToggleActivity,
+    ToggleLauncher, Workspace,
+};
+use w2g_studio_core::theme;
+use w2g_studio_core::theme::paint_scope;
+use w2g_studio_monitor::dashboard;
+use w2g_studio_monitor::dashboard::DashboardPane;
+use w2g_studio_settings::SettingsPane;
+
+impl StudioRoot {
+    fn scaled_logo(&mut self, window: &mut Window, cx: &mut App) -> Arc<gpui::RenderImage> {
+        let target_px = logo_target_px(window.rem_size(), window.scale_factor());
+        if let Some((cached_px, image)) = &self.logo
+            && *cached_px == target_px
+        {
+            return Arc::clone(image);
+        }
+        let image = render_scaled_logo(target_px);
+        if let Some((_, previous)) = self.logo.replace((target_px, Arc::clone(&image))) {
+            cx.drop_image(previous, Some(window));
+        }
+        image
+    }
+
+    fn rail_brand(logo: Arc<gpui::RenderImage>, compact: bool, cx: &App) -> gpui::Div {
+        h_flex()
+            .gap_2()
+            .py_2()
+            .child(gpui::img(logo).size_8())
+            .when(!compact, |row| {
+                row.child(
+                    v_flex()
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child("Weibo2GPhotos"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().primary)
+                                .child("STUDIO"),
+                        ),
+                )
+            })
+    }
+
+    fn render_rail(
+        &self,
+        logo: Arc<gpui::RenderImage>,
+        compact: bool,
+        cx: &Context<'_, Self>,
+    ) -> Sidebar<SidebarMenu> {
+        let menu = Workspace::MAIN.into_iter().enumerate().map(|(ix, page)| {
+            SidebarMenuItem::new(tr(page.label()))
+                .id(page.label())
+                .icon(Icon::new(page.icon()).size_4())
+                .when(!compact, |item| item.min_h(px(40.)).text_base().px_3())
+                .suffix(move |_, cx| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child((ix + 1).to_string())
+                })
+                .active(page == self.page.tab())
+                .on_click(cx.listener(move |root, _, window, cx| {
+                    root.navigate(StudioRoute::Workspace(page), window, cx);
+                }))
+        });
+        let open_accounts = cx.listener(|root, _, window, cx| {
+            root.navigate(
+                StudioRoute::Settings(SettingsSection::Connections),
+                window,
+                cx,
+            );
+        });
+        Sidebar::new("studio-navigation")
+            // Snap to the same width the gallery uses, without Kit's animated pixel wrapper.
+            .when_else(
+                compact,
+                |rail| rail.w_auto().collapsed(true),
+                |rail| rail.w(px(STUDIO_RAIL_WIDTH)).collapsible(false),
+            )
+            .header(Self::rail_brand(logo, compact, cx))
+            .child(SidebarMenu::new().children(menu))
+            .footer(
+                self.dashboard
+                    .read(cx)
+                    .connections(compact, open_accounts, cx),
+            )
+    }
+
+    fn render_toolbar(&self, compact: bool, cx: &Context<'_, Self>) -> gpui::Div {
+        let library_locked = self
+            .dashboard
+            .read(cx)
+            .app
+            .as_ref()
+            .is_some_and(|app| app.external_lock_holder.is_some());
+        let (launcher_hint, launcher_tooltip) = if cfg!(target_os = "macos") {
+            ("Cmd+K", tr("Quick launcher (Cmd+K)"))
+        } else {
+            ("Ctrl+K", tr("Quick launcher (Ctrl+K)"))
+        };
+        let appearance = match self.color_scheme {
+            theme::Preference::Light => IconName::Sun,
+            theme::Preference::Dark => IconName::Moon,
+            theme::Preference::System => IconName::Palette,
+        };
+        let divider = |cx: &Context<'_, Self>| {
+            div()
+                .w(px(1.))
+                .h_5()
+                .mx_0p5()
+                .flex_none()
+                .bg(cx.theme().border)
+        };
+        let active_job_running = self
+            .dashboard
+            .read(cx)
+            .app
+            .as_ref()
+            .is_some_and(|app| app.active_job.is_some() || app.maintenance_job.is_some());
+        let heading_area = h_flex()
+            .gap_3()
+            .child(
+                div()
+                    .id("workspace-heading")
+                    .debug_selector(|| "workspace-heading".into())
+                    .role(Role::Heading)
+                    .text_2xl()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(tr(self.page.tab().label())),
+            )
+            .when(self.page.tab() == Workspace::Albums, |row| {
+                row.child(self.render_album_navigation(cx))
+            });
+        div()
+            .debug_selector(|| "studio-toolbar".into())
+            .flex_none()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                Toolbar::new("studio-action-bar")
+                    .px_5()
+                    .py_3()
+                    .flex_none()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap_2()
+                    .content(heading_area)
+                    .child(
+                        ToolbarGroup::new("studio-workspace-actions")
+                            .min_w_0()
+                            .flex_wrap()
+                            .gap_1p5()
+                            .child(
+                                Button::new("open-studio-launcher")
+                                    .track_focus(&self.launcher_button_focus)
+                                    .outline()
+                                    .icon(IconName::Search)
+                                    .label(tr("Quick launcher"))
+                                    .when_else(
+                                        compact,
+                                        |button| button.tooltip(launcher_tooltip),
+                                        |button| button.child(Kbd::label(launcher_hint).ml_2()),
+                                    )
+                                    .on_click(cx.listener(|studio, _, window, cx| {
+                                        studio.toggle_launcher(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("studio-theme")
+                                    .ghost()
+                                    .icon(appearance)
+                                    .accessibility_label(self.color_scheme.label())
+                                    .tooltip(self.color_scheme.label())
+                                    .debug_selector(|| "studio-theme".to_owned())
+                                    .on_click(cx.listener(|studio, _, window, cx| {
+                                        studio.cycle_theme(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("refresh-studio")
+                                    .ghost()
+                                    .track_focus(&self.dashboard.read(cx).refresh_focus)
+                                    .icon(IconName::RefreshCw)
+                                    .accessibility_label(tr("Refresh Studio"))
+                                    .tooltip(tr("Refresh Studio (Ctrl+R)"))
+                                    .on_click(cx.listener(|studio, _, window, cx| {
+                                        studio.refresh_status(window, cx);
+                                    })),
+                            )
+                            .content(divider(cx))
+                            .child(self.render_activity_button(
+                                library_locked,
+                                active_job_running,
+                                cx,
+                            ))
+                            .content(DashboardPane::controls(&self.dashboard, cx)),
+                    ),
+            )
+    }
+
+    fn render_activity_button(
+        &self,
+        library_locked: bool,
+        active_job_running: bool,
+        cx: &Context<'_, Self>,
+    ) -> Button {
+        Button::new("open-activity")
+            .track_focus(&self.activity_button_focus)
+            .outline()
+            .icon(if library_locked {
+                IconName::TriangleAlert
+            } else {
+                IconName::Calendar
+            })
+            .label(tr("Activity"))
+            .when(active_job_running, |button| {
+                button.child(div().ml_1().size_2().rounded_full().bg(cx.theme().primary))
+            })
+            .tooltip(if library_locked {
+                tr(dashboard::EXTERNAL_LIBRARY_LOCK_REASON)
+            } else {
+                tr("Activity (Ctrl+J)")
+            })
+            .debug_selector(|| "open-activity".into())
+            .on_click(cx.listener(|root, _, window, cx| {
+                root.toggle_activity(window, cx);
+            }))
+    }
+
+    fn render_album_navigation(&self, cx: &Context<'_, Self>) -> TabBar {
+        let focus_foreground = cx.theme().foreground;
+        let selected = ALBUM_TABS
+            .iter()
+            .position(|(workspace, _, _)| *workspace == self.page)
+            .unwrap_or_default();
+        TabBar::new("album-navigation")
+            .segmented()
+            .small()
+            .selected_index(selected)
+            .children(ALBUM_TABS.into_iter().map(|(_, label, selector)| {
+                Tab::new()
+                    .label(tr(label))
+                    .focus(|style| {
+                        style
+                            .text_decoration_2()
+                            .text_decoration_color(focus_foreground)
+                    })
+                    .debug_selector(move || selector.to_owned())
+            }))
+            .on_click(cx.listener(|root, index: &usize, window, cx| {
+                if let Some((workspace, _, _)) = ALBUM_TABS.get(*index) {
+                    root.navigate(StudioRoute::Workspace(*workspace), window, cx);
+                }
+            }))
+    }
+
+    pub(crate) fn active_pane(&self) -> Option<AnyView> {
+        match self.page {
+            Workspace::Dashboard => Some(self.dashboard.clone().into()),
+            Workspace::AlbumStatus => self.status.clone().map(AnyView::from),
+            Workspace::Albums => self.albums.clone().map(AnyView::from),
+            Workspace::Photos => self.photos.clone().map(AnyView::from),
+            Workspace::Issues => self.issues.clone().map(AnyView::from),
+            Workspace::History => self.history.clone().map(AnyView::from),
+            Workspace::Settings => self.settings.clone().map(AnyView::from),
+        }
+    }
+}
+
+impl Render for StudioRoot {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let _palette = paint_scope(cx);
+        let shell_overlay_open =
+            self.discard_dialog.is_some() || self.activity_open || self.launcher.is_some();
+        let page = self.page;
+        let dialog_open = page == Workspace::Photos
+            && self
+                .photos
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).dialog_is_open());
+        let compact = content_viewport(window).width < px(COMPACT_RAIL_BREAKPOINT);
+        let logo = self.scaled_logo(window, cx);
+        let rail =
+            self.render_rail_shell(logo, compact, dialog_open || shell_overlay_open, window, cx);
+        div()
+            .id("studio")
+            .debug_selector(|| "studio-frame".into())
+            .key_context("Studio")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            // Keep the live shell mounted beneath Kit Dialog/Sheet modals so
+            // opening or closing Quick Launcher, Activity, or Discard never
+            // blanks or shifts the workspace. Suppress Studio shortcuts while a
+            // shell overlay is open; Kit's modal Dialog/Sheet owns pointer
+            // occlusion, focus trapping, and modal accessibility isolation.
+            .when(!shell_overlay_open, |frame| {
+                frame
+                    .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
+                    .on_action(cx.listener(|_, _: &FocusPrev, window, cx| window.focus_prev(cx)))
+                    .on_action(cx.listener(|root, _: &ToggleActivity, window, cx| {
+                        root.toggle_activity(window, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &ToggleLauncher, window, cx| {
+                        root.toggle_launcher(window, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &DashboardTab, w, cx| {
+                        root.navigate(StudioRoute::Workspace(Workspace::Dashboard), w, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &IssuesTab, w, cx| {
+                        root.navigate(StudioRoute::Workspace(Workspace::Issues), w, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &HistoryTab, w, cx| {
+                        root.navigate(StudioRoute::Workspace(Workspace::History), w, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &PhotosTab, w, cx| {
+                        root.navigate(StudioRoute::Workspace(Workspace::Photos), w, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &AlbumsTab, w, cx| {
+                        root.navigate(StudioRoute::Workspace(Workspace::Albums), w, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &SettingsTab, w, cx| {
+                        root.navigate(StudioRoute::Workspace(Workspace::Settings), w, cx);
+                    }))
+                    .on_action(cx.listener(|root, _: &RefreshStudio, window, cx| {
+                        root.refresh_status(window, cx);
+                    }))
+                    .on_action(
+                        cx.listener(|root, _: &SaveWorkspace, window, cx| match root.page {
+                            Workspace::Settings => {
+                                refresh_in(root.settings.as_ref(), window, cx, SettingsPane::save);
+                            }
+                            Workspace::Albums => refresh_in(
+                                root.albums.as_ref(),
+                                window,
+                                cx,
+                                AlbumsPane::save_from_shortcut,
+                            ),
+                            _ => {}
+                        }),
+                    )
+            })
+            .child(
+                div().flex().flex_1().min_h_0().child(rail).child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            self.render_toolbar(compact, cx).relative().when(
+                                dialog_open || shell_overlay_open,
+                                |toolbar| {
+                                    toolbar.child(loupe_input_shield("studio-loupe-toolbar-shield"))
+                                },
+                            ),
+                        )
+                        .when(self.style_failed, |workspace| workspace.child(
+                            div().px_5().text_color(cx.theme().warning).child(tr("Appearance could not be saved. Changes apply only to this session."))
+                        ))
+                        .children(
+                            self.active_pane()
+                                .map(|pane| div().flex_1().min_h_0().debug_selector(|| "studio-active-pane".into()).child(pane)),
+                        ),
+                ),
+            )
+    }
+}
+
+impl StudioRoot {
+    fn render_rail_shell(
+        &self,
+        logo: Arc<gpui::RenderImage>,
+        compact: bool,
+        shield_input: bool,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> gpui::AnyElement {
+        let viewport = window.viewport_size();
+        // Kit retains the Sidebar list's overdraw from its first viewport height.
+        // A hidden window can be drawn before its native bounds are initialized.
+        let rail = if [viewport.width, viewport.height]
+            .into_iter()
+            .all(|extent| extent > px(0.) && extent.as_f32().is_finite())
+        {
+            self.render_rail(logo, compact, cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        // Keep the wrapper nesting identical whether or not an overlay shields
+        // input so Sidebar retains its GPUI element identity and layout bounds.
+        div()
+            .debug_selector(|| "studio-rail".into())
+            .relative()
+            .flex()
+            .flex_none()
+            .h_full()
+            .child(rail)
+            .when(shield_input, |shell| {
+                shell.child(loupe_input_shield("studio-loupe-rail-shield"))
+            })
+            .into_any_element()
+    }
+}
+
+pub(crate) fn logo_target_px(rem_size: Pixels, scale_factor: f32) -> u32 {
+    let physical = f32::from(rem_size) * 2. * scale_factor.max(1.);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped positive pixel edge in 16..=512 fits cleanly in u32"
+    )]
+    {
+        physical.round().clamp(16., 512.) as u32
+    }
+}
+
+fn decoded_logo_source() -> &'static image::RgbaImage {
+    static SOURCE: std::sync::OnceLock<image::RgbaImage> = std::sync::OnceLock::new();
+    SOURCE.get_or_init(|| {
+        image::load_from_memory(W2G_LOGO_PNG)
+            .map_or_else(|_| image::RgbaImage::new(1, 1), |img| img.to_rgba8())
+    })
+}
+
+/// Pre-scale the bundled 512x512 logo to exact physical pixels using
+/// premultiplied-alpha Lanczos3 resampling so GPUI renders smooth edges at
+/// every text size and display scale factor without haloing.
+pub(crate) fn render_scaled_logo(target_px: u32) -> Arc<gpui::RenderImage> {
+    let source = decoded_logo_source();
+    let resized_bgra = if source.width() == target_px && source.height() == target_px {
+        let mut bgra = source.clone();
+        for pixel in bgra.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        bgra
+    } else {
+        let mut premul = image::Rgba32FImage::new(source.width(), source.height());
+        for (dst, src) in premul.pixels_mut().zip(source.pixels()) {
+            let a = f32::from(src[3]) / 255.;
+            dst.0 = [
+                (f32::from(src[0]) / 255.) * a,
+                (f32::from(src[1]) / 255.) * a,
+                (f32::from(src[2]) / 255.) * a,
+                a,
+            ];
+        }
+        let scaled = image::imageops::resize(
+            &premul,
+            target_px,
+            target_px,
+            image::imageops::FilterType::Lanczos3,
+        );
+        let mut bgra = image::RgbaImage::new(target_px, target_px);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "normalized channel values are clamped to 0.0..=1.0 before scaling to 0..=255"
+        )]
+        for (dst, src) in bgra.pixels_mut().zip(scaled.pixels()) {
+            let a = src[3].clamp(0., 1.);
+            let alpha = (a * 255.).round() as u8;
+            if alpha > 0 {
+                let r = ((src[0] / a).clamp(0., 1.) * 255.).round() as u8;
+                let g = ((src[1] / a).clamp(0., 1.) * 255.).round() as u8;
+                let b = ((src[2] / a).clamp(0., 1.) * 255.).round() as u8;
+                dst.0 = [b, g, r, alpha];
+            } else {
+                dst.0 = [0, 0, 0, 0];
+            }
+        }
+        bgra
+    };
+    Arc::new(gpui::RenderImage::new([image::Frame::new(resized_bgra)]))
+}
+
+fn loupe_input_shield(id: &'static str) -> impl IntoElement {
+    div().id(id).absolute().inset_0().occlude()
+}

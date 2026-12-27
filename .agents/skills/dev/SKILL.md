@@ -41,10 +41,10 @@ Request independent review for consequential or ambiguous changes.
 
 1. Reuse [`OutputArgs`](../../../crates/weibo2gphotos/src/cli.rs) for
    structured reports.
-2. Include the command in `Commands::output_format` and wire locks, logging and
-   dispatch in
-   [`dispatch.rs`](../../../crates/weibo2gphotos/src/cli/dispatch.rs). Skip
-   `setup_logging` on read-only commands.
+2. Include the command in `Commands::output_format` and route it in
+   [`dispatch.rs`](../../../crates/weibo2gphotos/src/cli/dispatch.rs).
+   Reuse the [lock and logging helpers](../../../crates/weibo2gphotos/src/cli/dispatch/locks.rs)
+   in the handler. Skip `setup_logging` on read-only commands.
 3. Use `OutputFormat::write` with the same serializable payload for both
    formats. Route handler errors through `CliIo::emit_failure`.
 4. Test both encodings, stderr and exit codes offline with `run_with_args_io` in
@@ -69,8 +69,9 @@ Request independent review for consequential or ambiguous changes.
    JSON column, so a new field alone needs no schema change.
 3. For settings editable in Studio, update the
    [album draft](../../../crates/w2g-studio-albums/src/draft.rs),
-   [settings editor](../../../crates/w2g-studio-settings/src/lib.rs),
-   [DTOs](../../../crates/w2g-desktop/src/types.rs) and
+   [settings drafts](../../../crates/w2g-studio-settings/src/state.rs),
+   [settings views](../../../crates/w2g-studio-settings/src/view),
+   [settings DTOs](../../../crates/w2g-desktop/src/types/settings.rs) and
    [persistence](../../../crates/w2g-desktop/src/config_service.rs) as
    needed.
 4. Keep
@@ -110,8 +111,8 @@ For layout or interaction fixes, use
 to reproduce the bug with Studio's style before changing the UI. Follow the
 backend steps below only when the feature needs them.
 
-1. Define DTOs in `w2g-desktop` ›
-   [`types.rs`](../../../crates/w2g-desktop/src/types.rs) and
+1. Define DTOs in the owning [types module](../../../crates/w2g-desktop/src/types),
+   re-export them from [`types.rs`](../../../crates/w2g-desktop/src/types.rs) and
    add any CLI-facing `AppBackend` trait method + pure-`std` loopback IPC
    command in
    [`ipc_server.rs`](../../../crates/w2g-desktop/src/ipc_server.rs)
@@ -119,13 +120,12 @@ backend steps below only when the feature needs them.
    [`dashboard_cache.rs`](../../../crates/w2g-desktop/src/dashboard_cache.rs)
    for read-only telemetry). Every loopback IPC command requires the per-launch
    `session_token`.
-2. Implement synchronous `*_sync` methods (and `impl AppBackend` delegation) on
-   `DesktopRuntime` in `w2g-desktop` ›
-   [`runtime.rs`](../../../crates/w2g-desktop/src/runtime.rs)
-   (plus [`jobs.rs`](../../../crates/w2g-desktop/src/jobs.rs)
-   /
-   [`jobs/maintenance.rs`](../../../crates/w2g-desktop/src/jobs/maintenance.rs)
-   for background jobs).
+2. Implement synchronous `DesktopRuntime` methods in the owning
+   [runtime module](../../../crates/w2g-desktop/src/runtime) and delegate from
+   [`impl AppBackend`](../../../crates/w2g-desktop/src/runtime.rs).
+   Check [worker slots](../../../crates/w2g-desktop/src/jobs/slots.rs) and
+   [maintenance lanes](../../../crates/w2g-desktop/src/jobs/maintenance_lane.rs)
+   for background jobs.
 3. Run blocking DB, network or config operations through GPUI's background
    executor. Apply results through the owning UI entity; do not block the window
    thread or publish stale results.

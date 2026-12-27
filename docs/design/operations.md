@@ -102,7 +102,7 @@ Transient failures leave it unchanged. The
 on these changes without starting a network request or restarting the watcher.
 Structured `auth status` output (`--json` or `--toon`) includes a `status` field
 for each service, using the
-[connection status names](../../crates/w2g-desktop/src/types.rs) in
+[connection status names](../../crates/w2g-desktop/src/types/settings.rs) in
 `snake_case`. The top-level `writable` flag identifies a backend that supports
 credential writes. On Linux,
 [mounted credentials](../linux.md#headless-linux-x86_64) are reported as
@@ -572,10 +572,11 @@ IPC and scheduled jobs can still start.
   `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` and waiting for
   `.weibo2gphotos.app.lock` if no Desktop Studio is active. Never pass
   `--gui-host` directly from a terminal, as doing so keeps the console attached.
-- The [CLI](../../crates/weibo2gphotos/src/cli/dispatch.rs) validates the
-  requested settings locally and passes `--home`, `--config` and `--db` when
-  launching Studio. The
-  [`sync_start` request](../../crates/w2g-desktop/src/types.rs)
+- The [sync handler](../../crates/weibo2gphotos/src/cli/dispatch/sync_handlers.rs)
+  validates settings locally. The
+  [launcher](../../crates/weibo2gphotos/src/cli/dispatch/ipc_control.rs) passes
+  `--home`, `--config` and `--db` to Studio. The
+  [`sync_start` request](../../crates/w2g-desktop/src/types/jobs.rs)
   carries only `album`, `uids`, `wall_pages` and `dry_run`.
 - `weibo2gphotos stop [--force]` skips config validation and file logging, reads
   `.weibo2gphotos.app.lock`, and sends authenticated `sync_stop`
@@ -601,7 +602,7 @@ IPC and scheduled jobs can still start.
   can mean a maintenance job was stopped. Callers chaining
   `weibo2gphotos stop && <next step>` must respect a non-zero exit.
 
-See [CLI dispatch](../../crates/weibo2gphotos/src/cli/dispatch.rs),
+See [CLI control](../../crates/weibo2gphotos/src/cli/dispatch/ipc_control.rs),
 [IPC client](../../crates/w2g-desktop/src/ipc.rs),
 [DesktopRuntime](../../crates/w2g-desktop/src/runtime.rs) and the
 [GPUI shell](../../crates/w2g-studio/src/shell/window.rs) for the

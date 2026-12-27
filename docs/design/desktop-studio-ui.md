@@ -281,9 +281,11 @@ the new read completes.
 #### Settings
 
 [SettingsPane](../../crates/w2g-studio-settings/src/lib.rs)
-keeps the drafts and passes a single `SettingsState` to GPUI Kit's `Settings`.
+keeps [drafts](../../crates/w2g-studio-settings/src/state.rs) and passes a
+single `SettingsState` to the [settings view](../../crates/w2g-studio-settings/src/view.rs).
 Each `SettingPage` groups related controls in a `SettingGroup`. Items in one
-draft share English, Vietnamese and unaccented `SettingItem::keywords` so a
+draft share English, Vietnamese and unaccented
+[search terms](../../crates/w2g-studio-settings/src/search.rs) so a
 search for **dong bo** or **cleanup mode** keeps the schedule, its warnings
 and its actions together. Kit filters the sidebar, shows one matching page
 and resets the list when the query changes. Escape in the search box clears
@@ -425,7 +427,10 @@ for local session controls and lock behavior.
 
 **Where it lives.** The
 [workspace shell](../../crates/w2g-studio/src/root.rs) owns
-navigation, keyboard shortcuts and confirmation. The
+[navigation](../../crates/w2g-studio/src/root/navigation.rs),
+[keyboard shortcuts](../../crates/w2g-studio/src/root/chrome.rs) and
+[unsaved edit confirmation](../../crates/w2g-studio/src/root/close_review.rs).
+The
 [native window host](../../crates/w2g-studio/src/shell/window.rs)
 owns GPUI startup and shutdown. The
 [desktop runtime](../../crates/w2g-desktop/src/runtime.rs) owns
