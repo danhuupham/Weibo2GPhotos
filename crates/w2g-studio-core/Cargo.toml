@@ -7,8 +7,13 @@ publish = false
 description = "Shared GPUI Studio foundation: i18n locales, bundled assets, themes, preferences, routes, notices, thumbnails, diagnostics, and inputs"
 
 [features]
-# Linux headless workspace checks do not link GPUI.
+# Linux headless builds disable the Studio library and its normal dependencies.
 gpui-studio = [
+    "dep:w2g-core",
+    "dep:w2g-sync",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:w2g-desktop",
     "dep:gpui",
     "dep:gpui-component",
     "dep:image",
@@ -18,14 +23,12 @@ gpui-studio = [
 studio-demo = ["gpui-studio", "w2g-desktop/demo"]
 gpui-ui-test = ["gpui-studio", "gpui/test-support", "w2g-desktop/test-support"]
 
-[dependencies]
-w2g-core = { path = "../w2g-core", features = ["net"] }
-w2g-desktop = { path = "../w2g-desktop" }
-w2g-sync = { path = "../w2g-sync" }
-serde.workspace = true
-serde_json.workspace = true
-
 [target.'cfg(target_os = "linux")'.dependencies]
+w2g-core = { path = "../w2g-core", features = ["net"], optional = true }
+w2g-sync = { path = "../w2g-sync", optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+w2g-desktop = { path = "../w2g-desktop", optional = true }
 gpui = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
 image = { workspace = true, features = ["jpeg", "png", "webp"], optional = true }
@@ -33,6 +36,11 @@ rust-i18n = { workspace = true, optional = true }
 sys-locale = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
+w2g-core = { path = "../w2g-core", features = ["net"] }
+w2g-sync = { path = "../w2g-sync" }
+serde.workspace = true
+serde_json.workspace = true
+w2g-desktop = { path = "../w2g-desktop" }
 gpui.workspace = true
 gpui-component.workspace = true
 image = { workspace = true, features = ["jpeg", "png", "webp"] }

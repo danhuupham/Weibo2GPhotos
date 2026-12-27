@@ -7,8 +7,13 @@ publish = false
 description = "GPUI Studio monitoring workspaces: Dashboard, Album Status, History, Issues, and Activity presentation"
 
 [features]
-# Linux headless workspace checks do not link GPUI.
+# Linux headless builds disable the Studio library and its normal dependencies.
 gpui-studio = [
+    "dep:w2g-core",
+    "dep:w2g-db",
+    "dep:w2g-desktop",
+    "dep:serde_json",
+    "dep:w2g-studio-core",
     "w2g-studio-core/gpui-studio",
     "dep:gpui",
     "dep:gpui-component",
@@ -21,18 +26,21 @@ gpui-ui-test = [
     "w2g-desktop/test-support",
 ]
 
-[dependencies]
-w2g-core = { path = "../w2g-core", features = ["net"] }
-w2g-db = { path = "../w2g-db" }
-w2g-desktop = { path = "../w2g-desktop" }
-w2g-studio-core = { path = "../w2g-studio-core" }
-serde_json.workspace = true
-
 [target.'cfg(target_os = "linux")'.dependencies]
+w2g-core = { path = "../w2g-core", features = ["net"], optional = true }
+w2g-db = { path = "../w2g-db", optional = true }
+w2g-desktop = { path = "../w2g-desktop", optional = true }
+serde_json = { workspace = true, optional = true }
+w2g-studio-core = { path = "../w2g-studio-core", optional = true }
 gpui = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
+w2g-core = { path = "../w2g-core", features = ["net"] }
+w2g-db = { path = "../w2g-db" }
+w2g-desktop = { path = "../w2g-desktop" }
+serde_json.workspace = true
+w2g-studio-core = { path = "../w2g-studio-core" }
 gpui.workspace = true
 gpui-component.workspace = true
 

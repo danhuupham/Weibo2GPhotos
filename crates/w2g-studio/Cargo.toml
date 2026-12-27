@@ -12,8 +12,20 @@ path = "tests/ui/main.rs"
 required-features = ["gpui-ui-test"]
 
 [features]
-# Linux headless workspace checks do not link GPUI.
+# Linux headless builds disable the Studio library and its normal dependencies.
 gpui-studio = [
+    "dep:w2g-core",
+    "dep:w2g-db",
+    "dep:w2g-desktop",
+    "dep:w2g-platform",
+    "dep:w2g-studio-core",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:thiserror",
+    "dep:w2g-studio-albums",
+    "dep:w2g-studio-monitor",
+    "dep:w2g-studio-photos",
+    "dep:w2g-studio-settings",
     "w2g-studio-core/gpui-studio",
     "w2g-studio-albums/gpui-studio",
     "w2g-studio-photos/gpui-studio",
@@ -51,21 +63,19 @@ gpui-ui-test = [
     "w2g-studio-monitor/gpui-ui-test",
 ]
 
-[dependencies]
-w2g-core = { path = "../w2g-core", features = ["net"] }
-w2g-db = { path = "../w2g-db" }
-w2g-desktop = { path = "../w2g-desktop" }
-w2g-platform = { path = "../w2g-platform" }
-w2g-studio-albums = { path = "../w2g-studio-albums" }
-w2g-studio-core = { path = "../w2g-studio-core" }
-w2g-studio-monitor = { path = "../w2g-studio-monitor" }
-w2g-studio-photos = { path = "../w2g-studio-photos" }
-w2g-studio-settings = { path = "../w2g-studio-settings" }
-serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
-
 [target.'cfg(target_os = "linux")'.dependencies]
+w2g-core = { path = "../w2g-core", features = ["net"], optional = true }
+w2g-db = { path = "../w2g-db", optional = true }
+w2g-desktop = { path = "../w2g-desktop", optional = true }
+w2g-platform = { path = "../w2g-platform", optional = true }
+w2g-studio-core = { path = "../w2g-studio-core", optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+w2g-studio-albums = { path = "../w2g-studio-albums", optional = true }
+w2g-studio-monitor = { path = "../w2g-studio-monitor", optional = true }
+w2g-studio-photos = { path = "../w2g-studio-photos", optional = true }
+w2g-studio-settings = { path = "../w2g-studio-settings", optional = true }
 async-channel = { workspace = true, optional = true }
 gpui = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
@@ -78,6 +88,18 @@ rust-embed = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
+w2g-core = { path = "../w2g-core", features = ["net"] }
+w2g-db = { path = "../w2g-db" }
+w2g-desktop = { path = "../w2g-desktop" }
+w2g-platform = { path = "../w2g-platform" }
+w2g-studio-core = { path = "../w2g-studio-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+w2g-studio-albums = { path = "../w2g-studio-albums" }
+w2g-studio-monitor = { path = "../w2g-studio-monitor" }
+w2g-studio-photos = { path = "../w2g-studio-photos" }
+w2g-studio-settings = { path = "../w2g-studio-settings" }
 async-channel.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
