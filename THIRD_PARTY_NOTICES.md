@@ -3,7 +3,7 @@
 ## IBM Plex
 
 The bundled IBM Plex fonts include their
-[SIL Open Font License](crates/weibo2gphotos/assets/fonts/OFL.txt).
+[SIL Open Font License](crates/w2g-studio-core/assets/fonts/OFL.txt).
 
 ## YuNet
 
@@ -22,7 +22,7 @@ They are distributed under the upstream
 
 ## Studio theme palettes
 
-The JSON files in `crates/weibo2gphotos/assets/themes/` are unmodified copies
+The JSON files in `crates/w2g-studio-core/assets/themes/` are unmodified copies
 from
 [GPUI Kit v1.1.0 at commit `69b14e8f8481e4e675b179c38dfff33e29b304f5`](https://github.com/longbridge/gpui-kit/tree/69b14e8f8481e4e675b179c38dfff33e29b304f5/themes).
 Longbridge's theme files and adaptations are covered by the

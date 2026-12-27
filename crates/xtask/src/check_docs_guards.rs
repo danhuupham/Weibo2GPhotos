@@ -846,6 +846,7 @@ fn is_developer_command_flag(line: &str, flag: &str) -> bool {
             !args.contains([';', '&', '|']) && !args.split_ascii_whitespace().any(|arg| arg == "--")
         }),
         "output" => command.starts_with("git diff "),
+        "cached" => line.contains("git diff --cached"),
         "checks-only" | "tests-only" | "docs-only" => command.starts_with("cargo gate "),
         "list" => command.starts_with("cargo mutants "),
         "summary-only" | "output-path" => command.starts_with("cargo llvm-cov "),

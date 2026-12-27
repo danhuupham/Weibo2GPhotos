@@ -52,7 +52,7 @@ struct Args {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     if let Some(family) = args.check_typography {
-        return weibo2gphotos::desktop::demo::check_typography(
+        return w2g_studio::demo::check_typography(
             family,
             args.expect_native_scale.map(NativeScale::factor),
         );
@@ -75,7 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Offline demo {scenario:?} · {albums} albums · {} photos",
         albums * per_album
     )?;
-    weibo2gphotos::desktop::demo::run(scenario, size, args.check)?;
+    w2g_studio::demo::run(scenario, size, args.check)?;
     writeln!(io::stdout(), "Demo finished. Temporary library closed.")?;
     Ok(())
 }

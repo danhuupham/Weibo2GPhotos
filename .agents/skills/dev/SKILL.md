@@ -17,7 +17,7 @@ Start with the affected package, test target, and filter. See
 cargo gate --docs-only
 python -B .github/scripts/dev-check.py check w2g-db
 python -B .github/scripts/dev-check.py test w2g-sync blocked_binding_never_stages --test it
-python -B .github/scripts/dev-check.py studio desktop::gpui_ui::albums
+python -B .github/scripts/dev-check.py studio ui_tests::albums
 ```
 
 Choose the command matching the current edit. The first checks Markdown and
@@ -65,8 +65,8 @@ Request independent review for consequential or ambiguous changes.
    [`albums.rs`](../../../crates/w2g-db/src/albums.rs). The overrides use a JSON
    column, so a new field alone needs no schema change.
 3. For settings editable in Studio, update the
-   [album draft](../../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/draft.rs),
-   [settings editor](../../../crates/weibo2gphotos/src/desktop/gpui_ui/settings.rs),
+   [album draft](../../../crates/w2g-studio-albums/src/draft.rs),
+   [settings editor](../../../crates/w2g-studio-settings/src/lib.rs),
    [DTOs](../../../crates/w2g-desktop/src/types.rs) and
    [persistence](../../../crates/w2g-desktop/src/config_service.rs) as
    needed.
@@ -126,8 +126,9 @@ backend steps below only when the feature needs them.
 3. Run blocking DB, network or config operations through GPUI's background
    executor. Apply results through the owning UI entity; do not block the window
    thread or publish stale results.
-4. Update the owning workspace under
-   [`desktop/gpui_ui`](../../../crates/weibo2gphotos/src/desktop/gpui_ui.rs).
+4. Update the owning workspace crate (`w2g-studio-albums`, `w2g-studio-photos`,
+   `w2g-studio-settings`, `w2g-studio-monitor`) or shell
+   ([`w2g-studio`](../../../crates/w2g-studio/src/root.rs)).
    Preserve typed routes, unsaved-edit confirmation and keyboard focus.
 5. Test UI interactions in the owning module without opening live OS windows.
    For backend changes, extend the relevant offline suite, such as

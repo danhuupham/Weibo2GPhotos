@@ -78,9 +78,9 @@ time and actual passing-test count. Run `python3` if Python uses that name on yo
 system. For example:
 
 ```sh
-python -B .github/scripts/dev-check.py check weibo2gphotos --studio --tests
+python -B .github/scripts/dev-check.py check w2g-studio-albums --studio --tests
 python -B .github/scripts/dev-check.py test w2g-sync blocked_binding_never_stages --test it
-python -B .github/scripts/dev-check.py studio desktop::gpui_ui::albums
+python -B .github/scripts/dev-check.py studio ui_tests::albums
 ```
 
 Select exactly one library, named binary, or named integration-test target;
@@ -88,9 +88,11 @@ Select exactly one library, named binary, or named integration-test target;
 the filter to the affected module or regression while editing. `check` does not
 execute tests; run the actual regression before considering a behavior change
 verified. Windows CI runs `studio --all` with `gpui-ui-test,studio-demo`
-after the workspace tests. It runs all enabled library tests, not just the
-`desktop::` tests, and requires zero filtered-out tests. Both Studio modes
-require at least one passing Studio workspace test. Choose an actual `#[gpui::test]`
+after the workspace tests. It runs all six Studio crate library suites
+(`w2g-studio-core`, `w2g-studio-albums`, `w2g-studio-photos`,
+`w2g-studio-settings`, `w2g-studio-monitor`, and `w2g-studio`) and requires
+zero filtered-out tests across every crate. Both Studio modes
+require at least one passing Studio test. Choose an actual `#[gpui::test]`
 for rendered behavior. For other feature combinations or targets, invoke
 Cargo directly. To verify the helper without compiling Rust, run
 `python -B .github/scripts/test-dev-check.py`; these stand-ins are not evidence

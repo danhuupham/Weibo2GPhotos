@@ -279,21 +279,21 @@ class GuardTests(unittest.TestCase):
         boundary = lines.index("  workflow_dispatch:")
         hidden_exclusion = lines[:boundary] + [
             "      # still part of the YAML path list",
-            "      - '!crates/weibo2gphotos/src/desktop/gpui_ui/**'",
+            "      - '!crates/w2g-studio/src/**'",
         ] + lines[boundary:]
         with self.assertRaises(AssertionError):
             positive_paths(hidden_exclusion)
         for path, expected in (
-                ("crates/weibo2gphotos/src/desktop.rs", True),
-                ("crates/weibo2gphotos/src/assets.rs", True),
+                ("crates/w2g-studio/src/lib.rs", True),
+                ("crates/w2g-studio-core/src/assets.rs", True),
                 ("crates/w2g-platform/src/lock.rs", True),
                 ("crates/w2g-desktop/src/types.rs", True),
                 ("crates/w2g-desktop/src/config_service.rs", True),
-                ("crates/weibo2gphotos/src/desktop/gpui_ui.rs", True),
-                ("crates/weibo2gphotos/src/desktop/gpui_ui/theme.rs", True),
-                ("crates/weibo2gphotos/src/desktop/gpui_ui/albums.rs", True),
-                ("crates/weibo2gphotos/src/desktop/gpui_ui/settings.rs", True),
-                ("crates/weibo2gphotos/src/desktop/gpui_ui/future/nested/component.rs", True),
+                ("crates/w2g-studio/src/root.rs", True),
+                ("crates/w2g-studio-core/src/theme.rs", True),
+                ("crates/w2g-studio-albums/src/lib.rs", True),
+                ("crates/w2g-studio-settings/src/lib.rs", True),
+                ("crates/w2g-studio-photos/src/future/nested/component.rs", True),
                 (".github/workflows/windows-desktop-preflight.yml", True),
                 (".github/scripts/smoke-windows-studio.py", True),
                 (".github/scripts/test-windows-discard-visual-guard.py", True),
@@ -348,8 +348,11 @@ class GuardTests(unittest.TestCase):
                 "crates/w2g-gphotos/src", "crates/w2g-media/src", "crates/w2g-motion-photo/src",
                 "crates/w2g-native-time/src", "crates/w2g-platform/src",
                 "crates/w2g-sync/src", "crates/w2g-weibo/src",
-                "crates/weibo2gphotos/src/desktop", "crates/weibo2gphotos/assets",
-                "crates/weibo2gphotos/locales"):
+                "crates/w2g-studio-core/src", "crates/w2g-studio-core/assets",
+                "crates/w2g-studio-core/locales", "crates/w2g-studio-albums/src",
+                "crates/w2g-studio-photos/src", "crates/w2g-studio-settings/src",
+                "crates/w2g-studio-monitor/src", "crates/w2g-studio/src",
+                "crates/weibo2gphotos/assets"):
             files = [path.relative_to(repo).as_posix() for path in (repo / source_dir).rglob("*")
                      if path.is_file()]
             self.assertTrue(files, source_dir)

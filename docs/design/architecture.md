@@ -117,40 +117,67 @@ server need not block unrelated work.
 
 ## Crate layer topology
 
-**Decision.** Organize the workspace into five acyclic application layers
+**Decision.** Organize the workspace into strictly acyclic application layers
 (`default-members` in [`Cargo.toml`](../../Cargo.toml)), a Windows-only native
 information leaf below layer 0, and standalone dev crates (`xtask` and
 `w2g-guard-hook`) under [`crates/`](../../crates/), isolating leaf primitives,
-single-purpose adapters, headless orchestration, headless desktop backend, and
-the application host.
+single-purpose adapters, headless orchestration, headless desktop backend,
+shared GPUI Studio foundation, independent GPUI workspace crates, Studio shell,
+and the CLI/binary host.
 
 **Context.** This keeps GUI, SQLite, HTTP and OS FFI out of shared core and
-headless backend code and lets each layer be tested independently.
+headless backend code, keeps Studio workspaces isolated from each other, and
+lets each layer be tested independently.
 
 ### Layer rules
 
 Arrows point from each layer to the layers it can depend on. Application
-dependencies always flow downward, and headless layers `0..=3` never depend on
-GPUI crates.
+dependencies always flow downward, and GPUI crates are confined strictly to the
+Studio layers (`w2g-studio*`).
 
 ```mermaid
 flowchart TD
-    host["4 · CLI and Desktop Studio host"] --> desktop["3 · Headless desktop backend"]
-    desktop --> sync["2 · Sync and maintenance"]
+    host["5 · CLI and binary host (weibo2gphotos)"] --> studio["4c · Studio shell (w2g-studio)"]
+    studio --> features["4b · Independent Studio workspaces"]
+    features --> studioCore["4a · Studio core (w2g-studio-core)"]
+    studioCore --> desktop["3 · Headless desktop backend (w2g-desktop)"]
+    desktop --> sync["2 · Sync and maintenance (w2g-sync)"]
     sync --> adapters["1 · Data, media, network and OS platform"]
     adapters --> core["0 · Shared types and utilities"]
+    host --> desktop
     host --> sync
     host --> adapters
     host --> core
+    studio --> studioCore
+    studio --> desktop
+    studio --> adapters
+    studio --> core
+    features --> desktop
+    features --> sync
+    features --> adapters
+    features --> core
+    studioCore --> sync
+    studioCore --> core
     desktop --> adapters
     desktop --> core
     sync --> core
     core --> native["Native leaf · Windows time"]
 ```
 
-- **Layer 4** is the application composition root (`weibo2gphotos`). It
-  combines the CLI, GPUI Studio UI, native window/tray shell and binary entry
-  points.
+- **Layer 5** is the application composition root (`weibo2gphotos`). It owns
+  the CLI, binary entry points (`weibo2gphotos`, `weibo2gphotos-studio`), and
+  demo examples, delegating native Studio startup to `w2g-studio` (optional on
+  Linux so headless installs link zero GPUI).
+- **Layer 4c** (`w2g-studio`) is the GPUI Desktop Studio shell: `StudioRoot`,
+  Activity Sheet, Quick Launcher, native window/tray integration, offline demo
+  harness, and cross-workspace GPUI UI tests.
+- **Layer 4b** isolates the four GPUI Studio workspaces from one another with
+  zero cross-dependencies: `w2g-studio-albums`, `w2g-studio-photos`,
+  `w2g-studio-settings`, and `w2g-studio-monitor`.
+- **Layer 4a** (`w2g-studio-core`) owns shared Studio UI primitives: `locales/`
+  and `rust-i18n`, bundled fonts/themes/logo assets, theme/appearance,
+  preferences, typed routes, notices, sync-plan dialog, diagnostics, shared
+  inputs, and thumbnail helpers.
 - **Layer 3** (`w2g-desktop`) is the headless desktop backend runtime: jobs,
   scheduler, live feed watcher, loopback IPC, dashboard cache and shared
   services, with zero GPUI dependencies.
@@ -182,7 +209,13 @@ inventories.
 | 1 | [`w2g-platform`](../../crates/w2g-platform/Cargo.toml) | 0 | [OS platform adapter](../../crates/w2g-platform/src/lib.rs): process locks, keyring, startup registry, signals, session-end handling and narrow Win32 FFI wrappers |
 | 2 | [`w2g-sync`](../../crates/w2g-sync/Cargo.toml) | 0–1 | [Headless pipeline](../../crates/w2g-sync/src/lib.rs), discovery, screening, commits and maintenance |
 | 3 | [`w2g-desktop`](../../crates/w2g-desktop/Cargo.toml) | 0–2 with `net` | [Headless desktop backend](../../crates/w2g-desktop/src/lib.rs): runtime, jobs, scheduler, live watcher, loopback IPC, dashboard cache and shared services |
-| 4 | [`weibo2gphotos`](../../crates/weibo2gphotos/Cargo.toml) | 0–3 with `net` | [Application host](../../crates/weibo2gphotos/src/lib.rs), CLI, GPUI Studio and native shell |
+| 4a | [`w2g-studio-core`](../../crates/w2g-studio-core/Cargo.toml) | 0–3 | [Shared Studio foundation](../../crates/w2g-studio-core/src/lib.rs): i18n catalogs, bundled assets, theme, preferences, routes, notices, sync-plan dialog, diagnostics, inputs and thumbnails |
+| 4b | [`w2g-studio-albums`](../../crates/w2g-studio-albums/Cargo.toml) | 0–3, 4a | [Albums workspace](../../crates/w2g-studio-albums/src/lib.rs): profile editor, draft validation, virtual roster, binding and cover curation sheet |
+| 4b | [`w2g-studio-photos`](../../crates/w2g-studio-photos/Cargo.toml) | 0–3, 4a | [Photos workspace](../../crates/w2g-studio-photos/src/lib.rs): photo grid, filters, face crops, Loupe and page-scoped cleanup |
+| 4b | [`w2g-studio-settings`](../../crates/w2g-studio-settings/Cargo.toml) | 0–3, 4a | [Settings workspace](../../crates/w2g-studio-settings/src/lib.rs): schedules, appearance, accounts, Weibo QR and embedded Google Photos sign-in |
+| 4b | [`w2g-studio-monitor`](../../crates/w2g-studio-monitor/Cargo.toml) | 0–3, 4a | [Monitoring workspaces](../../crates/w2g-studio-monitor/src/lib.rs): Dashboard, Album Status, History, Issues and Activity presentation |
+| 4c | [`w2g-studio`](../../crates/w2g-studio/Cargo.toml) | 0–3, 4a–4b | [Desktop Studio shell](../../crates/w2g-studio/src/lib.rs): `StudioRoot`, Activity Sheet, Quick Launcher, native window/tray host, offline demo and cross-workspace UI tests |
+| 5 | [`weibo2gphotos`](../../crates/weibo2gphotos/Cargo.toml) | 0–3, 4c (optional on Linux) | [CLI and binary host](../../crates/weibo2gphotos/src/lib.rs), headless CLI commands and launcher binaries |
 
 The developer crates sit outside `default-members`.
 
@@ -220,8 +253,14 @@ The developer crates sit outside `default-members`.
 - Every crate except [`w2g-platform`](../../crates/w2g-platform/Cargo.toml) and
   the guarded single-call Windows time leaf forbids unsafe code (`#![forbid(unsafe_code)]`).
   `w2g-platform` owns all non-time OS FFI behind safe Rust APIs.
-- Headless layers (`0` through `3`, including `w2g-desktop`) never depend on
-  `gpui` or `gpui-component`.
+- GPUI crates (`gpui`, `gpui-component`, `gpui_platform`, `gpui-kit-assets`)
+  are confined to the Studio layers (`w2g-studio*`). Headless layers (`0`
+  through `3`, including `w2g-desktop`) and the CLI host (`weibo2gphotos`)
+  never depend directly on GPUI crates.
+- Layer 4b Studio workspaces (`w2g-studio-albums`, `w2g-studio-photos`,
+  `w2g-studio-settings`, `w2g-studio-monitor`) never depend on one another;
+  shared Studio primitives live in `w2g-studio-core` and cross-workspace
+  coordination lives in `w2g-studio`.
 - `w2g-core` exposes `media_magic` so `w2g-media` and `w2g-weibo` share
   magic-byte sniffers and filename parsers without cross-layer dependencies.
 

@@ -3,10 +3,11 @@
 //! Encodes the layer rules from `docs/design/architecture.md`: direct
 //! (non-dev, non-build) dependencies flow strictly downward
 //! (Windows-native leaf, Layer 0 shared crates -> Layer 1 adapters ->
-//! Layer 2 `w2g-sync` -> Layer 3 `w2g-desktop` -> Layer 4 `weibo2gphotos`),
-//! `rusqlite` is confined to `w2g-db`, headless layers `0..=3` never depend on
-//! GPUI crates, and the dev crates (`xtask`, `w2g-guard-hook`) are checked
-//! separately.
+//! Layer 2 `w2g-sync` -> Layer 3 `w2g-desktop` -> Layer 4a `w2g-studio-core` ->
+//! Layer 4b independent Studio feature crates -> Layer 4c `w2g-studio` ->
+//! Layer 5 `weibo2gphotos`), `rusqlite` is confined to `w2g-db`, GPUI crates
+//! are confined to the Studio layers (`w2g-studio*`), and the dev crates
+//! (`xtask`, `w2g-guard-hook`) are checked separately.
 
 use serde_json::Value;
 
@@ -18,7 +19,13 @@ fn layer_of(name: &str) -> Option<i8> {
         "w2g-db" | "w2g-media" | "w2g-weibo" | "w2g-gphotos" | "w2g-platform" => Some(1),
         "w2g-sync" => Some(2),
         "w2g-desktop" => Some(3),
-        "weibo2gphotos" => Some(4),
+        "w2g-studio-core" => Some(4),
+        "w2g-studio-albums"
+        | "w2g-studio-photos"
+        | "w2g-studio-settings"
+        | "w2g-studio-monitor" => Some(5),
+        "w2g-studio" => Some(6),
+        "weibo2gphotos" => Some(7),
         _ => None,
     }
 }
@@ -85,10 +92,10 @@ fn layer_violations(metadata: &Value) -> Vec<String> {
             if matches!(
                 dep_name,
                 "gpui" | "gpui-component" | "gpui_platform" | "gpui-kit-assets"
-            ) && layer_of(src).is_some_and(|layer| layer <= 3)
+            ) && layer_of(src).is_some_and(|layer| !(4..=6).contains(&layer))
             {
                 violations.push(format!(
-                    "{src} -> {dep_name} (headless layers 0..=3 must not depend on GPUI)"
+                    "{src} -> {dep_name} (GPUI crates are confined to the Studio layers w2g-studio*)"
                 ));
                 continue;
             }
@@ -160,8 +167,33 @@ mod tests {
                 &[("w2g-sync", None), ("w2g-db", None), ("w2g-platform", None)],
             ),
             pkg(
+                "w2g-studio-core",
+                &[("w2g-desktop", None), ("w2g-core", None), ("gpui", None)],
+            ),
+            pkg(
+                "w2g-studio-albums",
+                &[
+                    ("w2g-studio-core", None),
+                    ("w2g-desktop", None),
+                    ("gpui", None),
+                ],
+            ),
+            pkg(
+                "w2g-studio",
+                &[
+                    ("w2g-studio-core", None),
+                    ("w2g-studio-albums", None),
+                    ("w2g-desktop", None),
+                    ("gpui_platform", None),
+                ],
+            ),
+            pkg(
                 "weibo2gphotos",
-                &[("w2g-desktop", None), ("w2g-sync", None)],
+                &[
+                    ("w2g-studio", None),
+                    ("w2g-desktop", None),
+                    ("w2g-sync", None),
+                ],
             ),
             pkg("w2g-guard-hook", &[("w2g-core", None)]),
             pkg("xtask", &[("serde_json", None)]),
@@ -253,14 +285,38 @@ mod tests {
     }
 
     #[test]
-    fn gpui_crates_in_headless_layers_are_reported() {
+    fn peer_studio_feature_crate_dependency_is_reported() {
+        let meta = metadata(&[
+            pkg("w2g-studio-albums", &[("w2g-studio-photos", None)]),
+            pkg("w2g-studio-settings", &[("w2g-studio-monitor", None)]),
+            pkg("w2g-studio-core", &[("w2g-studio-albums", None)]),
+            pkg("w2g-studio-photos", &[("w2g-studio", None)]),
+        ]);
+        let violations = layer_violations(&meta);
+        assert_eq!(violations.len(), 4, "{violations:?}");
+        for edge in [
+            "w2g-studio-albums -> w2g-studio-photos",
+            "w2g-studio-settings -> w2g-studio-monitor",
+            "w2g-studio-core -> w2g-studio-albums",
+            "w2g-studio-photos -> w2g-studio",
+        ] {
+            assert!(
+                violations.iter().any(|v| v.contains(edge)),
+                "missing {edge} in {violations:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn gpui_crates_outside_studio_layers_are_reported() {
         let meta = metadata(&[
             pkg("w2g-core", &[("gpui", None)]),
             pkg("w2g-platform", &[("gpui_platform", None)]),
             pkg("w2g-sync", &[("gpui-kit-assets", None)]),
             pkg("w2g-desktop", &[("gpui-component", None)]),
+            pkg("weibo2gphotos", &[("gpui", None)]),
             pkg(
-                "weibo2gphotos",
+                "w2g-studio",
                 &[
                     ("gpui", None),
                     ("gpui-component", None),
@@ -270,12 +326,13 @@ mod tests {
             ),
         ]);
         let violations = layer_violations(&meta);
-        assert_eq!(violations.len(), 4, "{violations:?}");
+        assert_eq!(violations.len(), 5, "{violations:?}");
         for edge in [
             "w2g-core -> gpui",
             "w2g-platform -> gpui_platform",
             "w2g-sync -> gpui-kit-assets",
             "w2g-desktop -> gpui-component",
+            "weibo2gphotos -> gpui",
         ] {
             assert!(
                 violations.iter().any(|v| v.contains(edge)),
@@ -351,6 +408,12 @@ mod tests {
             "w2g-platform",
             "w2g-sync",
             "w2g-desktop",
+            "w2g-studio-core",
+            "w2g-studio-albums",
+            "w2g-studio-photos",
+            "w2g-studio-settings",
+            "w2g-studio-monitor",
+            "w2g-studio",
             "weibo2gphotos",
             "xtask",
         ] {

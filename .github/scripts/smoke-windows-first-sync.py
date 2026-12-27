@@ -233,13 +233,13 @@ class Windows:
 
 def cargo_artifact(path, target):
     binary = Path(path).resolve(strict=True)
-    fingerprint = re.fullmatch(r"weibo2gphotos-([0-9a-f]{16})\.exe", binary.name)
+    fingerprint = re.fullmatch(r"w2g_studio-([0-9a-f]{16})\.exe", binary.name)
     require(binary.is_file() and fingerprint, "not a Cargo Studio libtest executable")
     debug = target.resolve() / "debug"
     # Cargo reports the exact artifact. Validate the conventional debug/deps
     # layout and stable Cargo's fingerprinted build/<crate>/<hash>/out layout.
     require(binary in {debug / "deps" / binary.name,
-                       debug / "build/weibo2gphotos" / fingerprint[1] / "out" / binary.name},
+                       debug / "build/w2g-studio" / fingerprint[1] / "out" / binary.name},
             "not a Cargo Studio libtest executable in the expected target directory")
     return binary
 

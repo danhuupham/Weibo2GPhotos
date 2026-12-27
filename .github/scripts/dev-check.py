@@ -10,9 +10,18 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 STUDIO = "gpui-ui-test,studio-demo"  # Match Windows synthetic Studio CI.
+STUDIO_PACKAGES = (
+    "w2g-studio-core",
+    "w2g-studio-albums",
+    "w2g-studio-photos",
+    "w2g-studio-settings",
+    "w2g-studio-monitor",
+    "w2g-studio",
+)
+STUDIO_CHECK_PACKAGES = (*STUDIO_PACKAGES, "weibo2gphotos")
 SUMMARY = re.compile(r"^test result: ok\. (\d+) passed;")
 UNFILTERED_SUMMARY = re.compile(r"; 0 filtered out(?:;|$)")
-STUDIO_TEST = re.compile(r"^test desktop::gpui_ui::.+ \.\.\. ok$")
+PASSING_TEST = re.compile(r"^test .+ \.\.\. ok$")
 
 
 def cargo_name(value):
@@ -33,7 +42,7 @@ def parse_args(argv):
     check = commands.add_parser("check", help="type-check one package without linking final binaries")
     check.add_argument("package", type=cargo_name)
     check.add_argument("--tests", action="store_true", help="also type-check test targets")
-    check.add_argument("--studio", action="store_true", help="use Studio CI features (weibo2gphotos only)")
+    check.add_argument("--studio", action="store_true", help="use Studio CI features (Studio crates or weibo2gphotos)")
     test = commands.add_parser("test", help="execute a filtered test in exactly one target")
     test.add_argument("package", type=cargo_name)
     test.add_argument("filter", type=test_filter)
@@ -41,20 +50,25 @@ def parse_args(argv):
     target.add_argument("--lib", action="store_true")
     target.add_argument("--bin", type=cargo_name, metavar="NAME")
     target.add_argument("--test", type=cargo_name, metavar="NAME")
-    studio = commands.add_parser("studio", help="execute filtered or all library tests with the Studio CI feature set")
+    studio = commands.add_parser("studio", help="execute filtered or all Studio crate library tests with the Studio CI feature set")
     scope = studio.add_mutually_exclusive_group(required=True)
     scope.add_argument("filter", nargs="?", type=test_filter)
-    scope.add_argument("--all", action="store_true", help="execute the entire Studio-enabled library test suite")
+    scope.add_argument("--all", action="store_true", help="execute the entire Studio library test suite")
     args = parser.parse_args(argv)
-    if args.mode == "check" and args.studio and args.package != "weibo2gphotos":
-        parser.error("--studio requires package weibo2gphotos")
+    if args.mode == "check" and args.studio and args.package not in STUDIO_CHECK_PACKAGES:
+        parser.error("--studio requires a w2g-studio* crate or weibo2gphotos")
     return args
 
 
 def cargo_command(args):
-    package = "weibo2gphotos" if args.mode == "studio" else args.package
     action = "check" if args.mode == "check" else "test"
-    command = ["cargo", action, "--locked", "-p", package, "--color", "never"]
+    command = ["cargo", action, "--locked"]
+    if args.mode == "studio":
+        for pkg in STUDIO_PACKAGES:
+            command += ["-p", pkg]
+    else:
+        command += ["-p", args.package]
+    command += ["--color", "never"]
     if args.mode == "studio" or (args.mode == "check" and args.studio):
         command += ["--features", STUDIO]
     if args.mode == "check":
@@ -79,19 +93,27 @@ def run(args):
     print("Scoped developer check (not the full gate):", *command, flush=True)
     started = time.monotonic()
     passed = 0
+    summaries = 0
+    zero_passed_summary = False
+    all_unfiltered = True
     studio_test_passed = False
-    unfiltered_summary = False
     try:
         with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, encoding="utf-8", errors="replace") as process:
             for line in process.stdout:
                 print(line, end="", flush=True)
                 if args.mode != "check":
-                    match = SUMMARY.match(line.strip())
+                    stripped = line.strip()
+                    match = SUMMARY.match(stripped)
                     if match:
-                        passed = int(match.group(1))
-                        unfiltered_summary = bool(UNFILTERED_SUMMARY.search(line.strip()))
-                    if STUDIO_TEST.fullmatch(line.strip()):
+                        count = int(match.group(1))
+                        passed += count
+                        summaries += 1
+                        if count == 0:
+                            zero_passed_summary = True
+                        if not UNFILTERED_SUMMARY.search(stripped):
+                            all_unfiltered = False
+                    if PASSING_TEST.fullmatch(stripped):
                         studio_test_passed = True
             code = process.wait()
     except FileNotFoundError:
@@ -103,11 +125,16 @@ def run(args):
     if args.mode != "check" and not passed:
         print("No passing tests matched this scope; check the filter and target.", file=sys.stderr)
         return 1
+    if args.mode == "test" and zero_passed_summary:
+        print("A test target in this scope ran zero passing tests; check the filter.", file=sys.stderr)
+        return 1
     if args.mode == "studio" and not studio_test_passed:
         print("No Studio workspace tests passed; check the filter.", file=sys.stderr)
         return 1
-    if args.mode == "studio" and args.all and not unfiltered_summary:
-        print("Full Studio library tests must report zero filtered-out tests.", file=sys.stderr)
+    if args.mode == "studio" and args.all and (
+        summaries < len(STUDIO_PACKAGES) or zero_passed_summary or not all_unfiltered
+    ):
+        print("Full Studio library tests must report every Studio crate with zero filtered-out tests.", file=sys.stderr)
         return 1
     if args.mode == "check":
         print("Type-check passed; no tests were executed.")

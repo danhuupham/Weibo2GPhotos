@@ -1,0 +1,52 @@
+[package]
+name = "w2g-studio-settings"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "GPUI Studio Settings workspace: general preferences, appearance, schedules, diagnostics, Google Photos auth, and Weibo QR sign-in"
+
+[features]
+# Linux headless workspace checks do not link GPUI.
+gpui-studio = [
+    "w2g-studio-core/gpui-studio",
+    "dep:async-channel",
+    "dep:gpui",
+    "dep:gpui-component",
+    "dep:image",
+]
+studio-demo = ["gpui-studio", "w2g-studio-core/studio-demo"]
+gpui-ui-test = [
+    "gpui-studio",
+    "w2g-studio-core/gpui-ui-test",
+    "gpui/test-support",
+    "w2g-desktop/test-support",
+]
+
+[dependencies]
+w2g-core = { path = "../w2g-core", features = ["net"] }
+w2g-desktop = { path = "../w2g-desktop" }
+w2g-gphotos = { path = "../w2g-gphotos" }
+w2g-platform = { path = "../w2g-platform" }
+w2g-studio-core = { path = "../w2g-studio-core" }
+w2g-weibo = { path = "../w2g-weibo" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+async-channel = { workspace = true, optional = true }
+gpui = { workspace = true, optional = true }
+gpui-component = { workspace = true, optional = true }
+image = { workspace = true, features = ["jpeg", "png", "webp"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+async-channel.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+image = { workspace = true, features = ["jpeg", "png", "webp"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+w2g-db = { path = "../w2g-db" }
+
+[lints]
+workspace = true

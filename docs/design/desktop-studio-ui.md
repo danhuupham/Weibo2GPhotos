@@ -20,7 +20,7 @@ and [GPUI Kit coding skill](../../.agents/skills/gpui-kit/SKILL.md).
 ### Shell layout and shortcuts
 
 The resizable
-[Studio window](../../crates/weibo2gphotos/src/desktop/shell/window.rs) initially
+[Studio window](../../crates/w2g-studio/src/shell/window.rs) initially
 starts centered, targeting 80% of the usable display area in each dimension
 (in logical pixels), up to 1600 × 900. It retains its minimum size of
 960 × 560. The 80% target leaves room for the window frame when the minimum
@@ -280,7 +280,7 @@ the new read completes.
 
 #### Settings
 
-[SettingsPane](../../crates/weibo2gphotos/src/desktop/gpui_ui/settings.rs)
+[SettingsPane](../../crates/w2g-studio-settings/src/lib.rs)
 keeps the drafts and passes a single `SettingsState` to GPUI Kit's `Settings`.
 Each `SettingPage` groups related controls in a `SettingGroup`. Items in one
 draft share English, Vietnamese and unaccented `SettingItem::keywords` so a
@@ -292,9 +292,9 @@ the query and keeps the current page selected.
 **Accounts** checks status without fetching account data from either service.
 Windows uses the OS keyring for editing credentials, offering **Sign in with
 QR…**
-([`weibo_qr.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/weibo_qr.rs)) to
+([`weibo_qr.rs`](../../crates/w2g-studio-settings/src/weibo_qr.rs)) to
 establish an isolated personal Weibo session and **Connect Google Photos…**
-([`google_auth.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/google_auth.rs))
+([`google_auth.rs`](../../crates/w2g-studio-settings/src/google_auth.rs))
 for an unofficial Embedded Setup compatibility flow (not a registered Google
 OAuth grant) that exchanges an `oauth_token` cookie into mobile `GP_AUTH_DATA`,
 verifies live access, blocks active jobs/locks and cross-account or unproven
@@ -329,7 +329,7 @@ clear the Settings query and open that page without changing other drafts.
 
 #### Appearance and language
 
-[Preferences](../../crates/weibo2gphotos/src/desktop/gpui_ui/preferences.rs)
+[Preferences](../../crates/w2g-studio-core/src/preferences.rs)
 live in the app home as `studio-preferences.json`. Normal exit flushes the
 latest applied choice even if a previous write is still running. In
 Settings, **Color scheme** selects System, Light or Dark. **Light theme** and
@@ -370,14 +370,14 @@ never the installed font list. All bundled themes work offline and each picker
 only offers themes that match its mode. An unreadable or legacy preferences
 file falls back to defaults.
 
-Studio uses [`rust-i18n`](../../crates/weibo2gphotos/src/lib.rs) following GPUI
+Studio uses [`rust-i18n`](../../crates/w2g-studio-core/src/lib.rs) following GPUI
 Kit's i18n architecture (`rust_i18n::i18n!("locales", fallback = "en")`,
 `rust_i18n::extend!(gpui_component)` before `gpui_component::init(cx)`, and
 `gpui_component::set_locale` on language changes). Use English interface strings
 as Studio keys in per-locale catalogs such as the
-[Vietnamese catalog](../../crates/weibo2gphotos/locales/vi.yml), and place GPUI
+[Vietnamese catalog](../../crates/w2g-studio-core/locales/vi.yml), and place GPUI
 Component overrides under the `gpui_component` namespace in
-[`locales/ui.yml`](../../crates/weibo2gphotos/locales/ui.yml). For named
+[`locales/ui.yml`](../../crates/w2g-studio-core/locales/ui.yml). For named
 parameters, use a stable `app.*` key with English and translated values in
 that same file. Pass the key and values to `rust_i18n::t!`; the catalog's
 `%{name}` placeholders can be reordered without changing the arguments. Keep
@@ -388,10 +388,10 @@ language, and leave album names, IDs, and provider error details untouched.
 
 To add a language, place `<id>.yml` beside `vi.yml`, add templates and overrides
 to `locales/ui.yml`, and append one row to
-[`bundled_languages!`](../../crates/weibo2gphotos/src/desktop/gpui_ui/locale.rs)
+[`bundled_languages!`](../../crates/w2g-studio-core/src/locale.rs)
 with its primary language ID and native display name. That row supplies the
 Settings choice, persisted ID, system-language match, and locale lookup. Run
-`cargo test --locked -p weibo2gphotos --features gpui-ui-test --lib desktop::gpui_ui`
+`python -B .github/scripts/dev-check.py studio --all`
 and check wrapping and focus in the native app. Missing entries fall back to
 English. Service responses and technical error details can retain their original
 language.
@@ -409,7 +409,7 @@ Workspaces run
 blocking queries, thumbnail fetches and cover work on the background
 executor. Photos limits in-flight thumbnail work and drops evicted images
 from the GPU cache. The
-[shared loader](../../crates/weibo2gphotos/src/desktop/gpui_ui/thumbnails.rs)
+[shared loader](../../crates/w2g-studio-core/src/thumbnails.rs)
 uses the [Sina CDN sizes](../reference/sina-cdn.md#where-the-sizes-are-set).
 
 ### Window, tray, and loopback IPC safety
@@ -424,9 +424,9 @@ See [lifecycle and IPC](operations.md#desktop-studio-lifecycle-and-ipc-control)
 for local session controls and lock behavior.
 
 **Where it lives.** The
-[workspace shell](../../crates/weibo2gphotos/src/desktop/gpui_ui.rs) owns
+[workspace shell](../../crates/w2g-studio/src/root.rs) owns
 navigation, keyboard shortcuts and confirmation. The
-[native window host](../../crates/weibo2gphotos/src/desktop/shell/window.rs)
+[native window host](../../crates/w2g-studio/src/shell/window.rs)
 owns GPUI startup and shutdown. The
 [desktop runtime](../../crates/w2g-desktop/src/runtime.rs) owns
 shared operations and the authenticated IPC backend.
@@ -530,12 +530,12 @@ it does not exercise the production tray, a network job or display scaling.
 The offline acceptance tests use a fresh temporary database, synthetic source
 IDs and generated JPEGs. No account or existing library is needed.
 
-- The Studio [workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui.rs)
+- The Studio [workspace tests](../../crates/w2g-studio/src/ui_tests/root.rs)
   exercise the first-run connection and album-library links without starting a
   job or creating a library. The [album preview tests](../../crates/w2g-desktop/src/runtime/album_preview.rs)
   inventory a saved profile's first page without staging photos, reading another
   source, or creating a sync record.
-- The [album workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums.rs)
+- The [album workspace tests](../../crates/w2g-studio/src/ui_tests/albums.rs)
   open New, save a local profile, and cancel or confirm the first binding.
   Confirm uses the production collection verifier and guarded local write with
   scripted collection reads and an empty in-memory credential store. Edited
@@ -558,7 +558,7 @@ IDs and generated JPEGs. No account or existing library is needed.
   Activity after the selection controls disappear, including after a compact
   Vietnamese Restore. The mock provider and offline artwork never access real
   accounts or photos.
-- The [keyboard first-sync integration tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/keyboard_sync_test.rs)
+- The [keyboard first-sync integration tests](../../crates/w2g-studio/src/ui_tests/keyboard_sync.rs)
   use Alt+5, Tab, Enter, typed input and Ctrl+S (in a separate journey)
   to create a new profile, verify its binding, review a read-only Preview,
   and start its scoped Sync Album. The first pending frame after Enter on
@@ -577,7 +577,7 @@ IDs and generated JPEGs. No account or existing library is needed.
   profile and its account state stay unchanged. The GPUI tests simulate
   keyboard input in a headless window; they do not validate native desktop
   input or a live Weibo or Google Photos account.
-- The [native first-sync host](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/keyboard_sync_test/native.rs)
+- The [native first-sync host](../../crates/w2g-studio/src/ui_tests/keyboard_sync/native.rs)
   is available only in the debug Studio test binary. The
   [desktop journey](../../.github/scripts/first_sync_journey.py) types the
   profile, cancels and confirms the exact binding, previews its source and
@@ -595,7 +595,7 @@ IDs and generated JPEGs. No account or existing library is needed.
   and checks both a failed restore request and an accepted retry. The peer's
   library state and the other unbound profile remain unchanged. An accepted
   restore batch is not independent confirmation from Google Photos.
-- The existing [photo workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/photos.rs)
+- The existing [photo workspace tests](../../crates/w2g-studio/src/ui_tests/photos.rs)
   check selections on other pages, Cancel, and the restore receipt.
 
 Run the portable service regression and, on a Studio-capable test build, the
@@ -603,7 +603,7 @@ Studio tests:
 
 ```sh
 cargo test --locked -p w2g-sync --test it first_sync_recovery::
-cargo test --locked -p weibo2gphotos --features gpui-studio,gpui-ui-test --lib
+python -B .github/scripts/dev-check.py studio --all
 ```
 
 These are synthetic acceptance checks, not live provider verification.

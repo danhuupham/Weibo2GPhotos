@@ -12,6 +12,8 @@ spec = importlib.util.spec_from_file_location("dev_check", Path(__file__).with_n
 dev = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dev)
 
+STUDIO_PKG_FLAGS = [flag for pkg in dev.STUDIO_PACKAGES for flag in ("-p", pkg)]
+
 
 class DevCheckTests(unittest.TestCase):
     def test_explicit_targets_and_features(self):
@@ -20,18 +22,21 @@ class DevCheckTests(unittest.TestCase):
             (["check", "weibo2gphotos", "--studio", "--tests"],
              ["cargo", "check", "--locked", "-p", "weibo2gphotos", "--color", "never",
               "--features", "gpui-ui-test,studio-demo", "--tests"]),
-            (["test", "w2g-sync", "retry", "--test", "destination_bindings"],
+            (["check", "w2g-studio-albums", "--studio", "--tests"],
+             ["cargo", "check", "--locked", "-p", "w2g-studio-albums", "--color", "never",
+              "--features", "gpui-ui-test,studio-demo", "--tests"]),
+            (["test", "w2g-sync", "retry", "--test", "it"],
              ["cargo", "test", "--locked", "-p", "w2g-sync", "--color", "never",
-              "--test", "destination_bindings", "--", "retry", "--format", "pretty", "--color", "never"]),
+              "--test", "it", "--", "retry", "--format", "pretty", "--color", "never"]),
             (["test", "xtask", "gate", "--bin", "xtask"],
              ["cargo", "test", "--locked", "-p", "xtask", "--color", "never",
               "--bin", "xtask", "--", "gate", "--format", "pretty", "--color", "never"]),
-            (["studio", "desktop::gpui_ui::albums"],
-             ["cargo", "test", "--locked", "-p", "weibo2gphotos", "--color", "never",
+            (["studio", "ui_tests::albums"],
+             ["cargo", "test", "--locked", *STUDIO_PKG_FLAGS, "--color", "never",
               "--features", "gpui-ui-test,studio-demo", "--lib", "--",
-              "desktop::gpui_ui::albums", "--format", "pretty", "--color", "never"]),
+              "ui_tests::albums", "--format", "pretty", "--color", "never"]),
             (["studio", "--all"],
-             ["cargo", "test", "--locked", "-p", "weibo2gphotos", "--color", "never",
+             ["cargo", "test", "--locked", *STUDIO_PKG_FLAGS, "--color", "never",
               "--features", "gpui-ui-test,studio-demo", "--lib", "--",
               "--format", "pretty", "--color", "never"]),
         ]
@@ -41,9 +46,9 @@ class DevCheckTests(unittest.TestCase):
 
     def test_ambiguous_or_flag_filters_rejected(self):
         for argv in (["test", "w2g-db", "query"], ["studio", ""], ["studio"],
-                     ["studio", "--all", "desktop::"], ["studio", "desktop::", "--all"],
+                     ["studio", "--all", "ui_tests::"], ["studio", "ui_tests::", "--all"],
                      ["studio", "--", "--ignored"], ["check", "w2g-db", "--studio"],
-                     ["test", "w2g-db", "query", "--lib", "--test", "db_tests"]):
+                     ["test", "w2g-db", "query", "--lib", "--test", "it"]):
             with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 dev.parse_args(argv)
 
@@ -70,27 +75,33 @@ class DevCheckTests(unittest.TestCase):
         self.assertEqual(self.run_stand_in(case, summary, 0), 0)
         self.assertEqual(self.run_stand_in(case, empty, 0), 1)
         self.assertEqual(self.run_stand_in(case, summary + empty, 0), 1)
-        self.assertEqual(self.run_stand_in(case, summary + summary, 0, "Scoped tests passed: 1\n"), 0)
+        self.assertEqual(self.run_stand_in(case, summary + summary, 0, "Scoped tests passed: 2\n"), 0)
         self.assertEqual(self.run_stand_in(case, summary, 101), 101)
         self.assertEqual(self.run_stand_in(["check", "w2g-db"], "", 0), 0)
 
-    def test_studio_requires_a_workspace_test(self):
+    def test_studio_filtered_allows_zero_in_other_studio_crates(self):
         summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 20 filtered out\n"
+        empty = "test result: ok. 0 passed; 0 failed; 0 ignored; 10 filtered out\n"
         argv = ["studio", "albums"]
-        self.assertEqual(self.run_stand_in(argv, "test util::albums ... ok\n" + summary, 0), 1)
-        self.assertEqual(self.run_stand_in(argv, "test desktop::gpui_ui::albums::retains ... ok\n" + summary, 0), 0)
+        self.assertEqual(self.run_stand_in(argv, summary, 0), 1)
+        self.assertEqual(
+            self.run_stand_in(argv, "test ui_tests::albums::retains ... ok\n" + summary + empty, 0, "Scoped tests passed: 1\n"),
+            0,
+        )
 
-    def test_full_studio_requires_unfiltered_library_and_workspace_pass(self):
+    def test_full_studio_requires_every_studio_crate_unfiltered(self):
         argv = ["studio", "--all"]
-        studio = "test desktop::gpui_ui::albums::retains ... ok\n"
-        outside = "test cli::tests::parses_command ... ok\n"
-        summary = "test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.1s\n"
-        self.assertEqual(self.run_stand_in(argv, studio + outside + summary, 0), 0)
-        self.assertEqual(self.run_stand_in(argv, outside + summary, 0), 1)
-        self.assertEqual(self.run_stand_in(argv, studio + summary.replace("0 filtered out", "43 filtered out"), 0), 1)
-        self.assertEqual(self.run_stand_in(argv, studio + "test result: ok. 1 passed;\n", 0), 1)
-        self.assertEqual(self.run_stand_in(argv, studio + summary.replace("2 passed", "0 passed"), 0), 1)
-        self.assertEqual(self.run_stand_in(argv, studio + summary, 101), 101)
+        studio_line = "test ui_tests::albums::retains ... ok\n"
+        summary = "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s\n"
+        all_summaries = summary * len(dev.STUDIO_PACKAGES)
+        self.assertEqual(self.run_stand_in(argv, studio_line + all_summaries, 0, "Scoped tests passed: 12\n"), 0)
+        self.assertEqual(self.run_stand_in(argv, studio_line + summary, 0), 1)
+        self.assertEqual(self.run_stand_in(argv, all_summaries, 0), 1)
+        filtered = summary.replace("0 filtered out", "43 filtered out") + summary * (len(dev.STUDIO_PACKAGES) - 1)
+        self.assertEqual(self.run_stand_in(argv, studio_line + filtered, 0), 1)
+        zero = summary.replace("2 passed", "0 passed") + summary * (len(dev.STUDIO_PACKAGES) - 1)
+        self.assertEqual(self.run_stand_in(argv, studio_line + zero, 0), 1)
+        self.assertEqual(self.run_stand_in(argv, studio_line + all_summaries, 101), 101)
 
 
 if __name__ == "__main__":

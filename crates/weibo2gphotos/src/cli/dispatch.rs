@@ -632,7 +632,7 @@ fn launch_desktop_studio(
     err_out: &mut dyn Write,
 ) -> i32 {
     if gui_host {
-        crate::desktop::shell::window::run_desktop_app(
+        w2g_studio::run_desktop_app(
             &paths.app_home,
             &paths.config_path,
             &paths.db_path,
@@ -679,12 +679,7 @@ fn launch_desktop_studio(
         );
         return 1;
     }
-    crate::desktop::shell::window::run_desktop_app(
-        &paths.app_home,
-        &paths.config_path,
-        &paths.db_path,
-        false,
-    )
+    w2g_studio::run_desktop_app(&paths.app_home, &paths.config_path, &paths.db_path, false)
 }
 
 #[cfg(not(any(windows, all(feature = "gpui-studio", target_os = "linux"))))]

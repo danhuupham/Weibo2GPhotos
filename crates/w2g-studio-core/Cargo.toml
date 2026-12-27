@@ -1,0 +1,46 @@
+[package]
+name = "w2g-studio-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Shared GPUI Studio foundation: i18n locales, bundled assets, themes, preferences, routes, notices, thumbnails, diagnostics, and inputs"
+
+[features]
+# Linux headless workspace checks do not link GPUI.
+gpui-studio = [
+    "dep:gpui",
+    "dep:gpui-component",
+    "dep:image",
+    "dep:rust-i18n",
+    "dep:sys-locale",
+]
+studio-demo = ["gpui-studio", "w2g-desktop/demo"]
+gpui-ui-test = ["gpui-studio", "gpui/test-support", "w2g-desktop/test-support"]
+
+[dependencies]
+w2g-core = { path = "../w2g-core", features = ["net"] }
+w2g-desktop = { path = "../w2g-desktop" }
+w2g-sync = { path = "../w2g-sync" }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui = { workspace = true, optional = true }
+gpui-component = { workspace = true, optional = true }
+image = { workspace = true, features = ["jpeg", "png", "webp"], optional = true }
+rust-i18n = { workspace = true, optional = true }
+sys-locale = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+gpui.workspace = true
+gpui-component.workspace = true
+image = { workspace = true, features = ["jpeg", "png", "webp"] }
+rust-i18n.workspace = true
+sys-locale.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

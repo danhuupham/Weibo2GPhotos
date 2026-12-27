@@ -41,10 +41,7 @@ const ALLOWED_IGNORED_TESTS: &[(&str, usize)] = &[
     ("crates/w2g-weibo/tests/it/feed.rs", 1),
     // The native keyboard fixture needs a separate, guarded OS input driver.
     // The Windows and X11 jobs each run this exact ignored libtest by name.
-    (
-        "crates/weibo2gphotos/src/desktop/gpui_ui/albums/keyboard_sync_test/native.rs",
-        1,
-    ),
+    ("crates/w2g-studio/src/ui_tests/keyboard_sync/native.rs", 1),
 ];
 
 /// If a Rust string, raw string, or char/byte literal begins at `bytes[start]`,

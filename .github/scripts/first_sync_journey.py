@@ -28,7 +28,7 @@ PREVIEW_RECEIPT = (f"“{FIRST}” · Untracked: 1 · Tracked for this source: 0
                    "source: 0 · Entries without a photo ID: 0. Counts are per source, before screening.")
 SCOPE = f"Scope: {FIRST}"
 RECEIPT = "Synced: 1 uploaded, 1 matched, 0 failed"
-TEST = "desktop::gpui_ui::albums::keyboard_sync_test::native::keyboard_first_sync_on_owned_desktop"
+TEST = "ui_tests::keyboard_sync::native::keyboard_first_sync_on_owned_desktop"
 STEPS = ("cancelled", "bound", "preview", "refused", "pending", "receipt")
 
 
@@ -119,13 +119,13 @@ def run_fixture(executable, env, attach, *, after_refusal=None):
 
 def binary():
     """Consume Cargo's exact artifact report, not a stale target-directory glob."""
-    args = ["cargo", "test", "--locked", "-p", "weibo2gphotos", "--features", "gpui-ui-test",
+    args = ["cargo", "test", "--locked", "-p", "w2g-studio", "--features", "gpui-ui-test",
             "--lib", "--no-run", "--message-format=json-render-diagnostics"]
     candidates = []
     with subprocess.Popen(args, stdout=subprocess.PIPE, encoding="utf-8", cwd=Path(__file__).resolve().parents[2]) as cargo:
         for line in cargo.stdout:
             msg = json.loads(line)
-            if (msg.get("reason") == "compiler-artifact" and msg["target"]["name"] == "weibo2gphotos"
+            if (msg.get("reason") == "compiler-artifact" and msg["target"]["name"] == "w2g_studio"
                     and "lib" in msg["target"]["kind"] and msg["profile"]["test"] and msg["executable"]):
                 candidates.append(Path(msg["executable"]).resolve(strict=True))
         if cargo.wait() or len(candidates) != 1:

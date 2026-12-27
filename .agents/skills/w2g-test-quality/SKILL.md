@@ -37,7 +37,7 @@ state, account data and credentials out of all reports.
 
 1. Reproduce the behavior in a GPUI test window on a supported Studio build.
    Start with the affected module or test, for example
-   `python -B .github/scripts/dev-check.py studio desktop::gpui_ui::albums`.
+   `python -B .github/scripts/dev-check.py studio ui_tests::albums`.
    The helper uses the same `gpui-ui-test,studio-demo` features as hosted CI
    and rejects a filter with no passing Studio workspace test. Select an actual
    `#[gpui::test]` for rendered behavior. See

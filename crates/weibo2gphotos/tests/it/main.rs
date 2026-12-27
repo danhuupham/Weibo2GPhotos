@@ -8,6 +8,5 @@ pub(crate) static LOG_TEST_LOCK: Mutex<()> = Mutex::new(());
 mod cli_weibo;
 #[cfg(target_os = "linux")]
 mod linux_cli;
-mod platform_and_tools;
 mod progress_maintenance_cli;
 mod sync_plan_cli;

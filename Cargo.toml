@@ -10,6 +10,12 @@ default-members = [
     "crates/w2g-gphotos",
     "crates/w2g-sync",
     "crates/w2g-desktop",
+    "crates/w2g-studio-core",
+    "crates/w2g-studio-albums",
+    "crates/w2g-studio-photos",
+    "crates/w2g-studio-settings",
+    "crates/w2g-studio-monitor",
+    "crates/w2g-studio",
     "crates/weibo2gphotos",
 ]
 resolver = "2"

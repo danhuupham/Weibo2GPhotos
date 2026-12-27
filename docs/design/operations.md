@@ -597,7 +597,7 @@ IPC and scheduled jobs can still start.
 See [CLI dispatch](../../crates/weibo2gphotos/src/cli/dispatch.rs),
 [IPC client](../../crates/w2g-desktop/src/ipc.rs),
 [DesktopRuntime](../../crates/w2g-desktop/src/runtime.rs) and the
-[GPUI shell](../../crates/weibo2gphotos/src/desktop/shell/window.rs) for the
+[GPUI shell](../../crates/w2g-studio/src/shell/window.rs) for the
 implementation.
 
 ## Built-in scheduler and Windows startup

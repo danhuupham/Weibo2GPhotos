@@ -1,0 +1,189 @@
+//! Typed cross-workspace navigation routes shared across Studio crates.
+
+use gpui::actions;
+use gpui_component::IconName;
+
+use crate::locale::tr;
+
+actions!(
+    studio_root,
+    [
+        DashboardTab,
+        IssuesTab,
+        HistoryTab,
+        PhotosTab,
+        AlbumsTab,
+        SettingsTab,
+        RefreshStudio,
+        FocusNext,
+        FocusPrev,
+        SaveWorkspace,
+        ToggleLauncher,
+        ToggleActivity
+    ]
+);
+
+/// Top-level Studio workspace tab or sub-tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Workspace {
+    #[default]
+    Dashboard,
+    Issues,
+    History,
+    Photos,
+    Albums,
+    AlbumStatus,
+    Settings,
+}
+
+impl Workspace {
+    /// Primary workspaces shown in the Studio navigation rail.
+    pub const MAIN: [Self; 6] = [
+        Self::Dashboard,
+        Self::Issues,
+        Self::History,
+        Self::Photos,
+        Self::Albums,
+        Self::Settings,
+    ];
+
+    /// Top-level navigation rail tab owning this workspace.
+    #[must_use]
+    pub const fn tab(self) -> Self {
+        if matches!(self, Self::AlbumStatus) {
+            Self::Albums
+        } else {
+            self
+        }
+    }
+
+    /// Icon shown in the navigation rail and quick launcher.
+    #[must_use]
+    pub const fn icon(self) -> IconName {
+        match self {
+            Self::Dashboard => IconName::LayoutDashboard,
+            Self::Issues => IconName::CircleAlert,
+            Self::History => IconName::FileText,
+            Self::Photos => IconName::GalleryVerticalEnd,
+            Self::Albums | Self::AlbumStatus => IconName::FolderOpen,
+            Self::Settings => IconName::Settings,
+        }
+    }
+
+    /// English catalog key for the workspace title.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Dashboard => "Dashboard",
+            Self::Issues => "Issues",
+            Self::History => "History",
+            Self::Photos => "Photos",
+            Self::Albums => "Albums",
+            Self::AlbumStatus => "Album Status",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+/// Sub-tabs shown inside the Albums workspace shell header.
+pub const ALBUM_TABS: [(Workspace, &str, &str); 2] = [
+    (Workspace::Albums, "Library", "albums-library-tab"),
+    (Workspace::AlbumStatus, "Album Status", "albums-status-tab"),
+];
+
+/// Filterable photo status `(query_id, English label)` pairs shared by Photos and Dashboard.
+pub const PHOTO_STATUSES: &[(&str, &str)] = &[
+    ("", "All statuses"),
+    ("uploaded", "Uploaded"),
+    ("pending", "Pending"),
+    ("failed", "Failed"),
+    ("duplicate", "Duplicate"),
+    ("gif", "GIF"),
+    ("no_face", "No face"),
+    ("multi_face", "Multiple faces"),
+    ("invalid_ratio", "Invalid ratio"),
+    ("trashed", "Trashed"),
+];
+
+/// Top-level sections inside the Settings workspace.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingsSection {
+    General,
+    Appearance,
+    Connections,
+    Schedule,
+    Storage,
+}
+
+impl SettingsSection {
+    /// All settings sections in display order.
+    pub const ALL: [Self; 5] = [
+        Self::General,
+        Self::Appearance,
+        Self::Connections,
+        Self::Schedule,
+        Self::Storage,
+    ];
+
+    /// English catalog key for this settings section.
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Connections => "Accounts",
+            Self::Appearance => "Appearance & accessibility",
+            Self::Schedule => "Sync & schedules",
+            Self::Storage => "Storage & diagnostics",
+        }
+    }
+
+    /// Localized display label for this settings section.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        tr(self.label_key())
+    }
+}
+
+/// Global sync job action offered by the quick launcher and dashboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LauncherJob {
+    FullSync,
+    StopSync { job_id: u64 },
+}
+
+impl LauncherJob {
+    /// English catalog key for the command label.
+    #[must_use]
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::FullSync => "Run full sync",
+            Self::StopSync { .. } => "Stop sync gracefully",
+        }
+    }
+}
+
+/// Typed navigation target emitted by workspaces and overlays to `StudioRoot`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StudioRoute {
+    Workspace(Workspace),
+    Settings(SettingsSection),
+    PhotosAlbum(String),
+    PhotosStatus(String),
+    OpenPhoto { uid: String, pid: String },
+    SelectAlbum(String),
+}
+
+impl StudioRoute {
+    /// Destination workspace for this route.
+    #[must_use]
+    pub const fn workspace(&self) -> Workspace {
+        match self {
+            Self::Workspace(workspace) => *workspace,
+            Self::PhotosAlbum(_) | Self::PhotosStatus(_) | Self::OpenPhoto { .. } => {
+                Workspace::Photos
+            }
+            Self::SelectAlbum(_) => Workspace::Albums,
+            Self::Settings(_) => Workspace::Settings,
+        }
+    }
+}
