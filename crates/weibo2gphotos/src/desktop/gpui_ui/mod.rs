@@ -1009,7 +1009,6 @@ impl StudioRoot {
                     pane
                 });
                 pane.update(cx, |pane, cx| {
-                    pane.enter_workspace();
                     match route {
                         StudioRoute::PhotosAlbum(album) => pane.show_album(album, window, cx),
                         StudioRoute::PhotosStatus(status) => pane.show_status(status, window, cx),
@@ -1018,6 +1017,7 @@ impl StudioRoot {
                         }
                         _ => pane.refresh(window, cx),
                     }
+                    pane.enter_workspace(cx);
                 });
             }
             Workspace::Issues => {
