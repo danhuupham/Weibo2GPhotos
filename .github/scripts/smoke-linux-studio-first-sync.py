@@ -25,6 +25,14 @@ def review_detail_ready(labels, title, detail):
             == [Atspi.Role.LABEL])
 
 
+def target_ready(target, review, labels, controls, focus):
+    dialog = target[0]
+    return (labels.count(target) == controls.count(target) == 1
+            and (dialog is not None or not any(r == Atspi.Role.DIALOG for _, r, _ in labels))
+            and (review is None or (review_detail_ready(labels, dialog, review)
+                                    and focus is not None and focus[0] == dialog)))
+
+
 class Inputs:
     def __init__(self, app, wm):
         self.app = app
@@ -56,11 +64,15 @@ class Inputs:
             if role == Atspi.Role.DIALOG:
                 scope = name
                 dialogs.append(name)
-            if state.contains(Atspi.StateType.VISIBLE) and state.contains(Atspi.StateType.SHOWING):
+            visible = state.contains(Atspi.StateType.VISIBLE) and state.contains(Atspi.StateType.SHOWING)
+            enabled = visible and state.contains(Atspi.StateType.ENABLED)
+            if visible:
                 labels.append((scope, role, name))
-                if state.contains(Atspi.StateType.ENABLED):
-                    controls.append((scope, role, name))
+            if enabled:
+                controls.append((scope, role, name))
             if state.contains(Atspi.StateType.FOCUSED):
+                if not enabled:
+                    return None  # a visible lookalike cannot authorize a hidden/disabled focus
                 focused.append((scope, role, name, path))
             for i in range(node.get_child_count()):
                 if child := node.get_child_at_index(i):
@@ -87,18 +99,35 @@ class Inputs:
 
     def focus(self, label, role, dialog, review=None):
         target = (dialog, role, label)
-        def ready(labels, controls, focus):
-            return (controls.count(target) == 1
-                    and (review is None or (review_detail_ready(labels, dialog, review)
-                                           and focus is not None and focus[0] == dialog)))
+        def ready(*tree):
+            return target_ready(target, review, *tree)
         mounted = self.observe(f"enabled {label}", ready)
         for _ in range(96):
             _, _, prior = mounted
             if prior and prior[:3] == target:
-                fresh = self.tree()
-                if fresh and ready(*fresh) and fresh[2] == prior:
-                    return
-                raise RuntimeError(f"focused {label} changed before input")
+                # A refusal notification can alter paths while the button stays
+                # focused. Do not send another key: require the same unique,
+                # enabled, scoped target AND path on two consecutive reads.
+                previous = prior
+                changes = set()
+                def confirmed():
+                    nonlocal previous
+                    last, previous = previous, None  # a failed tree read also breaks the pair
+                    fresh = self.tree()
+                    if not fresh or not ready(*fresh):
+                        changes.add("tree-or-target-unavailable")
+                    elif not fresh[2] or fresh[2][:3] != target:
+                        changes.add("focus-not-on-target")
+                    else:
+                        previous = fresh[2]
+                        if previous == last:
+                            return True
+                        changes.add("path-changed" if last else "focus-reacquired")
+                    return False
+                keyboard.wait(f"stable exact focus on {label}", confirmed, self.children, 12)
+                if changes:
+                    print(f"Confirmed {label} after: {', '.join(sorted(changes))}", flush=True)
+                return previous
             self.owner()
             keyboard.command("xdotool", "key", "--clearmodifiers", "Tab")
             mounted = self.observe("Tab to advance", lambda labels, controls, current:
@@ -123,11 +152,11 @@ class Inputs:
     def press_button(self, label, dialog=None):
         title = sync.REVIEW_TITLES.get(dialog, dialog)
         review = dialog if dialog in sync.REVIEW_TITLES else None
-        self.focus(label, Atspi.Role.PUSH_BUTTON, title, review)
+        identity = self.focus(label, Atspi.Role.PUSH_BUTTON, title, review)
         if review is not None:
             tree = self.tree()
-            if not tree or not review_detail_ready(tree[0], title, review) or not tree[2] or tree[2][:3] != (
-                    title, Atspi.Role.PUSH_BUTTON, label):
+            target = (title, Atspi.Role.PUSH_BUTTON, label)
+            if not tree or tree[2] != identity or not target_ready(target, review, *tree):
                 raise RuntimeError("exact scoped review changed before keyboard input")
         self.owner()
         keyboard.command("xdotool", "key", "--clearmodifiers", "Return")
