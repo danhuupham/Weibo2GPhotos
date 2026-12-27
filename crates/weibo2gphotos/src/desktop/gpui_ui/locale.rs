@@ -264,6 +264,24 @@ mod tests {
     }
 
     #[test]
+    fn bundled_catalogs_cover_shared_sync_plan_labels() {
+        use w2g_sync::run_plan::{
+            BindingStatus, PlanDecision, PlanOperation, PlanReason, PlanSelection,
+        };
+        for labels in [
+            BindingStatus::LABELS,
+            PlanDecision::LABELS,
+            PlanOperation::LABELS,
+            PlanReason::LABELS,
+            PlanSelection::LABELS,
+        ] {
+            for key in labels {
+                assert_eq!(check_catalogs(key, Path::new("sync plan")), Ok(()));
+            }
+        }
+    }
+
+    #[test]
     fn literal_scanner_recognizes_whole_call_names_only() {
         let source = r#"tr("Close");
             locale::tr("Album Status");

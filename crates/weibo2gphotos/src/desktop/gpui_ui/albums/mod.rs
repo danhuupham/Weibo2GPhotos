@@ -1647,6 +1647,34 @@ impl AlbumsPane {
                 })
                 .debug_selector(|| "sync-selected-album".into()),
             )
+            .child(
+                button(
+                    "inspect-album-plan",
+                    tr("Inspect plan"),
+                    preview_enabled,
+                    false,
+                    cx,
+                    |pane, window, cx| {
+                        if let Some(name) = pane.selected.as_deref()
+                            && let Some(album) = pane.albums.iter().find(|album| album.name == name)
+                        {
+                            match scoped_sync_request(name) {
+                                Ok(_) => super::sync_plan::open(
+                                    pane.runtime.clone(),
+                                    Some((album.name.clone(), album.uids.clone())),
+                                    window,
+                                    cx,
+                                ),
+                                Err(error) => {
+                                    pane.notice = Some(Err(AlbumProblem::Label(error)));
+                                    cx.notify();
+                                }
+                            }
+                        }
+                    },
+                )
+                .debug_selector(|| "inspect-album-plan".into()),
+            )
             .child(button(
                 "view-album-photos",
                 tr("View Photos"),
@@ -2241,6 +2269,13 @@ fn scoped_sync_request(saved_name: &str) -> Result<SyncStartReq, &'static str> {
 /// Only these typed Preview/Sync outcomes are Studio-owned messages. Do not
 /// translate raw diagnostics (including ones whose text happens to be a catalog key).
 fn album_command_error(error: BackendError) -> AlbumProblem {
+    match album_command_error_key(&error) {
+        Some(key) => AlbumProblem::Label(key),
+        None => AlbumProblem::Verbatim(error.message),
+    }
+}
+
+pub(super) fn album_command_error_key(error: &BackendError) -> Option<&'static str> {
     use BackendErrorKind::{Conflict, Unavailable};
     const LABELS: &[(BackendErrorKind, &str)] = &[
         (
@@ -2259,13 +2294,10 @@ fn album_command_error(error: BackendError) -> AlbumProblem {
             "Could not read the Weibo wall. No preview results are available.",
         ),
     ];
-    match LABELS
+    LABELS
         .iter()
         .find(|(kind, key)| *kind == error.kind && *key == error.message)
-    {
-        Some((_, key)) => AlbumProblem::Label(key),
-        None => AlbumProblem::Verbatim(error.message),
-    }
+        .map(|(_, key)| *key)
 }
 
 fn album_notice_label(
@@ -3168,6 +3200,53 @@ mod gpui_tests {
             && app.last_outcome.is_none())
     }
 
+    #[cfg(debug_assertions)]
+    fn check_plan_source_label(
+        cx: &mut VisualTestContext,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (tree, expected) = cx.update(|window, app| {
+            let _palette = paint_scope(app);
+            window.refresh();
+            window.draw(app).clear(app);
+            let expected = [
+                message("Source UIDs: {}", &[&"123456"]),
+                tr("No saved destination.").to_owned(),
+                message("Excluded Weibo UIDs: {}", &[&"123457, 123458"]),
+            ];
+            (window.debug_a11y_tree_json(), expected)
+        });
+        let tree: serde_json::Value =
+            serde_json::from_str(&tree.ok_or("inspector did not render its accessible labels")?)?;
+        let nodes = tree["nodes"]
+            .as_object()
+            .ok_or("inspector has no accessible tree")?;
+        let mut dialogs = nodes
+            .values()
+            .filter(|node| node["aria"]["role"] == "Dialog");
+        let dialog = dialogs.next().ok_or("inspector dialog missing")?;
+        if dialogs.next().is_some() {
+            return Err("unexpected additional dialog".into());
+        }
+        let mut stack = vec![dialog];
+        let mut labels = Vec::new();
+        while let Some(node) = stack.pop() {
+            if let Some(value) = node["aria"]["value"].as_str() {
+                labels.push(value);
+            }
+            if let Some(children) = node["children"].as_array() {
+                stack.extend(children.iter().filter_map(|id| nodes.get(id.as_str()?)));
+            }
+        }
+        if expected
+            .iter()
+            .all(|value| labels.contains(&value.as_str()))
+        {
+            Ok(())
+        } else {
+            Err(format!("inspector expected {expected:?}; observed {labels:?}").into())
+        }
+    }
+
     async fn check_sync_album_action(
         cx: &mut TestAppContext,
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -3221,10 +3300,17 @@ mod gpui_tests {
             .await?;
         let window = TestAlbumWindow(window);
         let mut cx = VisualTestContext::from_window(window.into(), cx);
+        // GPUI builds the accessibility tree only after a client activates it.
+        cx.simulate_accessibility_activation();
         cx.run_until_parked();
         window.update(&mut cx, |pane, window, cx| {
             pane.show_album("Ảnh,Archive".to_owned(), window, cx);
         })?;
+        click_album_action(&mut cx, "inspect-album-plan")?;
+        assert!(
+            cx.debug_bounds("sync-plan-content").is_none(),
+            "CSV title cannot widen a plan"
+        );
         click_album_action(&mut cx, "preview-selected-album")?;
         click_album_action(&mut cx, "sync-selected-album")?;
         assert_eq!(
@@ -3238,6 +3324,13 @@ mod gpui_tests {
             pane.show_album("Ảnh".to_owned(), window, cx);
             pane.set_field(Field::Name, "Archive", window, cx);
         })?;
+        click_album_action(&mut cx, "inspect-album-plan")?;
+        assert!(cx.debug_bounds("sync-plan-content").is_some());
+        #[cfg(debug_assertions)]
+        check_plan_source_label(&mut cx)?;
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sync-plan-content").is_none());
         exercise_preview_review_cancel(window, &mut cx)?;
         assert!(w2g_core::lock_mutex(&received).is_empty());
         assert!(w2g_core::lock_mutex(&previews).is_empty());

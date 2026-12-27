@@ -225,7 +225,16 @@ pub struct SyncArgs {
         help = "Trigger sync inside the background Desktop Studio (launching minimized if needed)"
     )]
     pub background: bool,
-    #[arg(long, help = "Run without uploading or mutating remote Google Photos")]
+    #[arg(
+        long,
+        conflicts_with = "background",
+        help = "Inspect local scope, destinations and permissions without starting sync, reading credentials or contacting providers"
+    )]
+    pub plan: bool,
+    #[arg(
+        long,
+        help = "Run without remote writes; discovery may still update the local queue"
+    )]
     pub dry_run: bool,
     #[command(flatten)]
     pub output: OutputArgs,

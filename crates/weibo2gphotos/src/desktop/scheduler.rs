@@ -12,6 +12,7 @@ use jiff::{
 use w2g_core::datetime::local_time_zone;
 use w2g_core::logging::log_warn;
 use w2g_core::shutdown::StopEvent;
+use w2g_sync::run_plan::PlanOrigin;
 
 use crate::desktop::config_service::ConfigService;
 use crate::desktop::jobs::JobRunner;
@@ -383,7 +384,9 @@ impl ScheduleLoop {
                 allow_maintenance,
                 &mut last_repair_check,
                 |job| match job {
-                    ScheduledJob::Sync => jobs.start_sync(&SyncStartReq::default()).map(drop),
+                    ScheduledJob::Sync => jobs
+                        .start_sync_from(&SyncStartReq::default(), None, PlanOrigin::Schedule)
+                        .map(drop),
                     ScheduledJob::SearchAndTrash => jobs.start_auto_trash().map(drop),
                     ScheduledJob::Repair if jobs.has_due_repairs() => {
                         jobs.start_repair_job().map(drop)

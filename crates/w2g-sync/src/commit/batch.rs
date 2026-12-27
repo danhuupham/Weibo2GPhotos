@@ -18,7 +18,7 @@ use w2g_media::phash_index::{AlbumHashIndex, Reservation};
 
 use crate::commit::metadata::{apply_metadata_entries, metadata_entries, report_missing_captions};
 use crate::dedup::retire::{
-    IdenticalReplacementInput, replace_identical_items, retire_displaced_items,
+    IdenticalReplacementInput, replace_identical_items, retire_displaced_items_for_owners,
 };
 use crate::error::SyncError;
 use crate::models::{CandidateResult, DisplacedPhoto, ScreenOutcome, SyncStats};
@@ -50,6 +50,70 @@ pub struct BatchCommitter<'a> {
     pub trash_displaced_duplicates: bool,
     pub split_threshold: usize,
     pub curate_metadata: bool,
+    /// Configured sources for this batch's logical album. `Some(&[])` grants no ownership.
+    /// Standalone callers without a run plan retain their binding-run album check.
+    pub selected_album_uids: Option<&'a [String]>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BatchOwners<'a> {
+    pub album: &'a str,
+    pub selected_uids: Option<&'a [String]>,
+}
+
+impl BatchOwners<'_> {
+    /// Prepared displacement decisions may not widen the run, even if a UID has
+    /// since moved to a different album. Look up each affected owner only once.
+    pub(crate) fn displaced_owners<'a>(
+        self,
+        db: &SyncDatabase,
+        displaced: impl Iterator<Item = &'a DisplacedPhoto>,
+    ) -> Result<Option<HashSet<&'a str>>, SyncError> {
+        let Some(selected) = self.selected_uids else {
+            return Ok(None);
+        };
+        let uids: HashSet<_> = displaced.map(|photo| photo.uid.as_str()).collect();
+        let mut allowed = HashSet::new();
+        for uid in uids {
+            if selected.iter().any(|selected| selected == uid)
+                && db.albums.album_name_for_uid(uid)?.as_deref() == Some(self.album)
+            {
+                allowed.insert(uid);
+            }
+        }
+        Ok(Some(allowed))
+    }
+
+    /// A library key, including any media-key aliases, may have several local owners.
+    pub(crate) fn retain_owned_keys<T>(
+        self,
+        db: &SyncDatabase,
+        gp: &GPhotosClient,
+        entries: &mut Vec<T>,
+        key: impl Fn(&T) -> &str,
+    ) -> Result<(), SyncError> {
+        if self.selected_uids.is_none() && !gp.has_album_binding_run() {
+            return Ok(());
+        }
+        let keys = entries.iter().map(&key).collect();
+        let owned = if let Some(uids) = self.selected_uids {
+            let owners = uids.iter().map(|uid| (uid.as_str(), self.album)).collect();
+            db.photos.dedup_keys_owned_by_scope(&keys, &owners)?
+        } else {
+            db.photos.dedup_keys_owned_by_album(&keys, self.album)?
+        };
+        entries.retain(|entry| owned.contains(key(entry)));
+        Ok(())
+    }
+}
+
+impl BatchCommitter<'_> {
+    pub(crate) fn owners<'a>(&'a self, album: &'a str) -> BatchOwners<'a> {
+        BatchOwners {
+            album,
+            selected_uids: self.selected_album_uids,
+        }
+    }
 }
 
 impl fmt::Debug for BatchCommitter<'_> {
@@ -216,27 +280,19 @@ fn dispatch_uid_metadata(
     );
     // Other albums have not necessarily been verified. Their shared captions
     // and favorites remain durable for the owner-checked startup pass.
-    if committer.gp_client.has_album_binding_run() {
-        let keys = metadata_photos
-            .iter()
-            .map(|e| e.dedup_key.as_str())
-            .collect();
-        match committer
-            .db
-            .photos
-            .dedup_keys_owned_by_album(&keys, input.album_name)
-        {
-            Ok(owned) => metadata_photos.retain(|e| owned.contains(&e.dedup_key)),
-            Err(err) => {
-                log_warn(
-                    "commit.batch",
-                    None,
-                    &[],
-                    &format!("Deferring metadata: cannot check library owners: {err}"),
-                );
-                return committed_uploaded;
-            }
-        }
+    if let Err(err) = committer.owners(input.album_name).retain_owned_keys(
+        committer.db,
+        committer.gp_client,
+        &mut metadata_photos,
+        |entry| &entry.dedup_key,
+    ) {
+        log_warn(
+            "commit.batch",
+            None,
+            &[],
+            &format!("Deferring metadata: cannot check library owners: {err}"),
+        );
+        return committed_uploaded;
     }
     if let Some(worker) = committer.post_batch {
         if !metadata_photos.is_empty() {
@@ -812,11 +868,11 @@ fn finish_commit_batch(
     let retire_res = if safe_to_retire.is_empty() {
         Ok(())
     } else {
-        retire_displaced_items(
+        retire_displaced_items_for_owners(
             committer.gp_client,
             committer.db,
             &safe_to_retire,
-            input.album_name,
+            committer.owners(input.album_name),
             committer.hash_index,
             committer.post_batch,
             committer.stop_event,
@@ -1265,6 +1321,7 @@ mod tests {
             trash_displaced_duplicates: true,
             split_threshold: ALBUM_SPLIT_THRESHOLD,
             curate_metadata: true,
+            selected_album_uids: None,
         };
         let input = CommitAlbumBatchInput {
             album_name: "Alb",

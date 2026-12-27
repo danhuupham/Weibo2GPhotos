@@ -22,6 +22,7 @@ pub use crate::rpc::backend::RpcBackend;
 use crate::rpc::gate::UploadConcurrencyGate;
 use crate::rpc::protocol::{AlbumItem, CommitItem, DocumentCluster, LibraryPage, UploadQuality};
 use crate::rpc::transport::{DEFAULT_TIMEOUT_SECS, RpcApi, parse_language};
+use crate::uploader::StoredAlbumRouting;
 pub use crate::uploader::UploadItem;
 
 pub const ALBUM_ITEM_LIMIT: usize = 20_000;
@@ -32,10 +33,10 @@ pub const COLLECTION_PAUSE_LIMIT: i64 = 19_500;
 pub const COMMIT_BATCH_SIZE: usize = 50;
 pub const FALLBACK_COMMIT_WORKERS: usize = 4;
 /// Marks errors for items an ambiguous Stage 2 commit reply (count mismatch, undecodable
-/// body, or lost transport reply) could not resolve by SHA-1 lookup; they are not re-staged
+/// body, server/gateway error, or lost transport reply) could not resolve by SHA-1 lookup; they are not re-staged
 /// in this run.
 pub const COMMIT_MISMATCH_ERROR_PREFIX: &str = "commit-count-mismatch:";
-const TRANSIENT_COMMIT_STATUSES: [u16; 5] = [409, 429, 502, 503, 504];
+const TRANSIENT_COMMIT_STATUSES: [u16; 2] = [409, 429];
 const COMMIT_CONFLICT_STATUS: u16 = 409;
 const COMMIT_CONFLICT_MAX_RETRIES: usize = 2;
 const COMMIT_CONFLICT_BASE_DELAY_SECS: f64 = 2.5;
@@ -56,8 +57,8 @@ pub struct CommitOutcome {
 }
 
 /// Return `true` when the commit reply is ambiguous (the server may already have
-/// committed, but the reply was lost, undecodable, or carried the wrong item
-/// count): resolve by SHA-1 lookup instead of re-committing.
+/// committed before an internal/gateway failure, or its reply was lost,
+/// undecodable or inconsistent): resolve by SHA-1 instead of re-committing.
 #[must_use]
 pub fn is_ambiguous_batch_commit_error(err: &RpcError) -> bool {
     matches!(
@@ -65,11 +66,11 @@ pub fn is_ambiguous_batch_commit_error(err: &RpcError) -> bool {
         RpcError::WireDecode(_)
             | RpcError::Transport { .. }
             | RpcError::BatchCommitCountMismatch { .. }
-    )
+    ) || matches!(google_http_status(err), Some(500 | 502..=504))
 }
 
-/// Return `true` when an explicit HTTP reply failed from throttling, lock contention, or a
-/// gateway error. Transport loss is ambiguous, not transient: the commit may have landed.
+/// Only explicit lock contention and throttling are eligible for ordinary
+/// retries. A server/gateway failure may follow an accepted mutation.
 #[must_use]
 pub fn is_transient_batch_commit_error(err: &RpcError) -> bool {
     google_http_status(err).is_some_and(|status| TRANSIENT_COMMIT_STATUSES.contains(&status))
@@ -133,6 +134,9 @@ fn album_id_in_catalog(
 /// Exact remote IDs verified for a live run, keyed by local album and optional shard start year.
 pub type VerifiedAlbumBindings = HashMap<(String, Option<i32>), String>;
 
+/// IDs supplied by the local run plan. None have been remotely verified.
+pub type PlannedAlbumBindings = HashMap<String, StoredAlbumRouting>;
+
 type AlbumBindingKey = (String, Option<i32>);
 /// Each slot pins its first ID before the network request. An empty result is an active flight.
 struct AlbumSlot {
@@ -142,6 +146,7 @@ struct AlbumSlot {
 
 #[derive(Default)]
 struct AlbumBindingRun {
+    planned: Option<PlannedAlbumBindings>,
     generation: Arc<()>,
     slots: HashMap<AlbumBindingKey, AlbumSlot>,
 }
@@ -352,7 +357,34 @@ impl Client {
 
     /// Start a run-scoped destination verification session with no pre-verified IDs.
     pub fn begin_album_bindings(&self) -> Result<AlbumBindingGuard<'_>, RpcError> {
-        self.install_album_bindings(VerifiedAlbumBindings::new())
+        self.install_album_bindings(VerifiedAlbumBindings::new(), None)
+    }
+
+    /// Pin the locally planned IDs without trusting their remote readability.
+    /// First use still performs the normal read-only remote check for every relevant slot.
+    pub fn begin_planned_album_bindings(
+        &self,
+        planned: PlannedAlbumBindings,
+    ) -> Result<AlbumBindingGuard<'_>, RpcError> {
+        self.install_album_bindings(VerifiedAlbumBindings::new(), Some(planned))
+    }
+
+    /// Reject slot additions, removals or replacements since the execution plan was resolved.
+    pub fn check_planned_album_routing(
+        &self,
+        album: &str,
+        routing: &StoredAlbumRouting,
+    ) -> Result<(), RpcError> {
+        let current = w2g_core::lock_mutex(&self.verified_album_bindings);
+        let Some(planned) = current.as_ref().and_then(|run| run.planned.as_ref()) else {
+            return Ok(());
+        };
+        if !routing.conflicting && routing.number.is_some() && planned.get(album) == Some(routing) {
+            return Ok(());
+        }
+        Err(RpcError::AlbumBindingBlocked(format!(
+            "The Google Photos binding for {album:?} changed after sync planning. Refresh the plan and start a new sync."
+        )))
     }
 
     /// Restrict attachments to the exact preflight IDs for this run.
@@ -363,12 +395,13 @@ impl Client {
         &self,
         bindings: VerifiedAlbumBindings,
     ) -> Result<AlbumBindingGuard<'_>, RpcError> {
-        self.install_album_bindings(bindings)
+        self.install_album_bindings(bindings, None)
     }
 
     fn install_album_bindings(
         &self,
         bindings: VerifiedAlbumBindings,
+        planned: Option<PlannedAlbumBindings>,
     ) -> Result<AlbumBindingGuard<'_>, RpcError> {
         let mut current = w2g_core::lock_mutex(&self.verified_album_bindings);
         if current.is_some() {
@@ -377,6 +410,7 @@ impl Client {
             ));
         }
         *current = Some(AlbumBindingRun {
+            planned,
             slots: bindings
                 .into_iter()
                 .map(|(key, id)| {
@@ -446,6 +480,16 @@ impl Client {
                 .as_mut()
                 .filter(|run| Arc::ptr_eq(&run.generation, &generation))
                 .ok_or_else(binding_run_ended)?;
+            if let Some(planned) = &run.planned
+                && planned
+                    .get(local_album)
+                    .and_then(|slots| slots.remote_id(shard_start))
+                    != Some(album_id)
+            {
+                return Err(RpcError::AlbumBindingBlocked(format!(
+                    "The Google Photos slot for {local_album:?} no longer matches the sync plan."
+                )));
+            }
             if let Some(slot) = run.slots.get(&binding) {
                 if slot.id != album_id {
                     return Err(RpcError::AlbumBindingBlocked(format!(
@@ -1012,7 +1056,7 @@ impl Client {
 
     /// Retry Stage 2 batch commit on HTTP 409 lock contention using the already-staged Scotty
     /// tickets, avoiding redundant Stage 1 re-uploads. Only explicit 409 is retried here:
-    /// ambiguous replies (transport loss, wire decode, count mismatch) are resolved by the
+    /// ambiguous replies (including server/gateway errors) are resolved by the
     /// caller via SHA-1 lookup and never replayed, while other explicit HTTP failures return
     /// to the caller's transient/fallback handling.
     fn commit_chunk_with_conflict_retry(
@@ -1022,6 +1066,11 @@ impl Client {
     ) -> Result<Vec<Option<String>>, RpcError> {
         let mut attempt = 0usize;
         loop {
+            if stop_event.is_some_and(StopEvent::is_set) {
+                return Err(RpcError::Aborted(
+                    "Stop requested before library commit".into(),
+                ));
+            }
             match self.api.commit_uploads(chunk, UploadQuality::Original) {
                 Ok(keys) => return Ok(keys),
                 Err(err) => {
@@ -1096,6 +1145,11 @@ impl Client {
         let _priority_guard = self.api.enter_priority_scope();
 
         for chunk in staged_commits.chunks(COMMIT_BATCH_SIZE) {
+            // Preserve previously acknowledged keys; unstarted chunks retain
+            // their durable intents and are not provider failures.
+            if stop_event.is_some_and(StopEvent::is_set) {
+                break;
+            }
             match self.commit_chunk_with_conflict_retry(chunk, stop_event) {
                 Ok(media_keys) => {
                     newly_committed_count += collect_batch_commit_results(
@@ -1267,7 +1321,7 @@ impl Client {
             let subchunk = {
                 let mut state = w2g_core::lock_mutex(queue);
                 loop {
-                    if state.aborted {
+                    if state.aborted || stop_event.is_some_and(StopEvent::is_set) {
                         return;
                     }
                     if let Some(next) = state.pending.pop() {
@@ -1315,6 +1369,9 @@ impl Client {
         item_errors: &Mutex<Vec<(String, String)>>,
         stop_event: Option<&StopEvent>,
     ) -> SplitOutcome<'a> {
+        if stop_event.is_some_and(StopEvent::is_set) {
+            return SplitOutcome::Done;
+        }
         let resolve_ambiguous = |err: &RpcError| -> SplitOutcome<'a> {
             match self.resolve_ambiguous_commits(subchunk, err) {
                 Ok((resolved, unresolved)) => {

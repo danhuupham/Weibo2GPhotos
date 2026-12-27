@@ -865,7 +865,7 @@ mod tests {
             }
             if self.poisoned_files.contains(&item.file_name) {
                 return Err(RpcError::HttpStatus {
-                    status: 500,
+                    status: 400,
                     url: String::new(),
                     body: String::new(),
                     retry_after: None,
@@ -899,7 +899,7 @@ mod tests {
                 && items.iter().all(|i| i.file_name.starts_with(prefix))
             {
                 return Err(RpcError::HttpStatus {
-                    status: 503,
+                    status: 429,
                     url: String::new(),
                     body: String::new(),
                     retry_after: None,
@@ -910,7 +910,7 @@ mod tests {
                 .any(|i| self.poisoned_files.contains(&i.file_name))
             {
                 return Err(RpcError::HttpStatus {
-                    status: 500,
+                    status: 400,
                     url: String::new(),
                     body: String::new(),
                     retry_after: None,
@@ -1000,7 +1000,7 @@ mod tests {
         assert!(batch_sizes.contains(&4));
         assert!(batch_sizes.contains(&2));
 
-        // 2. Transient 503 on a subchunk halts further splitting for that subchunk.
+        // 2. Explicit throttling (429) on a subchunk halts further splitting for that subchunk.
         let transient_items: Vec<UploadItem> = (0_u8..8)
             .map(|i| {
                 let name = if i < 4 {
@@ -1827,7 +1827,7 @@ mod tests {
         }
     }
 
-    fn ambiguous_commit_errors() -> [RpcError; 3] {
+    fn ambiguous_commit_errors() -> impl Iterator<Item = RpcError> {
         [
             transport_timeout(),
             RpcError::WireDecode("garbage 200 body".to_owned()),
@@ -1836,6 +1836,13 @@ mod tests {
                 actual: 0,
             },
         ]
+        .into_iter()
+        .chain([500, 502, 503, 504].map(|status| RpcError::HttpStatus {
+            status,
+            url: String::new(),
+            body: String::new(),
+            retry_after: None,
+        }))
     }
 
     fn commit_items(names: &[&str]) -> Vec<CommitItem> {
@@ -2298,7 +2305,7 @@ mod tests {
         assert_eq!(backend.commit_uploads_calls.load(Ordering::SeqCst), 3);
         assert_eq!(backend.commit_upload_calls.load(Ordering::SeqCst), 0);
 
-        // When stop_event is already set, a 409 conflict stops immediately without retrying commit.
+        // A previously staged batch must not even issue its first commit after Stop.
         let stop_backend = MockRpcBackend::new();
         stop_backend
             .commit_uploads_results
@@ -2334,6 +2341,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(stopped_res.count, 0);
-        assert_eq!(stop_backend.commit_uploads_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(stop_backend.commit_uploads_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(stop_backend.commit_upload_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(stop_backend.commit_uploads_results.lock().unwrap().len(), 1);
     }
 }

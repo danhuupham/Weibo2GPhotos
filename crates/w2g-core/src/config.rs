@@ -76,6 +76,14 @@ pub const fn is_maintenance_mode(args: &LoadSettingsArgs) -> bool {
     args.maintenance
 }
 
+/// Whether the configured roster or an explicit destination/UID selection supplied the sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncSourceSelection {
+    AllConfigured,
+    Albums,
+    Uids,
+}
+
 /// Immutable runtime configuration settings composed from typed TOML sections.
 #[derive(Clone, PartialEq)]
 pub struct Settings {
@@ -86,6 +94,7 @@ pub struct Settings {
     pub db_path: PathBuf,
     pub dry_run: bool,
     pub scoped: bool,
+    pub source_selection: Option<SyncSourceSelection>,
     pub gp_auth_data: String,
     pub weibo_cookie: ResolvedCredential,
     pub max_wall_pages: u32,
@@ -114,6 +123,7 @@ impl fmt::Debug for Settings {
             .field("db_path", &self.db_path)
             .field("dry_run", &self.dry_run)
             .field("scoped", &self.scoped)
+            .field("source_selection", &self.source_selection)
             .field("gp_auth_data", &secret(&self.gp_auth_data))
             .field("weibo_cookie", &self.weibo_cookie)
             .field("max_wall_pages", &self.max_wall_pages)
@@ -144,6 +154,7 @@ impl Settings {
             db_path,
             dry_run: false,
             scoped: false,
+            source_selection: None,
             gp_auth_data: String::new(),
             weibo_cookie: ResolvedCredential::default(),
             max_wall_pages: 0,
@@ -369,7 +380,7 @@ pub fn resolve_albums(
     uids: Option<&str>,
 ) -> Result<Vec<(String, Vec<String>)>, ConfigError> {
     let requested_albums = match album {
-        Some(raw) if !raw.is_empty() => {
+        Some(raw) => {
             let names = parse_csv_values(&[raw.to_owned()]);
             if names.is_empty() {
                 return Err(ConfigError::Validation(format!(
@@ -378,19 +389,25 @@ pub fn resolve_albums(
             }
             Some(names)
         }
-        _ => None,
+        None => None,
     };
 
-    if let Some(raw_uids) = uids
-        && !raw_uids.is_empty()
-    {
+    if let Some(raw_uids) = uids {
         let parsed_uids = parse_uid_list_str(raw_uids)?;
         if parsed_uids.is_empty() {
             return Err(ConfigError::Validation(format!(
                 "'--uids' was given but contains no UID after parsing: {raw_uids:?}."
             )));
         }
-        let target_album = album.unwrap_or("Weibo Photos").to_owned();
+        let target_album = match requested_albums.as_deref() {
+            None => "Weibo Photos".to_owned(),
+            Some([name]) => name.clone(),
+            Some(_) => {
+                return Err(ConfigError::Validation(
+                    "Explicit UIDs require a single destination album.".to_owned(),
+                ));
+            }
+        };
         return Ok(vec![(target_album, parsed_uids)]);
     }
     if let Some(requested) = requested_albums {
@@ -519,6 +536,19 @@ pub fn load_settings_with_albums_and_store(
     let weibo_cookie = resolve_credential_with(CredentialKey::WeiboCookie, store)
         .map_err(|e| ConfigError::Validation(e.to_string()))?;
 
+    let mut settings = load_sync_policy_settings(args, project_root, configured_albums)?;
+    settings.gp_auth_data = gp_auth_data;
+    settings.weibo_cookie = weibo_cookie;
+    Ok(settings)
+}
+
+/// Resolve the same local sync policy without consulting the environment or a credential store.
+/// The resulting object contains no provider credentials and is suitable for offline inspection.
+pub fn load_sync_policy_settings(
+    args: &LoadSettingsArgs,
+    project_root: &Path,
+    configured_albums: &[AlbumEntry],
+) -> Result<Settings, ConfigError> {
     let doc = load_config_doc(&resolve_path_from_root(project_root, &args.config))?;
     let validated = validate_config_doc(&doc)?;
     let db_path = resolve_path_from_root(project_root, &args.db);
@@ -597,8 +627,15 @@ pub fn load_settings_with_albums_and_store(
         db_path,
         dry_run: args.dry_run,
         scoped: args.album.is_some() || args.uids.is_some(),
-        gp_auth_data,
-        weibo_cookie,
+        source_selection: Some(if args.uids.is_some() {
+            SyncSourceSelection::Uids
+        } else if args.album.is_some() {
+            SyncSourceSelection::Albums
+        } else {
+            SyncSourceSelection::AllConfigured
+        }),
+        gp_auth_data: String::new(),
+        weibo_cookie: ResolvedCredential::default(),
         max_wall_pages,
         pipeline_depth: DEFAULT_PIPELINE_DEPTH,
         photos_per_batch: DEFAULT_PHOTOS_PER_BATCH,
@@ -652,8 +689,9 @@ mod tests {
             resolve_albums(&all, Some(" , "), Some("111")),
             Err(ConfigError::Validation(_))
         ));
-        // An explicitly empty `--album` stays allowed.
-        assert!(resolve_albums(&all, Some(""), Some("111")).is_ok());
+        for (album, uids) in [(Some(""), None), (None, Some("")), (Some(""), Some("111"))] {
+            assert!(resolve_albums(&all, album, uids).is_err());
+        }
         assert_eq!(
             resolve_albums(&all, None, Some("111,111,222")).unwrap(),
             vec![(

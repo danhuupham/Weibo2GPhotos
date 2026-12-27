@@ -1458,21 +1458,32 @@ pub fn enqueue_drifted_album_repairs(
     threshold: usize,
     stop_event: Option<&StopEvent>,
 ) -> Result<Vec<String>, MaintError> {
+    let names = db.photos.list_albums_with_uploaded_photos()?;
+    enqueue_selected_album_repairs(db, names.iter().map(String::as_str), threshold, stop_event)
+}
+
+/// Ordinary sync may enqueue local repair jobs only for the run's selected albums.
+pub(crate) fn enqueue_selected_album_repairs<'a>(
+    db: &SyncDatabase,
+    names: impl Iterator<Item = &'a str>,
+    threshold: usize,
+    stop_event: Option<&StopEvent>,
+) -> Result<Vec<String>, MaintError> {
     let mut enqueued = Vec::new();
-    for name in db.photos.list_albums_with_uploaded_photos()? {
+    for name in names {
         if stop_event.is_some_and(StopEvent::is_set) {
             break;
         }
-        let drifted = album_layout_drifted(db, &name, threshold)?;
-        let primary_full = db.albums.primary_at_threshold(&name, threshold)?;
+        let drifted = album_layout_drifted(db, name, threshold)?;
+        let primary_full = db.albums.primary_at_threshold(name, threshold)?;
         if drifted || primary_full {
             let reason = if drifted {
                 "layout_drift"
             } else {
                 "primary_full"
             };
-            db.repair_jobs.enqueue(&name, reason)?;
-            enqueued.push(name);
+            db.repair_jobs.enqueue(name, reason)?;
+            enqueued.push(name.to_owned());
         }
     }
     Ok(enqueued)

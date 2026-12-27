@@ -18,6 +18,7 @@ mod notices;
 mod photos;
 mod preferences;
 mod settings;
+mod sync_plan;
 mod theme;
 #[cfg(feature = "studio-demo")]
 pub(crate) use native_typography::run as check_native_typography;
@@ -562,6 +563,9 @@ impl StudioRoot {
                 }
                 LauncherAction::CycleTheme => root.cycle_theme(window, cx),
                 LauncherAction::Refresh => root.refresh_status(window, cx),
+                LauncherAction::InspectSyncPlan => {
+                    sync_plan::open(root.runtime.clone(), None, window, cx);
+                }
                 LauncherAction::Sync(job) => {
                     root.dashboard
                         .update(cx, |dashboard, cx| dashboard.run_launcher_job(*job, cx));
