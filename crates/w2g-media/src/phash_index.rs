@@ -633,8 +633,8 @@ impl AlbumHashIndex {
 mod tests {
     use super::*;
     use std::sync::Barrier;
+    use std::sync::mpsc;
     use std::thread;
-    use std::time::Instant;
 
     fn phash_cfg(same: u32, cross: u32, overrides: &[(&str, u32)]) -> Arc<PhashConfig> {
         Arc::new(PhashConfig {
@@ -730,6 +730,63 @@ mod tests {
     }
 
     #[test]
+    fn colliding_keys_apply_the_candidate_tier_to_each_owner_of_a_shared_hash() {
+        let idx = AlbumHashIndex::new("Owners", phash_cfg(1, 4, &[("a", 2)]), true, None).unwrap();
+        assert_eq!(idx.same_uid_limit_for(Some("a")), 2);
+        assert_eq!(idx.same_uid_limit_for(Some("b")), 1);
+        assert_eq!(idx.same_uid_limit_for(None), 4);
+
+        let mine = (Some("a".to_owned()), "mine".to_owned());
+        let theirs = (Some("b".to_owned()), "theirs".to_owned());
+        idx.register("mine", 0, Some("a"));
+        idx.register("theirs", 0, Some("b"));
+        for (probe, expected) in [
+            (0b11, HashSet::from([mine, theirs.clone()])),
+            (0b1111, HashSet::from([theirs])),
+            (0b11111, HashSet::new()),
+        ] {
+            let matched = idx.find_duplicates(Some(probe), Some("a"));
+            assert_eq!(idx.colliding_keys_for(probe, Some("a"), &matched), expected);
+        }
+    }
+
+    #[test]
+    fn unregister_without_uid_preserves_ambiguous_owners_and_forgets_the_final_hash() {
+        let idx = AlbumHashIndex::with_defaults("Remove");
+        let hash = 0x0123_4567_89ab_cdef;
+        idx.register("unrelated", !hash, None);
+        idx.register("shared", hash, Some("a"));
+        idx.register("shared", hash, Some("b"));
+
+        idx.unregister("shared", None);
+        assert_eq!(idx.get_hash("shared", Some("a")), Some(hash));
+        assert_eq!(idx.get_hash("shared", Some("b")), Some(hash));
+        idx.unregister("shared", Some("a"));
+        assert!(idx.is_duplicate(Some(hash), None));
+        idx.unregister("shared", None);
+        assert_eq!(idx.get_hash("shared", Some("b")), None);
+        // Keeping the unrelated entry ensures lookups still consult the chunk index.
+        assert!(!idx.is_duplicate(Some(hash), None));
+        assert!(idx.is_duplicate(Some(!hash), None));
+    }
+
+    #[test]
+    fn release_makes_a_photo_retryable_before_the_old_handle_is_dropped() {
+        let idx = AlbumHashIndex::with_defaults("Retry");
+        let mut first = idx.reserve("first", Some(42), Some("u"));
+        assert!(!idx.is_empty());
+        assert_eq!(first.pid(), "first");
+        assert!(idx.reserve("retry", Some(42), Some("u")).duplicate);
+        first.release();
+        assert!(idx.is_empty());
+        let mut retry = idx.reserve("first", Some(42), Some("u"));
+        assert!(!retry.duplicate);
+        drop(first);
+        retry.commit();
+        assert_eq!(idx.get_hash("first", Some("u")), Some(42));
+    }
+
+    #[test]
     fn test_two_tier_and_overrides() {
         let base: u64 = 0x1111_2222_3333_4444;
         let idx =
@@ -763,13 +820,8 @@ mod tests {
         let stop = AtomicBool::new(true);
         assert!(!idx.wait_until_settled(&[base], Some(&stop), Duration::from_millis(5), |_| false));
 
-        let idx2 = idx.clone();
-        let handle = thread::spawn(move || {
-            idx2.wait_until_settled(&[base], None, Duration::from_millis(10), |_| false)
-        });
-        thread::sleep(Duration::from_millis(20));
         res_b.commit();
-        assert!(handle.join().unwrap());
+        assert!(idx.wait_until_settled(&[base], Some(&stop), Duration::from_millis(5), |_| false));
         res_b.release(); // no-op after commit
         assert_eq!(idx.get_hash("pid_b", Some("uid_a")), Some(base));
     }
@@ -794,13 +846,12 @@ mod tests {
 
         // When all colliding in-flight keys are in the excluded set, wait_until_settled returns
         // true immediately without waiting for batch reservations to settle.
-        let started = Instant::now();
+        let stop = AtomicBool::new(true);
         assert!(
-            idx.wait_until_settled(&[h_a, h_b], None, Duration::from_secs(5), |k| {
+            idx.wait_until_settled(&[h_a, h_b], Some(&stop), Duration::from_millis(5), |k| {
                 batch_excluded.contains(k)
             },)
         );
-        assert!(started.elapsed() < Duration::from_millis(100));
 
         // When an unexcluded external key is also in flight on a colliding hash,
         // wait_until_settled blocks until that external key commits or releases.
@@ -808,7 +859,6 @@ mod tests {
         let mut ext_res = idx.reserve("pid_ext", Some(h_ext), Some("uid_other"));
         assert!(!ext_res.duplicate);
 
-        let stop = AtomicBool::new(true);
         assert!(!idx.wait_until_settled(
             &[h_a, h_ext],
             Some(&stop),
@@ -816,14 +866,33 @@ mod tests {
             |k| batch_excluded.contains(k),
         ));
 
-        let handle = thread::spawn(move || {
-            idx.wait_until_settled(&[h_a, h_ext], None, Duration::from_millis(50), |k| {
-                batch_excluded.contains(k)
-            })
+        // Commit only after the waiter has actually observed the external reservation.
+        let (observed_tx, observed_rx) = mpsc::sync_channel(1);
+        let (settled_tx, settled_rx) = mpsc::sync_channel(1);
+        let watchdog = Duration::from_secs(10);
+        stop.store(false, Ordering::Relaxed);
+        thread::scope(|threads| {
+            threads.spawn(|| {
+                let settled = idx.wait_until_settled(
+                    &[h_a, h_ext],
+                    Some(&stop),
+                    Duration::from_millis(50),
+                    |k| {
+                        if k.1 == "pid_ext" {
+                            let _ = observed_tx.try_send(());
+                        }
+                        batch_excluded.contains(k)
+                    },
+                );
+                settled_tx.send(settled).unwrap();
+            });
+            let observed = observed_rx.recv_timeout(watchdog);
+            ext_res.commit();
+            let settled = settled_rx.recv_timeout(watchdog);
+            stop.store(true, Ordering::Relaxed);
+            assert_eq!(observed, Ok(()));
+            assert_eq!(settled, Ok(true));
         });
-        thread::sleep(Duration::from_millis(15));
-        ext_res.commit();
-        assert!(handle.join().unwrap());
 
         batch_res_1.release();
         batch_res_2.release();

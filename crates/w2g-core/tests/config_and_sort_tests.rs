@@ -441,6 +441,31 @@ fn test_album_profiles_bom_and_validation() {
     assert!(!view.screening.solo_only);
     assert_eq!(view.favorites.min_score, 80.5);
 
+    let plain_only = load_settings_with_albums_and_store(
+        &LoadSettingsArgs {
+            config: dir.path().join("config.toml"),
+            db: dir.path().join("state.sqlite3"),
+            album: Some("Plain".to_owned()),
+            ..Default::default()
+        },
+        dir.path(),
+        &configured,
+        &MemoryCredentialStore::new(),
+    )
+    .unwrap();
+    assert!(
+        plain_only
+            .settings_for_album(Some("Solo"))
+            .screening
+            .solo_only
+    );
+    let (normalized, _) = validate_album_entry(&configured[1], &[]).unwrap();
+    assert_eq!(normalized.han.as_deref(), Some("单人"));
+}
+
+#[test]
+fn album_profile_validation_checks_ratios_confidence_and_ownership() {
+    let dir = TempDir::new().unwrap();
     let default_ratios = vec!["3:4".to_owned()];
     assert!(
         validate_album_entry(

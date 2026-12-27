@@ -121,6 +121,33 @@ mod tests {
     }
 
     #[test]
+    fn another_profiles_saved_destination_blocks_the_upload_locally() {
+        let dir = TempDir::new().unwrap();
+        let (settings, db) = temp_settings_and_db(
+            dir.path(),
+            vec![("Selected".to_owned(), vec!["100".to_owned()])],
+        );
+        // Two pre-existing saved bindings must fail closed even when only one is selected.
+        db.albums
+            .set_album_id("Selected", "shared-destination")
+            .unwrap();
+        db.albums
+            .set_album_id("Other", "shared-destination")
+            .unwrap();
+        let media = Arc::new(MockMedia::default());
+        seed_pending(&db, &media, "100", "candidate", 19);
+        let backend = Arc::new(MockRpcBackend::default());
+        let err = run(&settings, &db, &media, &backend).unwrap_err();
+        assert!(
+            matches!(err, SyncError::InvalidInput(ref reason) if reason.contains("Other")),
+            "{err}"
+        );
+        assert_eq!(checked_ids(&backend), Vec::<String>::new());
+        assert_eq!(backend.stage_upload_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(db.discovery.count_pending_photos(Some("100")).unwrap(), 1);
+    }
+
+    #[test]
     fn blocked_binding_never_stages_for_that_album_and_a_peer_still_uploads() {
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(
@@ -457,6 +484,55 @@ mod tests {
     }
 
     #[test]
+    fn staging_retries_transient_errors_but_stops_on_auth_expiry() {
+        let transient = || RpcError::Transport {
+            message: "mock transport unavailable".to_owned(),
+            is_timeout: true,
+            url: None,
+        };
+        let expired = || RpcError::GoogleAuthExpired {
+            message: "mock authorization expired".to_owned(),
+            status_code: Some(401),
+        };
+        for (failures, expected_calls, should_upload) in [
+            (vec![expired()], 1, false),
+            (vec![transient(), expired()], 2, false),
+            (vec![transient()], 2, true),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let (settings, db) = temp_settings_and_db(
+                dir.path(),
+                vec![("Stage".to_owned(), vec!["100".to_owned()])],
+            );
+            bind_all_albums(&db, &settings);
+            let media = Arc::new(MockMedia::default());
+            seed_pending(&db, &media, "100", "candidate", 23);
+            let backend = Arc::new(MockRpcBackend::default());
+            backend
+                .upload_results
+                .lock()
+                .unwrap()
+                .extend(failures.into_iter().map(Err));
+            let result = run(&settings, &db, &media, &backend);
+            let photo = db.query_photo_detail("100", "candidate").unwrap().unwrap();
+            assert_eq!(
+                backend.stage_upload_calls.load(Ordering::SeqCst),
+                expected_calls
+            );
+            if should_upload {
+                assert_eq!(result.unwrap().uploaded, 1);
+                assert_eq!(photo.item.status, "uploaded");
+            } else {
+                assert!(result.unwrap_err().is_google_auth_expired());
+                assert!(backend.committed_items.lock().unwrap().is_empty());
+                assert!(backend.added_to_album.lock().unwrap().is_empty());
+                assert_eq!(photo.item.status, "pending");
+                assert_eq!(photo.item.attempts, 0);
+            }
+        }
+    }
+
+    #[test]
     fn destination_auth_expiry_aborts_the_run_before_staging() {
         let dir = TempDir::new().unwrap();
         let (settings, db) = temp_settings_and_db(
@@ -529,7 +605,8 @@ mod tests {
         let shutdown = Arc::new(GracefulShutdown::new());
         shutdown.stop_event.set();
 
-        let _ = run_with_shutdown(&settings, &db, &media, &backend, shutdown);
+        let (result, _) = run_with_shutdown(&settings, &db, &media, &backend, shutdown);
+        assert!(matches!(result, Err(SyncError::Interrupted(_))));
 
         assert_eq!(checked_ids(&backend), Vec::<String>::new());
         assert_eq!(backend.stage_upload_calls.load(Ordering::SeqCst), 0);

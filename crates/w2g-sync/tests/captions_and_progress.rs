@@ -84,6 +84,34 @@ mod tests {
     }
 
     #[test]
+    fn queued_captions_keep_the_owner_of_each_post() {
+        let dir = TempDir::new().unwrap();
+        let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+        for (uid, content) in [("100", "first caption"), ("200", "second caption")] {
+            let mut post = PostRecord::new("shared");
+            post.content = Some(content.to_owned());
+            db.discovery
+                .add_pending(uid, &["shared"], &[], &[post])
+                .unwrap();
+        }
+        let first = ("100".to_owned(), "shared".to_owned());
+        let second = ("200".to_owned(), "shared".to_owned());
+        let missing = ("100".to_owned(), "absent".to_owned());
+        let captions = w2g_sync::scheduler::queue::build_album_captions(
+            &db,
+            &[second.clone(), first.clone(), missing, first.clone()],
+        )
+        .unwrap();
+        assert_eq!(
+            captions,
+            HashMap::from([
+                (first, "first caption".to_owned()),
+                (second, "second caption".to_owned()),
+            ])
+        );
+    }
+
+    #[test]
     fn caption_repair_and_batch_metadata_apply_and_skip_empty() {
         let dir = TempDir::new().unwrap();
         let (_settings, db) =

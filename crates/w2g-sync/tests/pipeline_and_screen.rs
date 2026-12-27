@@ -2991,6 +2991,40 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn equal_quality_margin_requires_the_original_before_rejecting_a_duplicate() {
+        use w2g_sync::dedup::arbitrate::{AlbumCollisionCtx, is_guaranteed_losing_duplicate};
+
+        let dir = TempDir::new().unwrap();
+        let uids = ["100".to_owned(), "200".to_owned()];
+        let (_, db) =
+            temp_settings_and_db(dir.path(), vec![("AlbDedup".to_owned(), uids.to_vec())]);
+        db.albums
+            .ensure_runtime_album_for_uids("AlbDedup", &uids)
+            .unwrap();
+        let hash = 0x1122_3344_5566_7788;
+        let index =
+            seed_uploaded_phash_row(&db, "existing", "existing-post", 1, hash, false, (105, 100));
+        let ctx = AlbumCollisionCtx {
+            db: &db,
+            album_name: "AlbDedup",
+            scoped_run: false,
+            album_uids: &uids,
+            hash_index: &index,
+            batch_qualities: None,
+            batch_in_flight: None,
+            stop_flag: None,
+        };
+        let candidate = Candidate::new("new-post", "new", "synthetic.jpg").with_uid("200", 1);
+        // The 5% margin is inclusive. Only a strictly smaller candidate can skip the fetch.
+        for (width, should_skip) in [(99, true), (100, false), (101, false)] {
+            assert_eq!(
+                is_guaranteed_losing_duplicate(&candidate, "200", hash, (width, 100), &ctx),
+                should_skip
+            );
+        }
+    }
+
     // The preview supplies the pHash. Only the original's dimensions and byte size matter.
     fn blank_jpeg(width: u32, height: u32) -> Vec<u8> {
         let mut bytes = Vec::new();

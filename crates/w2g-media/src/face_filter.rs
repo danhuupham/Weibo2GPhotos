@@ -892,14 +892,17 @@ mod tests {
 
         // Second pass skipped at exact 512; fallback square passes still run.
         let f_512 = ClearFaceFilter::with_detector(
-            MockDetector::new(vec![vec![]]),
+            MockDetector::new(vec![vec![face_row(100.0, 100.0, 100.0, 100.0, 0.20)]]),
             0.85,
             0.055,
             true,
             0.87,
         );
         let jpg_512 = encode_rgb_jpeg(512, 512, |_, _| [0, 0, 0]);
-        assert_eq!(f_512.analyze_bytes(&jpg_512).verdict, FaceVerdict::NoFace);
+        let no_face = f_512.analyze_bytes(&jpg_512);
+        assert_eq!(no_face.verdict, FaceVerdict::NoFace);
+        // A detection below the diagnostic floor must not be shown as a face confidence.
+        assert_eq!(no_face.face_confidence, 0.0);
         let seen_512 = f_512.detector.seen_sizes.lock().unwrap().clone();
         assert_eq!(seen_512.len(), 1 + FALLBACK_ANGLES_DEG.len());
         assert_eq!(seen_512[0], (512, 512));
@@ -926,7 +929,7 @@ mod tests {
         // Multi-face rejected when solo_only
         let f_multi = ClearFaceFilter::with_detector(
             MockDetector::new(vec![vec![
-                face_row(100.0, 100.0, 100.0, 100.0, 0.96),
+                face_row(100.0, 100.0, 100.0, 100.0, 0.91),
                 face_row(400.0, 100.0, 100.0, 100.0, 0.96),
             ]]),
             0.85,
@@ -935,9 +938,13 @@ mod tests {
             0.87,
         );
         let jpg_800 = encode_rgb_jpeg(800, 600, |_, _| [10, 20, 30]);
+        let multi = f_multi.analyze_bytes(&jpg_800);
+        assert_eq!(multi.verdict, FaceVerdict::MultiFace);
+        assert_eq!(multi.face_count, 2);
+        assert_eq!(multi.face_confidence, 0.96);
         assert_eq!(
-            f_multi.analyze_bytes(&jpg_800).verdict,
-            FaceVerdict::MultiFace
+            multi.best_box_norm,
+            Some((0.5, 1.0 / 6.0, 0.125, 1.0 / 6.0))
         );
     }
 

@@ -32,6 +32,64 @@ mod tests {
     };
 
     #[test]
+    fn batch_dedup_uses_owner_specific_thresholds_and_keeps_only_the_winners_payload() {
+        use w2g_core::config_profiles::PhashConfig;
+        use w2g_media::quality::PhotoQuality;
+        use w2g_sync::dedup::arbitrate_batch_matches;
+        use w2g_sync::models::ScreenOutcome;
+        use w2g_sync::screen::candidate::ProcessedCandidate;
+
+        let dir = TempDir::new().unwrap();
+        let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+        let thresholds = Arc::new(PhashConfig {
+            same_uid_threshold: 1,
+            cross_uid_threshold: 2,
+            ..PhashConfig::default()
+        });
+        // A shared PID across different owners still denotes distinct photos.
+        for (other_uid, other_pid, distance, is_duplicate) in [
+            ("100", "other", 1, true),
+            ("100", "other", 2, false),
+            ("200", "same", 2, true),
+            ("200", "same", 3, false),
+        ] {
+            let index = AlbumHashIndex::new("Alb", Arc::clone(&thresholds), true, None).unwrap();
+            let make = |uid: &str, pid: &str, hash, width| {
+                let mut result = make_matched_result("post", pid, "photo.jpg", vec![1], None, 0.0);
+                uid.clone_into(&mut result.cand.uid);
+                ProcessedCandidate {
+                    result,
+                    reservation: None,
+                    bytes_downloaded: 1,
+                    quality: Some(PhotoQuality {
+                        uid: uid.to_owned(),
+                        pid: pid.to_owned(),
+                        width: Some(width),
+                        height: Some(100),
+                        ..PhotoQuality::default()
+                    }),
+                    phash_u64: Some(hash),
+                    deferred_matches: vec![],
+                }
+            };
+            let mut batch = [
+                make("100", "same", 0, 100),
+                make(other_uid, other_pid, (1_u64 << distance) - 1, 200),
+            ];
+            arbitrate_batch_matches(&mut batch, &index, "100", "Alb", &[], &db, None);
+            let expected = if is_duplicate {
+                ScreenOutcome::Duplicate
+            } else {
+                ScreenOutcome::Matched
+            };
+            assert_eq!(batch[0].result.status, expected);
+            assert_eq!(batch[0].result.data.is_none(), is_duplicate);
+            assert_eq!(batch[1].result.status, ScreenOutcome::Matched);
+            assert!(batch[1].result.data.is_some());
+        }
+    }
+
+    #[test]
     fn scoped_replacement_and_late_watch_follow_the_same_rules() {
         for (sibling_selected, late_watch) in [(false, false), (true, false), (true, true)] {
             let dir = TempDir::new().unwrap();
