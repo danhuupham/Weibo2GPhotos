@@ -216,6 +216,47 @@ access measures the application cache; neither number includes frame rendering,
 thumbnail decoding, or time to paint a native window. Compare the same build
 profile, viewport for separate native tests, hardware, and fixture size.
 
+## Opt-in mutation audit
+
+The [mutation audit](.github/workflows/mutation-audit.yml) runs each mutated
+package's complete tests. The default cohort focuses on retry, queue, binding,
+screening, deduplication and database state. Choose `all` on manual dispatch
+to exercise every candidate in the four packages, or `remaining` to exclude
+the focus regex. Compare full mutant names: a struct-field deletion can match
+both regex selections, so do not add their totals without deduplicating.
+
+On the same-repository `test/mutation-coverage` PR, the repository owner can
+start an audit by adding `<!-- mutation-audit:FULL_HEAD_SHA -->` to the
+description. Add `<!-- mutation-audit-all -->` or
+`<!-- mutation-audit-remaining -->` in the same edit to choose a broad
+cohort. Add `<!-- mutation-audit-use-base -->` to run the head's harness on
+the merge base instead. Remove the markers before requesting another run.
+Normal PR updates start no audit runners.
+
+If a merge conflict prevents GitHub from delivering the PR event, the owner
+can finish the paired comparison on the frozen source before integrating
+`main`. On the existing `test/mutation-coverage` branch, fast-forward the
+reviewed and gated candidate with the following **exact whole commit message**
+(no body): `test: close confirmed gaps and run the full mutation audit`.
+Only this explicit push requests the full catalog at that push's immutable
+commit; an ordinary push, fork, branch creation/deletion or force-push cannot
+request it. This does not merge the PR or satisfy the current-`main` checks.
+
+Wait for an audit to finish before requesting the next; GitHub may replace
+an older pending request. One active campaign uses up to eight standard Linux
+runners to process 16 focused
+or 44 broad package/shard jobs. Each shard checks an unmutated baseline; its
+seven-day artifact records both revisions, the candidate list and actual
+outcomes. A completed audit can contain missed or timed-out mutants. Compare
+identical candidates before and after; never count an unexecuted candidate as
+a survivor.
+
+From a clean, disposable checkout without credentials or a real library,
+preview one shard locally with cargo-mutants 27.1.0:
+`bash .github/scripts/mutation-focus.sh w2g-core 0/4 /tmp/w2g-audit --list`.
+Omit `--list` to execute in a disposable source copy. For media and sync, use
+the same hash-verified YuNet and Linux ONNX Runtime setup as in the workflow.
+
 ## Publish a pull request
 
 1. Review `git diff --cached` before each commit. Follow

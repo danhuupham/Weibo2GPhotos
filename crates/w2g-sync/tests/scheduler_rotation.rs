@@ -1129,6 +1129,40 @@ mod tests {
     }
 
     #[test]
+    fn scheduler_idle_wait_expires_without_work_and_notification_advances_generation() {
+        let dir = TempDir::new().unwrap();
+        let seeded = seed_completed_uids(
+            dir.path(),
+            &["u01".to_owned()],
+            1_800_000_000,
+            1_799_999_900.0,
+        );
+        let (ctx, post_batch) = build_feed_ctx(
+            seeded,
+            Arc::new(MockFeedWeibo::default()),
+            None,
+            false,
+            FeedDiscoveryConfig::default(),
+        );
+
+        let seen = ctx.work_generation();
+        let timeout = Duration::from_millis(50);
+        let started = Instant::now();
+        ctx.wait_for_work_timeout(seen, timeout);
+        let elapsed = started.elapsed();
+        let after_wait = ctx.work_generation();
+        ctx.notify_work_ready();
+        let after_notification = ctx.work_generation();
+        post_batch.close(Duration::from_secs(5));
+
+        // No discovery or upload worker is running. Assert the deadline's
+        // lower bound, not an upper bound that depends on scheduler speed.
+        assert_eq!(after_wait, seen);
+        assert!(elapsed >= timeout, "idle wait returned before its timeout");
+        assert_ne!(after_notification, seen);
+    }
+
+    #[test]
     fn partial_destination_roster_keeps_group_watermark_until_binding_is_repaired() {
         let dir = TempDir::new().unwrap();
         let now = jiff::Timestamp::now().as_second();

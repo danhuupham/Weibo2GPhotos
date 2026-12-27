@@ -27,7 +27,7 @@ with patch.dict(sys.modules, {
     "first_sync_journey": contract,
     "gi": Mock(),
     "gi.repository.Atspi": SimpleNamespace(
-        Role=SimpleNamespace(PUSH_BUTTON=1, DIALOG=2, LIST=3, LABEL=4), Accessible=object),
+        Role=SimpleNamespace(PUSH_BUTTON=1, DIALOG=2, LIST=3, LABEL=4, STATUS_BAR=5), Accessible=object),
     "gi.repository.GLib": Mock(),
 }):
     spec.loader.exec_module(driver)
@@ -145,6 +145,75 @@ class FocusConfirmationTests(unittest.TestCase):
                     sync_driver.Atspi, "get_desktop", return_value=desktop, create=True
                 ):
                     self.assertIsNone(ui.tree())
+
+
+class RetryRefusalTests(unittest.TestCase):
+    def test_second_attempt_waits_for_the_rendered_refusal(self):
+        class RefusalBarrier(Exception):
+            pass
+
+        ui = Mock()
+        stages = []
+        def barrier(attached):
+            self.assertIs(attached, ui)
+            self.assertEqual(stages, ["cancelled", "bound", "preview", "refused"])
+            self.assertEqual(sum(c.args == ("Sync Album",) for c in ui.press_button.call_args_list), 1)
+            raise RefusalBarrier
+
+        with self.assertRaises(RefusalBarrier):
+            contract.run_journey(ui, stages.append, after_refusal=barrier)
+
+    def test_delayed_presentation_uses_no_input_until_exact_retry_is_reachable(self):
+        target = (None, 1, "Sync Album")
+        receipt = (None, 5, "Another weibo2gphotos run is already active (fixture).")
+        pane = (None, 9, "", (1,))
+        old = ([target], [target], (*target, (2,)))
+        stale_focus = ([target, receipt], [target], old[2])
+        moved = ([target, receipt], [target], pane)
+        reached = ([target, receipt], [target], (*target, (3,)))
+        ui = object.__new__(sync_driver.Inputs)
+        ui.children, ui.owner = (), Mock()
+        ui.tree = Mock(side_effect=[old, stale_focus, moved, moved, reached, reached])
+        keys = []
+        with patch.object(sync_driver.keyboard.time, "sleep"), patch.object(
+            sync_driver.keyboard, "command",
+            side_effect=lambda *args: keys.append((args[-1], ui.tree.call_count)),
+        ):
+            ui.wait_for_refusal()
+            self.assertEqual(keys, [])
+            ui.press_button("Sync Album")
+        self.assertEqual(keys, [("Tab", 4), ("Return", 6)])
+
+    def test_refusal_requires_new_status_focus_departure_and_enabled_retry(self):
+        target = (None, 1, "Sync Album")
+        notice = (None, 5, "Another weibo2gphotos run is already active (synthetic holder).")
+        labels = [target, notice]
+        previous = (*target, (2,))
+        pane = (None, 9, "", (1,))
+        def observed(labels, controls, focus):
+            ui = object.__new__(sync_driver.Inputs)
+            passed = []
+            ui.observe = lambda _, matches: passed.append(matches(labels, controls, focus))
+            with patch.object(sync_driver.keyboard, "command") as send:
+                ui.wait_for_refusal()
+                send.assert_not_called()
+            return passed == [True]
+
+        for focus in (pane, None):
+            self.assertTrue(observed(labels, [target], focus))
+        invalid = (
+            ([target], [target], pane),  # stale pre-refusal frame
+            (labels, [target], previous),  # late focus transition despite the new status
+            (labels, [target], ("Hidden review", 1, "Cancel", (1,))),
+            ([target, (None, 4, notice[2])], [target], pane),  # lookalike text, not Status
+            ([target, ("wrong", 5, notice[2])], [target], pane),
+            ([*labels, notice], [target], pane), (labels, [], pane),
+            ([*labels, target], [target], pane), (labels, [target, target], pane),
+            ([*labels, ("Review", 2, "Review")], [target], pane),
+        )
+        for args in invalid:
+            with self.subTest(args=args):
+                self.assertFalse(observed(*args))
 
 
 class ExactReviewDetailTests(unittest.TestCase):
