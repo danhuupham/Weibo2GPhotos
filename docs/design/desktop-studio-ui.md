@@ -598,3 +598,29 @@ cargo test --locked -p weibo2gphotos --features gpui-studio,gpui-ui-test --lib
 ```
 
 These are synthetic acceptance checks, not live provider verification.
+
+### Paired native performance measurements
+
+Run **CI → Run workflow** on the candidate branch and set `studio_perf_base` to
+the complete SHA of an ancestor to compare. For a same-repository PR, include
+a single line `<!-- studio-native-performance-benchmark:BASE -->` in its body
+before opening or updating the branch (replace `BASE` with the 40-character
+ancestor SHA). Fork PRs cannot opt in. Leave both options unset for ordinary
+CI. The Linux job builds both revisions on one runner, outside the measured
+intervals, and uploads aggregate timings and process RSS in
+`studio-native-performance`. No production launcher, keyring or online
+provider participates.
+
+The driver seeds each revision’s private deterministic fixture in a separate
+process. Both launch intervals begin with a new demo process.
+A cold observation advises the OS to evict **only the disposable SQLite file**
+before launching Studio. It is not a cold machine or GPU. A warm observation
+starts a fresh process on that revision's same synthetic library, preserving
+its on-disk Dashboard placeholder. Time to map the X11 window and time to
+observe the Dashboard count through AT-SPI are separate measurements; neither
+proves a fresh aggregate query finished. Range, scoped photo navigation and
+repeat workspace timings use real keyboard input and the resulting accessible
+content. Polling and AT-SPI traversal are part of the observed latency. RSS is
+sampled in KiB and includes allocator and software-renderer memory, not just
+retained image bytes. Compare these timings separately from isolated SQL
+plans and GPUI's offscreen test renderer.

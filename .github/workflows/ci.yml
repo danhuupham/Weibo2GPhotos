@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      studio_perf_base:
+        description: Optional ancestor commit (full SHA) for a paired synthetic X11 performance run
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -23,6 +28,7 @@ jobs:
     name: Classify changes
     runs-on: ubuntu-24.04
     outputs:
+      studio_perf_base: ${{ steps.benchmark.outputs.base }}
       docs_only: ${{ steps.diff.outputs.scope == 'docs' && 'true' || 'false' }}
     steps:
       - name: Checkout Git history for the diff
@@ -30,6 +36,22 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Select the requested native benchmark baseline
+        id: benchmark
+        if: >-
+          (github.event_name == 'workflow_dispatch' && inputs.studio_perf_base != '') ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+          contains(github.event.pull_request.body, '<!-- studio-native-performance-benchmark:'))
+        env:
+          DISPATCH_BASE: ${{ inputs.studio_perf_base }}
+        run: |
+          base=$DISPATCH_BASE
+          if [[ -z $base ]]; then
+            base=$(python3 .github/scripts/benchmark-studio-native.py pr-base)
+          fi
+          [[ $base =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$base" HEAD
+          echo "base=$base" >> "$GITHUB_OUTPUT"
       - name: Check repository path separators
         run: |
           prefix='(^|[^[:alnum:]_.\\-])'
@@ -218,7 +240,7 @@ jobs:
       ${{ !cancelled() &&
       (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: ${{ needs.classify.outputs.studio_perf_base && 120 || 40 }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
@@ -293,6 +315,25 @@ jobs:
           test -r "${icd[0]}"
           VK_DRIVER_FILES="${icd[0]}" bash .github/scripts/smoke-linux-studio-active-vacuum-close.sh \
             target/debug/examples/studio-active-vacuum-close
+
+      - name: Benchmark 2 million synthetic photos on this X11 runner
+        if: needs.classify.outputs.studio_perf_base != ''
+        env:
+          BASE_SHA: ${{ needs.classify.outputs.studio_perf_base }}
+        run: |
+          [[ $BASE_SHA =~ ^[0-9a-f]{40}$ ]]
+          if git rev-parse --is-shallow-repository | grep -qx true; then
+            git fetch --no-tags --unshallow origin
+          fi
+          bash .github/scripts/benchmark-studio-native.sh "$BASE_SHA" "$RUNNER_TEMP/studio-native.jsonl"
+      - name: Upload observed Studio timings and RSS
+        if: always() && needs.classify.outputs.studio_perf_base != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: studio-native-performance
+          if-no-files-found: error
+          retention-days: 14
+          path: ${{ runner.temp }}/studio-native.jsonl
 
   required-lints:
     # Keep the exact context required by the main ruleset. Linux failures now block a full PR.
