@@ -20,7 +20,7 @@ them. There are no sockets, provider accounts, credentials or personal photos.
 | Another SQLite writer holds the database after remote commit | An independent writer gets SQLite BUSY and a reader still sees only the intent. Once the lock releases, normal checkpoint and attachment complete without another upload. |
 | Attachment unavailable or accepted just before exit | The confirmed key survives. A restart attaches only to the original destination. |
 | A recovered key returns 404 | If the exact stored hash is found or lookup fails, no replacement upload is issued. Other attachable siblings still settle. A newly discovered key for the same hash becomes the next attachment checkpoint; a rejected SQLite write preserves the old key. Credential refusal stops further work. |
-| Graceful stop between commit chunks or during binary splitting | Already acknowledged objects finish attachment; unissued commits stay pending. The separate scheduler force-stop test keeps confirmed keys pending instead. |
+| Graceful stop between commit chunks or during binary splitting | Acknowledged objects finish attachment if the album lock is available. A busy lock leaves their keys pending for attachment on restart without staging again. Unissued commits stay pending. |
 | Partial server commit with out-of-order work and lost reply | Check each stored media key against the object's exact filename, content hash and target membership; check pending counts after each cycle. |
 
 The child-process test exits without unwinding at seven named points, then

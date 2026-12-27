@@ -168,10 +168,7 @@ mod tests {
     fn explicitly_empty_sources_never_select_the_saved_roster() {
         let roster = vec![(SHARED.to_owned(), vec!["101".to_owned(), "202".to_owned()])];
         for (album, uids) in [(None, Some("")), (Some(""), None), (Some(SHARED), Some(""))] {
-            assert!(
-                resolve_albums(&roster, album, uids).is_err(),
-                "empty selection unexpectedly resolved: album={album:?}, uids={uids:?}"
-            );
+            assert!(resolve_albums(&roster, album, uids).is_err());
         }
         assert_eq!(resolve_albums(&roster, None, None).unwrap(), roster);
     }

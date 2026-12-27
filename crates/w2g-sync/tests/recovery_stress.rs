@@ -26,7 +26,6 @@ use w2g_sync::models::{CandidateResult, SyncStats};
 
 const OWNER: &str = "1001";
 const PEER: &str = "2002";
-const LOCAL: &str = "Selected";
 const FIRST: u64 = 0x51_7a_29;
 const CHILD_CUT: &str = "W2G_RECOVERY_TEST_CUT";
 const FRESH_SEED: &str = "W2G_RECOVERY_SEED";
@@ -78,6 +77,12 @@ fn expect_worker_exit(root: &Path, test: &str, variable: &str, point: &str) {
 fn path(root: &Path) -> PathBuf {
     root.join("synthetic-library.db")
 }
+
+// Album locks are process-wide. Keep each fixture's name unique and stable across restarts.
+fn local_album(root: &Path) -> &str {
+    root.file_name().unwrap().to_str().unwrap()
+}
+
 fn remote(root: &Path, mode: Mode) -> Arc<Ledger> {
     Arc::new(Ledger::open(&root.join("synthetic-remote.db"), mode))
 }
@@ -95,7 +100,7 @@ fn candidate(seed: u64) -> CandidateResult {
 
 fn fixture(root: &Path, items: &[CandidateResult]) {
     let db = SyncDatabase::open(path(root)).unwrap();
-    db.albums.set_album_id(LOCAL, ALBUM).unwrap();
+    db.albums.set_album_id(local_album(root), ALBUM).unwrap();
     let mut pending = Vec::new();
     let mut posts = Vec::new();
     for item in items {
@@ -173,7 +178,7 @@ fn run_workers(
         &committer,
         &CommitBatchInput {
             uid: OWNER,
-            album_name: LOCAL,
+            album_name: local_album(root),
             batch_num: 1,
             seen_posts: &posts,
             results: &pending,
@@ -218,7 +223,7 @@ fn settled(root: &Path, items: &[CandidateResult]) {
         let stored = db.query_photo_detail(OWNER, &r.cand.pid).unwrap().unwrap();
         let (hash, _) = calculate_sha1_hash(r.data.as_ref().unwrap());
         assert_eq!(stored.item.status, "uploaded");
-        assert_eq!(stored.item.album_name.as_deref(), Some(LOCAL));
+        assert_eq!(stored.item.album_name.as_deref(), Some(local_album(root)));
         assert_eq!(stored.item.filename, r.filename);
         assert_eq!(stored.dedup_key, Some(sha1_bytes_to_dedup_key(&hash)));
         ledger.verify(
@@ -464,6 +469,34 @@ fn graceful_stop_settles_an_acknowledged_library_commit_without_restage() {
 }
 
 #[test]
+fn graceful_stop_with_busy_album_resumes_attachment_without_restage() {
+    let home = TempDir::new().unwrap();
+    let root = home.path();
+    let items = [candidate(FIRST)];
+    fixture(root, &items);
+    let stop = StopEvent::new();
+    let provider = remote(root, Mode::StopAfterCommit(stop.clone()));
+    let lock = GPhotosClient::with_backend("synthetic", Arc::<Ledger>::clone(&provider))
+        .album_lock(local_album(root));
+    let guard = lock.lock().unwrap();
+    let result = run(root, &items, Arc::clone(&provider), Some(&stop));
+    drop(guard);
+    assert!(stop.is_set());
+    assert!(result.is_err());
+    assert_eq!(provider.counts(), (1, 0, 1));
+    let row = SyncDatabase::open_existing(path(root))
+        .unwrap()
+        .query_photo_detail(OWNER, &items[0].cand.pid)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.item.status, "pending");
+    assert_eq!(row.media_key.as_deref(), Some("item-1"));
+    assert_eq!(run(root, &items, Arc::clone(&provider), None).unwrap(), 1);
+    assert_eq!(provider.counts(), (1, 1, 1));
+    settled(root, &items);
+}
+
+#[test]
 fn failed_attachments_keep_the_original_key_across_restarts() {
     let home = TempDir::new().unwrap();
     let root = home.path();
@@ -538,7 +571,7 @@ fn cancellation_between_commit_chunks_keeps_only_acknowledged_keys() {
     fixture(root, &items);
     let stop = StopEvent::new();
     let provider = remote(root, Mode::StopAfterCommit(stop.clone()));
-    let result = run(root, &items, Arc::clone(&provider), Some(&stop));
+    let result = run(root, &items, Arc::clone(&provider), Some(&stop)).unwrap();
     assert!(stop.is_set());
     assert_eq!(
         provider.counts().0,
@@ -546,7 +579,7 @@ fn cancellation_between_commit_chunks_keeps_only_acknowledged_keys() {
         "do not issue a fresh commit after Stop"
     );
     assert_eq!(provider.counts().1, COMMIT_BATCH_SIZE);
-    assert_eq!(result.unwrap(), COMMIT_BATCH_SIZE);
+    assert_eq!(result, COMMIT_BATCH_SIZE);
     let db = SyncDatabase::open_existing(path(root)).unwrap();
     for (idx, item) in items.iter().enumerate() {
         let row = db

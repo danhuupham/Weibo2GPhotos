@@ -18,7 +18,7 @@ use w2g_weibo::models::{ImageWallItem, Post};
 
 use super::ledger::{ALBUM, Mode};
 use super::support::{MockMedia, MockWeibo, make_patterned_jpeg, test_settings_and_db_at};
-use super::{LOCAL, OWNER, PEER, path, remote};
+use super::{OWNER, PEER, local_album, path, remote};
 
 const PID: &str = "photo1";
 const POST: &str = "1000001";
@@ -27,7 +27,7 @@ fn scoped_settings(root: &Path) -> (Settings, Arc<SyncDatabase>) {
     let (mut settings, db) = test_settings_and_db_at(
         root,
         &path(root),
-        vec![(LOCAL.to_owned(), vec![OWNER.to_owned()])],
+        vec![(local_album(root).to_owned(), vec![OWNER.to_owned()])],
     );
     settings.scoped = true;
     settings.screening.mode = ScreeningMode::AllPhotos;
@@ -37,7 +37,10 @@ fn scoped_settings(root: &Path) -> (Settings, Arc<SyncDatabase>) {
 
 fn setup(root: &Path) -> Settings {
     let (settings, db) = scoped_settings(root);
-    for (name, uid, id) in [(LOCAL, OWNER, ALBUM), ("Unselected", PEER, "unselected-id")] {
+    for (name, uid, id) in [
+        (local_album(root), OWNER, ALBUM),
+        ("Unselected", PEER, "unselected-id"),
+    ] {
         db.albums
             .upsert_album_entry(None, AlbumEntry::new(name, vec![uid.to_owned()]))
             .unwrap();
