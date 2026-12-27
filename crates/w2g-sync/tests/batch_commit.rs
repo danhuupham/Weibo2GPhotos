@@ -412,6 +412,85 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_staged_ticket_cannot_create_a_checkpoint_or_commit_a_photo() {
+        use w2g_gphotos::rpc::client::StagedUpload;
+        use w2g_gphotos::rpc::protocol::{CommitItem, ScottyTicket};
+        use w2g_gphotos::uploader::StagedBatch;
+        use w2g_sync::error::SyncError;
+
+        let dir = TempDir::new().unwrap();
+        let (_, db) = temp_settings_and_db(
+            dir.path(),
+            vec![("Album".to_owned(), vec!["100".to_owned()])],
+        );
+        let backend = Arc::new(MockMobileBackend::default());
+        let gp = MockMobileBackend::client(Arc::clone(&backend));
+        let committer = make_committer(&gp, &db, None, None);
+        let mut photo =
+            make_matched_result("post", "candidate", "candidate.jpg", vec![1], None, 80.0);
+        let hash = vec![1; 20];
+        photo.sha1 = Some(hash.clone());
+        let ticket = CommitItem {
+            ticket: ScottyTicket::default(),
+            file_name: "candidate.jpg".to_owned(),
+            sha1_hash: hash,
+            upload_timestamp: None,
+            caption: None,
+        };
+        for ambiguous in [
+            StagedUpload {
+                staged_commits: vec![ticket.clone(), ticket.clone()],
+                ..Default::default()
+            },
+            StagedUpload {
+                staged_commits: vec![ticket.clone()],
+                uploaded_items: HashMap::from([(
+                    "candidate.jpg".to_owned(),
+                    "existing-key".to_owned(),
+                )]),
+                ..Default::default()
+            },
+            StagedUpload {
+                staged_commits: vec![CommitItem {
+                    sha1_hash: vec![2; 20],
+                    ..ticket
+                }],
+                ..Default::default()
+            },
+        ] {
+            let staged = StagedBatch {
+                staged: ambiguous,
+                started_at: Instant::now(),
+            };
+            let err = commit_batch(
+                &committer,
+                &CommitBatchInput {
+                    uid: "100",
+                    album_name: "Album",
+                    batch_num: 1,
+                    seen_posts: &["post".to_owned()],
+                    results: std::slice::from_ref(&photo),
+                    post_records: &[PostRecord::new("post")],
+                    threads: 1,
+                    force_upload: true,
+                    staged: Some(&staged),
+                    favorite_min_score: None,
+                },
+                &mut SyncStats::default(),
+                &mut [],
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, SyncError::InvalidInput(ref message) if message.contains("candidate.jpg")),
+                "{err}"
+            );
+            assert!(db.query_photo_detail("100", "candidate").unwrap().is_none());
+            assert!(backend.committed_items.lock().unwrap().is_empty());
+            assert!(backend.added_to_album.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
     fn partial_attach_recovery_uses_only_the_fresh_staged_ticket() {
         use w2g_core::models::PhotoStatus;
         use w2g_db::records::PhotoRecord;
