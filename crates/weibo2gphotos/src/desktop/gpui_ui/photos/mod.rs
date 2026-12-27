@@ -29,7 +29,7 @@ use gpui::{
 use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_core::shutdown::StopEvent;
 use w2g_db::ReadOnlyPool;
-use w2g_db::queries::{AlbumRow, PhotoDetail, PhotoItem, PhotosPage, UserRow};
+use w2g_db::queries::{AlbumRow, PhotoAccount, PhotoDetail, PhotoItem, PhotosPage};
 use w2g_db::records::CoverSlotSnapshot;
 use w2g_sync::maint::photo_actions::{
     PhotoActionKind, PhotoActionOutcome, PhotoActionSummary, PhotoCleanupPreview,
@@ -190,7 +190,7 @@ pub(crate) struct PhotosPane {
     visible_columns: usize,
     prefetched_query: Option<(u64, usize)>,
     albums: Vec<AlbumRow>,
-    users: Vec<UserRow>,
+    users: Vec<PhotoAccount>,
     picker_choices: PickerChoices,
     note: Entity<InputState>,
     pickers: view::PhotoPickers,
@@ -472,7 +472,7 @@ impl PhotosPane {
             let choices = refresh_choices.then(|| {
                 (
                     data.albums_blocking(false).ok().map(|v| v.as_ref().clone()),
-                    data.users_blocking(false).ok().map(|v| v.as_ref().clone()),
+                    data.photo_accounts_blocking().ok(),
                 )
             });
             (result, choices)

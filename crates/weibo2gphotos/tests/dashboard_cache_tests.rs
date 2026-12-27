@@ -307,7 +307,12 @@ fn dashboard_blocking_methods_handle_missing_db_without_creating_file() {
     assert!(ov.db_size_bytes.is_none());
 
     assert!(state.albums_blocking(false).expect("albums").is_empty());
-    assert!(state.users_blocking(false).expect("users").is_empty());
+    assert!(
+        state
+            .photo_accounts_blocking()
+            .expect("accounts")
+            .is_empty()
+    );
 
     let failures = state.failures_blocking(false).expect("failures");
     assert_eq!(failures.retrying_total, 0);
@@ -374,10 +379,11 @@ fn dashboard_blocking_methods_cache_invalidate_and_resolve_thumbs() {
     assert!(Arc::ptr_eq(&al1, &al2));
     assert_eq!(al1.len(), 1);
 
-    let us1 = state.users_blocking(false).expect("users1");
-    let us2 = state.users_blocking(false).expect("users2");
-    assert!(Arc::ptr_eq(&us1, &us2));
-    assert_eq!(us1.len(), 2);
+    let accounts = state.photo_accounts_blocking().expect("accounts");
+    assert_eq!(accounts.len(), 2);
+    assert!(accounts.iter().any(|a| a.uid == "uid123"
+        && a.screen_name.as_deref() == Some("Tester One")
+        && a.album.as_deref() == Some("Album A")));
 
     let fa1 = state.failures_blocking(false).expect("failures1");
     let fa2 = state.failures_blocking(false).expect("failures2");

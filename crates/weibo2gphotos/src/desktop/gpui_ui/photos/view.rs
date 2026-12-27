@@ -779,7 +779,7 @@ impl PhotosPane {
                 .iter()
                 .filter(|user| {
                     self.filters.album.is_empty()
-                        || user.albums.as_deref() == Some(&self.filters.album)
+                        || user.album.as_deref() == Some(&self.filters.album)
                 })
                 .map(|user| {
                     let title = user
@@ -815,7 +815,7 @@ impl PhotosPane {
                 Picker::Account => self.users.iter().any(|user| {
                     user.uid == value
                         && (self.filters.album.is_empty()
-                            || user.albums.as_deref() == Some(&self.filters.album))
+                            || user.album.as_deref() == Some(&self.filters.album))
                 }),
             }
     }
@@ -957,7 +957,7 @@ impl PhotosPane {
                         .users
                         .iter()
                         .filter(|user| user.uid == self.filters.uid)
-                        .all(|user| user.albums.as_deref() != Some(value))
+                        .all(|user| user.album.as_deref() != Some(value))
                 {
                     self.filters.uid.clear();
                 }

@@ -749,6 +749,11 @@ impl ReadOnlyPool {
         self.handle.with_read(f)
     }
 
+    /// List Photos account choices without reading per-account progress counters.
+    pub fn query_photo_accounts(&self) -> Result<Vec<queries::PhotoAccount>, DbError> {
+        self.with_read(queries::rollups::query_photo_accounts)
+    }
+
     /// Read a Loupe photo and its eligible cover slot in one SQLite snapshot.
     pub fn query_photo_detail_with_cover_slot(
         &self,

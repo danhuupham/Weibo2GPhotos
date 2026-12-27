@@ -10,9 +10,9 @@ use w2g_core::lock_mutex;
 use w2g_core::paths::write_json_atomic_existing_parent;
 use w2g_db::queries::{
     AlbumRow, BacklogSummary, CaptionsSummary, DEFAULT_PER_PAGE, FailuresPayload, LiveSummary,
-    MAX_PER_PAGE, OverviewPayload, OverviewSummary, PendingSummary, PhotoCursorDirection,
-    PhotoCursorHint, PhotoDetail, PhotoFilterParams, PhotoPageBoundary, PhotoSortOrder, PhotosPage,
-    UploadBucket, UploadSeries, UserRow, upload_window_minutes, uploads_axis,
+    MAX_PER_PAGE, OverviewPayload, OverviewSummary, PendingSummary, PhotoAccount,
+    PhotoCursorDirection, PhotoCursorHint, PhotoDetail, PhotoFilterParams, PhotoPageBoundary,
+    PhotoSortOrder, PhotosPage, UploadBucket, UploadSeries, upload_window_minutes, uploads_axis,
 };
 use w2g_db::{DbError, ReadOnlyPool, db_version_token};
 
@@ -159,7 +159,6 @@ pub struct DashboardState {
     summary_cache: Arc<Mutex<Option<SummaryCacheEntry>>>,
     overview_cache: Arc<Mutex<HashMap<i64, OverviewCacheEntry>>>,
     albums_cache: Arc<Mutex<Option<VersionedEntry<Vec<AlbumRow>>>>>,
-    users_cache: Arc<Mutex<Option<VersionedEntry<Vec<UserRow>>>>>,
     failures_cache: Arc<Mutex<Option<VersionedEntry<FailuresPayload>>>>,
     photo_count_cache: Arc<Mutex<VersionedMapCache<PhotoCountCacheKey, i64>>>,
     photos_page_cache: Arc<Mutex<VersionedMapCache<PhotosPageCacheKey, PhotosPage>>>,
@@ -168,7 +167,6 @@ pub struct DashboardState {
     ext_cache: Arc<Mutex<HashMap<String, String>>>,
     overview_sync_flight: Arc<Mutex<()>>,
     albums_sync_flight: Arc<Mutex<()>>,
-    users_sync_flight: Arc<Mutex<()>>,
     failures_sync_flight: Arc<Mutex<()>>,
 }
 
@@ -190,7 +188,6 @@ impl DashboardState {
             summary_cache: Arc::new(Mutex::new(None)),
             overview_cache: Arc::new(Mutex::new(HashMap::new())),
             albums_cache: Arc::new(Mutex::new(None)),
-            users_cache: Arc::new(Mutex::new(None)),
             failures_cache: Arc::new(Mutex::new(None)),
             photo_count_cache: Arc::new(Mutex::new(VersionedMapCache::new(
                 MAX_PHOTO_COUNT_CACHE_ENTRIES,
@@ -204,7 +201,6 @@ impl DashboardState {
             ext_cache: Arc::new(Mutex::new(HashMap::new())),
             overview_sync_flight: Arc::new(Mutex::new(())),
             albums_sync_flight: Arc::new(Mutex::new(())),
-            users_sync_flight: Arc::new(Mutex::new(())),
             failures_sync_flight: Arc::new(Mutex::new(())),
         }
     }
@@ -302,15 +298,12 @@ impl DashboardState {
         )
     }
 
-    /// Query cached per-UID account rollups synchronously, invalidating automatically on DB version change.
-    pub fn users_blocking(&self, force: bool) -> Result<Arc<Vec<UserRow>>, DbError> {
-        self.cached_for_version_blocking(
-            &self.users_cache,
-            &self.users_sync_flight,
-            force,
-            Vec::new,
-            ReadOnlyPool::query_users,
-        )
+    /// Read only the account names and bindings needed by the Photos picker.
+    pub fn photo_accounts_blocking(&self) -> Result<Vec<PhotoAccount>, DbError> {
+        if !self.db_path.is_file() {
+            return Ok(Vec::new());
+        }
+        self.pool.query_photo_accounts()
     }
 
     /// Query cached failure triage classes synchronously, invalidating automatically on DB version change.

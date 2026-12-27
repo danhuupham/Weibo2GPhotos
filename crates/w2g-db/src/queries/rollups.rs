@@ -84,6 +84,14 @@ pub struct AlbumRow {
     pub uids: Option<String>,
 }
 
+/// Account fields displayed by the Photos filter; no progress rollups are needed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhotoAccount {
+    pub uid: String,
+    pub screen_name: Option<String>,
+    pub album: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UserRow {
     pub uid: String,
@@ -299,6 +307,23 @@ pub(crate) fn query_albums(conn: &Connection) -> Result<Vec<AlbumRow>, DbError> 
     Ok(out)
 }
 
+/// Project account-picker rows without visiting the photo or post tables.
+pub(crate) fn query_photo_accounts(conn: &Connection) -> Result<Vec<PhotoAccount>, DbError> {
+    let mut statement = conn.prepare(
+        "SELECT u.uid, u.screen_name, NULLIF(a.name, '') FROM users u \
+         LEFT JOIN albums a ON a.album_num = u.album_num \
+         ORDER BY u.updated_at DESC, u.uid",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(PhotoAccount {
+            uid: row.get(0)?,
+            screen_name: row.get(1)?,
+            album: row.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Per-account discovery progress, photo counters, and owning album name.
 pub(crate) fn query_users(conn: &Connection) -> Result<Vec<UserRow>, DbError> {
     let mut album_names: HashMap<i64, String> = HashMap::new();
@@ -384,6 +409,42 @@ pub(crate) fn query_users(conn: &Connection) -> Result<Vec<UserRow>, DbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photo_account_choices_need_no_photo_or_post_table() {
+        // If this label-only path ever starts reading library-wide rollups,
+        // it must fail here rather than silently scaling with library size.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE albums(album_num INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE users(uid TEXT PRIMARY KEY, screen_name TEXT, album_num INTEGER, updated_at TEXT);
+             INSERT INTO albums VALUES (7, 'Biển');
+             INSERT INTO users VALUES
+                 ('u2', 'Hải', 7, '2024-03-01'),
+                 ('u1', NULL, NULL, '2024-03-01'),
+                 ('u3', '', NULL, '2024-02-01');",
+        )
+        .unwrap();
+        let choices = query_photo_accounts(&conn).unwrap();
+        let rows: Vec<_> = choices
+            .iter()
+            .map(|account| {
+                (
+                    account.uid.as_str(),
+                    account.screen_name.as_deref(),
+                    account.album.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("u1", None, None),
+                ("u2", Some("Hải"), Some("Biển")),
+                ("u3", Some(""), None)
+            ]
+        );
+    }
 
     #[test]
     fn classify_error_matches_all_buckets_and_preserves_priority() {
