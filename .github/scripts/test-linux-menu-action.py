@@ -56,6 +56,97 @@ class RosterCursorTests(unittest.TestCase):
                 self.assertFalse(driver.roster_cursor(invalid, second))
 
 
+class FocusConfirmationTests(unittest.TestCase):
+    target = (None, 1, "Sync Album")
+
+    def snapshot(self, path=(1,), *, target=None, controls=None, labels=None, focus=True):
+        t = target or self.target
+        return ([t] if labels is None else labels,
+                [t] if controls is None else controls, (*t, path) if focus else None)
+
+    def press(self, observations, *, expect_key, label="Sync Album", review=None):
+        # Drive the real focus/press path; a finite poll budget replaces elapsed time.
+        ui = object.__new__(sync_driver.Inputs)
+        ui.children = ()
+        ui.tree = Mock(side_effect=observations)
+        ui.owner = Mock()
+        def poll(description, read, _children, _seconds=10):
+            for _ in range(10):
+                try:
+                    result = read()
+                except StopIteration:
+                    break
+                if result:
+                    return result
+            raise RuntimeError(description)
+        with patch.object(sync_driver.keyboard, "wait", side_effect=poll), patch.object(
+            sync_driver.keyboard, "command"
+        ) as send:
+            if expect_key:
+                ui.press_button(label, review)
+                send.assert_called_once_with("xdotool", "key", "--clearmodifiers", "Return")
+                ui.owner.assert_called_once_with()
+            else:
+                with self.assertRaises(RuntimeError):
+                    ui.press_button(label, review)
+                send.assert_not_called()
+        return ui.tree.call_count
+
+    def test_moving_tree_requires_two_consecutive_exact_focused_reads_without_more_input(self):
+        a, b = self.snapshot(), self.snapshot((2,))
+        # Previously the second read alone aborted. Never authorize a moving path.
+        self.assertEqual(self.press([a, b, None, b, b], expect_key=True), 5)
+        self.assertEqual(self.press([a, a], expect_key=True), 2)
+
+    def test_inconsistent_or_wrong_focus_never_dispatches(self):
+        a, b = self.snapshot(), self.snapshot((2,))
+        other = self.snapshot(target=(None, 1, "Preview sync…"))
+        for bad in (None, self.snapshot(focus=False), self.snapshot(controls=[]),
+                    self.snapshot(controls=[self.target, self.target]), other,
+                    self.snapshot(labels=[self.target, self.target]),
+                    self.snapshot(labels=[self.target, ("other", 2, "other")])):
+            with self.subTest(bad=bad):
+                self.press([a, bad, a, bad, a, bad], expect_key=False)
+        self.press([a, b, a, b, a, b], expect_key=False)
+
+
+    def test_review_rechecks_the_same_enabled_identity_immediately_before_input(self):
+        review = sync_driver.sync.BIND
+        scope = sync_driver.sync.REVIEW_TITLES[review]
+        target, dialog, detail = (scope, 1, "Confirm"), (scope, 2, scope), (scope, 4, review)
+        labels = [dialog, detail, target]
+        valid = (labels, [target], (*target, (1,)))
+        self.press([valid, valid, valid], expect_key=True, label="Confirm", review=review)
+        for last in (None, (labels, [], valid[2]), (labels, [target], (*target, (2,))),
+                     ([*labels, target], [target], valid[2]), (labels, [target, target], valid[2]),
+                     ([dialog, target], [target], valid[2])):
+            with self.subTest(last=last):
+                self.press([valid, valid, last], expect_key=False, label="Confirm", review=review)
+
+    def test_hidden_or_disabled_focused_lookalike_invalidates_owned_tree(self):
+        types = SimpleNamespace(DEFUNCT=0, VISIBLE=1, SHOWING=2, ENABLED=3, FOCUSED=4)
+        def node(states, role, name, children=()):
+            item = Mock()
+            item.get_state_set.return_value.contains.side_effect = states.__contains__
+            item.get_role.return_value, item.get_name.return_value = role, name
+            item.get_child_count.return_value = len(children)
+            item.get_child_at_index.side_effect = lambda i: children[i]
+            return item
+        ui = object.__new__(sync_driver.Inputs)
+        ui.app = SimpleNamespace(pid=15)
+        with patch.object(sync_driver.Atspi, "StateType", types, create=True):
+            for flags in ({1, 2, 4}, {1, 3, 4}, {2, 3, 4}):
+                visible = node({1, 2, 3}, 1, "Sync Album")
+                stale = node(flags, 1, "Sync Album")
+                app = node({1, 2}, 9, "Owned", (visible, stale))
+                app.get_process_id.return_value = ui.app.pid
+                desktop = node(set(), 9, "desktop", (app,))
+                with self.subTest(flags=flags), patch.object(
+                    sync_driver.Atspi, "get_desktop", return_value=desktop, create=True
+                ):
+                    self.assertIsNone(ui.tree())
+
+
 class ExactReviewDetailTests(unittest.TestCase):
     def test_review_requires_one_visible_correct_role_in_the_exact_dialog(self):
         for detail, title in sync_driver.sync.REVIEW_TITLES.items():
