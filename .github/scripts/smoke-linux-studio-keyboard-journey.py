@@ -112,7 +112,7 @@ class Journey:
         self.window = window
         self.children = (app, wm)
 
-    def state(self):
+    def state(self, *, inspect_descriptions=None):
         desktop = Atspi.get_desktop(0)
         if desktop is None:
             return None
@@ -134,6 +134,8 @@ class Journey:
                 continue
             label = (node.get_role(), node.get_name() or "")
             labels.add(label)
+            if inspect_descriptions is not None and label[0] == BUTTON and label[1].startswith("Inspect "):
+                inspect_descriptions[label[1]] = node.get_description() or ""
             if label[0] == Atspi.Role.LIST:
                 list_path = path
                 list_rows[path] = []

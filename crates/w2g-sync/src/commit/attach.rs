@@ -17,9 +17,17 @@ use crate::models::{CandidateResult, ScreenOutcome};
 
 /// Album bindings and checkpointed upload history backed by [`SyncDatabase`].
 #[derive(Clone, Copy)]
-pub(crate) struct DbAlbumStore<'a>(pub &'a SyncDatabase);
+pub(crate) struct DbAlbumStore<'a>(pub &'a SyncDatabase, pub Option<&'a [String]>);
 
 impl AlbumStore for DbAlbumStore<'_> {
+    fn routing_snapshot(
+        &self,
+        name: &str,
+    ) -> Result<w2g_gphotos::uploader::StoredAlbumRouting, RpcError> {
+        crate::album_bindings::routing_snapshot(self.0, name)
+            .map_err(|err| RpcError::Other(err.to_string()))
+    }
+
     fn get_album_id(&self, album_name: &str) -> Result<Option<String>, RpcError> {
         self.0
             .albums
@@ -90,6 +98,35 @@ impl AlbumStore for DbAlbumStore<'_> {
                 .map_err(|err| RpcError::AlbumBindingBlocked(err.to_string()))?;
         }
         Ok(posts)
+    }
+
+    fn authorized_repost_removals(
+        &self,
+        album_name: &str,
+        keys: &HashSet<&str>,
+    ) -> Result<HashSet<String>, RpcError> {
+        let Some(selected) = self.1 else {
+            // Explicit standalone commit/maintenance helpers have no run plan.
+            return Ok(keys.iter().map(|key| (*key).to_owned()).collect());
+        };
+        let owners = selected
+            .iter()
+            .map(|uid| (uid.as_str(), album_name))
+            .collect();
+        let allowed = self
+            .0
+            .photos
+            .dedup_keys_owned_by_scope(keys, &owners)
+            .map_err(|err| RpcError::Other(err.to_string()))?;
+        if allowed.len() < keys.len() {
+            log_info(
+                "commit.batch",
+                Some("repost_removal_deferred"),
+                &[("album", LogFieldValue::from(album_name))],
+                "Leaving previous year-album memberships intact for items with owners outside the selected sources.",
+            );
+        }
+        Ok(allowed)
     }
 
     fn set_album_shard_id(

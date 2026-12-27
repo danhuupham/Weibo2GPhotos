@@ -382,7 +382,7 @@ impl AlbumsPane {
     }
 
     fn next_thumbnail(&mut self, cx: &mut Context<'_, Self>) {
-        if self.stage != Stage::Covers {
+        if !self.workspace_active || self.stage != Stage::Covers {
             return;
         }
         while self.covers.thumbnails_running < 4 {
@@ -3231,6 +3231,54 @@ mod tests {
             .read_with(cx, |studio, _| studio.albums.clone())
             .ok_or("Library pane")?;
         Ok((temp, db_path, albums, cx))
+    }
+
+    #[gpui::test]
+    fn cover_workers_pause_off_workspace_and_resume_the_same_queue(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (_home, _db, pane, cx) =
+            open_cover_fixture(cx, &[("Synthetic album", "300001")]).unwrap();
+        cx.run_until_parked();
+        let requested = Arc::new(AtomicUsize::new(0));
+        pane.update(cx, |pane, cx| {
+            let count = Arc::clone(&requested);
+            pane.covers.thumbnail_stub = Some(Arc::new(move |_| {
+                count.fetch_add(1, Ordering::Relaxed);
+                Some(border_fixture(300, 300))
+            }));
+            pane.covers.thumbnail_queue = (0..18)
+                .map(|cell| PickerCell {
+                    cell,
+                    uid: "300001".to_owned(),
+                    pid: format!("synthetic-{cell}"),
+                    ext: ".png".to_owned(),
+                    media_key: None,
+                })
+                .collect();
+            pane.next_thumbnail(cx);
+            assert_eq!(pane.covers.thumbnails_running, 4);
+            pane.leave_workspace(cx);
+        });
+        cx.run_until_parked();
+        let retained = pane.read_with(cx, |pane, _| {
+            pane.covers
+                .thumbnails
+                .values()
+                .filter_map(|image| image.as_ref()?.as_bytes(0))
+                .map(<[u8]>::len)
+                .sum::<usize>()
+        });
+        assert_eq!(
+            (requested.load(Ordering::Relaxed), retained),
+            (4, 4 * 300 * 300 * 4),
+            "leaving Albums must not drain the remaining cover queue"
+        );
+        cx.simulate_keystrokes("1");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("5");
+        cx.run_until_parked();
+        assert_eq!(requested.load(Ordering::Relaxed), 18);
     }
 
     fn draw_album_frame(cx: &mut VisualTestContext) {

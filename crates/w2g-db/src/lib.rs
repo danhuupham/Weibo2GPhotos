@@ -19,6 +19,7 @@ pub mod job_runs;
 pub mod metadata;
 mod photo_cleanup;
 pub mod photos;
+pub mod plan_inventory;
 pub mod queries;
 pub mod readonly;
 pub mod records;

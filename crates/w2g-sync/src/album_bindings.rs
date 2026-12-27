@@ -1,58 +1,11 @@
 //! Local destination preflight and on-demand Google Photos destination verification.
 
-use w2g_core::logging::{LogFieldValue, log_warn};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::SyncDatabase;
 use w2g_gphotos::error::{RpcError, is_auth_failure};
 use w2g_gphotos::rpc::client::GPhotosClient;
 
 use crate::error::SyncError;
-
-pub(super) struct DestinationPlan {
-    pub albums: Vec<(String, Vec<String>)>,
-    pub blocked: Vec<String>,
-}
-
-impl DestinationPlan {
-    /// Validate saved bindings locally without contacting Google Photos.
-    ///
-    /// Remote readability is checked later, when an album first has work.
-    pub(super) fn prepare(
-        albums: &[(String, Vec<String>)],
-        db: &SyncDatabase,
-        dry_run: bool,
-        stop: &StopEvent,
-    ) -> Result<Self, SyncError> {
-        if dry_run {
-            return Ok(Self {
-                albums: albums.to_vec(),
-                blocked: Vec::new(),
-            });
-        }
-
-        let mut allowed = Vec::with_capacity(albums.len());
-        let mut blocked = Vec::new();
-        for (name, uids) in albums {
-            match validate_local_binding(db, name, stop) {
-                Ok(()) => allowed.push((name.clone(), uids.clone())),
-                Err(err) if stop.is_set() => return Err(err),
-                Err(err) => {
-                    log_warn(
-                        "sync_run",
-                        Some("album_binding_blocked"),
-                        &[("album", LogFieldValue::from(name.as_str()))],
-                        &err.to_string(),
-                    );
-                    blocked.push(err.to_string());
-                }
-            }
-        }
-        Ok(Self {
-            albums: allowed,
-            blocked,
-        })
-    }
-}
 
 pub(super) fn blocked_destination_result(blocked: &[String]) -> Result<(), SyncError> {
     if blocked.is_empty() {
@@ -65,59 +18,31 @@ pub(super) fn blocked_destination_result(blocked: &[String]) -> Result<(), SyncE
     }
 }
 
-/// Validate one saved album binding against local state only.
-fn validate_local_binding(
+/// Read the exact set of routes from one SQLite transaction (including orphan/cross-slot
+/// conflicts). The uploader validates and routes from this same snapshot after Stage 2.
+pub(crate) fn routing_snapshot(
     db: &SyncDatabase,
     name: &str,
-    stop: &StopEvent,
-) -> Result<(), SyncError> {
-    for (year, id) in saved_album_ids(db, name)? {
-        if stop.is_set() {
-            return Err(SyncError::Interrupted(
-                "Stopped during Google Photos destination checks.".to_owned(),
-            ));
-        }
-        validate_local_id(db, name, year, &id)?;
-    }
-    Ok(())
-}
-
-fn saved_album_ids(db: &SyncDatabase, name: &str) -> Result<Vec<(Option<i32>, String)>, SyncError> {
-    let primary = db.albums.get_album_id(name)?.ok_or_else(|| {
-        SyncError::InvalidInput(format!(
-            "No Google Photos destination is bound to {name:?}. Run album bind before syncing."
-        ))
-    })?;
-    let mut ids = vec![(None, primary)];
-    ids.extend(
-        db.albums
-            .get_album_shards(name)?
+) -> Result<w2g_gphotos::uploader::StoredAlbumRouting, w2g_db::DbError> {
+    use w2g_gphotos::uploader::{StoredAlbumRouting, StoredShardTarget};
+    let Some(record) = db.albums.run_binding(name)? else {
+        return Ok(StoredAlbumRouting::default());
+    };
+    let conflicting = record.ambiguous();
+    Ok(StoredAlbumRouting {
+        number: Some(record.number),
+        primary: record.primary,
+        shards: record
+            .shards
             .into_iter()
-            .map(|s| (Some(s.start_year), s.album_id)),
-    );
-    Ok(ids)
-}
-
-fn validate_local_id(
-    db: &SyncDatabase,
-    name: &str,
-    year: Option<i32>,
-    id: &str,
-) -> Result<(), SyncError> {
-    if id.trim().is_empty() {
-        return Err(SyncError::InvalidInput(format!(
-            "The Google Photos destination for {name:?} has an empty album ID. Run album bind before syncing."
-        )));
-    }
-    if let Some(owner) = db
-        .albums
-        .conflicting_album_binding(id, Some((name, year)))?
-    {
-        return Err(SyncError::InvalidInput(format!(
-            "Google Photos album ID {id:?} for {name:?} is also bound to {owner:?}. Use album bind to assign distinct destinations."
-        )));
-    }
-    Ok(())
+            .map(|s| StoredShardTarget {
+                start_year: s.start_year,
+                end_year: s.end_year,
+                album_id: s.remote_id,
+            })
+            .collect(),
+        conflicting,
+    })
 }
 
 /// Verify the exact saved primary and shard IDs for `name` before its first remote write.
@@ -139,14 +64,34 @@ pub(crate) fn ensure_album_verified_until(
     name: &str,
     stopped: impl Fn() -> bool,
 ) -> Result<(), SyncError> {
-    for (year, id) in saved_album_ids(db, name)? {
+    let album = routing_snapshot(db, name)?;
+    client.check_planned_album_routing(name, &album)?;
+    if album.conflicting
+        || album.primary.as_ref().is_none_or(|id| id.trim().is_empty())
+        || album.shards.iter().any(|s| s.album_id.trim().is_empty())
+    {
+        return Err(SyncError::InvalidInput(format!(
+            "No valid, unambiguous Google Photos destination is bound to {name:?}. Run album bind before syncing."
+        )));
+    }
+    let slots = album
+        .primary
+        .as_deref()
+        .into_iter()
+        .map(|id| (None, id))
+        .chain(
+            album
+                .shards
+                .iter()
+                .map(|s| (Some(s.start_year), s.album_id.as_str())),
+        );
+    for (year, id) in slots {
         if stopped() {
             return Err(SyncError::Interrupted(
                 "Stopped during Google Photos destination checks.".to_owned(),
             ));
         }
-        validate_local_id(db, name, year, &id)?;
-        match client.ensure_album_destination_until(name, year, &id, &stopped) {
+        match client.ensure_album_destination_until(name, year, id, &stopped) {
             Ok(()) => {}
             Err(err) if is_auth_failure(&err) => return Err(SyncError::from_gphotos(err)),
             Err(RpcError::Aborted(message)) => return Err(SyncError::Interrupted(message)),
@@ -162,6 +107,13 @@ pub(crate) fn ensure_album_verified_until(
                 )));
             }
         }
+    }
+    // Remote reads can block while a binding is replaced. Never stage a byte or
+    // publish queued metadata to a replacement that this run did not authorize.
+    if routing_snapshot(db, name)? != album {
+        return Err(SyncError::InvalidInput(format!(
+            "The Google Photos binding for {name:?} changed during verification. Start a new sync."
+        )));
     }
     Ok(())
 }

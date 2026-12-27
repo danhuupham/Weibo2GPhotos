@@ -9,7 +9,7 @@ use jiff::{
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use w2g_core::constants::PHOTO_PENDING;
+use w2g_core::constants::{PHOTO_FAILED, PHOTO_PENDING, PHOTO_UPLOADED};
 use w2g_core::datetime::{ArchiveTimestamp, local_now};
 use w2g_core::models::PostStatus;
 
@@ -24,6 +24,14 @@ pub const MAX_CHART_HOURS: i64 = 48;
 pub const RECENT_RUNS_LIMIT: usize = 50;
 
 const UPLOAD_SLOTS: i64 = 24;
+// CASE keeps row-value IN in a positive test. Negating IN (or asking for its
+// nullable scalar result) can make SQLite scan the entire RHS on every miss.
+const PENDING_RETRY_SUMMARY_SQL: &str = "
+    SELECT COUNT(*), COALESCE(MAX(p.attempts), 0)
+    FROM photos p INDEXED BY idx_photos_failures
+    WHERE p.attempts > 0 AND ((p.status = 'pending' AND p.attempts > 0) OR p.status = 'failed')
+      AND CASE WHEN (p.uid, p.pid) IN (SELECT uid, pid FROM photos WHERE status = ?1)
+               THEN ?1 = 'pending' ELSE ?1 = 'failed' END";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PendingSummary {
@@ -181,13 +189,100 @@ fn query_recent_sync_runs(conn: &Connection) -> Result<Vec<SyncRunRow>, DbError>
     Ok(out)
 }
 
+/// Return an exact reduction when enumerating positive attempts or streaming
+/// the table is cheaper in rows than constructing the smaller status-key set.
+fn retry_summary_without_keyset(
+    conn: &Connection,
+    total: i64,
+    pending: i64,
+    failed: i64,
+) -> Result<Option<(i64, i64)>, DbError> {
+    if pending == 0 {
+        return Ok(Some((0, 0)));
+    }
+    let minority = pending.min(failed);
+    let cutoff = total - minority;
+    if failed == 0 {
+        return Ok(None);
+    }
+    // If a table scan is impossible, stop counting once there are enough
+    // candidates to justify building the smaller status set. Otherwise the
+    // scan crossover is already a sufficient upper bound.
+    let limit = if pending + failed < cutoff {
+        minority
+    } else {
+        cutoff
+    };
+    let positive: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM (
+            SELECT 1 FROM photos INDEXED BY idx_photos_failures WHERE attempts > 0
+            AND ((status = 'pending' AND attempts > 0) OR status = 'failed') LIMIT ?1
+         )",
+        [limit],
+        |r| r.get(0),
+    )?;
+    if positive == 0 {
+        return Ok(Some((0, 0)));
+    }
+    let sql = if positive < minority {
+        // A short ordered-index range costs fewer photo lookups than the
+        // keys alone in the membership set. Zero-attempt failures are skipped.
+        "SELECT COUNT(*), COALESCE(MAX(attempts), 0) FROM photos INDEXED BY idx_photos_failures
+         WHERE status = 'pending' AND attempts > 0
+         AND ((status = 'pending' AND attempts > 0) OR status = 'failed')"
+    } else if positive >= cutoff {
+        // A covering-index visit plus materializing the minority would
+        // visit at least as many keys as a sequential pass over all photos.
+        "SELECT COUNT(*) FILTER (WHERE status = 'pending' AND attempts > 0),
+                COALESCE(MAX(attempts) FILTER (WHERE status = 'pending' AND attempts > 0), 0)
+         FROM photos"
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(
+        conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?,
+    ))
+}
+
 /// Aggregate run-wide counters, 7-day backlog forecast, and the most recent runs.
 pub(crate) fn query_overview_summary(conn: &Connection) -> Result<OverviewSummary, DbError> {
+    // Count uploaded photos while reading their six metrics from the same covering index.
+    let (uploaded_count, uploaded_bytes, favorites, embedded, captions) = conn.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(final_bytes), 0), COUNT(*) FILTER (WHERE is_favorite = 1),
+                COUNT(*) FILTER (WHERE live_embedded = 1),
+                COUNT(*) FILTER (WHERE caption_status = 'applied'),
+                COUNT(*) FILTER (WHERE caption_status = 'failed'),
+                COUNT(*) FILTER (WHERE caption_status = '')
+         FROM photos INDEXED BY idx_photos_uploaded_cover WHERE status = 'uploaded'",
+        [],
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                CaptionsSummary {
+                    applied: r.get(4)?,
+                    failed: r.get(5)?,
+                    missing: r.get(6)?,
+                },
+            ))
+        },
+    )?;
+
     let mut by_status = BTreeMap::new();
-    let mut photos_total = 0_i64;
+    let mut photos_total: i64 = uploaded_count;
+    if uploaded_count > 0 {
+        by_status.insert(PHOTO_UPLOADED.to_owned(), uploaded_count);
+    }
     {
-        let mut stmt = conn.prepare("SELECT status, COUNT(*) FROM photos GROUP BY status")?;
-        let mut rows = stmt.query([])?;
+        // Range scans skip the uploaded portion entirely and include unknown statuses.
+        let mut stmt = conn.prepare(
+            "SELECT status, COUNT(*) FROM photos WHERE status < ?1 GROUP BY status
+             UNION ALL
+             SELECT status, COUNT(*) FROM photos WHERE status > ?1 GROUP BY status",
+        )?;
+        let mut rows = stmt.query([PHOTO_UPLOADED])?;
         while let Some(row) = rows.next()? {
             let status: String = row.get(0)?;
             let count: i64 = row.get(1)?;
@@ -198,24 +293,24 @@ pub(crate) fn query_overview_summary(conn: &Connection) -> Result<OverviewSummar
         }
     }
     let pending_total = *by_status.get(PHOTO_PENDING).unwrap_or(&0);
-    // The redundant OR term restates the partial-index predicate so SQLite
-    // can prove the INDEXED BY implication (it cannot prove it from the
-    // plain pending+attempts conjunction alone).
-    let pending_stuck = scalar(
-        conn,
-        "SELECT COUNT(*) FROM photos INDEXED BY idx_photos_failures \
-         WHERE status = 'pending' AND attempts > 0 \
-         AND ((status = 'pending' AND attempts > 0) OR status = 'failed')",
-    )?;
-    let pending_worst = if pending_stuck > 0 {
-        scalar(
-            conn,
-            "SELECT COALESCE(MAX(attempts), 0) FROM photos INDEXED BY idx_photos_failures \
-             WHERE status = 'pending' AND attempts > 0 \
-             AND ((status = 'pending' AND attempts > 0) OR status = 'failed')",
-        )?
+    // The failure index contains exactly the union of permanent failures and
+    // pending retries. Its keys and attempts are covered, but its status is
+    // not. Test membership in the smaller status-key set instead of fetching wide
+    // photo rows merely to tell these two cases apart.
+    let failed = by_status.get(PHOTO_FAILED).copied().unwrap_or_default();
+    let (pending_stuck, pending_worst) = if let Some(summary) =
+        retry_summary_without_keyset(conn, photos_total, pending_total, failed)?
+    {
+        summary
     } else {
-        0
+        let minority = if failed < pending_total {
+            PHOTO_FAILED
+        } else {
+            PHOTO_PENDING
+        };
+        conn.query_row(PENDING_RETRY_SUMMARY_SQL, [minority], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
     };
 
     let seven_days_ago_ms =
@@ -255,16 +350,8 @@ pub(crate) fn query_overview_summary(conn: &Connection) -> Result<OverviewSummar
         posts_pending,
         albums_total,
         users_total,
-        uploaded_bytes: scalar(
-            conn,
-            "SELECT COALESCE(SUM(final_bytes), 0) FROM photos \
-             INDEXED BY idx_photos_uploaded_cover WHERE status = 'uploaded'",
-        )?,
-        favorites: scalar(
-            conn,
-            "SELECT COUNT(*) FROM photos INDEXED BY idx_photos_uploaded_cover \
-             WHERE status = 'uploaded' AND is_favorite = 1",
-        )?,
+        uploaded_bytes,
+        favorites,
         pending: PendingSummary {
             stuck: pending_stuck,
             worst_attempts: pending_worst,
@@ -275,29 +362,9 @@ pub(crate) fn query_overview_summary(conn: &Connection) -> Result<OverviewSummar
                 "SELECT COUNT(*) FROM photos INDEXED BY idx_photos_live_url \
                  WHERE live_video_url IS NOT NULL",
             )?,
-            embedded: scalar(
-                conn,
-                "SELECT COUNT(*) FROM photos INDEXED BY idx_photos_uploaded_cover \
-                 WHERE status = 'uploaded' AND live_embedded = 1",
-            )?,
+            embedded,
         },
-        captions: CaptionsSummary {
-            applied: scalar(
-                conn,
-                "SELECT COUNT(*) FROM photos INDEXED BY idx_photos_uploaded_cover \
-                 WHERE status = 'uploaded' AND caption_status = 'applied'",
-            )?,
-            failed: scalar(
-                conn,
-                "SELECT COUNT(*) FROM photos INDEXED BY idx_photos_uploaded_cover \
-                 WHERE status = 'uploaded' AND caption_status = 'failed'",
-            )?,
-            missing: scalar(
-                conn,
-                "SELECT COUNT(*) FROM photos INDEXED BY idx_photos_uploaded_cover \
-                 WHERE status = 'uploaded' AND caption_status = ''",
-            )?,
-        },
+        captions,
         backlog: BacklogSummary {
             rate_per_day,
             eta_days,
@@ -435,6 +502,104 @@ pub(crate) fn query_upload_series(
 mod tests {
     use super::*;
     use w2g_core::datetime::local_time_zone;
+
+    #[test]
+    fn retry_membership_uses_one_key_set_without_rescanning_misses() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create_fresh(&conn).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE keys(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM keys WHERE i<1535)
+             INSERT INTO photos (uid,pid,post_id,status,attempts)
+             SELECT 'u',i,'p',CASE WHEN i<1024 THEN 'failed' ELSE 'pending' END,
+                    CASE WHEN i<1024 THEN 40 WHEN i%2=0 THEN 0 ELSE 4 END FROM keys;
+             ANALYZE;",
+        )
+        .unwrap();
+        for minority in [PHOTO_FAILED, PHOTO_PENDING] {
+            let mut stmt = conn.prepare(PENDING_RETRY_SUMMARY_SQL).unwrap();
+            let actual: (i64, i64) = stmt
+                .query_row([minority], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap();
+            assert_eq!(actual, (256, 4));
+            // No second auto-index over a materialized key set.
+            assert_eq!(stmt.get_status(rusqlite::StatementStatus::AutoIndex), 0);
+            // A tuple NOT IN / nullable IN probe can require >1M VM steps here.
+            assert!(stmt.get_status(rusqlite::StatementStatus::VmStep) < 150_000);
+        }
+    }
+
+    #[test]
+    fn retry_density_uses_actual_index_entries_not_all_fresh_pending_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create_fresh(&conn).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE keys(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM keys WHERE i<999)
+             INSERT INTO photos (uid,pid,post_id,status,attempts)
+             SELECT 'u',i,'p',CASE WHEN i<100 THEN 'failed' ELSE 'pending' END,0 FROM keys;",
+        )
+        .unwrap();
+        // Zero-attempt permanent failures must not trigger a large key set or
+        // a full-table scan when there are only one or two positive entries.
+        assert_eq!(
+            retry_summary_without_keyset(&conn, 1000, 900, 100).unwrap(),
+            Some((0, 0))
+        );
+        conn.execute_batch(
+            "UPDATE photos SET attempts=7 WHERE pid='100';
+                            UPDATE photos SET attempts=40 WHERE pid='0';",
+        )
+        .unwrap();
+        assert_eq!(
+            retry_summary_without_keyset(&conn, 1000, 900, 100).unwrap(),
+            Some((1, 7))
+        );
+        let s = query_overview_summary(&conn).unwrap();
+        assert_eq!((s.pending.stuck, s.pending.worst_attempts), (1, 7));
+
+        conn.execute_batch(
+            "UPDATE photos SET attempts=3 WHERE status='pending';
+                            UPDATE photos SET attempts=40 WHERE status='failed';",
+        )
+        .unwrap();
+        assert_eq!(
+            retry_summary_without_keyset(&conn, 1000, 900, 100).unwrap(),
+            Some((900, 3))
+        );
+        let s = query_overview_summary(&conn).unwrap();
+        assert_eq!((s.pending.stuck, s.pending.worst_attempts), (900, 3));
+    }
+
+    #[test]
+    fn dense_statuses_with_only_two_attempted_keys_stay_a_bounded_lookup() {
+        for others in [0_i64, 6000] {
+            let mut conn = Connection::open_in_memory().unwrap();
+            crate::schema::create_fresh(&conn).unwrap();
+            conn.execute(
+                "WITH RECURSIVE keys(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM keys WHERE i<9999)
+                 INSERT INTO photos(uid,pid,post_id,status,attempts)
+                 SELECT 'u',i,'p',CASE WHEN i>=10000-?1 THEN 'uploaded'
+                                    WHEN i%2=0 THEN 'pending' ELSE 'failed' END,
+                        CASE i WHEN 0 THEN 3 WHEN 1 THEN 9 ELSE 0 END FROM keys",
+                [others],
+            )
+            .unwrap();
+            conn.execute_batch("ANALYZE;").unwrap();
+            let mut batches = 0;
+            conn.progress_handler(
+                100,
+                Some(move || {
+                    batches += 1;
+                    batches >= 15
+                }),
+            )
+            .unwrap();
+            let half = (10_000 - others) / 2;
+            assert_eq!(
+                retry_summary_without_keyset(&conn, 10_000, half, half).unwrap(),
+                Some((1, 3))
+            );
+        }
+    }
 
     fn legacy_bucket_label(
         epoch_ms: i64,

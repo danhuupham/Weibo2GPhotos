@@ -139,7 +139,7 @@ mod tests {
         let backend = Arc::new(MockRpcBackend::default());
         let err = run(&settings, &db, &media, &backend).unwrap_err();
         assert!(
-            matches!(err, SyncError::InvalidInput(ref reason) if reason.contains("Other")),
+            matches!(err, SyncError::InvalidInput(ref reason) if reason.contains("ambiguous") && reason.contains("\"Selected\"")),
             "{err}"
         );
         assert_eq!(checked_ids(&backend), Vec::<String>::new());

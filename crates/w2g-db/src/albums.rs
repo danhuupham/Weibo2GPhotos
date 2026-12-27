@@ -577,6 +577,46 @@ impl AlbumsStore {
             .with_read(|conn| conflicting_album_binding_tx(conn, album_id, expected))
     }
 
+    /// Read one local album's identity, saved primary/shard IDs and ownership in one SQLite snapshot.
+    pub fn run_binding(
+        &self,
+        name: &str,
+    ) -> Result<Option<crate::plan_inventory::PlanAlbumRecord>, DbError> {
+        self.handle.with_read(|conn| {
+            let Some(number) = album_num_for_name_tx(conn, name)? else {
+                return Ok(None);
+            };
+            let primary = get_album_by_num(conn, number)?
+                .map(|album| album.album_id)
+                .filter(|id| !id.is_empty());
+            let shards: Vec<_> = get_album_shards_tx(conn, name)?
+                .into_iter()
+                .map(|s| crate::plan_inventory::PlanShard {
+                    start_year: s.start_year,
+                    end_year: s.end_year,
+                    remote_id: s.album_id,
+                })
+                .collect();
+            let mut conflicting = false;
+            for (year, id) in primary
+                .iter()
+                .map(|id| (None, id))
+                .chain(shards.iter().map(|s| (Some(s.start_year), &s.remote_id)))
+            {
+                if conflicting_album_binding_tx(conn, id, Some((name, year)))?.is_some() {
+                    conflicting = true;
+                    break;
+                }
+            }
+            Ok(Some(crate::plan_inventory::PlanAlbumRecord {
+                number,
+                primary,
+                shards,
+                conflicting,
+            }))
+        })
+    }
+
     /// Return the stored Google Photos album ID, or `None` when unknown/empty.
     pub fn get_album_id(&self, album_name: &str) -> Result<Option<String>, DbError> {
         self.handle.with_read(|conn| {

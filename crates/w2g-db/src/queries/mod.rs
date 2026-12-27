@@ -18,5 +18,5 @@ pub use photos::{
 };
 pub use rollups::{
     AlbumRow, FAILURE_EXAMPLES, FailureClass, FailureExample, FailuresPayload, MAX_FAILURE_ROWS,
-    UserRow, classify_error,
+    PhotoAccount, UserRow, classify_error,
 };

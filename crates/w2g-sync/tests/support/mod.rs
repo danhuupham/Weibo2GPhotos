@@ -294,7 +294,7 @@ impl MockFaceAnalyzer {
 }
 
 /// Offline `RpcBackend` mock simulating Google Photos uploads, albums, captions, favorites, and trash.
-type CollectionPause = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+type RpcPause = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
 
 struct ReorderedAttachFailure {
     paused_filename: String,
@@ -313,7 +313,8 @@ pub(crate) struct MockRpcBackend {
     pub(crate) inaccessible_album_ids: Mutex<HashSet<String>>,
     pub(crate) collection_error: Mutex<Option<RpcError>>,
     pub(crate) checked_album_ids: Mutex<Vec<String>>,
-    collection_pause: Mutex<Option<CollectionPause>>,
+    collection_pause: Mutex<Option<RpcPause>>,
+    commit_reply_pause: Mutex<Option<RpcPause>>,
     reordered_attach_failure: Mutex<Option<ReorderedAttachFailure>>,
     pub(crate) stage_upload_calls: AtomicUsize,
     pub(crate) added_to_album: Mutex<Vec<(String, Vec<String>)>>,
@@ -361,6 +362,16 @@ impl MockRpcBackend {
         let (entered, observed) = std::sync::mpsc::channel();
         let (release, resume) = std::sync::mpsc::channel();
         *self.collection_pause.lock().unwrap() = Some((entered, resume));
+        (observed, release)
+    }
+
+    /// Pause after Stage 2 has returned keys internally, but before they reach the worker.
+    pub(crate) fn pause_next_commit_reply(
+        &self,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered, observed) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        *self.commit_reply_pause.lock().unwrap() = Some((entered, resume));
         (observed, release)
     }
 
@@ -524,6 +535,15 @@ impl RpcBackend for MockRpcBackend {
                 message: "interrupted after commit".to_owned(),
                 status_code: Some(401),
             });
+        }
+        let pause = self.commit_reply_pause.lock().unwrap().take();
+        if let Some((entered, resume)) = pause {
+            entered
+                .send(())
+                .map_err(|err| RpcError::Other(err.to_string()))?;
+            resume
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .map_err(|err| RpcError::Other(format!("Mock commit reply pause: {err}")))?;
         }
         Ok(out)
     }
@@ -873,6 +893,7 @@ pub(crate) fn make_committer<'a>(
         trash_displaced_duplicates: true,
         split_threshold: w2g_core::constants::ALBUM_SPLIT_THRESHOLD,
         curate_metadata: true,
+        selected_album_uids: None,
     }
 }
 

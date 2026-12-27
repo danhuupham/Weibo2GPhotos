@@ -2855,6 +2855,43 @@ mod tests {
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
     #[gpui::test]
+    fn hydrated_dashboard_exposes_exact_status_counts_as_buttons(cx: &mut gpui::TestAppContext) {
+        let (home, _studio, pane, cx) =
+            studio_loader_fixture(cx, gpui::size(px(1440.), px(900.))).unwrap();
+        let mut overview = empty_dashboard_overview(&home.path().join("fixture.sqlite3")).unwrap();
+        let summary = &mut Arc::make_mut(&mut overview).summary;
+        summary.photos_total = 2_000_000;
+        summary.photos_by_status = [
+            ("uploaded".to_owned(), 1_199_999),
+            ("pending".to_owned(), 800_000),
+            ("failed".to_owned(), 1),
+        ]
+        .into();
+        pane.update(cx, |pane, cx| {
+            pane.app = Some(hydrated_loader_app());
+            pane.overview = Some(overview);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tree = studio_loader_labels(cx).expect("hydrated Dashboard accessibility tree");
+        let tree: serde_json::Value = serde_json::from_str(&tree).expect("parse rendered tree");
+        let nodes = tree["nodes"].as_object().expect("Dashboard nodes");
+        for expected in [
+            "Uploaded: 1,199,999 (60.0%)",
+            "Pending: 800,000 (40.0%)",
+            "Failed: 1 (<0.1%)",
+        ] {
+            assert!(
+                nodes.values().any(|node| {
+                    node["aria"]["role"] == "Button" && node["aria"]["label"] == expected
+                }),
+                "missing rendered status route: {expected}"
+            );
+        }
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
     fn dashboard_upload_bar_chart_aligns_painted_bars_with_ticks(cx: &mut gpui::TestAppContext) {
         let (home, _studio, pane, cx) =
             studio_loader_fixture(cx, gpui::size(px(1440.), px(900.))).unwrap();

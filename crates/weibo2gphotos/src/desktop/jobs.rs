@@ -1097,7 +1097,10 @@ mod tests {
         let runner = make_test_runner(dir.path());
         let mut settings = Settings::with_defaults(
             vec![
-                ("Album A".to_owned(), vec!["u_a".to_owned()]),
+                (
+                    "Album A".to_owned(),
+                    vec!["u_a".to_owned(), "same_album_sibling".to_owned()],
+                ),
                 ("Album B".to_owned(), vec!["u_b".to_owned()]),
             ],
             runner.db_path.clone(),
@@ -1112,7 +1115,12 @@ mod tests {
             commit.fresh_posts,
             [("u_a".to_owned(), "500100".to_owned())]
         );
-        assert_eq!(scoped.albums, settings.albums[..1]);
+        assert_eq!(
+            scoped.albums,
+            [("Album A".to_owned(), vec!["u_a".to_owned()])]
+        );
+        assert!(scoped.scoped);
+        assert!(!attempts.contains_key("same_album_sibling"));
         assert_eq!(
             attempts["u_a"].for_post("500100"),
             0..=WATCH_MAX_PENDING_ATTEMPTS
@@ -1123,12 +1131,29 @@ mod tests {
         );
         assert!(db.discovery.get_feed_watermark().unwrap().is_none());
 
+        // Untouched ordinary backlog in the same album is not a Watch attempt.
+        let sibling = sample_watch_post("same_album_sibling", "500099", "sibling_pic");
+        db.discovery
+            .add_pending(
+                &sibling.uid,
+                std::slice::from_ref(&sibling.post_id),
+                &sibling.photos,
+                &[sibling.record],
+            )
+            .unwrap();
         // A failed worker start leaves the fresh photo available on an idle check.
         let (_, idle, pending) = runner
             .prepare_watch_sync_commit(&mut settings, WatchBatch::new(&[]), None)
             .unwrap();
         assert_eq!(idle.photos_inserted, 0);
         assert_eq!(pending, attempts);
+        assert_eq!(settings.albums, scoped.albums);
+        assert_eq!(
+            db.discovery
+                .count_pending_photos(Some("same_album_sibling"))
+                .unwrap(),
+            1
+        );
 
         // Neither known PIDs nor unconfigured UIDs start new work on their own.
         let restarted = make_test_runner(dir.path());
@@ -1340,6 +1365,13 @@ mod tests {
     }
 
     fn make_test_runner(dir: &Path) -> Arc<JobRunner> {
+        make_test_runner_with_notify(dir, Arc::new(|| {}))
+    }
+
+    fn make_test_runner_with_notify(
+        dir: &Path,
+        notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> Arc<JobRunner> {
         let cfg_path = dir.join("config.toml");
         let db_path = dir.join("state.sqlite3");
         let config = Arc::new(ConfigService::new(
@@ -1348,14 +1380,13 @@ mod tests {
             db_path.clone(),
         ));
         let auth = Arc::new(AuthProbe::new(dir.to_path_buf()));
-        let noop: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         JobRunner::new(
             dir.to_path_buf(),
             db_path,
             config,
             auth,
-            Arc::clone(&noop),
-            noop,
+            notify,
+            Arc::new(|| {}),
         )
     }
 
@@ -2317,36 +2348,84 @@ mod tests {
     }
 
     #[test]
-    fn worker_failure_before_sync_reports_one_safe_event() {
-        let dir = TempDir::new().unwrap();
-        let runner = make_test_runner(dir.path());
-        let db = SyncDatabase::open(&runner.db_path).unwrap();
-        db.albums
-            .upsert_album_entry(None, AlbumEntry::new("Fixture", vec!["100".to_owned()]))
-            .unwrap();
-        drop(db);
-        let model = dir.path().join(w2g_core::paths::YUNET_DEFAULT_REL_PATH);
-        std::fs::create_dir_all(model.parent().unwrap()).unwrap();
-        std::fs::write(model, vec![0; 1_000_000]).unwrap(); // Bad magic; no download is attempted.
-        let failures = runner.subscribe_job_failures();
-        runner.start_sync(&SyncStartReq::default()).unwrap();
-        let event = failures.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert_eq!(event.kind, JobKind::Sync);
-        assert_eq!(
-            event.reason,
-            "Could not initialize face screening; check the YuNet model."
-        );
-        runner.drain_worker_blocking();
-        let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
-        assert_eq!(outcome.id, event.id);
-        assert!(!outcome.ok);
-        assert!(
-            outcome
-                .error
-                .unwrap()
-                .contains("YuNet model verification failed")
-        );
-        assert!(failures.try_recv().is_err());
+    fn concurrent_manual_and_scheduled_sync_accept_only_one_and_record_its_real_failure() {
+        use w2g_sync::run_plan::PlanOrigin;
+
+        // Both orderings use the same entry points as Studio and the actual schedule loop.
+        for schedule_first in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let (reserved, waiting) = mpsc::channel();
+            let (resume, released) = mpsc::channel();
+            let gate = Mutex::new(Some((reserved, released)));
+            let runner = make_test_runner_with_notify(
+                dir.path(),
+                Arc::new(move || {
+                    let pause = w2g_core::lock_mutex(&gate).take();
+                    if let Some((reserved, released)) = pause {
+                        // reserve_slot notifies after releasing its mutex and while the real
+                        // OS lock is held. Hold the first start there until its peer returns.
+                        reserved.send(()).unwrap();
+                        released.recv_timeout(Duration::from_secs(10)).unwrap();
+                    }
+                }),
+            );
+            let db = SyncDatabase::open(&runner.db_path).unwrap();
+            db.albums
+                .upsert_album_entry(None, AlbumEntry::new("Fixture", vec!["100".to_owned()]))
+                .unwrap();
+            let seed = sample_watch_post("100", "500099", "queued");
+            db.discovery
+                .add_pending(&seed.uid, &[seed.post_id], &seed.photos, &[seed.record])
+                .unwrap();
+            let model = dir.path().join(w2g_core::paths::YUNET_DEFAULT_REL_PATH);
+            std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+            // Bad magic: the admitted worker fails locally before provider setup.
+            std::fs::write(model, vec![0; 1_000_000]).unwrap();
+            let failures = runner.subscribe_job_failures();
+            let submit = |scheduled| {
+                let req = SyncStartReq::default();
+                if scheduled {
+                    runner.start_sync_from(&req, None, PlanOrigin::Schedule)
+                } else {
+                    runner.start_sync(&req)
+                }
+            };
+            thread::scope(|threads| {
+                let admitted = threads.spawn(|| submit(schedule_first));
+                waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+                let rejected = submit(!schedule_first);
+                let active = runner.snapshot_for_app_state().active_jobs;
+                resume.send(()).unwrap();
+                assert!(admitted.join().unwrap().unwrap().ok);
+                assert_eq!(rejected.unwrap_err().kind, BackendErrorKind::Conflict);
+                assert_eq!(active.len(), 1);
+                assert_eq!(active[0].kind, JobKind::Sync);
+            });
+            let event = failures.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(event.kind, JobKind::Sync);
+            assert_eq!(
+                event.reason,
+                "Could not initialize face screening; check the YuNet model."
+            );
+            runner.drain_worker_blocking();
+            let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+            assert_eq!(outcome.id, event.id);
+            assert!(!outcome.ok);
+            assert!(
+                outcome
+                    .error
+                    .unwrap()
+                    .contains("YuNet model verification failed")
+            );
+            assert!(failures.try_recv().is_err());
+            assert!(runner.config.acquire_run_lock().is_ok());
+            let history = db.job_runs.recent(10).unwrap();
+            assert_eq!(history.len(), 1);
+            assert!(!history[0].ok);
+            assert_eq!(history[0].outcome, JobOutcomeKind::Failed.as_str());
+            assert_eq!(db.runs.get_recent_runs(10).unwrap(), []);
+            assert_eq!(db.discovery.count_pending_photos(Some("100")).unwrap(), 1);
+        }
     }
 
     #[test]

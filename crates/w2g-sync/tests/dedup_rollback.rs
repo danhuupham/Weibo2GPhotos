@@ -31,6 +31,18 @@ mod tests {
         make_matched_result, make_patterned_jpeg, make_uploaded_record, temp_settings_and_db,
     };
 
+    fn scaled_duplicate_bytes() -> (Vec<u8>, Vec<u8>) {
+        let pattern = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(320, 320, |x, y| {
+            let bx = x / 64;
+            let by = y / 64;
+            let luma = (((bx * 3 + by * 5 + (bx ^ by)) % 5) * 55 + 20) as u8;
+            image::Rgb([luma, luma.wrapping_add(30), 255 - luma])
+        }));
+        let big = crate::support::encode_resized_jpeg(&pattern, 320);
+        let small = crate::support::encode_resized_jpeg(&pattern, 160);
+        (big, small)
+    }
+
     #[test]
     fn batch_dedup_uses_owner_specific_thresholds_and_keeps_only_the_winners_payload() {
         use w2g_core::config_profiles::PhashConfig;
@@ -91,7 +103,13 @@ mod tests {
 
     #[test]
     fn scoped_replacement_and_late_watch_follow_the_same_rules() {
-        for (sibling_selected, late_watch) in [(false, false), (true, false), (true, true)] {
+        for (scoped, sibling_selected, late_watch) in [
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
+            (false, false, false),
+            (false, true, false),
+        ] {
             let dir = TempDir::new().unwrap();
             let album = "Scoped replacement";
             let mut selected = vec!["100".to_owned()];
@@ -100,7 +118,7 @@ mod tests {
             }
             let (mut settings, db) =
                 temp_settings_and_db(dir.path(), vec![(album.to_owned(), selected)]);
-            settings.scoped = true;
+            settings.scoped = scoped;
             settings.safety.trash_displaced_duplicates = true;
             settings.metadata_mode = w2g_core::config_profiles::MetadataMode::Preserve;
             db.albums
@@ -113,15 +131,7 @@ mod tests {
                 .unwrap();
             crate::support::bind_test_destinations(&settings, &db);
 
-            let pattern =
-                image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(320, 320, |x, y| {
-                    let bx = x / 64;
-                    let by = y / 64;
-                    let luma = (((bx * 3 + by * 5 + (bx ^ by)) % 5) * 55 + 20) as u8;
-                    image::Rgb([luma, luma.wrapping_add(30), 255 - luma])
-                }));
-            let big = crate::support::encode_resized_jpeg(&pattern, 320);
-            let small = crate::support::encode_resized_jpeg(&pattern, 160);
+            let (big, small) = scaled_duplicate_bytes();
             let small_hash = compute_phash_from_bytes(&small).unwrap();
             let big_hash = compute_phash_from_bytes(&big).unwrap();
             assert!(
@@ -1187,6 +1197,118 @@ mod tests {
                 .dedup_keys_owned_by_scope(&keys, &HashMap::from([("100", "Wrong album")]))
                 .unwrap(),
             HashSet::new()
+        );
+    }
+
+    #[test]
+    fn commit_checks_selected_owners_before_mutated_upload_retirement_and_metadata() {
+        let dir = TempDir::new().unwrap();
+        let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+        let album = "Shared";
+        let index = AlbumHashIndex::with_defaults(album);
+        for (uid, pid, media, key, hash) in [
+            ("100", "solo", "solo-media", "solo-key", 1),
+            ("100", "alias-old", "alias-media", "alias-key", 2),
+            ("200", "alias-peer", "alias-media", "peer-alias-key", 3),
+            (
+                "200",
+                "identical-peer",
+                "winning-media",
+                "peer-winner-key",
+                4,
+            ),
+            ("200", "peer", "peer-media", "peer-key", 5),
+        ] {
+            let record = make_uploaded_record(pid, pid, media, key, Some(hash), None);
+            db.photos
+                .record_batch_sync(uid, 1, &[pid], &[record], Some(album), &[])
+                .unwrap();
+            index.register(pid, hash, Some(uid));
+        }
+
+        db.albums.set_album_id(album, "bound-id").unwrap();
+        let backend = Arc::new(MockMobileBackend::default());
+        *backend.fixed_media_key.lock().unwrap() = Some("winning-media".to_owned());
+        let gp = MockMobileBackend::client(Arc::clone(&backend));
+        let _guard = gp.begin_album_bindings().unwrap();
+        gp.ensure_album_destination(album, None, "bound-id", None)
+            .unwrap();
+        let selected = ["100".to_owned()];
+        let mut committer = make_committer(&gp, &db, Some(&index), None);
+        committer.selected_album_uids = Some(&selected);
+        // Simulate the batch arriving at commit with stale displacement candidates.
+        let mut winner = make_matched_result(
+            "new",
+            "winner",
+            "winner.jpg",
+            make_patterned_jpeg(64, 64, 8),
+            None,
+            95.0,
+        );
+        winner.displaced = [
+            ("100", "solo", "solo-media", "solo-key"),
+            ("100", "alias-old", "alias-media", "alias-key"),
+            ("200", "identical-peer", "winning-media", "peer-winner-key"),
+            ("200", "peer", "peer-media", "peer-key"),
+        ]
+        .map(|(uid, pid, media, key)| DisplacedPhoto {
+            uid: uid.to_owned(),
+            pid: pid.to_owned(),
+            media_key: media.to_owned(),
+            dedup_key: key.to_owned(),
+        })
+        .into();
+        let mut post = PostRecord::new("new");
+        post.content = Some("Synthetic winner caption".to_owned());
+        let (uploaded, _) = commit_batch(
+            &committer,
+            &CommitBatchInput {
+                uid: "100",
+                album_name: album,
+                batch_num: 2,
+                seen_posts: &["new".to_owned()],
+                results: &[winner],
+                post_records: &[post],
+                threads: 1,
+                force_upload: true,
+                staged: None,
+                favorite_min_score: Some(1.0),
+            },
+            &mut SyncStats::default(),
+            &mut [],
+        )
+        .unwrap();
+        assert_eq!(uploaded, 1);
+        // A foreign identical winner is not a reason to upload a second, mutated copy.
+        assert_eq!(backend.committed_items.lock().unwrap().len(), 1);
+        assert_eq!(
+            backend.trashed_keys.lock().unwrap().as_slice(),
+            &["solo-key"]
+        );
+        assert!(backend.captioned_items.lock().unwrap().is_empty());
+        assert!(backend.favorited_keys.lock().unwrap().is_empty());
+        let new = db.query_photo_detail("100", "winner").unwrap().unwrap();
+        assert_eq!(new.item.status, "uploaded");
+        assert_eq!(new.media_key.as_deref(), Some("winning-media"));
+        for (pid, hash) in [("alias-peer", 3), ("identical-peer", 4), ("peer", 5)] {
+            assert_eq!(
+                db.query_photo_detail("200", pid)
+                    .unwrap()
+                    .unwrap()
+                    .item
+                    .status,
+                "uploaded"
+            );
+            assert_eq!(index.get_hash(pid, Some("200")), Some(hash));
+        }
+        assert_eq!(index.get_hash("solo", Some("100")), None);
+        assert_eq!(
+            db.photos.pending_displaced_trash_targets().unwrap(),
+            vec![(
+                "100".to_owned(),
+                "alias-old".to_owned(),
+                "alias-key".to_owned()
+            )]
         );
     }
 

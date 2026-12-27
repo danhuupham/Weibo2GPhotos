@@ -37,6 +37,10 @@ separate.
 
 ### Checkpoints
 
+The [offline recovery campaign](sync-recovery-tests.md) documents how to
+replay interrupted commits, lost replies, failed attachments, and SQLite
+failures against disposable ledgers, including what hash lookup cannot prove.
+
 - A live run verifies each saved ID on first use, caches the result for that
   run, and checks the saved IDs again at attachment time. A blocked destination
   does not use up per-photo retry attempts or cause fallback to a different
@@ -45,8 +49,10 @@ separate.
   keys stay pending without reupload, and can be attached after access is
   restored or the user explicitly binds a replacement.
 - An attachment HTTP 404 can mean either the photo or the album was removed.
-  Reconcile a photo only if the exact saved album still answers a read;
-  otherwise block the destination and preserve the checkpoint.
+  Reconcile a photo only if the exact saved album still answers a read and the
+  stored payload hash confirms absence. A visible hash or unavailable lookup
+  leaves the upload pending. If the lookup returns a replacement media ID for
+  the same hash, save that ID and retry the same destination on the next run.
 
 ### Credential expiry
 
@@ -161,16 +167,17 @@ re-uploads, while the `prost` codecs (`#[derive(Message)]` and
   (`w2g-upload-*`) drains `ReadyPool` continuously into `StagedSingleItem`s
   while `run_streaming_commit_loop` packs up to `COMMIT_BATCH_SIZE` staged items
   per Stage 2 RPC, keeping Scotty `PUT` uploads overlapped with server commits.
-- When a batch commit fails with a payload or server-processing error (such as
-  HTTP `400`, `403`, `500`, or `UploadRejected`), `Client` falls back to
+- When a batch commit fails with a definitive rejection (such as HTTP `400`,
+  non-auth `403`, or `UploadRejected`), `Client` falls back to
   concurrent binary splitting across up to `FALLBACK_COMMIT_WORKERS` workers:
   healthy sub-batches commit in a single `RpcBackend::commit_uploads` RPC and
   only narrowed 1-item leaves fall back to `RpcBackend::commit_upload`, without
   re-uploading bytes.
-- Explicit HTTP `409`, `429`, `502`, `503`, and `504` skip or halt binary
-  splitting so retries back off without multiplying RPC load.
-- For transport loss, undecodable replies, and count mismatches, `Client` checks
-  each SHA-1 instead of replaying a possibly successful commit. This applies to
+- Explicit HTTP `409` and `429` skip or halt binary splitting so retries
+  back off without multiplying RPC load.
+- For HTTP `500`, `502`, `503`, `504`, transport loss, undecodable replies
+  and count mismatches, `Client` checks each SHA-1 instead of replaying a
+  possibly successful commit. This applies to
   full chunks, split chunks, and single-item leaves. The
   `commit-count-mismatch:` prefix prevents unresolved items from being staged
   again in the same run.
@@ -492,7 +499,10 @@ ownership across the configured sources' history.
     require membership checks. Sync reads the destination, adds missing photos,
     verifies the additions, then detaches the old album-scoped item IDs from
     previously recorded years and checks those collections again. It never
-    trashes the photo.
+    trashes the photo. The sync plan permits removal only when all tracked
+    owners (including media-key aliases) belong to the selected sources in
+    that logical album. Otherwise the canonical destination is attached and
+    previous memberships are left intact for a separately authorized repair.
   - An interruption can leave both memberships visible until the next eligible
     retry. The pending row keeps the library key so sync can check the current
     memberships and finish without a second upload. An incomplete listing or

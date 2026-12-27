@@ -117,6 +117,29 @@ pub struct StoredShardTarget {
     pub album_id: String,
 }
 
+/// Single routing snapshot consumed by attachment. An ordinary sync must match its pinned
+/// local number, complete non-conflicting year ranges and Google Photos IDs.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct StoredAlbumRouting {
+    pub number: Option<u32>,
+    pub primary: Option<String>,
+    pub shards: Vec<StoredShardTarget>,
+    pub conflicting: bool,
+}
+
+impl StoredAlbumRouting {
+    pub(crate) fn remote_id(&self, start: Option<i32>) -> Option<&str> {
+        match start {
+            None => self.primary.as_deref(),
+            Some(year) => self
+                .shards
+                .iter()
+                .find(|s| s.start_year == year)
+                .map(|s| s.album_id.as_str()),
+        }
+    }
+}
+
 /// Posts sharing a dedup key in one album, including confirmed upload checkpoints.
 #[derive(Debug, Default)]
 pub struct StoredRepost {
@@ -134,6 +157,15 @@ pub trait AlbumStore: Send + Sync {
     fn get_album_shards(&self, _album_name: &str) -> Result<Vec<StoredShardTarget>, RpcError> {
         Ok(Vec::new())
     }
+    /// Standalone callers need no local number. A planned run requires an atomic inventory,
+    /// so stores used by ordinary sync must override this method.
+    fn routing_snapshot(&self, name: &str) -> Result<StoredAlbumRouting, RpcError> {
+        Ok(StoredAlbumRouting {
+            primary: self.get_album_id(name)?,
+            shards: self.get_album_shards(name)?,
+            ..Default::default()
+        })
+    }
     fn reposts(
         &self,
         _album_name: &str,
@@ -141,6 +173,15 @@ pub trait AlbumStore: Send + Sync {
         _dedup_keys: &[&str],
     ) -> Result<HashMap<String, StoredRepost>, RpcError> {
         Ok(HashMap::new())
+    }
+    /// Return only keys whose previous membership can be removed in this run.
+    /// A store without ownership information does not grant removal authority.
+    fn authorized_repost_removals(
+        &self,
+        _album_name: &str,
+        _keys: &HashSet<&str>,
+    ) -> Result<HashSet<String>, RpcError> {
+        Ok(HashSet::new())
     }
     fn set_album_shard_id(
         &self,
@@ -930,24 +971,6 @@ fn attach_to_slot(
     Ok(())
 }
 
-fn attach_batch_to_album(
-    gp_client: &Client,
-    album_name: &str,
-    media_keys: &[String],
-    db: &dyn AlbumStore,
-    stop_event: Option<&StopEvent>,
-) -> Result<(), RpcError> {
-    let slot = TargetSlot::Primary { album_name, db };
-    let stored_album_id = db.get_album_id(album_name)?;
-    attach_to_slot(
-        gp_client,
-        &slot,
-        stored_album_id.as_deref(),
-        media_keys,
-        stop_event,
-    )
-}
-
 fn log_attach_timing(album: &str, items: usize, started: Instant, detail: String) {
     log_info(
         "uploader.attach",
@@ -1037,28 +1060,51 @@ fn detach_reposts(
     keys: &HashSet<String>,
 ) -> Result<(), RpcError> {
     let members = read_members(client, req, id)?;
-    let ids: Vec<_> = keys
+    let pending: Vec<_> = keys
         .iter()
-        .filter_map(|key| members.get(key).cloned())
+        .filter(|key| members.contains_key(*key))
         .collect();
-    if ids.is_empty() {
-        return Ok(());
-    }
-    req.db.bump_physical(id, 0, true)?;
-    for chunk in ids.chunks(ALBUM_BATCH_SIZE) {
+    let mut removed = HashSet::new();
+    for chunk in pending.chunks(ALBUM_BATCH_SIZE) {
+        let requested = chunk.iter().map(|key| key.as_str()).collect();
+        // Recheck after the destination has been confirmed and before each mutation,
+        // including a retry. A newly known alias must not expand removal authority.
         retry_mutation_rpc(
             "Detaching reposts from previous shards",
             client.retry_sleeps_enabled(),
             req.stop_event,
-            || client.remove_items_from_album(chunk),
+            || {
+                let allowed = req
+                    .db
+                    .authorized_repost_removals(req.album_name, &requested)?;
+                let ids: Vec<_> = allowed
+                    .iter()
+                    .filter_map(|key| members.get(key).cloned())
+                    .collect();
+                if ids.is_empty() {
+                    return Ok(());
+                }
+                if client.has_album_binding_run() {
+                    let routing = req.db.routing_snapshot(req.album_name)?;
+                    client.check_planned_album_routing(req.album_name, &routing)?;
+                }
+                req.db.bump_physical(id, 0, true)?;
+                client.remove_items_from_album(&ids)?;
+                removed.extend(allowed);
+                Ok(())
+            },
         )
         .map_err(membership_error)?;
     }
-    let after = read_members(client, req, id)?;
-    if keys.iter().any(|key| after.contains_key(key)) {
-        return Err(RpcError::Other(
-            "Repost still present in previous shard.".into(),
-        ));
+    // Re-read even for an empty successful set: a failed commit reply may have
+    // changed membership before ownership was rechecked on retry.
+    if !pending.is_empty() {
+        let after = read_members(client, req, id)?;
+        if removed.iter().any(|key| after.contains_key(key)) {
+            return Err(RpcError::Other(
+                "Repost still present in previous shard.".into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -1086,7 +1132,10 @@ fn plan_shard_batches(
         }
     }
     let dedups: Vec<_> = dedup_keys.values().map(String::as_str).collect();
-    for (dk, post) in req.db.reposts(req.album_name, media_keys, &dedups)? {
+    let reposts = req.db.reposts(req.album_name, media_keys, &dedups)?;
+    let keys = reposts.keys().map(String::as_str).collect();
+    let authorized = req.db.authorized_repost_removals(req.album_name, &keys)?;
+    for (dk, post) in reposts {
         let mut years = post.years;
         let mut current = None;
         for mk in post.media_keys {
@@ -1097,9 +1146,13 @@ fn plan_shard_batches(
         }
         let Some(mk) = current else { continue };
         let dest = years.iter().copied().max().map_or(shards.len(), target);
-        for src in years.into_iter().map(target).filter(|&idx| idx != dest) {
-            batches[src].remove.insert(dk.clone());
+        if authorized.contains(&dk) {
+            for src in years.into_iter().map(target).filter(|&idx| idx != dest) {
+                batches[src].remove.insert(dk.clone());
+            }
         }
+        // The canonical destination is independent of removal permission:
+        // attach the selected photo there and leave any protected memberships intact.
         batches[dest].reposts.insert(dk, mk);
     }
     for mk in media_keys {
@@ -1120,14 +1173,22 @@ fn attach_batch_routing_shards(
     dedup_keys: &HashMap<String, String>,
     media_keys: &[String],
 ) -> Result<(), RpcError> {
-    let shards = req.db.get_album_shards(req.album_name)?;
+    let routing = req.db.routing_snapshot(req.album_name)?;
+    gp_client.check_planned_album_routing(req.album_name, &routing)?;
+    let StoredAlbumRouting {
+        primary, shards, ..
+    } = routing;
     if shards.is_empty() {
         let started = Instant::now();
-        let res = attach_batch_to_album(
+        let slot = TargetSlot::Primary {
+            album_name: req.album_name,
+            db: req.db,
+        };
+        let res = attach_to_slot(
             gp_client,
-            req.album_name,
+            &slot,
+            primary.as_deref(),
             media_keys,
-            req.db,
             req.stop_event,
         );
         let elapsed_ms = started.elapsed().as_millis();
@@ -1142,7 +1203,6 @@ fn attach_batch_routing_shards(
 
     let mut batches = plan_shard_batches(req, &shards, all_upload_results, dedup_keys, media_keys)?;
 
-    let primary = req.db.get_album_id(req.album_name)?;
     let album_id = |idx: usize| {
         shards
             .get(idx)

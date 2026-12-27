@@ -307,7 +307,7 @@ fn dashboard_blocking_methods_handle_missing_db_without_creating_file() {
     assert!(ov.db_size_bytes.is_none());
 
     assert!(state.albums_blocking(false).expect("albums").is_empty());
-    assert!(state.users_blocking(false).expect("users").is_empty());
+    assert_eq!(state.photo_accounts_blocking().expect("accounts"), []);
 
     let failures = state.failures_blocking(false).expect("failures");
     assert_eq!(failures.retrying_total, 0);
@@ -374,10 +374,11 @@ fn dashboard_blocking_methods_cache_invalidate_and_resolve_thumbs() {
     assert!(Arc::ptr_eq(&al1, &al2));
     assert_eq!(al1.len(), 1);
 
-    let us1 = state.users_blocking(false).expect("users1");
-    let us2 = state.users_blocking(false).expect("users2");
-    assert!(Arc::ptr_eq(&us1, &us2));
-    assert_eq!(us1.len(), 2);
+    let accounts = state.photo_accounts_blocking().expect("accounts");
+    assert_eq!(accounts.len(), 2);
+    assert!(accounts.iter().any(|a| a.uid == "uid123"
+        && a.screen_name.as_deref() == Some("Tester One")
+        && a.album.as_deref() == Some("Album A")));
 
     let fa1 = state.failures_blocking(false).expect("failures1");
     let fa2 = state.failures_blocking(false).expect("failures2");
@@ -553,6 +554,8 @@ fn photos_page_cursor_search_caches_and_ext_fast_path() {
         .expect("search p2");
     assert_eq!(search_p2.items[0].pid, "pid_04");
 
+    assert_note_page_boundaries(&state);
+
     let (fast_url, fast_ext) = state
         .resolve_thumb_url_with_ext_blocking("unindexed_pid_fast", Some(".webp"), ThumbSize::Small)
         .expect("fast ext")
@@ -564,4 +567,55 @@ fn photos_page_cursor_search_caches_and_ext_fast_path() {
             .resolve_thumb_url_with_ext_blocking("pid_01", Some(".gif"), ThumbSize::Small)
             .is_err()
     );
+}
+
+fn assert_note_page_boundaries(state: &DashboardState) {
+    // A cached count for a broad query must not leak into a narrow or empty
+    // search. Changing sort and page size must retain the *same* scoped total.
+    for (note, order, page, per_page, total, pids) in [
+        (
+            "note:",
+            PhotoSortOrder::Oldest,
+            2,
+            3,
+            6,
+            vec!["pid_04", "pid_05", "pid_06"],
+        ),
+        (
+            "cached_shot_04",
+            PhotoSortOrder::Uploads,
+            1,
+            1,
+            1,
+            vec!["pid_04"],
+        ),
+        (
+            "CACHED_SHOT_04",
+            PhotoSortOrder::Score,
+            i64::MAX,
+            2,
+            1,
+            vec![],
+        ),
+        ("no match", PhotoSortOrder::Newest, 1, 30, 0, vec![]),
+    ] {
+        let result = state
+            .photos_blocking(&PhotoFilterParams {
+                q: Some(note),
+                order,
+                page,
+                per_page,
+                ..Default::default()
+            })
+            .expect("scoped note results");
+        assert_eq!((result.total, result.page), (total, page));
+        assert_eq!(
+            result
+                .items
+                .iter()
+                .map(|item| item.pid.as_str())
+                .collect::<Vec<_>>(),
+            pids
+        );
+    }
 }

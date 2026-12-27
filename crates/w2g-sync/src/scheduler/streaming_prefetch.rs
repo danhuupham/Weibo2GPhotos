@@ -477,7 +477,8 @@ fn arbitrate_and_push_colliding(
         let collision_ctx = AlbumCollisionCtx {
             db: &ctx.db,
             album_name: &album.album_name,
-            scoped_run: ctx.scoped_run,
+            // Full means all configured sources, not historical siblings still in SQLite.
+            scoped_run: true,
             album_uids: &album.uids,
             hash_index: index,
             batch_qualities: Some(&in_pool_qualities),
@@ -953,7 +954,6 @@ fn reserve_streaming_chunk(
             state,
             budget,
             ctx.pending_attempts_by_uid.as_ref(),
-            ctx.scoped_run,
         ) {
             Ok(Some(reserved)) => reserved,
             Ok(None) => return None,

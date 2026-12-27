@@ -255,23 +255,27 @@ fn count_scope(
     conn: &Connection,
     scope: QueryScope<'_>,
     extra_conds: &[String],
-    mut extra_values: Vec<Value>,
+    extra_values: &[Value],
 ) -> Result<i64, DbError> {
     if scope.album_missing {
         return Ok(0);
     }
-    let built = build_scope(scope);
+    count_built_scope(conn, &build_scope(scope), extra_conds, extra_values)
+}
+
+fn count_built_scope(
+    conn: &Connection,
+    built: &ScopeSql,
+    extra_conds: &[String],
+    extra_values: &[Value],
+) -> Result<i64, DbError> {
     let sql = format!(
         "SELECT COUNT(*) FROM {}{}",
         built.from,
         built.where_clause(extra_conds)
     );
-    let mut values = built.values;
-    values.append(&mut extra_values);
-    let count: i64 = conn.query_row(&sql, rusqlite::params_from_iter(values.iter()), |row| {
-        row.get(0)
-    })?;
-    Ok(count)
+    let values = built.values.iter().chain(extra_values);
+    Ok(conn.query_row(&sql, rusqlite::params_from_iter(values), |row| row.get(0))?)
 }
 
 type CursorMaker = Box<dyn Fn(&RowOut) -> PhotoCursorKey>;
@@ -319,16 +323,25 @@ fn fetch_rows(
             .replacen("photos p", &format!("photos p INDEXED BY {idx}"), 1),
         None => scope.from.clone(),
     };
-    let sql = format!(
-        "SELECT {}, a.name FROM {} \
-         LEFT JOIN users uu ON uu.uid = p.uid \
-         LEFT JOIN albums a ON a.album_num = uu.album_num{} \
-         ORDER BY {} LIMIT ? OFFSET ?",
-        select_columns(),
-        from_sql,
-        scope.where_clause(extra_conds),
-        order_sql
-    );
+    let columns = select_columns();
+    let conditions = scope.where_clause(extra_conds);
+    let album_joins = " LEFT JOIN users uu ON uu.uid = p.uid \
+                       LEFT JOIN albums a ON a.album_num = uu.album_num";
+    let sql = if offset == 0 {
+        format!(
+            "SELECT {columns}, a.name FROM {from_sql}{album_joins}{conditions} \
+             ORDER BY {order_sql} LIMIT ? OFFSET ?"
+        )
+    } else {
+        // Skip over index keys first; hydrate photos and album names only for
+        // the requested window. Reapply the full order to the bounded result.
+        format!(
+            "SELECT {columns}, a.name FROM (SELECT p.uid, p.pid FROM {from_sql}{conditions} \
+             ORDER BY {order_sql} LIMIT ? OFFSET ?) page \
+             CROSS JOIN photos p ON p.uid = page.uid AND p.pid = page.pid{album_joins} \
+             ORDER BY {order_sql}"
+        )
+    };
     let mut values = scope.values.clone();
     values.extend(extra_values.iter().cloned());
     values.push(Value::Integer(limit));
@@ -513,7 +526,7 @@ fn newer_taken_cond(t: f64, cu: &str, cp: &str) -> (String, Vec<Value>) {
     )
 }
 
-fn oldest_before_nonnull_cond(t: f64, cu: &str, cp: &str) -> (String, Vec<Value>) {
+fn older_taken_cond(t: f64, cu: &str, cp: &str) -> (String, Vec<Value>) {
     (
         "p.taken_ts <= ? AND (p.taken_ts < ? OR (p.uid, p.pid) > (?, ?))".to_owned(),
         vec![
@@ -586,7 +599,7 @@ fn fetch_oldest_cursor_page(
             )
         }
         (false, Some(t)) => {
-            let (kcond, kvals) = oldest_before_nonnull_cond(t, cu, cp);
+            let (kcond, kvals) = older_taken_cond(t, cu, cp);
             let mut rows = fetch_rows(
                 conn,
                 built,
@@ -644,24 +657,28 @@ fn page_count(total: i64, per_page: i64) -> i64 {
 /// scan), then the NULL tail in uid/pid ASC order. Both phases are index-served.
 fn fetch_oldest_page(
     conn: &Connection,
-    scope: QueryScope<'_>,
+    built: &ScopeSql,
     offset: i64,
     limit: i64,
     cursor_hint: Option<PhotoCursorHint<'_>>,
 ) -> Result<Vec<RowOut>, DbError> {
-    let built = build_scope(scope);
-
     if let Some((cu, cp, rev_ts, dir)) = taken_cursor_parts(cursor_hint) {
         let ts = f64_from_rev_bits(rev_ts);
-        return fetch_oldest_cursor_page(conn, &built, cu, cp, ts, dir, limit);
+        return fetch_oldest_cursor_page(conn, built, cu, cp, ts, dir, limit);
     }
 
-    let nonnull_total = count_scope(conn, scope, &[NONNULL_TAKEN_COND.to_owned()], Vec::new())?;
+    // A first page cannot skip past the first partition. Probe it directly
+    // and fill any remaining slots from the tail, without counting millions.
+    let nonnull_total = if offset == 0 {
+        limit
+    } else {
+        count_built_scope(conn, built, &[NONNULL_TAKEN_COND.to_owned()], &[])?
+    };
     if offset < nonnull_total {
         let take = limit.min(nonnull_total - offset);
         let mut rows = fetch_rows(
             conn,
-            &built,
+            built,
             &[NONNULL_TAKEN_COND.to_owned()],
             &[],
             OLDEST_NONNULL_ORDER,
@@ -671,7 +688,7 @@ fn fetch_oldest_page(
         if let Some(need) = remaining_limit(limit, rows.len()) {
             let tail = fetch_rows(
                 conn,
-                &built,
+                built,
                 &[NULL_TAKEN_COND.to_owned()],
                 &[],
                 OLDEST_NULL_ORDER,
@@ -684,7 +701,7 @@ fn fetch_oldest_page(
     } else {
         fetch_rows(
             conn,
-            &built,
+            built,
             &[NULL_TAKEN_COND.to_owned()],
             &[],
             OLDEST_NULL_ORDER,
@@ -702,12 +719,31 @@ fn fetch_taken_page(
     limit: i64,
     cursor_hint: Option<PhotoCursorHint<'_>>,
 ) -> Result<Vec<RowOut>, DbError> {
-    if oldest {
-        return fetch_oldest_page(conn, scope, offset, limit, cursor_hint);
-    }
     let built = build_scope(scope);
+    if oldest {
+        return fetch_oldest_page(conn, &built, offset, limit, cursor_hint);
+    }
     if let Some((cu, cp, rev_ts, dir)) = taken_cursor_parts(cursor_hint) {
         let ts = f64_from_rev_bits(rev_ts);
+        if let (PhotoCursorDirection::After, Some(t)) = (dir, ts) {
+            // A single "(taken < bound OR taken IS NULL)" predicate forces
+            // SQLite to walk the whole index before deep cursors. Seek the
+            // non-null range, then cross into the null partition if needed.
+            let (predicate, values) = older_taken_cond(t, cu, cp);
+            let mut rows = fetch_rows(conn, &built, &[predicate], &values, NEWEST_ORDER, limit, 0)?;
+            if let Some(need) = remaining_limit(limit, rows.len()) {
+                rows.extend(fetch_rows(
+                    conn,
+                    &built,
+                    &[NULL_TAKEN_COND.to_owned()],
+                    &[],
+                    NEWEST_ORDER,
+                    need,
+                    0,
+                )?);
+            }
+            return Ok(rows);
+        }
         let (keyset_sql, keyset_values) = newest_keyset(dir, ts, cu, cp);
         let order = match dir {
             PhotoCursorDirection::After => NEWEST_ORDER,
@@ -724,7 +760,7 @@ fn fetch_taken_page(
     fetch_rows(conn, &built, &[], &[], NEWEST_ORDER, limit, offset)
 }
 
-fn global_uploads_scope(scope: QueryScope<'_>) -> bool {
+fn is_global_scope(scope: QueryScope<'_>) -> bool {
     scope.album_num.is_none() && scope.uid.is_none() && scope.parsed_status.is_none()
 }
 
@@ -888,14 +924,20 @@ fn fetch_pair_page(
     cursor_hint: Option<PhotoCursorHint<'_>>,
 ) -> Result<Vec<RowOut>, DbError> {
     let built = build_scope(scope);
-    let global = global_uploads_scope(scope);
+    let global = is_global_scope(scope);
 
     if let Some((cu, cp, c1, c2, dir)) = pair_cursor_parts(kind, cursor_hint) {
         return fetch_pair_cursor_page(conn, kind, &built, global, cu, cp, c1, c2, dir, limit);
     }
 
     // Offset path: phase 1 slice first, then the phase-2 tail.
-    let phase1_total = count_scope(conn, scope, &[phase1_cond(kind).to_owned()], Vec::new())?;
+    // A first page cannot skip past the first partition. Probe it directly
+    // and fill any remaining slots from the tail, without counting millions.
+    let phase1_total = if offset == 0 {
+        limit
+    } else {
+        count_scope(conn, scope, &[phase1_cond(kind).to_owned()], &[])?
+    };
     if offset < phase1_total {
         let take = limit.min(phase1_total - offset);
         let mut rows = fetch_rows(
@@ -1012,53 +1054,6 @@ fn search_order_sql(order: PhotoSortOrder) -> &'static str {
     }
 }
 
-/// Hydrate `(uid, pid)` pairs into full [`PhotoItem`] rows.
-pub(crate) fn load_page_items(
-    conn: &Connection,
-    pairs: &[(String, String)],
-) -> Result<Vec<PhotoItem>, DbError> {
-    let mut album_cache = HashMap::new();
-    let mut out = Vec::with_capacity(pairs.len());
-    for (uid, pid) in pairs {
-        if let Some(ph) = get_photo(conn, uid, pid)? {
-            let album_name = resolve_user_album_name(conn, uid, &mut album_cache)?;
-            out.push(ph.to_photo_item(uid, pid, album_name));
-        }
-    }
-    Ok(out)
-}
-
-/// Return all `(uid, pid)` pairs matching `filter` (including active `filter.q`) in `filter.order`.
-pub(crate) fn search_photo_keys(
-    conn: &Connection,
-    filter: &PhotoFilterParams<'_>,
-) -> Result<Vec<(String, String)>, DbError> {
-    let search = SearchSpec::from_raw(filter.q);
-    if !search.is_active() {
-        return Ok(Vec::new());
-    }
-    let (scope, _, invalid_status) = resolve_query_scope(conn, filter)?;
-    if scope.album_missing || invalid_status {
-        return Ok(Vec::new());
-    }
-    let (note_sql, values) = search.cond();
-    let conds: Vec<String> = note_sql.into_iter().collect();
-    let mut built = build_scope(scope);
-    if matches!(filter.order, PhotoSortOrder::Newest) {
-        built.indexed_by = Some("idx_photos_note_taken".to_owned());
-    }
-    let rows = fetch_rows(
-        conn,
-        &built,
-        &conds,
-        &values,
-        search_order_sql(filter.order),
-        -1,
-        0,
-    )?;
-    Ok(rows.into_iter().map(|r| (r.uid, r.pid)).collect())
-}
-
 fn rows_to_items(rows: Vec<RowOut>) -> Vec<PhotoItem> {
     rows.into_iter()
         .map(|r| r.photo.to_photo_item(&r.uid, &r.pid, r.album_name))
@@ -1081,29 +1076,37 @@ pub(crate) fn query_photos_with_cursor(
         let (scope, _, invalid_status) = resolve_query_scope(conn, filter)?;
         let (note_sql, values) = search.cond();
         let conds: Vec<String> = note_sql.into_iter().collect();
-        let actual_total_i64 = if invalid_status {
-            0
-        } else {
-            count_scope(conn, scope, &conds, values.clone())?
+        let total = match known_total {
+            Some(total) => total.max(0),
+            None if invalid_status => 0,
+            None => count_scope(conn, scope, &conds, &values)?,
         };
-        let total = known_total.map_or(actual_total_i64, |t| t.max(0));
         let pages = page_count(total, per_page);
-        if offset_i64 >= total || offset_i64 >= actual_total_i64 {
+        if offset_i64 >= total || scope.album_missing || invalid_status {
             return Ok(empty_page(page, per_page, total, pages));
         }
         let mut built = build_scope(scope);
-        if matches!(filter.order, PhotoSortOrder::Newest) {
+        let indexed_oldest = filter.order == PhotoSortOrder::Oldest && is_global_scope(scope);
+        if filter.order == PhotoSortOrder::Newest || indexed_oldest {
             built.indexed_by = Some("idx_photos_note_taken".to_owned());
         }
-        let rows = fetch_rows(
-            conn,
-            &built,
-            &conds,
-            &values,
-            search_order_sql(filter.order),
-            per_page,
-            offset_i64,
-        )?;
+        let rows = if indexed_oldest {
+            // The note index has the same taken/UID/PID keys as global browsing.
+            // Read dated matches in reverse, then the NULL tail in forward order.
+            built.conds.extend(conds);
+            built.values.extend(values);
+            fetch_oldest_page(conn, &built, offset_i64, per_page, None)?
+        } else {
+            fetch_rows(
+                conn,
+                &built,
+                &conds,
+                &values,
+                search_order_sql(filter.order),
+                per_page,
+                offset_i64,
+            )?
+        };
         return Ok(PhotosPageWithBoundary {
             page: PhotosPage {
                 items: rows_to_items(rows),
@@ -1120,7 +1123,7 @@ pub(crate) fn query_photos_with_cursor(
 
     let total = match known_total {
         Some(total) => total.max(0),
-        None => count_scope(conn, scope, &[], Vec::new())?,
+        None => count_scope(conn, scope, &[], &[])?,
     };
     let pages = page_count(total, per_page);
     if offset_i64 >= total
@@ -1147,7 +1150,7 @@ pub(crate) fn query_photos_with_cursor(
             Box::new(|r: &RowOut| make_taken_cursor(r)),
         ),
         PhotoSortOrder::Uploads => {
-            let global = global_uploads_scope(scope);
+            let global = is_global_scope(scope);
             (
                 fetch_pair_page(
                     conn,
@@ -1387,7 +1390,7 @@ pub(crate) fn query_photos_by_post(
         conds.push(c);
         values.extend(note_values);
     }
-    let total = count_scope(conn, scope, &conds, values.clone())?;
+    let total = count_scope(conn, scope, &conds, &values)?;
     let pages = page_count(total, per_page);
     let offset_i64 = page.saturating_sub(1).saturating_mul(per_page);
     if offset_i64 >= total {
@@ -1418,6 +1421,281 @@ pub(crate) fn query_photos_by_post(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oldest_note_first_page_only_reads_the_requested_index_window() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::create_fresh(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO albums(album_num,name) VALUES (1,'Album');
+             INSERT INTO users(uid,album_num) VALUES ('u',1);
+             WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<10000)
+             INSERT INTO photos(uid,pid,post_id,taken_ts,note_fold)
+             SELECT 'u',printf('p%05d',n),'post',n,'synthetic note' FROM ids;
+             ANALYZE;",
+        )
+        .unwrap();
+        let mut callbacks = 0;
+        conn.progress_handler(
+            100,
+            Some(move || {
+                callbacks += 1;
+                callbacks >= 80
+            }),
+        )
+        .unwrap();
+        let got = query_photos_with_cursor(
+            &conn,
+            &PhotoFilterParams {
+                q: Some("note:"),
+                order: PhotoSortOrder::Oldest,
+                page: 1,
+                per_page: 21,
+                ..Default::default()
+            },
+            Some(10_000),
+            None,
+        )
+        .unwrap()
+        .page;
+        assert_eq!((got.total, got.items.len()), (10_000, 21));
+        assert_eq!(got.items[0].pid, "p00001");
+        assert_eq!(got.items[20].pid, "p00021");
+    }
+
+    #[test]
+    fn oldest_substring_pages_keep_dated_ties_and_matching_null_tail() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create_fresh(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO photos(uid,pid,post_id,taken_ts,note_fold) VALUES
+               ('a','z','p',2,'red'),('b','a','p',2,'red'),('b','c','p',2,'red'),
+               ('a','other','p',1,'blue'),('a','n','p',NULL,'red'),
+               ('b','n','p',NULL,'red'),('a','skip','p',NULL,NULL);",
+        )
+        .unwrap();
+        for (page, expected) in [
+            (1, vec![("b", "c"), ("b", "a")]),
+            (2, vec![("a", "z"), ("a", "n")]),
+            (3, vec![("b", "n")]),
+        ] {
+            let got = query_photos_with_cursor(
+                &conn,
+                &PhotoFilterParams {
+                    q: Some("rEd"),
+                    order: PhotoSortOrder::Oldest,
+                    page,
+                    per_page: 2,
+                    ..Default::default()
+                },
+                None,
+                None,
+            )
+            .unwrap()
+            .page;
+            assert_eq!(got.total, 5);
+            assert_eq!(
+                got.items
+                    .iter()
+                    .map(|p| (p.uid.as_str(), p.pid.as_str()))
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn deep_newest_page_stays_scoped_across_ties_and_the_null_partition() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create_fresh(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO albums(album_num, name) VALUES(1, 'Album');
+             INSERT INTO users(uid, album_num) VALUES('a',1),('b',1);
+             INSERT INTO photos(uid,pid,post_id,taken_ts) VALUES
+               ('a','z','post',3),('b','z','post',3),('a','a','post',2),
+               ('b','b','post',2),('a','n','post',NULL),('b','n','post',NULL),
+               ('other','hidden','post',2);",
+        )
+        .unwrap();
+        let filter = PhotoFilterParams {
+            album: Some("Album"),
+            page: 2,
+            per_page: 3,
+            ..Default::default()
+        };
+        let jump = query_photos_with_cursor(&conn, &filter, None, None).unwrap();
+        let first =
+            query_photos_with_cursor(&conn, &PhotoFilterParams { page: 1, ..filter }, None, None)
+                .unwrap();
+        let next = query_photos_with_cursor(
+            &conn,
+            &filter,
+            Some(6),
+            Some(PhotoCursorHint {
+                direction: PhotoCursorDirection::After,
+                key: &first.boundary.unwrap().last,
+            }),
+        )
+        .unwrap();
+        for result in [jump, next] {
+            let ids: Vec<_> = result
+                .page
+                .items
+                .iter()
+                .map(|p| (p.uid.as_str(), p.pid.as_str(), p.album_name.as_deref()))
+                .collect();
+            assert_eq!(
+                ids,
+                [
+                    ("b", "b", Some("Album")),
+                    ("a", "n", Some("Album")),
+                    ("b", "n", Some("Album"))
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn first_sorted_page_fills_from_the_second_partition() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create_fresh(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO photos(uid,pid,post_id,taken_ts,uploaded_ms,score_sort) VALUES
+               ('u','dated','post',1,1000,1),('u','null','post',NULL,NULL,NULL);",
+        )
+        .unwrap();
+        for order in [
+            PhotoSortOrder::Oldest,
+            PhotoSortOrder::Score,
+            PhotoSortOrder::Uploads,
+        ] {
+            let filter = PhotoFilterParams {
+                page: 1,
+                per_page: 3,
+                order,
+                ..Default::default()
+            };
+            let page = query_photos_with_total(&conn, &filter, Some(2)).unwrap();
+            assert_eq!(
+                page.items
+                    .iter()
+                    .map(|p| p.pid.as_str())
+                    .collect::<Vec<_>>(),
+                ["dated", "null"]
+            );
+        }
+    }
+
+    #[test]
+    fn deep_next_page_stays_within_a_bounded_sqlite_work_budget() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::create_fresh(&conn).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+             INSERT INTO photos(uid,pid,post_id,taken_ts)
+             SELECT 'u',printf('p%05d',n),'post',n FROM seq;
+             ANALYZE;",
+        )
+        .unwrap();
+        // More than enough for a 21-item page, but an index walk through
+        // the preceding 9,975 items exceeds this machine-independent budget.
+        let mut batches = 0;
+        conn.progress_handler(
+            1000,
+            Some(move || {
+                batches += 1;
+                batches >= 30
+            }),
+        )
+        .unwrap();
+        let key = PhotoCursorKey::Taken {
+            rev_taken: rev_f64_bits(Some(26.0)),
+            uid: "u".into(),
+            pid: "p00026".into(),
+        };
+        let next = query_photos_with_cursor(
+            &conn,
+            &PhotoFilterParams {
+                page: 476,
+                per_page: 21,
+                ..Default::default()
+            },
+            Some(10000),
+            Some(PhotoCursorHint {
+                direction: PhotoCursorDirection::After,
+                key: &key,
+            }),
+        )
+        .unwrap();
+        assert_eq!(next.page.items.len(), 21);
+        assert_eq!(next.page.items.first().unwrap().pid, "p00025");
+        assert_eq!(next.page.items.last().unwrap().pid, "p00005");
+    }
+
+    #[test]
+    fn known_note_count_limits_a_warm_search_to_the_requested_rows() {
+        let mut db = Connection::open_in_memory().unwrap();
+        crate::schema::create_fresh(&db).unwrap();
+        db.execute_batch(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<10000)
+             INSERT INTO photos(uid,pid,post_id,taken_ts,note_fold)
+             SELECT 'u',printf('p%05d',n),'post',n,'synthetic note' FROM ids;
+             ANALYZE;",
+        )
+        .unwrap();
+        // A page and its small offset finish comfortably below this bound.
+        // Counting every folded substring match again does not.
+        db.progress_handler(12_000, Some(|| true)).unwrap();
+        let result = query_photos_with_cursor(
+            &db,
+            &PhotoFilterParams {
+                q: Some("note:synth"),
+                page: 2,
+                per_page: 21,
+                ..Default::default()
+            },
+            Some(10000),
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.page.total, 10000);
+        assert_eq!(result.page.items.len(), 21);
+        assert_eq!(result.page.items[0].pid, "p09979");
+    }
+
+    #[test]
+    fn a_cached_note_count_never_fabricates_items_in_a_missing_scope_or_page() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create_fresh(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO photos(uid,pid,post_id,note_fold) VALUES('u','real','post','example');",
+        )
+        .unwrap();
+        let base = PhotoFilterParams {
+            q: Some("note:example"),
+            page: 1,
+            per_page: 1,
+            ..Default::default()
+        };
+        let valid = query_photos_with_total(&conn, &base, Some(10)).unwrap();
+        assert_eq!(valid.items[0].pid, "real");
+        for filter in [
+            PhotoFilterParams { page: 2, ..base },
+            PhotoFilterParams {
+                album: Some("unknown"),
+                ..base
+            },
+            PhotoFilterParams {
+                status: Some("unknown"),
+                ..base
+            },
+        ] {
+            let result = query_photos_with_cursor(&conn, &filter, Some(10), None).unwrap();
+            assert!(result.page.items.is_empty());
+            assert_eq!(result.page.total, 10);
+            assert!(result.boundary.is_none());
+        }
+    }
 
     #[test]
     fn previous_page_seeks_directly_to_the_taken_cursor() {
