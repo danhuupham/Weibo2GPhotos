@@ -28,7 +28,12 @@ impl Text {
                 .into_any_element(),
             _ => unreachable!("library fields are plain inputs or text areas"),
         };
-        v_flex().gap_1().w_full().child(label).child(input)
+        v_flex()
+            .gap_1()
+            .w_full()
+            .text_sm()
+            .child(label)
+            .child(input)
     }
 }
 
@@ -235,16 +240,20 @@ impl Draft {
             };
         }
         let fields = |range: std::ops::Range<usize>, window: &mut Window, cx: &mut App| {
-            self.fields[range]
-                .iter()
-                .map(|field| {
+            h_flex()
+                .flex_wrap()
+                .items_end()
+                .gap_3()
+                .children(self.fields[range].iter().map(|field| {
                     let id = field.id;
                     field
                         .text
                         .render(disabled, window, cx)
+                        .flex_1()
+                        .flex_basis(gpui::rems(15.))
+                        .min_w_0()
                         .debug_selector(move || id.into())
-                })
-                .collect::<Vec<_>>()
+                }))
         };
         match (group, part) {
             (ConfigGroup::Performance, Part::Main) => panel
@@ -253,14 +262,14 @@ impl Draft {
                     gpui::text!(tr("Use 0 for automatic limits or the default queue size.")),
                     cx,
                 ))
-                .children(fields(0..4, window, cx)),
+                .child(fields(0..4, window, cx)),
             (ConfigGroup::Performance, Part::More) => panel
                 .child(title(tr("Discovery")))
                 .child(toggle!(
                     discovery.feed_discovery,
                     tr("Check the feed for new posts")
                 ))
-                .children(fields(4..6, window, cx)),
+                .child(fields(4..6, window, cx)),
             (ConfigGroup::Photos, Part::Main) => panel
                 .child(title(tr("Screening")))
                 .child(
@@ -290,19 +299,19 @@ impl Draft {
                     cx,
                 ))
                 .child(toggle!(screening.solo_only, tr("Only one person")))
-                .children(fields(0..3, window, cx))
+                .child(fields(0..3, window, cx))
                 .child(toggle!(
                     screening.enable_aspect_ratio_filter,
                     tr("Filter by aspect ratio")
                 ))
-                .children(fields(3..4, window, cx)),
+                .child(fields(3..4, window, cx)),
             (ConfigGroup::Photos, Part::More) => panel
                 .child(title(tr("Favorites")))
                 .child(toggle!(
                     favorites.best_photos,
                     tr("Mark high-scoring photos as favorites")
                 ))
-                .children(fields(4..5, window, cx))
+                .child(fields(4..5, window, cx))
                 .child(title(tr("Metadata")))
                 .child(
                     RadioGroup::new("metadata-mode")
@@ -328,7 +337,7 @@ impl Draft {
                 ),
             (ConfigGroup::Duplicates, Part::Main) => panel
                 .child(title(tr("Duplicate detection")))
-                .children(fields(0..2, window, cx))
+                .child(fields(0..2, window, cx))
                 .child(toggle!(
                     safety.check_remote_duplicates,
                     tr("Check for duplicates in Google Photos")
@@ -400,6 +409,108 @@ impl Draft {
                 .debug_selector(|| "library-add".into()),
             ),
             _ => unreachable!(),
+        }
+    }
+}
+
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+mod tests {
+    use super::*;
+    use gpui::{Modifiers, MouseButton, TestAppContext, point, px, size};
+    use std::sync::Arc;
+    use w2g_core::credentials::MemoryCredentialStore;
+    use w2g_desktop::runtime::DesktopRuntime;
+    use w2g_studio_core::preferences::{Language, Style};
+
+    #[gpui::test]
+    fn numeric_library_fields_wrap_within_narrow_settings(cx: &mut TestAppContext) {
+        let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        std::fs::write(&config, "").unwrap();
+        let runtime = DesktopRuntime::with_credential_store(
+            home.path().to_owned(),
+            config,
+            home.path().join("state.sqlite3"),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(gpui_component::init);
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let mut style = Style::current(cx);
+            style.language = Language::Vi;
+            style.size = 18;
+            style.reduce_motion = true;
+            w2g_studio_core::theme::update(cx, style, window.appearance());
+            window.set_rem_size(px(18.));
+            SettingsPane::new(runtime, window, cx)
+        });
+        cx.run_until_parked();
+        pane.update_in(cx, |pane, window, cx| {
+            pane.open_section(Section::Library(ConfigGroup::Performance), window, cx);
+        });
+        // 640px logical window minus the 48px compact Studio rail. Widen
+        // the real Settings divider using pointer input before selecting fields.
+        cx.simulate_resize(size(px(592.), px(1000.)));
+        pane.update_in(cx, |pane, window, cx| {
+            pane.settings.update(cx, |settings, cx| {
+                settings.set_query("no-such-library-setting", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let viewport = cx.debug_bounds("settings-form-viewport").unwrap();
+        let boundary = cx.debug_bounds("settings-no-results").unwrap().left();
+        let y = viewport.top() + px(120.);
+        let target = viewport.left() + px(350.);
+        cx.simulate_mouse_down(
+            point(boundary - px(1.), y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            point(boundary + px(8.), y),
+            Some(MouseButton::Left),
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(point(target, y), Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(point(target, y), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let resized = cx.debug_bounds("settings-no-results").unwrap().left() - viewport.left();
+        assert!(resized >= px(330.), "sidebar width: {resized:?}");
+        pane.update_in(cx, |pane, window, cx| {
+            pane.open_section(Section::Library(ConfigGroup::Performance), window, cx);
+        });
+        for width in [592., 1200.] {
+            cx.simulate_resize(size(px(width), px(1000.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                assert_eq!(window.rem_size(), px(18.));
+            });
+            let viewport = cx.debug_bounds("settings-form-viewport").unwrap();
+            let first = cx.debug_bounds("download_ceiling").unwrap();
+            let second = cx.debug_bounds("upload_ceiling").unwrap();
+            for field in [first, second] {
+                assert!(field.size.width > px(0.));
+                assert!(field.left() >= viewport.left());
+                assert!(
+                    field.right() <= viewport.right(),
+                    "{field:?} extends beyond {viewport:?} at {width}px"
+                );
+            }
+            if width == 592. {
+                assert_eq!(first.left(), second.left());
+                assert!(first.bottom() < second.top());
+            } else {
+                assert!(first.right() < second.left());
+                assert_eq!(first.bottom(), second.bottom());
+            }
         }
     }
 }

@@ -79,6 +79,11 @@ impl SettingsPane {
         } else {
             label.to_owned()
         })
+        .header_style(
+            &gpui::StyleRefinement::default()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .bg(cx.theme().sidebar),
+        )
         .title_suffix(move |_, _| {
             visible.set(Some(section));
             gpui::Empty

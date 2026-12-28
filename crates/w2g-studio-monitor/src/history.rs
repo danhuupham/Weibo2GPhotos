@@ -8,8 +8,13 @@ use gpui::{
     App, Context, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, IconName, Selectable, Sizable, alert::Alert, button::Button, h_flex,
-    scroll::ScrollableElement, skeleton::Skeleton, tag::Tag, v_flex,
+    ActiveTheme, IconName, Selectable, Sizable,
+    alert::Alert,
+    button::{Button, ButtonVariants},
+    h_flex,
+    scroll::ScrollableElement,
+    skeleton::Skeleton,
+    v_flex,
 };
 use w2g_core::datetime::parse_stored_datetime;
 use w2g_core::logging::log_warn;
@@ -357,7 +362,7 @@ impl HistoryPane {
             .filter_map(|(value, key)| value.map(|value| message(key, &[&number(value)])))
             .collect::<Vec<_>>()
             .join(" · ");
-        let mode_badge = entry.mode.as_deref().and_then(|mode| {
+        let mode = entry.mode.as_deref().and_then(|mode| {
             // Avoid repeating "Sync sync" for standard full sync runs.
             if entry.kind == JobKind::Sync && mode.eq_ignore_ascii_case("sync") {
                 None
@@ -384,44 +389,39 @@ impl HistoryPane {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(tr(entry.kind.display_label())),
                     )
-                    .children(mode_badge.map(|mode| Tag::secondary().xsmall().child(mode)))
+                    .children(mode.map(|mode| note(mode).text_color(cx.theme().muted_foreground)))
                     .when(entry.dry_run, |row| {
-                        row.child(Tag::secondary().xsmall().child(tr("Dry run")))
+                        row.child(note(tr("Dry run")).font_weight(gpui::FontWeight::SEMIBOLD))
                     })
                     .children(
                         entry.scope.as_ref().map(|scope| {
                             note(scope.clone()).text_color(cx.theme().muted_foreground)
                         }),
                     )
-                    .child(div().flex_1())
                     .child(
-                        div()
+                        h_flex()
                             .id(format!("history-status-{}", entry.key))
                             .role(Role::Status)
                             .aria_label(status)
                             .text_sm()
+                            .gap_1p5()
+                            .child(div().size_2().rounded_full().bg(color))
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(color)
                             .child(status),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(
-                        visible_summary(&summary, entry.error.as_deref()).map(|summary| {
-                            numeric_font_in(
-                                note(gpui::Text::new("summary".into(), summary.to_owned().into())),
-                                cx,
-                            )
-                        }),
                     )
                     .child(div().flex_1())
                     .child(numeric_font_in(
                         note(time).text_color(cx.theme().muted_foreground),
                         cx,
                     )),
+            )
+            .children(
+                visible_summary(&summary, entry.error.as_deref()).map(|summary| {
+                    numeric_font_in(
+                        note(gpui::Text::new("summary".into(), summary.to_owned().into())),
+                        cx,
+                    )
+                }),
             );
         if !counts.is_empty() {
             row = row.child(note(counts).text_color(cx.theme().muted_foreground));
@@ -448,6 +448,8 @@ impl HistoryPane {
             .child(
                 h_flex().child(
                     Button::new(format!("history-error-{}", entry.key))
+                        .ghost()
+                        .small()
                         .debug_selector(move || format!("history-error-{button_key}"))
                         .aria_expanded(open)
                         .label(if open {
@@ -500,6 +502,7 @@ impl HistoryPane {
                 value.map_or("all", JobKind::as_str)
             ))
             .label(label)
+            .ghost()
             .selected(selected)
             .toggled(selected)
             .on_click(move |_, _, cx| {
@@ -523,15 +526,7 @@ impl HistoryPane {
     }
 
     fn list(&self, entity: &Entity<Self>, cx: &App) -> Div {
-        let surface = v_flex()
-            .w_full()
-            .bg(cx.theme().group_box)
-            .text_color(cx.theme().group_box_foreground)
-            .border_1()
-            .border_color(cx.theme().border)
-            .p_4()
-            .gap_3()
-            .rounded(cx.theme().radius_lg);
+        let surface = v_flex().w_full().gap_3();
         match &self.report {
             None if self.error.is_some() => surface.child(themed_empty_state(
                 IconName::TriangleAlert,
@@ -551,11 +546,7 @@ impl HistoryPane {
                     .entries
                     .iter()
                     .filter(|entry| self.filter.is_none_or(|kind| entry.kind == kind));
-                let rows = v_flex()
-                    .w_full()
-                    .gap_3()
-                    .children(visible.map(|entry| self.entry_row(entry, entity, cx)));
-                surface.child(rows)
+                surface.children(visible.map(|entry| self.entry_row(entry, entity, cx)))
             }
         }
     }
