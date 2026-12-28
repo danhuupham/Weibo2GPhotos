@@ -17,12 +17,10 @@ pub use w2g_studio_core::locale::Language as TrayLanguage;
 pub(crate) use w2g_studio_core::locale::Language as TrayLanguage;
 
 use crate::launcher::Launcher;
-use crate::shell::window::SizeObservation;
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, FocusHandle, KeyBinding, Subscription, Window};
 use gpui_component::Root;
 use gpui_component::dialog::{Cancel, DialogId};
-use std::rc::Rc;
 use std::sync::Arc;
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_studio_albums::AlbumsPane;
@@ -118,7 +116,6 @@ pub struct StudioRoot {
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) discard_keep_focus: FocusHandle,
     pub(crate) discard_action_focus: FocusHandle,
-    window_size_observation: Option<Rc<SizeObservation>>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     #[doc(hidden)]
     pub dashboard: Entity<DashboardPane>,
@@ -314,7 +311,6 @@ impl StudioRoot {
             discard_dialog: None,
             discard_keep_focus: cx.focus_handle().tab_stop(true),
             discard_action_focus: cx.focus_handle().tab_stop(true),
-            window_size_observation: None,
             dashboard,
             notices: cx.new(|_| Notices::new(focus)),
             albums: None,

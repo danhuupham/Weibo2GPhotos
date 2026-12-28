@@ -129,6 +129,59 @@ fn settings_shortcut_saves_only_the_visible_language_or_appearance_draft(cx: &mu
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn window_preset_picker_previews_cancels_and_saves_in_both_languages(cx: &mut TestAppContext) {
+    use preferences::{Language, Style, WindowSizePreset};
+    let _locale = locale::lock_component_locale_for_test();
+    cx.update(|app| app.set_global(Style::default().with_language(Language::En)));
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = fixture_runtime(temp.path());
+    let path = runtime.preferences_path();
+    let (_, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    cx.simulate_accessibility_activation();
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("6");
+    super::settings::select_page(cx, Section::Appearance);
+
+    assert!(screen(cx).is_some_and(|tree| tree.contains("Standard (1280 × 720)")));
+    pick_appearance_by_keyboard(
+        cx,
+        "style-window-size-picker",
+        "Search options",
+        "960",
+        "style-option-Small (960 × 560)",
+        "style-option-Large (1600 × 900)",
+    );
+    assert_eq!(
+        cx.update(|_, app| Style::current(app).window_size),
+        WindowSizePreset::Compact
+    );
+    click(cx, "cancel-style");
+    assert_eq!(
+        cx.update(|_, app| Style::current(app).window_size),
+        WindowSizePreset::Standard
+    );
+    assert!(!path.exists(), "cancel must not write the preview");
+
+    click(cx, "style-language-picker");
+    click(cx, "style-option-Tiếng Việt");
+    assert!(screen(cx).is_some_and(|tree| tree.contains("Kích thước cửa sổ")));
+    pick_appearance_by_keyboard(
+        cx,
+        "style-window-size-picker",
+        "Tìm tùy chọn",
+        "1600",
+        "style-option-Lớn (1600 × 900)",
+        "style-option-Chuẩn (1280 × 720)",
+    );
+    click(cx, "apply-style");
+    let saved = Style::parse(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved.language, Language::Vi);
+    assert_eq!(saved.window_size, WindowSizePreset::Large);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn localized_preferences_preview_cancel_and_apply_without_saving_jobs(cx: &mut TestAppContext) {
     use preferences::{Language, Style};
     let _locale = locale::lock_component_locale_for_test();

@@ -5,11 +5,16 @@ on:
     paths:
       - '.github/workflows/windows-studio-minimized.yml'
       - '.github/scripts/smoke-windows-studio-minimized.py'
+      - '.github/scripts/windows-studio-presets.py'
       - 'crates/w2g-platform/src/win32.rs'
+      - 'crates/w2g-platform/src/session.rs'
       - 'crates/w2g-studio/src/root.rs'
       - 'crates/w2g-studio/src/root/**'
       - 'crates/w2g-studio/src/shell/window.rs'
-      - 'crates/w2g-studio/src/shell/window/tests.rs'
+      - 'crates/w2g-studio/src/shell/window/**'
+      - 'crates/w2g-studio-core/src/preferences.rs'
+      - 'crates/w2g-studio-settings/src/view/general.rs'
+      - 'crates/w2g-studio-settings/src/pickers.rs'
   workflow_dispatch:
 
 permissions:
@@ -48,6 +53,6 @@ jobs:
           cache-on-failure: true
       - name: Build native Studio host
         run: cargo build --locked -p weibo2gphotos --features gpui-studio --bin weibo2gphotos
-      - name: Exercise minimized startup and authenticated Show
-        timeout-minutes: 5
+      - name: Verify native presets, minimized startup and authenticated Show
+        timeout-minutes: 8
         run: python -I -B .github/scripts/smoke-windows-studio-minimized.py target/debug/weibo2gphotos.exe

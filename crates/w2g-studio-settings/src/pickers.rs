@@ -6,10 +6,16 @@ use w2g_desktop::types::{CleanupScheduleSnapshot, ScheduleDto, ScheduledCleanup}
 use w2g_platform::desktop_config::CleanupModeSettings;
 use w2g_studio_core::appearance::{DarkTheme, LightTheme, ThemeVariant};
 use w2g_studio_core::notices::NoticeSource;
-use w2g_studio_core::preferences::{FontCatalog, Language, Style, Typeface};
+use w2g_studio_core::preferences::{FontCatalog, Language, Style, Typeface, WindowSizePreset};
 use w2g_studio_core::theme::Preference;
 
 const TEXT_SIZES: [(u8, &str); 3] = [(14, "Small"), (16, "Default"), (18, "Large")];
+const WINDOW_SIZES: [(WindowSizePreset, &str); 3] = [
+    (WindowSizePreset::Compact, "Small (960 × 560)"),
+    (WindowSizePreset::Standard, "Standard (1280 × 720)"),
+    (WindowSizePreset::Large, "Large (1600 × 900)"),
+];
+
 #[derive(Clone)]
 pub(super) struct PickerItem<T> {
     value: T,
@@ -126,6 +132,7 @@ pub(super) struct AppearancePickers {
     pub(super) scheme: Entity<SelectState<SchemeList>>,
     pub(super) interface_language: Entity<SelectState<AppearanceList<Language>>>,
     pub(super) text_size: Entity<SelectState<AppearanceList<u8>>>,
+    pub(super) window_size: Entity<SelectState<AppearanceList<WindowSizePreset>>>,
     pub(super) font: FontPicker,
     pub(super) language: Language,
 }
@@ -340,6 +347,14 @@ impl AppearancePickers {
             cx,
             subscriptions,
         );
+        let window_size = new_appearance_picker(
+            appearance_items(&WINDOW_SIZES, language),
+            style.window_size,
+            |style| &mut style.window_size,
+            window,
+            cx,
+            subscriptions,
+        );
         let font = FontPicker::new(&style, window, cx);
         subscriptions.push(cx.subscribe(
             &scheme,
@@ -371,6 +386,7 @@ impl AppearancePickers {
             scheme,
             interface_language,
             text_size,
+            window_size,
             font,
             language,
         }
@@ -423,6 +439,13 @@ impl AppearancePickers {
             &self.text_size,
             style.size,
             language_changed.then(|| appearance_items(&TEXT_SIZES, language)),
+            window,
+            cx,
+        );
+        sync_appearance_picker(
+            &self.window_size,
+            style.window_size,
+            language_changed.then(|| appearance_items(&WINDOW_SIZES, language)),
             window,
             cx,
         );

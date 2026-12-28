@@ -103,11 +103,6 @@ impl DesktopRuntime {
     }
 
     #[must_use]
-    pub fn window_size_path(&self) -> PathBuf {
-        self.inner.app_home.join("studio-window-size.json")
-    }
-
-    #[must_use]
     pub fn dashboard_cache_path(&self) -> PathBuf {
         self.inner.app_home.join("studio-dashboard-cache.json")
     }

@@ -14,8 +14,8 @@ normal_client_size() {
   local geometry state
   geometry=$(timeout 2 xdotool getwindowgeometry --shell "$window") || return 1
   state=$(timeout 2 xprop -id "$xid" _NET_WM_STATE) || return 1
-  grep -Fxq 'WIDTH=1200' <<<"$geometry" &&
-    grep -Fxq 'HEIGHT=700' <<<"$geometry" &&
+  grep -Fxq "WIDTH=$1" <<<"$geometry" &&
+    grep -Fxq "HEIGHT=$2" <<<"$geometry" &&
     [[ $state != *_NET_WM_STATE_MAXIMIZED_* &&
       $state != *_NET_WM_STATE_FULLSCREEN* &&
       $state != *_NET_WM_STATE_HIDDEN* ]]
@@ -33,7 +33,7 @@ enlarged_client_size() {
   timeout 2 xdotool getwindowgeometry --shell "$window" |
     awk -F= '$1 == "WIDTH" { w=$2 } $1 == "HEIGHT" { h=$2 }
       END { exit !(w ~ /^[0-9]+$/ && h ~ /^[0-9]+$/ &&
-                   w >= 1200 && h >= 700 && (w > 1200 || h > 700)) }'
+                   w >= 1280 && h >= 720 && (w > 1280 || h > 720)) }'
 }
 
 hidden_studio_window() {
@@ -43,21 +43,27 @@ hidden_studio_window() {
   [[ $result == 1 ]]
 }
 
-verify_remembered_window_size() {
-  local saved="$home/studio-window-size.json" state
-  phase='resizing the disposable normal Studio window'
-  test ! -e "$saved"
-  timeout 5 xdotool windowsize "$window" 1200 700
-  # Wait for the WM to apply the normal client size, then close immediately.
-  # The GPUI regression holds the queued frame; the native smoke verifies the
-  # real window's size on reopening without deliberately waiting for a frame.
-  wait_for_window_state normal_client_size
-  test ! -e "$saved"
-  phase='closing Studio after its normal resize'
+verify_window_presets() {
+  local state
+  if [[ $mode == window-size-roomy ]]; then
+    phase='checking the actual Large native client on the 1920x1080 fixture'
+    wait_for_window_state normal_client_size 1600 900
+    quit_over_ipc
+    finish_studio
+    cmp -s -- "$home/preferences.before" "$home/studio-preferences.json"
+    cmp -s -- "$home/window-size.before" "$home/studio-window-size.json"
+    timeout 10 "${app[@]}" album list --json >"$home/albums.after"
+    cmp -s -- "$home/albums.before" "$home/albums.after"
+    echo 'Native Studio presets passed: preferred Large opened at 1600x900 on the roomy display.'
+    return
+  fi
+  phase='checking the Large preference falls back to Standard rather than obsolete 1200x700 geometry'
+  wait_for_window_state normal_client_size 1280 720
+  phase='closing the Studio window at its effective preset'
   timeout 5 wmctrl -i -c "$xid"
   finish_studio
-  python3 -I -B "$(dirname -- "${BASH_SOURCE[0]}")/check-linux-studio-window-size.py" <"$saved"
-  cp -- "$saved" "$home/window-size.before"
+  cmp -s -- "$home/preferences.before" "$home/studio-preferences.json"
+  cmp -s -- "$home/window-size.before" "$home/studio-window-size.json"
 
   # Compare the same X11 client geometry on reopen, not logical JSON pixels
   # against server-side border sizes. Every launch must prove ownership and IPC.
@@ -65,9 +71,9 @@ verify_remembered_window_size() {
     start_studio
     managed_studio_window
     phase="restoring the normal client size before testing $state"
-    wait_for_window_state normal_client_size
+    wait_for_window_state normal_client_size 1280 720
     sleep 0.5
-    normal_client_size
+    normal_client_size 1280 720
     phase="changing Studio to $state"
     if [[ $state == fullscreen ]]; then
       timeout 5 wmctrl -i -r "$xid" -b add,fullscreen
@@ -86,7 +92,7 @@ verify_remembered_window_size() {
     fi
     if [[ $state == hidden ]]; then
       # Minimize an enlarged window, whose geometry must not replace the
-      # previous normal size. Quit through authenticated IPC while hidden.
+      # preferred preset. Quit through authenticated IPC while hidden.
       timeout 5 xdotool windowminimize "$window"
       wait_for_window_state hidden_studio_window
       enlarged_client_size
@@ -97,10 +103,11 @@ verify_remembered_window_size() {
       timeout 5 wmctrl -i -c "$xid"
     fi
     finish_studio
-    phase="checking that $state did not replace the saved size"
-    cmp -s -- "$home/window-size.before" "$saved"
+    phase="checking that $state did not replace the Large preference"
+    cmp -s -- "$home/preferences.before" "$home/studio-preferences.json"
+    cmp -s -- "$home/window-size.before" "$home/studio-window-size.json"
   done
   timeout 10 "${app[@]}" album list --json >"$home/albums.after"
   cmp -s -- "$home/albums.before" "$home/albums.after"
-  echo 'Native Studio window-size smoke passed: normal resize restored after restart; maximized, fullscreen and minimized exits preserved it.'
+  echo 'Native Studio presets passed: effective Standard on restart, obsolete geometry ignored and preferred Large preserved through maximized, fullscreen and minimized exits.'
 }

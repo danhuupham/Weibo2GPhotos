@@ -1,9 +1,7 @@
 use super::StudioRoot;
-use crate::shell::window::SizeObservation;
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, EventEmitter, Subscription, Window};
 use gpui_component::Root;
-use std::rc::Rc;
 use std::sync::Arc;
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_studio_albums::AlbumsPane;
@@ -57,16 +55,6 @@ impl StudioRoot {
         let studio = cx.new(|cx| Self::new(runtime, initially_visible, window, cx));
         Self::install_close_guard(&studio, window, cx, |_| false);
         Root::new(studio, window, cx)
-    }
-
-    pub(crate) fn observe_window_size(&mut self, observed: Rc<SizeObservation>) {
-        self.window_size_observation = Some(observed);
-    }
-
-    pub(super) fn capture_pending_window_size(&self, window: &Window) {
-        if let Some(observed) = &self.window_size_observation {
-            observed.capture_pending(window);
-        }
     }
 
     #[doc(hidden)]

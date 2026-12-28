@@ -158,6 +158,13 @@ impl SettingsPane {
                 &self.pickers.text_size,
                 Some(tr("Search options")),
             ),
+            picker(
+                "Window size",
+                "style-window-size-picker",
+                &self.pickers.window_size,
+                Some(tr("Search options")),
+            )
+            .description(tr("Studio uses a smaller size when this one does not fit.")),
             SettingItem::new(
                 tr("Reduce motion"),
                 SettingField::switch(

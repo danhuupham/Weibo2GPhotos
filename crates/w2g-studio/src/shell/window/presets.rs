@@ -1,0 +1,275 @@
+//! Top-level window policy. Internal pane dividers and typography are independent.
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::{App, Bounds, Context, Pixels, Size, Window, WindowBounds, point, px, size};
+use gpui_component::Root;
+use w2g_studio_core::preferences::{Style, WindowSizePreset};
+
+fn logical(preset: WindowSizePreset) -> Size<Pixels> {
+    let (width, height) = preset.dimensions();
+    size(px(f32::from(width)), px(f32::from(height)))
+}
+
+// Before a native frame exists, or when the compositor doesn't expose one,
+// reserve a modest border/caption allowance rather than treating the work
+// area as client space. Windows refines this with the actual frame after map.
+const FRAME_ALLOWANCE: Size<Pixels> = size(px(16.), px(48.));
+
+fn client_budget(work: Size<Pixels>, frame: Size<Pixels>) -> Size<Pixels> {
+    size(
+        (work.width - frame.width).floor().max(px(1.)),
+        (work.height - frame.height).floor().max(px(1.)),
+    )
+}
+
+// Subtract the physical frame before dividing by DPI. Dividing the outer
+// and frame extents independently can floor an exact-fit budget to e.g. 959.
+#[cfg(any(windows, test))]
+fn from_physical(work: i32, frame: i32, dpi: u32) -> Pixels {
+    let usable = i64::from(work) - i64::from(frame);
+    px((usable.saturating_mul(96) / i64::from(dpi.max(1))).max(1) as f32)
+}
+
+fn fitted(preferred: WindowSizePreset, budget: Option<Size<Pixels>>) -> Size<Pixels> {
+    let compact = logical(WindowSizePreset::Compact);
+    let Some(budget) = budget else { return compact };
+    let candidates: &[WindowSizePreset] = match preferred {
+        WindowSizePreset::Compact => &[WindowSizePreset::Compact],
+        WindowSizePreset::Standard => &[WindowSizePreset::Standard, WindowSizePreset::Compact],
+        WindowSizePreset::Large => &[
+            WindowSizePreset::Large,
+            WindowSizePreset::Standard,
+            WindowSizePreset::Compact,
+        ],
+    };
+    candidates
+        .iter()
+        .copied()
+        .map(logical)
+        .find(|candidate| candidate.width <= budget.width && candidate.height <= budget.height)
+        // Even Compact cannot fit: a system-only temporary fallback. Never
+        // write this back or install a bigger native minimum.
+        .unwrap_or_else(|| compact.min(&budget))
+}
+
+pub(super) fn startup_bounds(
+    work: Option<Bounds<Pixels>>,
+    preferred: WindowSizePreset,
+) -> WindowBounds {
+    let requested = fitted(
+        preferred,
+        work.map(|bounds| client_budget(bounds.size, FRAME_ALLOWANCE)),
+    );
+    WindowBounds::Windowed(work.map_or_else(
+        || Bounds::new(point(px(0.), px(0.)), requested),
+        |work| Bounds::centered_at(work.center(), requested),
+    ))
+}
+
+#[cfg(windows)]
+fn native_handle(window: &Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Layout {
+    preferred: WindowSizePreset,
+    work: Option<Bounds<Pixels>>,
+    budget: Option<Size<Pixels>>,
+    scale: f32,
+}
+
+#[cfg(all(test, feature = "gpui-ui-test"))]
+struct TestWorkArea(Bounds<Pixels>);
+
+#[cfg(all(test, feature = "gpui-ui-test"))]
+impl gpui::Global for TestWorkArea {}
+
+// GPUI 0.3 reports monitor/configuration changes but not the Win32 broadcast
+// for a taskbar/work-area-only update. Coalesce those in the shell and then
+// use this same UI-thread observer rather than polling or touching its HWND
+// on the message-pump thread.
+#[cfg(any(windows, all(test, feature = "gpui-ui-test")))]
+struct WorkAreaChanged;
+#[cfg(any(windows, all(test, feature = "gpui-ui-test")))]
+impl gpui::Global for WorkAreaChanged {}
+
+#[cfg(any(windows, all(test, feature = "gpui-ui-test")))]
+pub(super) fn notify_work_area_changed(cx: &mut App) {
+    cx.set_global(WorkAreaChanged);
+}
+
+impl Layout {
+    fn read(window: &Window, cx: &App) -> Self {
+        let preferred = cx
+            .try_global::<Style>()
+            .map_or_else(WindowSizePreset::default, |style| style.window_size);
+        #[cfg(windows)]
+        if let Some(metrics) =
+            native_handle(window).and_then(w2g_platform::win32::studio_window_metrics)
+        {
+            let scale = metrics.dpi as f32 / 96.;
+            // The same GetMonitorInfo call already identified the current
+            // work rectangle. Don't enumerate every display on each WM_MOVE.
+            let logical = |n: i32| px(n as f32 / scale);
+            let work = Some(Bounds::new(
+                point(logical(metrics.work_left), logical(metrics.work_top)),
+                size(logical(metrics.work_width), logical(metrics.work_height)),
+            ));
+            return Self {
+                preferred,
+                work,
+                scale,
+                budget: Some(size(
+                    from_physical(metrics.work_width, metrics.frame_width, metrics.dpi),
+                    from_physical(metrics.work_height, metrics.frame_height, metrics.dpi),
+                )),
+            };
+        }
+        let work = window.display(cx).map(|display| display.visible_bounds());
+        #[cfg(all(test, feature = "gpui-ui-test"))]
+        let work = cx.try_global::<TestWorkArea>().map(|area| area.0).or(work);
+        Self {
+            preferred,
+            work,
+            scale: window.scale_factor(),
+            budget: work.map(|a| client_budget(a.size, FRAME_ALLOWANCE)),
+        }
+    }
+}
+
+/// On Wayland, the compositor supplies configure sizes (including tiling).
+/// Do not overwrite those constraints just because a new frame or scale was
+/// reported. Still make a request on an explicit preference change.
+#[derive(Clone, Copy, PartialEq)]
+enum Reflow {
+    MonitorAware,
+    CompositorManaged,
+}
+
+struct Controller {
+    last: Cell<Option<Layout>>,
+    reflow: Reflow,
+}
+
+impl Controller {
+    fn apply(self: &Rc<Self>, window: &mut Window, cx: &mut Context<'_, Root>) {
+        if !window.is_visible() || window.is_fullscreen() || window.is_maximized() {
+            return;
+        }
+        let layout = Layout::read(window, cx);
+        let previous = self.last.replace(Some(layout));
+        if previous == Some(layout)
+            || (self.reflow == Reflow::CompositorManaged
+                && previous.is_some_and(|old| old.preferred == layout.preferred))
+        {
+            // In particular, do not override a Wayland tile on configure,
+            // scale changes, or a remap with the same preference.
+            return;
+        }
+        let target = fitted(layout.preferred, layout.budget);
+        #[cfg(windows)]
+        if native_handle(window).is_some() {
+            // SetWindowPos can synchronously dispatch window messages. Release
+            // the GPUI update borrow first. Discard obsolete work after another
+            // preview, monitor change, close, or tray transition.
+            let handle = window.window_handle();
+            let controller = Rc::clone(self);
+            cx.spawn(async move |_, cx| {
+                let native = handle
+                    .update(cx, |_, window, cx| {
+                        (controller.last.get() == Some(layout)
+                            && window.is_visible()
+                            && !window.is_fullscreen()
+                            && !window.is_maximized()
+                            && Layout::read(window, cx) == layout)
+                            .then(|| native_handle(window))
+                            .flatten()
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(hwnd) = native {
+                    let width = (f32::from(target.width) * layout.scale).round() as i32;
+                    let height = (f32::from(target.height) * layout.scale).round() as i32;
+                    if !w2g_platform::win32::fit_studio_window(hwnd, width, height) {
+                        // The window may have been hidden/moved between observations.
+                        // Retry on the next native event, never in a busy loop.
+                        controller.last.set(None);
+                    }
+                }
+            })
+            .detach();
+            return;
+        }
+        if window.bounds().size != target {
+            window.resize(target);
+        }
+    }
+}
+
+pub(crate) fn observe_presets(
+    window: &mut Window,
+    cx: &mut Context<'_, Root>,
+    apply_initial: bool,
+) {
+    let reflow = if cx.compositor_name() == "Wayland" {
+        Reflow::CompositorManaged
+    } else {
+        Reflow::MonitorAware
+    };
+    observe_with_reflow(window, cx, apply_initial, reflow);
+}
+
+fn observe_with_reflow(
+    window: &mut Window,
+    cx: &mut Context<'_, Root>,
+    apply_initial: bool,
+    reflow: Reflow,
+) {
+    let controller = Rc::new(Controller {
+        last: Cell::new(None),
+        reflow,
+    });
+    if apply_initial && reflow == Reflow::MonitorAware {
+        controller.apply(window, cx);
+    } else {
+        // Startup already requested its fitted bounds; if Wayland configured
+        // a different tile, accept it. Also honor explicit demo viewports.
+        controller.last.set(Some(Layout::read(window, cx)));
+    }
+    #[cfg(any(windows, all(test, feature = "gpui-ui-test")))]
+    {
+        let observer = Rc::clone(&controller);
+        cx.observe_global_in::<WorkAreaChanged>(window, move |_, window, cx| {
+            observer.apply(window, cx)
+        })
+        .detach();
+    }
+    let observer = Rc::clone(&controller);
+    cx.observe_global_in::<Style>(window, move |_, window, cx| observer.apply(window, cx))
+        .detach();
+    let observer = Rc::clone(&controller);
+    cx.observe_window_bounds(window, move |_, window, cx| observer.apply(window, cx))
+        .detach();
+    let observer = Rc::clone(&controller);
+    cx.observe_window_display(window, move |_, window, cx| {
+        observer.apply(window, cx);
+    })
+    .detach();
+    cx.observe_window_visibility(window, move |_, visibility, window, cx| {
+        if visibility.is_visible() {
+            controller.apply(window, cx);
+        } else if controller.reflow == Reflow::MonitorAware {
+            controller.last.set(None);
+        }
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests;

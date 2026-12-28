@@ -19,25 +19,27 @@ and [GPUI Kit coding skill](../../.agents/skills/gpui-kit/SKILL.md).
 
 ### Shell layout and shortcuts
 
-The resizable
-[Studio window](../../crates/w2g-studio/src/shell/window.rs) initially
-starts centered, targeting 80% of the usable display area in each dimension
-(in logical pixels), up to 1600 × 900. It retains its minimum size of
-960 × 560. The 80% target leaves room for the window frame when the minimum
-size permits. Studio requests no more than the usable area, but that
-minimum can leave too little room for the frame or exceed the available
-display area. Normal exit remembers its last
-visible normal window size in the app home's `studio-window-size.json`.
-Studio samples resize geometry and state together after queued events. If a
-resize is still pending at an accepted close, tray hide, or explicit quit, it
-captures the current normal size before the window stops presenting frames.
-Hidden, maximized, and fullscreen windows do not replace the remembered size.
-The next launch centers it on the current primary display, retaining each
-remembered client dimension smaller than the usable area and using the
-first-launch size for a dimension that would fill or exceed the area.
-A near-full remembered client dimension may leave too little room for the
-native frame. Position, maximized or
-fullscreen state, and selections are not saved. Select a workspace from the left
+Select a [Studio window](../../crates/w2g-studio/src/shell/window.rs) size
+in **Settings → Appearance & accessibility → Window size**. Small (960 × 560), Standard (1280 × 720,
+the default), and Large (1600 × 900) are **client** sizes in logical pixels;
+the native frame is additional. A preset changes the window, not text size
+or display scaling. On Windows the native frame cannot be freely resized or
+maximized; the window can still be moved, minimized or reopened from the tray.
+On Linux the current GPUI X11/Wayland backends leave manual resizing and
+tiling to the window manager or compositor. On Wayland, Studio requests its
+preset on launch and when the user changes or cancels a size preview. It
+does not attempt to override the compositor's configured size when the
+window is tiled, moved between outputs, or remapped at the same preference.
+
+Studio uses a smaller preset when the preferred one would not fit the
+monitor's work area. If none fits it requests a temporarily smaller window
+rather than insisting on 960 × 560. A temporary fallback does not change the
+preference: the preferred size can be used again on a larger display.
+Wayland may require a different size selection or reopening Studio to request a new fitted client size. The
+preset is stored alongside appearance in the local Studio preferences, not
+derived from the last window bounds. The obsolete `studio-window-size.json`
+does not override it. Position, maximized/fullscreen state and selections
+are not restored. Select a workspace from the left
 rail, or use the shortcuts below. The expanded rail shows number shortcuts and
 local connection status. It collapses to icons in narrow windows. The rail
 waits for valid native window bounds during hidden startup so its navigation
@@ -54,11 +56,27 @@ follows the window appearance reported by the operating system. You can also
 search for **Cycle color scheme** or **Refresh Studio** in Quick Launcher.
 Refresh reloads the current workspace just like the toolbar button.
 
-The native X11 window-size smoke closes after the window manager reports a
-normal resize, without deliberately waiting for another frame. It compares
-restored X11 client dimensions and confirms that maximized, fullscreen and
-minimized shutdown paths preserve the saved size. The GPUI window-size tests
-also cover a queued resize that has not been sampled by a frame.
+The hosted Windows minimized-start smoke checks the restored native client
+size at its observed DPI, native-frame containment within the current monitor's
+work area, Minimize/Maximize button availability, and whether real non-client
+hit tests on the window edges advertise resizing. It sends a title-bar
+double-click only to the verified Studio window and confirms it stays at
+the preset with the same navigation. On a monitor fitting Standard the smoke
+also uses the real Settings selector to preview Small, measures both
+clients at the same DPI and HWND with 18px text, confirms all six visible
+navigation rows in the compact Settings preview, cancels the preview, and
+confirms Standard and Dashboard navigation return. A disposable hosted Windows runner may
+temporarily use an enumerated supported mode selected against DPI, work area
+and an estimated frame, restored on exit. The actual HWND verifies the fit
+with its measured frame and DPI. If the available monitor still cannot fit
+Standard, the transition is reported as unsupported, not as a native transition pass. This does not test global Snap
+shortcuts or desktop drag gestures.
+The X11 smoke compares a Large client on a 1920 × 1080 display with its
+fallback to Standard on a 1600 × 900 display. It checks that obsolete
+dimensions are ignored and left unchanged, and the preferred size survives
+restart and maximized, fullscreen and minimized exits.
+These are isolated test environments, not proof for every desktop compositor
+or physical mixed-DPI monitor configuration.
 
 | Shortcut | Action |
 | :--- | :--- |
@@ -349,7 +367,8 @@ downloading anything. If a chosen family is unavailable, Studio uses the system
 font without discarding your choice. Album Status count cells use tabular
 digits in the active font when native shaping confirms equal advances;
 otherwise they try the bundled monospace face or GPUI Kit's monospace family.
-Textual cells inherit the active font.
+Textual cells inherit the active font. **Window size** previews the selected
+preset independently of text size; cancelling restores the prior preference.
 Select **Apply appearance and language** (or press Ctrl/Cmd+S on **Appearance
 & accessibility**) to save all pending previews, or **Cancel preview** to
 restore the last saved values.
@@ -357,13 +376,14 @@ Resetting appearance defaults does not reset the selected language.
 
 ```json
 {
-  "version": 6,
+  "version": 7,
   "color_scheme": "dark",
   "light_theme": "aurora-light",
   "dark_theme": "solarized-dark",
   "language": "system",
   "font": "system",
   "size": 16,
+  "window_size": "standard",
   "reduce_motion": false
 }
 ```
@@ -374,8 +394,10 @@ light theme ID for `light_theme`, `default` or a bundled dark theme ID for
 For `font`, use `system`, `sans` (IBM Plex Sans), `serif` (IBM Plex Serif), or
 a named family object (`{"family": "..."}`). Only the selected value is saved,
 never the installed font list. All bundled themes work offline and each picker
-only offers themes that match its mode. An unreadable or legacy preferences
-file falls back to defaults.
+only offers themes that match its mode. `window_size` accepts `compact`,
+`standard` or `large`. A valid version 6 file retains the previous appearance
+and language and starts at Standard; unreadable or unsupported preferences
+fall back to defaults.
 
 Studio uses [`rust-i18n`](../../crates/w2g-studio-core/src/lib.rs) following GPUI
 Kit's i18n architecture (`rust_i18n::i18n!("locales", fallback = "en")`,

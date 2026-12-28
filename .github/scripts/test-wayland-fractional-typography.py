@@ -67,7 +67,8 @@ class FractionalTests(unittest.TestCase):
                 "crates/w2g-studio/src/root.rs",
                 "crates/w2g-studio/src/root/chrome.rs",
                 "crates/w2g-studio/src/shell/window.rs",
-                "crates/w2g-studio/src/shell/window/tests.rs",
+                "crates/w2g-studio/src/shell/window/presets.rs",
+                "crates/w2g-studio/src/shell/window/presets/tests.rs",
                 "crates/w2g-studio/Cargo.toml",
                 "crates/w2g-studio-core/Cargo.toml",
                 "crates/w2g-studio-core/src/theme.rs",
@@ -234,6 +235,23 @@ class FractionalTests(unittest.TestCase):
                 states.contains.side_effect = lambda flag, absent=missing: flag is not absent
                 self.assertIsNone(driver.fractional_dialog_bounds(scope, matching, atspi))
             states.contains.side_effect = lambda flag: flag in (visible, showing)
+
+    def test_crash_diagnostics_report_only_exit_status_and_allowlisted_category(self):
+        for content, expected in [
+                (b"thread 'sensitive-path' panicked at private-data", "rust-panic"),
+                (b"Wayland protocol error on private object", "protocol-error"),
+                (b"private report without a known error", "unclassified")]:
+            with self.subTest(expected=expected), redirect_stdout(io.StringIO()) as output:
+                process = Mock()
+                process.poll.return_value = 101
+                stderr = io.BytesIO(b"x" * 70000 + content)
+                driver.report_unexpected_exit("Studio", process, stderr)
+                self.assertEqual(output.getvalue(), f"Wayland fixture exit: Studio, status=101, category={expected}\n")
+        process = Mock()
+        process.poll.return_value = None
+        with redirect_stdout(io.StringIO()) as output:
+            driver.report_unexpected_exit("Studio", process)
+            self.assertEqual(output.getvalue(), "")
 
     def test_fractional_modes_reject_wrong_binary_and_mode_before_launch(self):
         def binary(name, exists=True):

@@ -5,6 +5,7 @@ import ctypes as c
 from ctypes import wintypes as w
 from contextlib import closing
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -14,10 +15,19 @@ import subprocess
 import sys
 import tempfile
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+def load_preset_journey():
+    spec = importlib.util.spec_from_file_location("native_presets", Path(__file__).with_name("windows-studio-presets.py"))
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
 
 TITLE = "Weibo2GPhotos Studio"
 ALBUM = "Synthetic Studio smoke"
+# Win32 window styles. A disabled resize frame must not also disable minimize.
+WS_THICKFRAME, WS_MAXIMIZEBOX, WS_MINIMIZEBOX = 0x40000, 0x10000, 0x20000
 NAVIGATION = ("Dashboard", "Issues", "History", "Photos", "Albums", "Settings")
 DASHBOARD_CONTROL = "3D"  # Default Dashboard-only upload-activity chart range button.
 UIA_NAMES = NAVIGATION + (DASHBOARD_CONTROL,)
@@ -192,15 +202,19 @@ def valid_bounds(node, client):
             and client[1] <= rect[1] and rect[1] + rect[3] <= client[1] + client[3])
 
 
-def navigation_ready(nodes, client):
+def navigation_ready(nodes, client, workspace="Dashboard"):
     rows = []
     for name in NAVIGATION:
         matches = [node for node in nodes if node.get("kind") == "ControlType.TreeItem"
                    and node.get("name") == name]
         if (len(matches) != 1 or not valid_bounds(matches[0], client) or matches[0].get("enabled") is not True
-                or matches[0].get("selected") is not (name == "Dashboard")):
+                or matches[0].get("selected") is not (name == workspace)):
             return False
         rows.append(matches[0]["rect"])
+    # The Compact Settings preview must keep all six rows, while the
+    # Dashboard requires its independent chart control as well.
+    if workspace != "Dashboard":
+        return all(a[1] + a[3] <= b[1] for a, b in zip(rows, rows[1:]))
     # Independently require a real Dashboard chart control in the main workspace.
     chart = [node for node in nodes if node.get("kind") == "ControlType.Button"
              and node.get("name") == DASHBOARD_CONTROL]
@@ -219,7 +233,93 @@ def navigation_summary(nodes, client):
             f"{len(chart)} chart controls, {sum(valid_bounds(node, client) for node in chart)} in client")
 
 
+def fixed_style(style):
+    return bool(style & WS_MINIMIZEBOX) and not (style & (WS_THICKFRAME | WS_MAXIMIZEBOX))
+
+
+def compact_client(width, height, dpi):
+    # Width/height are physical pixels on a per-monitor-v2 observation thread.
+    # Allow a fractional-pixel rounding difference, not a title bar or frame.
+    return dpi > 0 and all(abs(physical - logical * dpi / 96) <= 1
+                           for physical, logical in ((width, 960), (height, 560)))
+
+
+def unavailable_caption_control(state):
+    # STATE_SYSTEM_UNAVAILABLE | STATE_SYSTEM_INVISIBLE | STATE_SYSTEM_OFFSCREEN.
+    return bool(state & 0x18001)
+
+
+def pack_screen_point(x, y):
+    require(-32768 <= x <= 32767 and -32768 <= y <= 32767, "hosted hit-test range invalid")
+    return ((y & 0xffff) << 16) | (x & 0xffff)
+
+
 def self_test():
+    presets = load_preset_journey()
+    def display_mode(width, height, bits=32, frequency=60):
+        mode = presets.DisplayMode()
+        mode.width, mode.height, mode.bits, mode.frequency = width, height, bits, frequency
+        return mode
+
+    original = display_mode(1024, 768)
+    modes = [display_mode(1366, 768), display_mode(1600, 900),
+             display_mode(1440, 900), display_mode(1920, 1080),
+             display_mode(1920, 1080, bits=16)]
+    fits, candidates = presets.display_mode_candidates(modes, original, (1024, 728), 96)
+    require(not fits and [(mode.width, mode.height) for mode in candidates] ==
+            [(1440, 900), (1600, 900), (1920, 1080)], "did not include supported intermediate display sizes")
+    fits, candidates = presets.display_mode_candidates(modes, original, (1024, 728), 120)
+    require(not fits and [(mode.width, mode.height) for mode in candidates] == [(1920, 1080)],
+            "display selection failed to reserve frame, DPI and work area")
+    fits, candidates = presets.display_mode_candidates(modes, display_mode(1600, 900), (1600, 860), 96)
+    require(fits and not candidates, "current fitting display must remain unchanged")
+    require(presets.fits_client((1536, 832), (16, 48), 96, (1280, 720))
+            and not presets.fits_client((1280, 693), (16, 48), 96, (1280, 720))
+            and not presets.fits_client((1536, 832), (16, 48), 120, (1280, 720))
+            and presets.matches_client((0, 0, 1600, 900), 120, (1280, 720)),
+            "preset fixture fit or DPI geometry predicate rejected expected behavior")
+    require(pack_screen_point(-2, 3) == 0x0003fffe and pack_screen_point(2, -3) == 0xfffd0002,
+            "native screen point did not preserve signed coordinates")
+    require(all(unavailable_caption_control(state) for state in (1, 0x8000, 0x10000, 0x100001))
+            and not unavailable_caption_control(0) and not unavailable_caption_control(0x100000),
+            "caption availability predicate accepted an enabled maximize button")
+    # Stand-in uses the same caption routine; no WinDLL, HWND or native input.
+    def title_bar(_, info):
+        info._obj.rect = w.RECT(100, 10, 1000, 40)
+        info._obj.state[3] = 1
+        return True
+
+    def hit_test(_, message, _wparam, _lparam, _flags, _timeout, result):
+        result._obj.value = 2 if message == 0x84 else 0
+        return 1
+
+    api = Mock()
+    api.GetTitleBarInfo.side_effect = title_bar
+    api.IsZoomed.return_value = False
+    api.SendMessageTimeoutW.side_effect = hit_test
+    owned = Mock()
+    with patch(f"{__name__}.client_box", return_value=[100, 40, 960, 560]), patch.object(
+            time, "monotonic", side_effect=[0., 0.5]):
+        verify_caption_double_click(api, 123, owned, [100, 40, 960, 560])
+    messages = [call.args[:4] for call in api.SendMessageTimeoutW.call_args_list]
+    require(messages == [(123, 0x84, 0, pack_screen_point(550, 25)),
+                         (123, 0xA3, 2, pack_screen_point(550, 25))],
+            "caption sequence must contain exactly one targeted double-click on a proven hit")
+    api.SendMessageTimeoutW.reset_mock()
+    owned.side_effect = [None, None, RuntimeError("lost owner")]
+    try:
+        verify_caption_double_click(api, 123, owned, [100, 40, 960, 560])
+    except RuntimeError as error:
+        require(str(error) == "lost owner", "unexpected stand-in caption safety failure")
+    else:
+        raise RuntimeError("caption probe accepted a lost owner")
+    require(api.SendMessageTimeoutW.call_count == 1, "caption double-click sent after ownership changed")
+    require(fixed_style(WS_MINIMIZEBOX) and not any(fixed_style(style) for style in
+            (0, WS_MAXIMIZEBOX, WS_MINIMIZEBOX | WS_THICKFRAME, WS_MINIMIZEBOX | WS_MAXIMIZEBOX)),
+            "native style predicate accepted absent minimize or an unlocked window")
+    require(compact_client(960, 560, 96) and compact_client(1200, 700, 120) and compact_client(1440, 840, 144)
+            and not compact_client(1280, 720, 96) and not compact_client(1200, 700, 96)
+            and not compact_client(0, 0, 0), "physical compact preset predicate did not respect DPI")
     rows = [dict(kind="ControlType.TreeItem", name=name, visible=True, enabled=True,
                  selected=name == "Dashboard", rect=[12, 40 + index * 30, 120, 28])
             for index, name in enumerate(NAVIGATION)]
@@ -229,6 +329,11 @@ def self_test():
     client = [0, 0, 900, 600]
     ready = lambda nodes: navigation_ready(nodes, client)
     require(ready(nodes), "valid stand-in navigation rejected")
+    compact_settings = [dict(row, selected=row["name"] == "Settings") for row in rows]
+    require(navigation_ready(compact_settings, client, "Settings")
+            and not navigation_ready(rows, client, "Settings")
+            and not navigation_ready(compact_settings[:-1], client, "Settings"),
+            "Compact Settings navigation predicate accepted wrong or missing row")
     require(not ready(nodes[1:]), "missing row accepted")
     require(not ready(nodes + rows[:1]), "duplicate row accepted")
     require(not ready([dict(rows[0], visible=False)] + nodes[1:]), "hidden row accepted")
@@ -302,6 +407,14 @@ def self_test():
     print("Stand-in navigation predicate and bounded polling passed (no native application or desktop access).")
 
 
+class MonitorInfo(c.Structure):
+    _fields_ = (("size", w.DWORD), ("screen", w.RECT), ("work", w.RECT), ("flags", w.DWORD))
+
+
+class TitleBarInfo(c.Structure):
+    _fields_ = (("size", w.DWORD), ("rect", w.RECT), ("state", w.DWORD * 6))
+
+
 def native_api():
     api = c.WinDLL("user32", use_last_error=True)
     callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
@@ -311,6 +424,13 @@ def native_api():
         ("GetWindowTextW", c.c_int, (w.HWND, w.LPWSTR, c.c_int)),
         ("IsWindowVisible", w.BOOL, (w.HWND,)),
         ("IsIconic", w.BOOL, (w.HWND,)),
+        ("IsZoomed", w.BOOL, (w.HWND,)),
+        ("GetTitleBarInfo", w.BOOL, (w.HWND, c.POINTER(TitleBarInfo))),
+        ("GetWindowLongW", w.LONG, (w.HWND, c.c_int)),
+        ("GetWindowRect", w.BOOL, (w.HWND, c.POINTER(w.RECT))),
+        ("MonitorFromWindow", w.HANDLE, (w.HWND, w.DWORD)),
+        ("GetMonitorInfoW", w.BOOL, (w.HANDLE, c.POINTER(MonitorInfo))),
+        ("SendMessageTimeoutW", c.c_ssize_t, (w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, c.POINTER(c.c_size_t))),
         ("GetClientRect", w.BOOL, (w.HWND, c.POINTER(w.RECT))),
         ("ClientToScreen", w.BOOL, (w.HWND, c.POINTER(w.POINT))),
         ("SetThreadDpiAwarenessContext", w.HANDLE, (w.HANDLE,)),
@@ -331,6 +451,73 @@ def client_box(api, hwnd):
     require(api.ClientToScreen(hwnd, c.byref(origin)) and api.ClientToScreen(hwnd, c.byref(end))
             and end.x > origin.x and end.y > origin.y, "restored client screen bounds unavailable")
     return [origin.x, origin.y, end.x - origin.x, end.y - origin.y]
+
+
+def verify_fixed_native_frame(api, hwnd):
+    require(fixed_style(api.GetWindowLongW(hwnd, -16)), "Studio must retain Minimize without Maximize or resizing frame")
+    rect = w.RECT()
+    require(api.GetWindowRect(hwnd, c.byref(rect)) and rect.left < rect.right and rect.top < rect.bottom,
+            "restored window rectangle unavailable")
+    monitor = MonitorInfo()
+    monitor.size = c.sizeof(monitor)
+    nearest = api.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+    require(nearest and api.GetMonitorInfoW(nearest, c.byref(monitor)), "owned window monitor work area unavailable")
+    work = monitor.work
+    require(work.left <= rect.left and rect.right <= work.right and work.top <= rect.top and rect.bottom <= work.bottom,
+            "restored outer window extends beyond its monitor work area")
+    # Ask only our owned window how it would handle its perimeter. These
+    # synchronous WM_NCHITTEST queries inject no pointer or keyboard input.
+    left, top, right, bottom = rect.left, rect.top, rect.right - 1, rect.bottom - 1
+    for x in (left, (left + right) // 2, right):
+        for y in (top, (top + bottom) // 2, bottom):
+            if x not in (left, right) and y not in (top, bottom):
+                continue
+            result = c.c_size_t()
+            point = pack_screen_point(x, y)
+            require(api.SendMessageTimeoutW(hwnd, 0x84, 0, point, 2, 500, c.byref(result)),
+                    "owned native frame hit test timed out")
+            require(result.value not in range(10, 18), "native window edge still advertises dragging to resize")
+
+
+def verify_caption_double_click(api, hwnd, assert_owned, client):
+    assert_owned()
+    require(not api.IsZoomed(hwnd), "Studio maximized before caption double-click")
+    title = TitleBarInfo()
+    title.size = c.sizeof(title)
+    require(api.GetTitleBarInfo(hwnd, c.byref(title)), "native title bar information unavailable")
+    require(not unavailable_caption_control(title.state[2]) and unavailable_caption_control(title.state[3]),
+            "native caption must permit Minimize but not Maximize")
+    area = title.rect
+    require(area.left < area.right and area.top < area.bottom, "native caption has no screen area")
+    # Use an actual caption hit, not a coordinate that may name a control on a
+    # different theme/DPI. Only this owned HWND receives our messages.
+    caption = None
+    for fraction in (2, 3, 1):
+        point = pack_screen_point(area.left + (area.right - area.left) * fraction // 4,
+                                  (area.top + area.bottom) // 2)
+        result = c.c_size_t()
+        assert_owned()
+        require(api.SendMessageTimeoutW(hwnd, 0x84, 0, point, 2, 500, c.byref(result)),
+                "native title bar hit test timed out")
+        if result.value == 2:  # HTCAPTION
+            caption = point
+            break
+    require(caption is not None, "no safe native HTCAPTION point found")
+    assert_owned()
+    result = c.c_size_t()
+    # A real WM_NCLBUTTONDBLCLK at HTCAPTION, not global pointer injection.
+    require(api.SendMessageTimeoutW(hwnd, 0xA3, 2, caption, 2, 1000, c.byref(result)),
+            "owned caption double-click timed out")
+    # Do not retry the input. Allow the native window message queue to settle
+    # while refusing even an intermediate maximized state or changed bounds.
+    deadline = time.monotonic() + 0.5
+    while True:
+        assert_owned()
+        require(not api.IsZoomed(hwnd) and client_box(api, hwnd) == client,
+                "caption double-click maximized or resized Studio")
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(0.05)
 
 
 def owned_window(api, callback, pid, *, expected_title=TITLE):
@@ -392,7 +579,7 @@ def uia_preflight():
     print("Local Framework UIA assembly preflight passed (no app launch).", flush=True)
 
 
-def run(binary):
+def run(binary, presets):
     uia_preflight()
     print("Phase: establish native probe", flush=True)
     api, callback = native_api()
@@ -417,8 +604,8 @@ def run(binary):
 
         (home / "config.toml").write_text("[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = false\n", encoding="utf-8")
         (home / "studio-preferences.json").write_text(json.dumps(dict(
-            version=6, color_scheme="dark", light_theme="default", dark_theme="default",
-            language="en", font="sans", size=16, reduce_motion=True)), encoding="utf-8")
+            version=7, color_scheme="dark", light_theme="default", dark_theme="default",
+            language="en", font="sans", size=18, reduce_motion=True, window_size="standard")), encoding="utf-8")
         print("Phase: verify empty Credential Manager", flush=True)
         check_auth()  # Production Windows uses Credential Manager, not the Linux credential-file backend.
         print("Phase: seed and snapshot synthetic fixture", flush=True)
@@ -492,14 +679,46 @@ def run(binary):
                             require(owned_window(api, callback, child.pid) == hwnd and api.IsWindowVisible(hwnd)
                                     and not api.IsIconic(hwnd), "Studio visibility changed during UIA assertion")
                             dpi = api.GetDpiForWindow(hwnd)
-                            require(dpi > 0, "restored client DPI unavailable")
+                            expected = ((1280, 720) if presets.client_can_fit(api, hwnd, sys.modules[__name__], dpi)
+                                        else (960, 560))
+                            require(presets.matches_client(client, dpi, expected),
+                                    "hosted window did not restore the expected Standard or Compact fallback")
+                            verify_fixed_native_frame(api, hwnd)
                             print(f"Restored hosted Studio client {client[2]}x{client[3]}, DPI={dpi}", flush=True)
                             break
                 time.sleep(0.2)
             else:
                 raise RuntimeError(f"restored owned Studio did not expose six visible navigation rows and Dashboard ({last_uia})")
 
-            print("Phase: native navigation verified; request authenticated Quit", flush=True)
+            print("Phase: verify caption double-click cannot maximize the owned window", flush=True)
+
+            def assert_owned_normal():
+                require(child.poll() is None and owned_window(api, callback, child.pid) == hwnd
+                        and api.IsWindowVisible(hwnd) and not api.IsIconic(hwnd),
+                        "caption probe lost ownership or normal visibility")
+
+            verify_caption_double_click(api, hwnd, assert_owned_normal, client)
+            stage_path.unlink(missing_ok=True)
+            after = uia_client(home, uia_env, READ_UIA, 20.)
+            assert_owned_normal()
+            require(after.returncode == 0 and navigation_ready(parse_uia_rows(after.stdout), client)
+                    and not api.IsZoomed(hwnd) and client_box(api, hwnd) == client,
+                    "native caption double-click changed client geometry or navigation")
+            # This checks caption and resize-frame paths, not global Snap
+            # shortcuts/desktop drag gestures; never inject global input here.
+            print("Phase: verify runtime preset selection and cancellation", flush=True)
+            changed = presets.verify(api, hwnd, assert_owned_normal, sys.modules[__name__], home, uia_env, client)
+            if changed:
+                stage_path.unlink(missing_ok=True)
+                after = uia_client(home, uia_env, READ_UIA, 20.)
+                assert_owned_normal()
+                final_client = client_box(api, hwnd)
+                require(after.returncode == 0 and navigation_ready(parse_uia_rows(after.stdout), final_client)
+                        and not api.IsZoomed(hwnd) and presets.matches_client(final_client, dpi, (1280, 720)),
+                        "native preset cancellation did not restore Standard and Dashboard navigation")
+                print("Native Settings preset transition PASS: Standard → Compact → Cancel → Standard, "
+                      "same HWND/DPI, all six navigation rows preserved at 18px.", flush=True)
+            print("Phase: native navigation and fixed caption verified; request authenticated Quit", flush=True)
             quit_reply = json.loads(cli("quit", "--json", timeout=20))
             require(quit_reply["ok"] is True and quit_reply["exited"] is True, "authenticated Quit failed")
             require(child.wait(timeout=15) == 0, "Studio did not exit cleanly")
@@ -515,7 +734,8 @@ def run(binary):
             if child.poll() is None:
                 child.kill()  # Only our disposable fixture's known process.
                 child.wait(timeout=10)
-    print("Native Windows Studio passed: hidden start, real duplicate-launch Show, same HWND/PID, six visible navigation rows and Dashboard, clean Quit, unchanged synthetic data.")
+    print("Native Windows Studio base smoke passed: hidden start, real duplicate-launch Show, same HWND/PID, fixed effective client preset with native resizing and Maximize unavailable, unchanged geometry and navigation after caption double-click, six visible navigation rows and Dashboard, clean Quit, unchanged synthetic data.")
+    print("Runtime Settings preset transition: " + ("PASS" if changed else "UNSUPPORTED (not tested)."))
 
 
 if __name__ == "__main__":
@@ -532,7 +752,9 @@ if __name__ == "__main__":
             require(len(sys.argv) == 2, "expected path to built host binary")
             binary = Path(sys.argv[1]).resolve(strict=True)
             require(binary.is_file() and binary.name == "weibo2gphotos.exe", "expected weibo2gphotos.exe")
-            run(binary)
+            presets = load_preset_journey()
+            with presets.roomy_hosted_desktop():
+                run(binary, presets)
     except RuntimeError as error:
         raise SystemExit(f"Native minimized Studio smoke failed: {error}") from None
     except (OSError, ValueError, KeyError, TypeError, AttributeError, c.ArgumentError, sqlite3.Error, subprocess.TimeoutExpired) as error:
