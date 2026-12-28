@@ -386,14 +386,15 @@ Select **Apply appearance and language** (or press Ctrl/Cmd+S on **Appearance
 restore the last saved values.
 Resetting appearance defaults does not reset the selected language.
 
-Switching top-level workspaces briefly accents the toolbar divider beneath the
-new heading. The destination, hit targets, and focus change immediately. The
-cue uses Kit's fast motion token (120 ms by default) in four paint steps;
-refreshing or switching between the two Albums tabs does not restart it.
-**Reduce motion** suppresses the cue, including an in-flight transition. Kit
-continues to own tab indicators, switches, dialogs, sheets, and loading
-feedback. Gallery rows, notification text, and confirmation actions do not
-gain an extra animation.
+Switching to Issues, History, or Settings briefly accents the toolbar divider
+beneath the new heading. The destination, hit targets, and focus change
+immediately. The cue uses Kit's fast motion token (120 ms by default) in four
+steps. Dashboard, Photos, and both Albums tabs keep their immediate selected
+state with no extra animation wake; GPUI's uncached workspace layout would
+otherwise redraw a full chart, gallery, or roster at each step. Refreshing
+does not restart a cue. **Reduce motion** suppresses it, including an
+in-flight transition. Kit continues to own tab indicators, switches, dialogs,
+sheets, and loading feedback.
 
 ```json
 {

@@ -270,6 +270,7 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
             );
             assert_eq!(visual.debug_bounds("photos-media-0"), Some(media));
 
+            let before = footer_text_node_ids(&tree(visual));
             pane.update(visual, |pane, cx| {
                 pane.filters.order = PhotoSortOrder::Score;
                 let page = pane.page.as_mut().unwrap();
@@ -279,76 +280,99 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
             });
             settle_gallery_layout(visual);
             let labels = tree(visual);
-            assert!(labels.contains(&format!("{}: 100.0", language.translate("Photo score"))));
+            assert!(labels.contains(&format!("{} 100.0", language.translate("Score"))));
             assert!(labels.contains(language.translate("Uploaded")));
             assert!(labels.contains("★") && labels.contains("Live"));
-            assert_score_footer_fit(visual, language, true);
-            for (selectors, status) in [
-                (
-                    ("photos-score-status-1", "photos-album-title-1"),
-                    "No face found",
-                ),
-                (
-                    ("photos-score-status-2", "photos-album-title-2"),
-                    "Many faces",
-                ),
+            assert!(labels.contains("Mùa thu Hà Nội 微博精选"));
+            assert!(!labels.contains("score-summary"));
+            assert_eq!(footer_text_node_ids(&labels), before);
+            assert_score_footer_fit(visual, language);
+            for (selector, status) in [
+                ("photos-footer-heading-1", "No face found"),
+                ("photos-footer-heading-2", "Many faces"),
             ] {
-                assert_score_status_fit(visual, selectors, language.translate(status));
+                assert_score_status_fit(visual, selector, language.translate(status));
             }
             assert_eq!(
                 pane.read_with(visual, |pane, _| pane.selection.selected.len()),
                 1
             );
         }
-        // At the smallest supported fallback tile, the value must still fit
-        // next to Select even if an unusually wide font elides the label.
+        // At the smallest supported fallback tile, the complete score
+        // label and value must still fit next to Select.
         visual.simulate_resize(size(px(640.), px(480.)));
         visual.run_until_parked();
         pane.update(visual, |pane, cx| {
             pane.selection.clear();
             pane.filters.order = PhotoSortOrder::Score;
             populate_grid(pane, &fixture).unwrap();
+            let page = pane.page.as_mut().unwrap();
+            page.items[1].status = "no_face".to_owned();
+            page.items[2].status = "multi_face".to_owned();
             cx.notify();
         });
         settle_gallery_layout(visual);
         let media = visual.debug_bounds("photos-media-0").unwrap();
         assert!(media.size.width <= px(130.));
-        assert_score_footer_fit(visual, language, false);
+        assert_score_footer_fit(visual, language);
+        assert_score_status_fit(
+            visual,
+            "photos-footer-heading-1",
+            language.translate("No face found"),
+        );
+        assert_score_status_fit(
+            visual,
+            "photos-footer-heading-2",
+            language.translate("Many faces"),
+        );
     }
 }
 
 #[cfg(debug_assertions)]
-fn assert_score_footer_fit(
-    cx: &mut VisualTestContext,
-    language: Language,
-    require_full_label: bool,
-) {
-    let group = cx.debug_bounds("photos-score-0").unwrap();
-    let label = cx.debug_bounds("photos-score-label-0").unwrap();
-    let value = cx.debug_bounds("photos-score-value-0").unwrap();
+fn footer_text_node_ids(tree: &str) -> std::collections::BTreeSet<String> {
+    let tree: serde_json::Value = serde_json::from_str(tree).unwrap();
+    let element_ids =
+        ["tile-heading", "tile-details"].map(|id| format!("{:?}", gpui::ElementId::from(id)));
+    let ids: std::collections::BTreeSet<_> = tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|node| {
+            element_ids
+                .iter()
+                .any(|element| node["element_id"].as_str() == Some(element))
+        })
+        .map(|node| {
+            assert_eq!(node["aria"]["role"], "Label");
+            // The JSON object's short keys are ephemeral traversal aliases.
+            // Compare the actual platform accessibility node IDs instead.
+            node["accesskit_id"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert!(ids.len() >= 2);
+    ids
+}
+
+#[cfg(debug_assertions)]
+fn assert_score_footer_fit(cx: &mut VisualTestContext, language: Language) {
+    let details = cx.debug_bounds("photos-footer-details-0").unwrap();
     let select = cx.debug_bounds("photos-select-0").unwrap();
-    assert!(label.size.width > px(0.) && value.size.width > px(0.));
-    assert!(label.left() >= group.left() && label.right() <= value.left());
-    assert!(value.right() <= group.right() && group.right() <= select.left());
+    assert!(details.right() <= select.left());
+    assert_footer_text_fits(
+        cx,
+        details,
+        &format!("{} 100.0", language.translate("Score")),
+    );
     assert_score_status_fit(
         cx,
-        ("photos-score-status-0", "photos-album-title-0"),
+        "photos-footer-heading-0",
         language.translate("Uploaded"),
     );
-    if require_full_label {
-        assert_footer_text_fits(cx, label, language.translate("Score"));
-    }
 }
 
 #[cfg(debug_assertions)]
-fn assert_score_status_fit(
-    cx: &mut VisualTestContext,
-    selectors: (&'static str, &'static str),
-    text: &str,
-) {
-    let status = cx.debug_bounds(selectors.0).unwrap();
-    let title = cx.debug_bounds(selectors.1).unwrap();
-    assert!(status.right() <= title.left());
+fn assert_score_status_fit(cx: &mut VisualTestContext, selector: &'static str, text: &str) {
+    let status = cx.debug_bounds(selector).unwrap();
     assert_footer_text_fits(cx, status, text);
 }
 

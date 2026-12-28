@@ -438,6 +438,7 @@ impl PhotosPane {
                 index,
                 photo,
                 self.filters.order,
+                size < f32::from(window.rem_size()) * 10.,
                 select_button,
                 cx,
             ))
@@ -480,6 +481,7 @@ impl PhotosPane {
         index: usize,
         photo: &PhotoItem,
         order: PhotoSortOrder,
+        narrow: bool,
         select_button: Button,
         cx: &mut Context<'_, Self>,
     ) -> Stateful<Div> {
@@ -501,78 +503,47 @@ impl PhotosPane {
             _ => cx.theme().muted_foreground,
         };
         let status = photo_status_label(&photo.status);
-        let mut details = status.to_string();
         let short_status = match photo.status.as_str() {
             "no_face" => tr("No face found"),
             "multi_face" => tr("Many faces"),
             "trashed" => tr("Trash"),
             _ => status.as_ref(),
         };
-        if photo.is_favorite != 0 {
-            details.push_str(" · ★");
-        }
-        if photo.live_video_url.is_some() {
-            details.push_str(" · Live");
-        }
+        let flags = match (photo.is_favorite != 0, photo.live_video_url.is_some()) {
+            (true, true) => " · ★ · Live",
+            (true, false) => " · ★",
+            (false, true) => " · Live",
+            (false, false) => "",
+        };
         let scored = order == PhotoSortOrder::Score;
-        let dot = || div().size_1p5().flex_none().rounded_full().bg(status_dot);
         let color = if photo.status == "failed" {
             cx.theme().danger
         } else {
             cx.theme().muted_foreground
         };
-        // Score sorting reserves the metadata row for the value and Select,
-        // while the title row prioritizes an explicit status over the album
-        // name. The complete album, status and flags remain in the tooltip.
-        let metadata = if scored {
+        // Keep the same two accessible text nodes for every sort. In the
+        // narrowest cards, the status takes precedence over secondary context.
+        let (heading, details, tooltip) = if scored {
+            let heading = format!("{short_status}{flags} · {title}");
             let value = format!("{:.1}", photo.photo_score);
-            let summary = format!("{title} · {details} · {}: {value}", tr("Photo score"));
-            div()
-                .id("score-summary")
-                .role(Role::Group)
-                .aria_label(summary.clone())
-                .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(summary.clone()).build(window, cx)
-                })
-                .debug_selector(move || format!("photos-score-{index}"))
-                .flex()
-                .items_center()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .text_xs()
-                .text_color(color)
-                .child(
-                    div()
-                        .debug_selector(move || format!("photos-score-label-{index}"))
-                        .min_w_0()
-                        .truncate()
-                        .child(tr("Score")),
-                )
-                .child(numeric_font_in(
-                    div()
-                        .debug_selector(move || format!("photos-score-value-{index}"))
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .child(gpui::text!(value)),
-                    cx,
-                ))
-                .into_any_element()
-        } else {
-            numeric_font_in(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .truncate()
-                    .text_xs()
-                    .text_color(color)
-                    .child(gpui::text!(details)),
-                cx,
+            (
+                heading,
+                format!("{} {value}", tr("Score")),
+                Some(format!(
+                    "{title} · {status}{flags} · {}: {value}",
+                    tr("Photo score"),
+                )),
             )
-            .into_any_element()
+        } else {
+            (title.to_owned(), format!("{status}{flags}"), None)
         };
         div()
             .id(footer_id)
+            .when_some(tooltip, |footer, summary| {
+                footer.tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(summary.clone()).build(window, cx)
+                })
+            })
             .flex()
             .h(px(TILE_FOOTER_HEIGHT))
             .flex_none()
@@ -582,62 +553,21 @@ impl PhotosPane {
             .px_1p5()
             .child(
                 div()
-                    .flex()
-                    .items_center()
+                    .debug_selector(move || format!("photos-footer-heading-{index}"))
                     .min_w_0()
-                    .when(scored, |header| {
-                        header.child(
-                            div()
-                                .debug_selector(move || format!("photos-score-status-{index}"))
-                                .flex_none()
-                                .max_w_full()
-                                .truncate()
-                                .text_xs()
-                                .text_color(color)
-                                .child(gpui::text!(short_status.to_owned())),
-                        )
-                    })
-                    .child(
-                        // Secondary context may shrink or elide on small tiles,
-                        // so it cannot squeeze the status below its text width.
-                        div()
-                            .flex()
-                            .items_center()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .when(scored, |context| context.pl_1().gap_1())
-                            .child(
-                                div()
-                                    .debug_selector(move || format!("photos-album-title-{index}"))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(gpui::text!(title.to_owned())),
-                            )
-                            .when(scored && photo.is_favorite != 0, |context| {
-                                context.child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(color)
-                                        .child("★"),
-                                )
-                            })
-                            .when(scored && photo.live_video_url.is_some(), |context| {
-                                context.child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(color)
-                                        .child("Live"),
-                                )
-                            }),
-                    ),
+                    .when_else(
+                        scored && narrow,
+                        // Do not let an ellipsis consume the final glyph of
+                        // the status when it just fits a 130 px tile.
+                        |header| header.whitespace_nowrap().overflow_hidden(),
+                        Styled::truncate,
+                    )
+                    .when_else(
+                        scored,
+                        |header| header.text_xs().text_color(color),
+                        |header| header.text_sm().font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(gpui::text!(id = "tile-heading", heading)),
             )
             .child(
                 div()
@@ -646,8 +576,20 @@ impl PhotosPane {
                     .justify_between()
                     .gap_1()
                     .min_w_0()
-                    .when(!scored, |row| row.child(dot()))
-                    .child(metadata)
+                    .when(!scored, |row| {
+                        row.child(div().size_1p5().flex_none().rounded_full().bg(status_dot))
+                    })
+                    .child(
+                        div()
+                            .debug_selector(move || format!("photos-footer-details-{index}"))
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_xs()
+                            .text_color(color)
+                            .when(!scored, |element| numeric_font_in(element, cx))
+                            .child(gpui::text!(id = "tile-details", details)),
+                    )
                     .child(select_button),
             )
     }

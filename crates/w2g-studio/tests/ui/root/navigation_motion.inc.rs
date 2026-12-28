@@ -47,11 +47,11 @@ fn switching_workspaces_only_animates_a_bounded_toolbar_cue(cx: &mut TestAppCont
                     theme::update(app, style, window.appearance());
                 });
                 // Interrupt the first two cues before a clock tick.
-                for key in ["4", "5", "3"] {
+                for key in ["6", "5", "4"] {
                     cx.simulate_keystrokes(key);
                     cx.run_until_parked();
                 }
-                assert_eq!(studio.read_with(cx, |root, _| root.page), Workspace::Albums);
+                assert_eq!(studio.read_with(cx, |root, _| root.page), Workspace::Issues);
                 let geometry = |cx: &mut gpui::VisualTestContext| {
                     [
                         "studio-rail",
@@ -81,9 +81,25 @@ fn switching_workspaces_only_animates_a_bounded_toolbar_cue(cx: &mut TestAppCont
                     let aria = &node["aria"];
                     aria["role"] == "TreeItem"
                         && aria["selected"] == true
-                        && aria["label"] == language.translate("Albums")
+                        && aria["label"] == language.translate("Issues")
                 }));
-                // Selecting the Albums status subtab must not replay the top-level cue.
+                // A new library destination cancels an unfinished cue rather than
+                // paying for extra layouts of a chart, photo grid or album roster.
+                for (key, destination) in [
+                    ("1", Workspace::Dashboard),
+                    ("2", Workspace::Photos),
+                    ("3", Workspace::Albums),
+                ] {
+                    cx.simulate_keystrokes("5");
+                    cx.run_until_parked();
+                    assert!(cue_alpha(cx) > 0.);
+                    cx.simulate_keystrokes(key);
+                    cx.run_until_parked();
+                    assert_eq!(studio.read_with(cx, |root, _| root.page), destination);
+                    assert!(cx.debug_bounds("workspace-nav-cue").is_none());
+                }
+                let shell = geometry(cx);
+                // Selecting the Albums status subtab must not arm a top-level cue.
                 click(cx, "albums-status-tab");
                 assert_eq!(
                     studio.read_with(cx, |root, _| root.page),
@@ -141,7 +157,58 @@ fn reduce_motion_switch_interrupts_and_does_not_replay_the_current_workspace(
 }
 
 #[gpui::test]
-fn gallery_selection_scroll_and_io_stay_stable_during_motion_and_overlays(cx: &mut TestAppContext) {
+fn initial_platform_reduce_motion_overrides_saved_off_for_lightweight_cues(
+    cx: &mut TestAppContext,
+) {
+    use preferences::{Language, Style};
+
+    let _locale = locale::lock_component_locale_for_test();
+    let home = tempfile::tempdir().unwrap();
+    let runtime = fixture_runtime(home.path());
+    let saved = Style::default().with_language(Language::En);
+    assert!(!saved.reduce_motion);
+    let path = runtime.preferences_path();
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+
+    // Seed the platform-reported preference before Studio's first theme
+    // update; exercise the real persisted preference loader.
+    cx.update(|app| {
+        app.set_reduce_motion(true);
+        StudioRoot::load_preferences(&runtime)(app);
+        assert!(app.reduce_motion());
+        assert!(!Style::current(app).reduce_motion);
+    });
+    let clock = cx.background_executor.clone();
+    let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+    cx.simulate_accessibility_activation();
+    assert!(cx.update(|_, app| app.reduce_motion() && !Style::current(app).reduce_motion));
+
+    // Use destinations that would visibly animate when the effective motion
+    // flag is false. A heavy library destination would be a vacuous control.
+    let duration = cx.update(|_, app| app.theme().motion_tokens().duration_fast);
+    for (key, destination) in [("5", Workspace::History), ("4", Workspace::Issues)] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(studio.read_with(cx, |root, _| root.page), destination);
+        for advance in [duration / 2, duration] {
+            assert!(cx.debug_bounds("workspace-nav-cue").is_none());
+            assert_eq!(cue_alpha(cx), 0.);
+            clock.advance_clock(advance);
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("workspace-nav-cue").is_none());
+        assert_eq!(cue_alpha(cx), 0.);
+    }
+    assert!(cx.update(|_, app| app.reduce_motion() && !Style::current(app).reduce_motion));
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[gpui::test]
+fn gallery_selection_scroll_and_io_stay_stable_during_navigation_and_overlays(
+    cx: &mut TestAppContext,
+) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
     use w2g_core::net::sina_cdn::CdnError;
@@ -176,9 +243,12 @@ fn gallery_selection_scroll_and_io_stay_stable_during_motion_and_overlays(cx: &m
     // Compact Photos intentionally scrolls the body; wide pages fit their viewport.
     cx.simulate_resize(size(px(960.), px(560.)));
     cx.run_until_parked();
-    cx.simulate_keystrokes("2");
+    cx.simulate_keystrokes("5");
     cx.run_until_parked();
     assert!(cue_alpha(cx) > 0.);
+    cx.simulate_keystrokes("2");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("workspace-nav-cue").is_none());
     let photos = studio.read_with(cx, |root, _| root.photos.clone().unwrap());
     assert_eq!(
         photos.read_with(cx, |p, _| p.page.as_ref().unwrap().total),
@@ -209,7 +279,6 @@ fn gallery_selection_scroll_and_io_stay_stable_during_motion_and_overlays(cx: &m
         "{saved:?}"
     );
     let opener = cx.update(|w, app| w.focused(app).expect("focused gallery control"));
-    let mut last_alpha = cue_alpha(cx);
     for (open, launcher) in [(LAUNCHER_KEY, true), ("ctrl-j", false)] {
         cx.simulate_keystrokes(open);
         cx.run_until_parked();
@@ -223,15 +292,10 @@ fn gallery_selection_scroll_and_io_stay_stable_during_motion_and_overlays(cx: &m
         assert!(studio.read_with(cx, |s, _| active(s)));
         let overlay = cx.update(|w, app| w.focused(app).expect("focused overlay control"));
         assert_ne!(overlay, opener);
-        // A real native-animation wake happens with the overlay still open.
+        // A light route's canceled cue must not replay over the gallery.
         clock.advance_clock(Duration::from_millis(30));
         cx.run_until_parked();
-        let now = cue_alpha(cx);
-        assert!(
-            now < last_alpha && now > 0.,
-            "cue advanced from {last_alpha} to {now}"
-        );
-        last_alpha = now;
+        assert!(cx.debug_bounds("workspace-nav-cue").is_none());
         assert!(studio.read_with(cx, |s, _| active(s)));
         assert!(cx.update(|w, _| overlay.is_focused(w)));
         assert_eq!(state(cx), saved);
@@ -250,5 +314,55 @@ fn gallery_selection_scroll_and_io_stay_stable_during_motion_and_overlays(cx: &m
         );
         assert_eq!(cx.debug_bounds("photos-body"), Some(body));
     }
+    assert_eq!(cue_alpha(cx), 0.);
+}
+
+#[gpui::test]
+fn lightweight_navigation_cue_keeps_overlay_focus_and_settles(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let home = tempfile::tempdir().unwrap();
+    let runtime = fixture_runtime(home.path());
+    let clock = cx.background_executor.clone();
+    let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+    cx.simulate_resize(size(px(960.), px(560.)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("5");
+    cx.run_until_parked();
+    let opener = cx.update(|w, app| w.focused(app).expect("focused workspace"));
+    let mut previous = cue_alpha(cx);
+    assert!(previous > 0.);
+    for (open, launcher) in [(LAUNCHER_KEY, true), ("ctrl-j", false)] {
+        cx.simulate_keystrokes(open);
+        cx.run_until_parked();
+        let active = |s: &StudioRoot| {
+            if launcher {
+                s.launcher_open()
+            } else {
+                s.activity_open
+            }
+        };
+        assert!(studio.read_with(cx, |s, _| active(s)));
+        let overlay = cx.update(|w, app| w.focused(app).expect("focused overlay"));
+        assert_ne!(overlay, opener);
+        // A real stepped wake happens while the overlay is open.
+        clock.advance_clock(Duration::from_millis(30));
+        cx.run_until_parked();
+        let now = cue_alpha(cx);
+        assert!(
+            now < previous && now > 0.,
+            "cue advanced from {previous} to {now}"
+        );
+        previous = now;
+        assert!(studio.read_with(cx, |s, _| active(s)));
+        assert!(cx.update(|w, _| overlay.is_focused(w)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |s, _| !s.launcher_open() && !s.activity_open));
+        assert!(cx.update(|w, _| opener.is_focused(w)));
+    }
+    clock.advance_clock(Duration::from_millis(120));
+    cx.run_until_parked();
     assert_eq!(cue_alpha(cx), 0.);
 }
