@@ -1,6 +1,7 @@
 # CLI, modes and automation
 
 [Project home](../README.md) ·
+[Small local reports](#inspect-local-state-with-small-reports) ·
 [Bind a destination](#bind-a-google-photos-destination) ·
 [Inspect one album](#inspect-one-album) ·
 [Settings](#edit-global-settings) ·
@@ -8,6 +9,29 @@
 [Studio CLI equivalents](#use-studio-workflows-from-the-cli) ·
 [Schedules & startup](#configure-schedules-and-windows-startup-from-the-cli) ·
 [All docs](README.md)
+
+## Inspect local state with small reports
+
+Use `--toon` for compact reports (`--json` for parsers). For development, point
+`--home` at an existing isolated synthetic library, without overrides to real
+database or config paths. Start with totals; request details only as needed:
+
+```powershell
+$fixture = "<isolated synthetic home>"
+weibo2gphotos --home "$fixture" stats --toon
+# Only run the follow-up commands you need.
+weibo2gphotos --home "$fixture" status --toon
+weibo2gphotos --home "$fixture" album list --filter "Album" --limit 5 --toon
+weibo2gphotos --home "$fixture" photo list --album "Album" --status pending --limit 5 --brief --toon
+weibo2gphotos --home "$fixture" photo show --uid 1000000001 --pid "PHOTO_PID" --toon
+weibo2gphotos --home "$fixture" sync --plan --album "Album" --toon
+```
+
+Replace sample names and IDs with fixture values. `photo list --brief` returns
+only `uid`, `pid` and `status` per photo, keeping filters and pagination (including
+totals). Omit it for full rows. `--limit 5` means five photos per page; read the
+returned totals before fetching another page. Use `sync --plan`, not `--dry-run`, for local-only
+inspection; a dry run can use the network and save discovery state.
 
 ## Bind a Google Photos destination
 
@@ -114,9 +138,11 @@ takes a TOML value. Arrays and tables replace the entire field. Use
 `--unset section.key` to restore its default. All three commands support
 `--json` and `--toon`.
 
-Repeat `--collection` once per choice to replace the selection in that order,
-including any unsupported entries. Use `--unset search_trash.collections` to
-clear it. Changes can affect the next scheduled cleanup.
+Use `--collection` only with names from `config collections`. Repeating it
+replaces the entire saved list, drops any old unsupported entries and keeps
+each selected name once, in selection order. To clear the list, use
+`--unset search_trash.collections` instead. Changes can affect the next
+scheduled cleanup.
 
 `config set`, `schedule set` and `photo set-cover` save locally as soon as they
 succeed. They reject `--dry-run` without saving anything.
@@ -186,7 +212,6 @@ in `[search_trash.keywords]`. Run `weibo2gphotos schedule show` to verify the
 "$w2g" album cover-candidates --album "My album" --json
 "$w2g" photo preview --uid 1000000001 --pid PHOTO_ID --file preview.jpg --json
 "$w2g" watch check --json
-"$w2g" watch run --apply --json
 ```
 
 `watch check` reads the chronological Weibo feed without enqueuing, uploading,
@@ -199,8 +224,12 @@ them to Google Photos. It needs both credentials, uses the configured watch
 interval unless `--interval-minutes` is given, and does not change your
 configuration or start scheduled cleanup. Its JSON output is one object per
 line. The watcher pauses on invalid settings until the configuration is fixed.
-Stop it with Ctrl+C or SIGTERM. Do not launch it alongside Studio for the same
-database.
+Do not launch it alongside Studio for the same database. To start the live
+watcher, run it separately; stop it with Ctrl+C or SIGTERM:
+
+```bash
+"$w2g" watch run --apply --json
+```
 
 `dashboard`, `issues`, and `album cover-candidates` read local SQLite state. The
 shortlist returns ranked photo IDs for each album target, not credentials.
@@ -216,8 +245,12 @@ number of posts scanned.
 
 ```bash
 "$w2g" schedule show --json
+```
+
+To enable scheduled sync at 08:00 and 18:30, change the saved settings:
+
+```bash
 "$w2g" schedule set --sync on --sync-at 08:00,18:30 --json
-"$w2g" schedule run --apply --json
 ```
 
 Only the selected settings change; surrounding TOML comments are kept. Enabling
@@ -228,9 +261,10 @@ empty `--sync-at` or `--trash-at` to clear fixed times, use `0` to turn off an
 hourly interval, and use `--cleanup-mode` (`search-and-trash`,
 `archive-to-trash`, or `both`) to choose which passes the cleanup clock may run.
 The [scope rules](design/operations.md#scheduled-jobs) still apply. Times use
-the host's local time zone. On a cloud host, set the process time zone if it
-should not use the host default. The next-run values from `schedule show` are
-estimates for a fresh scheduler, not the state of an already-running one.
+the host's local time zone. A Linux service can set `TZ` to override it;
+Windows uses the OS time zone, not a process `TZ` override. The next-run
+values from `schedule show` are estimates for a fresh scheduler, not the
+state of an already-running one.
 
 Run `schedule run --apply` in the foreground under your service manager.
 `--allow-maintenance` allows the configured

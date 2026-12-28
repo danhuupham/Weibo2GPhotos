@@ -113,8 +113,9 @@ Studio shows progress and exposes the stop actions for running jobs. The
 runtime owns graceful shutdown and rejects jobs blocked by other work.
 Activity starts with running jobs and indicates when Studio is idle or locked.
 The latest result, scheduled runs and shortcuts follow. The sheet scales with text
-size. It uses the Dashboard snapshot and lists every accepted job, including
-jobs outside the two toolbar summaries. **Refresh status** and **Copy
+size. It lists accepted jobs from the Dashboard snapshot. The toolbar's
+**Activity** button shows a dot for an active sync or maintenance job and a
+warning icon when another process owns the library lock. **Refresh status** and **Copy
 diagnostics** stay in the footer while the job list scrolls. The report
 includes job and connection states, version, platform and known counts.
 It excludes raw errors, progress messages, paths, identifiers and names.
@@ -307,8 +308,10 @@ the new read completes.
 #### Settings
 
 [SettingsPane](../../crates/w2g-studio-settings/src/lib.rs)
-keeps [drafts](../../crates/w2g-studio-settings/src/state.rs) and passes a
-single `SettingsState` to the [settings view](../../crates/w2g-studio-settings/src/view.rs).
+shares one Kit `SettingsState` across the [settings view](../../crates/w2g-studio-settings/src/view.rs).
+The four global library pages keep [independent drafts](../../crates/w2g-studio-settings/src/library.rs);
+saving a page passes only its [configuration group](../../crates/w2g-desktop/src/config_service/library.rs)
+to the settings service.
 Each `SettingPage` groups related controls in a `SettingGroup`. Related library
 fields share a row when space allows and wrap as the window narrows or text
 size increases. Items in one draft share English, Vietnamese and unaccented

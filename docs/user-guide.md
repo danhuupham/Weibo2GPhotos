@@ -4,7 +4,7 @@
 [Linux CLI](linux.md#headless-linux-x86_64) ·
 [Linux Studio](linux.md#build-linux-studio) ·
 [CLI & automation](cli-and-automation.md) ·
-[Settings](#check-your-settings) · [Troubleshooting](#troubleshooting) ·
+[Dashboard](#read-the-dashboard) · [Settings](#check-your-settings) · [Troubleshooting](#troubleshooting) ·
 [Album commands](#inspect-albums-and-photos) · [All docs](README.md)
 
 ## Check your settings
@@ -60,6 +60,16 @@ authenticated request, a credential change or an app restart. A separate
 `auth status` command checks its own local settings. Use `status --json` to
 inspect a running Studio session. **Clear** removes only the keyring entry.
 
+## Read the Dashboard
+
+Select **Uploaded** or **Pending** to open Photos filtered to that status.
+**Filtered & errors** opens Issues, not a list of every filtered photo.
+**Albums** opens the album workspace.
+
+Change the range in **Upload activity** to see uploads for that period.
+**Photo status** still counts the whole library: select a status row to see
+the matching photos. Open **Activity** (Ctrl+J) for jobs and upcoming schedules.
+
 ## Customize Studio
 
 Press **6** outside a text field to open **Settings**. Search in English or
@@ -74,6 +84,13 @@ operating system at launch and falls back to English. Album names stay as
 entered. Type in **Default font** to find an installed or bundled family. If a
 selected font is missing on this machine, Studio keeps your choice and uses the
 system font. You can also change text size and reduce motion.
+
+**Window size** previews the size of the app without changing text size:
+Small (960 × 560), Standard (1280 × 720, the default), or Large (1600 × 900)
+in logical pixels, excluding the frame. Studio requests a smaller window when
+your choice does not fit, without overwriting it. Windows allows moving and
+minimizing, but not free resizing or maximizing. On Linux, the window manager
+can still resize or tile Studio.
 
 **Apply appearance and language** saves all pending appearance and language
 previews in `studio-preferences.json` in the app home. **Cancel preview**

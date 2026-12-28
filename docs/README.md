@@ -11,6 +11,7 @@
 | I want to… | Start here |
 | :--- | :--- |
 | Set up the app | [Windows x64 Studio and CLI](../README.md#build) · [Linux x86_64 CLI](linux.md#headless-linux-x86_64) · [Linux Studio](linux.md#build-linux-studio) · [Check credentials](user-guide.md#check-your-settings) |
+| Read or adjust Studio | [Dashboard totals and filters](user-guide.md#read-the-dashboard) · [Window size, themes and text](user-guide.md#customize-studio) · [Activity and recovery](user-guide.md#review-activity-and-recover-photos) |
 | Run a sync | [Inspect the sync plan](cli-and-automation.md#inspect-one-album) · [Set up Linux sync](linux.md#set-up-linux-sync) · [Schedules](cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli) |
 | Fix a problem | [Check settings](user-guide.md#check-your-settings) · [Troubleshooting](user-guide.md#troubleshooting) |
 | Manage a library | [Album commands](user-guide.md#inspect-albums-and-photos) · [Preview changes](user-guide.md#preview-album-and-photo-changes) · [State database](design/storage-and-run-safety.md#the-state-database) |
@@ -55,15 +56,15 @@ and schema definitions.
 | :--- | :--- |
 | Google Photos | [Authentication](reference/gphotos-rpc.md#authentication-and-request-headers) · [RPC endpoints](reference/gphotos-rpc.md#endpoint-catalog) · [Rate limits](reference/gphotos-rpc.md#quota-buckets-and-rate-limits) · [Where limits are set](reference/gphotos-rpc.md#where-limits-and-pacing-are-set) · [Search schema](reference/gphotos-rpc.md#search-query-schema-and-server-behavior) |
 | Sina CDN (`sinaimg.cn`) | [Image sizes](reference/sina-cdn.md#size-prefixes) · [URL format](reference/sina-cdn.md#request-shape) · [Where sizes are set](reference/sina-cdn.md#where-the-sizes-are-set) |
-| CLI | [Commands and flags](../crates/weibo2gphotos/src/cli.rs) |
-| Global settings (`config.toml`) | [Example TOML](../config.example.toml) · [Loader](../crates/w2g-core/src/config.rs) · [Profiles](../crates/w2g-core/src/config_profiles.rs) · [Desktop preferences](../crates/w2g-platform/src/desktop_config.rs) |
-| SQLite (`state.sqlite3`) | [Schema and indexes](../crates/w2g-db/src/schema.rs) · [`SCHEMA_VERSION`](../crates/w2g-core/src/constants.rs) · [`require_current_schema`](../crates/w2g-db/src/readonly.rs) |
+| CLI flags, settings and SQLite | [Canonical source files](CODEBASE_MAP.md#source-of-truth) · [Example TOML](../config.example.toml) |
 
 ## For agents
 
-Start with [AGENTS.md](../AGENTS.md) and the [task map](CODEBASE_MAP.md#task-map).
-Use the [task-specific skills](#shared-agent-skills) and
-[offline tests](CODEBASE_MAP.md#offline-tests) as needed.
+Start with [AGENTS.md](../AGENTS.md). For development, use the single
+[task map](CODEBASE_MAP.md#task-map) for source and test entry points instead
+of reading this entire index. For local inspection, use
+[bounded CLI reports](cli-and-automation.md#inspect-local-state-with-small-reports).
+Load only the skill matching the task.
 
 ## Shared agent skills
 

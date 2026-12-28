@@ -33,7 +33,21 @@ struct PhotoListJson<'a> {
     page: i64,
     per_page: i64,
     pages: i64,
-    items: &'a [PhotoItem],
+    items: PhotoRows<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum PhotoRows<'a> {
+    Full(&'a [PhotoItem]),
+    Brief(Vec<BriefPhoto<'a>>),
+}
+
+#[derive(Serialize)]
+struct BriefPhoto<'a> {
+    uid: &'a str,
+    pid: &'a str,
+    status: &'a str,
 }
 
 #[derive(Serialize)]
@@ -179,7 +193,20 @@ pub(crate) fn cmd_photo_list(
                 page: page.page,
                 per_page: page.per_page,
                 pages: page.pages,
-                items: &page.items,
+                items: if args.brief {
+                    PhotoRows::Brief(
+                        page.items
+                            .iter()
+                            .map(|item| BriefPhoto {
+                                uid: &item.uid,
+                                pid: &item.pid,
+                                status: &item.status,
+                            })
+                            .collect(),
+                    )
+                } else {
+                    PhotoRows::Full(&page.items)
+                },
             },
         )?;
     } else {
@@ -192,6 +219,10 @@ pub(crate) fn cmd_photo_list(
             page.items.len()
         )?;
         for item in &page.items {
+            if args.brief {
+                writeln!(out, "  {}:{}  [{}]", item.uid, item.pid, item.status)?;
+                continue;
+            }
             let alb = item.album_name.as_deref().unwrap_or("-");
             let note = item
                 .last_error

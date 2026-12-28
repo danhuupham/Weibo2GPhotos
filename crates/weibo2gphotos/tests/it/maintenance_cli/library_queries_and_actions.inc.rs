@@ -106,6 +106,74 @@ fn toon_reports_match_json_and_keep_exit_codes() {
 }
 
 #[test]
+fn photo_list_brief_projects_only_identity_and_status_with_the_same_page() {
+    let _log_guard = w2g_core::lock_mutex(LOG_TEST_LOCK);
+    let (dir, _, _) = seed_photo_cli_workspace();
+    let run = |filters: &[&str], flags: &[&str]| {
+        let args = [
+            "weibo2gphotos",
+            "--home",
+            dir.path().to_str().unwrap(),
+            "photo",
+            "list",
+        ];
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let code = run_with_args_io(
+            args.into_iter()
+                .chain(filters.iter().copied())
+                .chain(flags.iter().copied()),
+            &mut stdout,
+            &mut stderr,
+        );
+        assert!(stderr.is_empty());
+        (code, String::from_utf8(stdout).unwrap())
+    };
+    for filters in [
+        &["--status", "trashed"][..],
+        &["--per-page", "2", "--page", "2"][..],
+        &["--post-id", "not_a_real_post"][..],
+    ] {
+        let (code, full) = run(filters, &["--json"]);
+        assert_eq!(code, 0);
+        let mut expected: Value = serde_json::from_str(&full).unwrap();
+        let items = expected["items"].as_array_mut().unwrap();
+        if filters[0] != "--post-id" {
+            assert!(!items.is_empty());
+        } else {
+            assert!(items.is_empty());
+        }
+        for item in items {
+            assert!(item.get("last_error").is_some());
+            *item = json!({"uid": item["uid"], "pid": item["pid"], "status": item["status"]});
+        }
+        for format in ["--json", "--toon"] {
+            let (code, brief) = run(filters, &["--brief", format]);
+            assert_eq!(code, 0);
+            let value: Value = if format == "--json" {
+                serde_json::from_str(&brief).unwrap()
+            } else {
+                toon_format::decode_strict(&brief).unwrap()
+            };
+            assert_eq!(value, expected);
+        }
+    }
+
+    let (code, text) = run(&["--status", "trashed"], &["--brief"]);
+    assert_eq!(code, 0);
+    assert!(text.contains("200:pid_trashed  [trashed]"));
+    assert!(!text.contains("note="));
+    for format in ["--json", "--toon"] {
+        let (full_code, full_error) = run(&["--db", "not-a-database"], &[format]);
+        assert_ne!(full_code, 0);
+        assert_eq!(
+            run(&["--db", "not-a-database"], &["--brief", format]),
+            (full_code, full_error)
+        );
+    }
+}
+
+#[test]
 fn cli_photo_list_and_show_emit_agent_friendly_json() {
     let _log_guard = w2g_core::lock_mutex(LOG_TEST_LOCK);
     let (dir, cfg_path, db_path) = seed_photo_cli_workspace();

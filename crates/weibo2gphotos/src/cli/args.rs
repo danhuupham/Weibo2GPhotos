@@ -481,6 +481,11 @@ pub enum PhotoSubcommand {
 
 #[derive(Debug, Args)]
 pub struct PhotoListArgs {
+    #[arg(
+        long,
+        help = "Show only UID, PID and status per row; pagination is unchanged"
+    )]
+    pub brief: bool,
     #[arg(long, help = "Filter by album name")]
     pub album: Option<String>,
     #[arg(long, help = "Filter by Weibo account UID")]

@@ -5,8 +5,8 @@ We follow
 The checks and merge settings below are specific to Weibo2GPhotos.
 
 Use [private reporting](SECURITY.md) for vulnerabilities. For public issues,
-choose the [bug report](.github/ISSUE_TEMPLATE/bug_report.md) or
-[feature request](.github/ISSUE_TEMPLATE/feature_request.md) template.
+choose the [bug report](https://github.com/danhuupham/Weibo2GPhotos/issues/new?template=bug_report.md) or
+[feature request](https://github.com/danhuupham/Weibo2GPhotos/issues/new?template=feature_request.md) template.
 Use sample data and redact personal details.
 
 ## Prepare a change
@@ -72,10 +72,10 @@ the native and headless builds. The
 `ci-report` for matching open pull requests. Check its commit before relying
 on the results.
 
-[Scorecard](.github/workflows/scorecard.yml) reports supply-chain health.
-[Coverage](.github/workflows/coverage.yml) runs headless Linux tests from
-`main` and publishes line coverage to Codecov. These are periodic reports,
-not merge gates.
+[Scorecard](.github/workflows/scorecard.yml) runs on pushes to `main` and
+weekly. [Coverage](.github/workflows/coverage.yml) runs weekly or by manual
+dispatch on `main` and publishes headless Linux test coverage to Codecov.
+Neither is a PR merge gate.
 
 ## Album shard property fuzzing
 
