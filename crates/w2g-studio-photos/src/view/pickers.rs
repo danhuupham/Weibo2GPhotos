@@ -18,7 +18,7 @@ use w2g_db::queries::PhotoSortOrder;
 use w2g_studio_core::input::{modal_open, number, studio_input_with_inert};
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::preferences::Language;
-use w2g_studio_core::theme::{language, paint_scope};
+use w2g_studio_core::theme::{language, paint_scope, shortcut_tooltip};
 
 const SORTS: &[(PhotoSortOrder, &str)] = &[
     (PhotoSortOrder::Newest, "Newest taken"),
@@ -496,7 +496,7 @@ impl PhotosPane {
                         .size_full()
                         .icon(IconName::RefreshCw)
                         .accessibility_label(label)
-                        .tooltip(format!("{label} (F5)"))
+                        .map(|button| shortcut_tooltip(button, "F5", label))
                         .track_focus(&self.pickers.retry_focus)
                         .disabled(disabled)
                         .debug_selector(|| "photos-picker-retry".to_owned())

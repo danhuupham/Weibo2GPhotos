@@ -10,6 +10,16 @@ fn roster_keyboard_highlight_and_confirmation_keep_the_dirty_profile(cx: &mut Te
         .expect("mount Kit Albums fixture");
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     cx.run_until_parked();
+    let surface = cx.debug_bounds("album-roster-surface").unwrap();
+    cx.update(|window, app| {
+        window.refresh();
+        window.draw(app).clear(app);
+        let bounds = surface.scale(window.scale_factor());
+        let background = gpui_component::Theme::global(app).background;
+        assert!(window.painted_quads().iter().any(|quad| {
+            quad.bounds == bounds && quad.background.as_solid() == Some(background)
+        }));
+    });
     pane.update_in(cx, |pane, window, cx| {
         pane.show_album("A synthetic".to_owned(), window, cx);
         pane.stage = Stage::Profile;

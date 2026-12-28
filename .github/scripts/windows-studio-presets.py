@@ -9,7 +9,7 @@ import time
 
 # All commands have fixed names, roles and values. No action or arbitrary data
 # from an accessibility provider is interpreted as a command.
-ACTIONS = ("settings", "appearance", "expand", "small", "cancel", "check-standard", "dashboard")
+ACTIONS = ("settings", "appearance", "expand", "small", "cancel", "check-standard", "dashboard", "minimize", "close")
 UIA_ACTION = r"""
 Mark-Stage 'from_handle'
 $hwnd = [IntPtr]([long]$env:W2G_UIA_HWND)
@@ -64,6 +64,12 @@ function Select-Target([string]$name, $role) {
     Mark-Stage 'nodes'
     $pattern.Select()
 }
+function Invoke-Button([string]$name) {
+    $target = Find-Target $name ([System.Windows.Automation.ControlType]::Button)
+    $pattern = Pattern $target ([System.Windows.Automation.InvokePattern]::Pattern)
+    $null = Owned-Root
+    $pattern.Invoke()
+}
 function Check-Value($target, [string]$expected) {
     $value = Pattern $target ([System.Windows.Automation.ValuePattern]::Pattern)
     if ($value.Current.Value -cne $expected) { throw 'Unexpected preset value' }
@@ -86,12 +92,9 @@ switch ($env:W2G_UIA_PRESET_STEP) {
     }
     'small' { Select-Target $small $CT::ListItem }
     'check-standard' { Check-Value (Find-Target 'Window size' $CT::ComboBox) $standard }
-    'cancel' {
-        $target = Find-Target 'Cancel preview' $CT::Button
-        $pattern = Pattern $target ([System.Windows.Automation.InvokePattern]::Pattern)
-        $null = Owned-Root
-        $pattern.Invoke()
-    }
+    'cancel' { Invoke-Button 'Cancel preview' }
+    'minimize' { Invoke-Button 'Minimize' }
+    'close' { Invoke-Button 'Close' }
     'dashboard' { Select-Target 'Dashboard' $CT::TreeItem }
     default { throw 'Unexpected preset test stage' }
 }
@@ -129,6 +132,14 @@ def client_can_fit(api, hwnd, smoke, dpi):
     return fits_client((work.right - work.left, work.bottom - work.top), frame, dpi, (1280, 720))
 
 
+def perform_action(step, smoke, home, env, client):
+    require(step in ACTIONS, "unexpected fixture action")
+    context = dict(env, W2G_UIA_PRESET_STEP=step, W2G_UIA_CLIENT="|".join(map(str, client)))
+    result = smoke.uia_client(home, context, smoke.UIA_INIT + UIA_ACTION + smoke.UIA_END, 18.)
+    require(result.returncode == 0 and result.stdout.decode("utf-8-sig").strip() == "PRESET_ACTION_OK",
+            f"UIA action {step} failed ({smoke.uia_failure(result.stdout)})")
+
+
 def verify(api, hwnd, assert_owned, smoke, home, env, client):
     assert_owned()
     dpi = api.GetDpiForWindow(hwnd)
@@ -138,14 +149,9 @@ def verify(api, hwnd, assert_owned, smoke, home, env, client):
     require(matches_client(client, dpi, (1280, 720)), "expected Standard before preset transition")
 
     def action(step):
-        require(step in ACTIONS, "unexpected fixture action")
         assert_owned()
-        current = smoke.client_box(api, hwnd)
-        context = dict(env, W2G_UIA_PRESET_STEP=step, W2G_UIA_CLIENT="|".join(map(str, current)))
-        result = smoke.uia_client(home, context, smoke.UIA_INIT + UIA_ACTION + smoke.UIA_END, 18.)
+        perform_action(step, smoke, home, env, smoke.client_box(api, hwnd))
         assert_owned()
-        require(result.returncode == 0 and result.stdout.decode("utf-8-sig").strip() == "PRESET_ACTION_OK",
-                f"Preset journey {step} failed ({smoke.uia_failure(result.stdout)})")
 
     def wait_size(logical):
         deadline = time.monotonic() + 8

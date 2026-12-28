@@ -11,6 +11,7 @@ use w2g_desktop::runtime::AlbumPreview;
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::route::{
     AlbumsTab, DashboardTab, HistoryTab, IssuesTab, PhotosTab, SettingsTab, StudioRoute, Workspace,
+    bind_workspace_keys,
 };
 use w2g_studio_core::theme::paint_scope;
 
@@ -311,22 +312,8 @@ pub(crate) fn album_action_handler(
 // Existing Studio navigation commands remain available while a review owns
 // focus. Bind them only in this dialog's context so Kit owns Tab and Escape.
 pub(crate) fn register_review_routes(cx: &mut gpui::App) {
-    use gpui::KeyBinding;
     let context = Some("StudioAlbumReview");
-    cx.bind_keys([
-        KeyBinding::new("1", DashboardTab, context),
-        KeyBinding::new("2", IssuesTab, context),
-        KeyBinding::new("3", HistoryTab, context),
-        KeyBinding::new("4", PhotosTab, context),
-        KeyBinding::new("5", AlbumsTab, context),
-        KeyBinding::new("6", SettingsTab, context),
-        KeyBinding::new("alt-1", DashboardTab, context),
-        KeyBinding::new("alt-2", IssuesTab, context),
-        KeyBinding::new("alt-3", HistoryTab, context),
-        KeyBinding::new("alt-4", PhotosTab, context),
-        KeyBinding::new("alt-5", AlbumsTab, context),
-        KeyBinding::new("alt-6", SettingsTab, context),
-    ]);
+    bind_workspace_keys(cx, context, context);
 }
 
 fn review_routes(pane: &gpui::WeakEntity<AlbumsPane>, review_id: u64) -> Stateful<Div> {

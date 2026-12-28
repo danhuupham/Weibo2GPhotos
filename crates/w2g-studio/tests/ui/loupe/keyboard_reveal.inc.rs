@@ -84,6 +84,10 @@ fn loupe_step_from_copy_keeps_escape_live_when_new_detail_is_missing(cx: &mut Te
             pane.loupe_details_scroll.copies[2].clone(),
         )
     });
+    let [previous, next, close] = ["kbd:←", "kbd:→", "photos-loupe-close"]
+        .map(|id| cx.debug_bounds(id).expect("compact Loupe navigation"));
+    assert!(previous.right() < next.left() && next.right() < close.left());
+    assert_eq!(previous.top(), next.top());
     // Next, Close, Open on Weibo, then all three real Copy controls.
     cx.simulate_keystrokes("tab tab tab tab tab tab");
     assert_eq!(focused(cx).as_ref(), Some(&media_key));

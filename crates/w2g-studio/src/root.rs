@@ -4,6 +4,7 @@ mod chrome;
 mod close_review;
 mod events;
 mod navigation;
+mod navigation_cue;
 
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
 #[doc(hidden)]
@@ -26,8 +27,8 @@ use w2g_desktop::runtime::DesktopRuntime;
 use w2g_studio_albums::AlbumsPane;
 use w2g_studio_core::notices::{NoticeFocus, Notices};
 use w2g_studio_core::route::{
-    AlbumsTab, DashboardTab, FocusNext, FocusPrev, HistoryTab, IssuesTab, PhotosTab, RefreshStudio,
-    SaveWorkspace, SettingsTab, StudioRoute, ToggleActivity, ToggleLauncher, Workspace,
+    FocusNext, FocusPrev, RefreshStudio, SaveWorkspace, StudioRoute, ToggleActivity,
+    ToggleLauncher, Workspace, bind_workspace_keys,
 };
 use w2g_studio_core::{preferences, theme};
 use w2g_studio_monitor::album_status::AlbumStatusPane;
@@ -94,6 +95,7 @@ pub struct StudioRoot {
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) focus: FocusHandle,
     logo: Option<(u32, Arc<gpui::RenderImage>)>,
+    navigation_cue: Entity<navigation_cue::NavigationCue>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     #[doc(hidden)]
     pub page: Workspace,
@@ -188,11 +190,6 @@ pub struct StudioRoot {
     pub(crate) activity_notice_focus: FocusHandle,
     pub(crate) return_focus: Option<ReturnFocus>,
     pub(crate) hydration_started: bool,
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    #[doc(hidden)]
-    pub color_scheme: theme::Preference,
-    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    pub(crate) color_scheme: theme::Preference,
     preferences: Arc<preferences::PreferenceWrites>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     #[doc(hidden)]
@@ -258,19 +255,8 @@ impl StudioRoot {
         };
         // Kit Root owns Tab inside photo dialogs so traversal honors their focus traps.
         let focus_scope = Some("Studio && !StudioPhotoDialog");
+        bind_workspace_keys(cx, outside_input, scope);
         cx.bind_keys([
-            KeyBinding::new("1", DashboardTab, outside_input),
-            KeyBinding::new("2", IssuesTab, outside_input),
-            KeyBinding::new("3", HistoryTab, outside_input),
-            KeyBinding::new("4", PhotosTab, outside_input),
-            KeyBinding::new("5", AlbumsTab, outside_input),
-            KeyBinding::new("6", SettingsTab, outside_input),
-            KeyBinding::new("alt-1", DashboardTab, scope),
-            KeyBinding::new("alt-2", IssuesTab, scope),
-            KeyBinding::new("alt-3", HistoryTab, scope),
-            KeyBinding::new("alt-4", PhotosTab, scope),
-            KeyBinding::new("alt-5", AlbumsTab, scope),
-            KeyBinding::new("alt-6", SettingsTab, scope),
             KeyBinding::new(refresh_key, RefreshStudio, scope),
             KeyBinding::new(save_key, SaveWorkspace, scope),
             KeyBinding::new(
@@ -288,7 +274,6 @@ impl StudioRoot {
         Self::init_kit(cx);
         Launcher::bind_keys(cx);
         let style = preferences::Style::current(cx);
-        let saved_scheme = style.color_scheme;
         theme::update(cx, style, window.appearance());
         let dashboard = cx.new(|cx| DashboardPane::new(runtime.clone(), cx));
         let route = Self::subscribe(&dashboard, window, cx);
@@ -305,6 +290,7 @@ impl StudioRoot {
             runtime,
             focus: focus.clone(),
             logo: None,
+            navigation_cue: cx.new(|_| navigation_cue::NavigationCue::default()),
             page: Workspace::Dashboard,
             pending_route: None,
             close_review: None,
@@ -331,7 +317,6 @@ impl StudioRoot {
             activity_notice_focus: cx.focus_handle(),
             return_focus: None,
             hydration_started: false,
-            color_scheme: saved_scheme,
             style_write: None,
             style_failed: false,
         };

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use w2g_studio_albums::AlbumsPane;
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::route::{StudioRoute, Workspace};
-use w2g_studio_core::theme::paint_scope;
+use w2g_studio_core::theme::{paint_scope, toggle_target};
 use w2g_studio_core::{preferences, sync_plan};
 use w2g_studio_monitor::album_status::AlbumStatusPane;
 use w2g_studio_monitor::dashboard::DashboardPane;
@@ -45,7 +45,7 @@ impl StudioRoot {
                 LauncherAction::Navigate(route) => {
                     root.navigate_from(route.clone(), previous, window, cx);
                 }
-                LauncherAction::CycleTheme => root.cycle_theme(window, cx),
+                LauncherAction::ToggleTheme => root.toggle_theme(window, cx),
                 LauncherAction::Refresh => root.refresh_status(window, cx),
                 LauncherAction::InspectSyncPlan => {
                     let owner = cx.weak_entity();
@@ -111,9 +111,9 @@ impl StudioRoot {
         cx.notify();
     }
 
-    pub(super) fn cycle_theme(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn toggle_theme(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         let mut style = preferences::Style::current(cx);
-        style.color_scheme = style.color_scheme.next();
+        style.color_scheme = toggle_target(cx);
         if let Some(pane) = self
             .settings
             .as_ref()
@@ -193,6 +193,10 @@ impl StudioRoot {
         }
         if self.page == Workspace::Albums && destination != Workspace::Albums {
             refresh(self.albums.as_ref(), cx, AlbumsPane::leave_workspace);
+        }
+        if destination.tab() != self.page.tab() {
+            self.navigation_cue
+                .update(cx, |cue, cx| cue.enter(destination.tab(), cx));
         }
         self.page = destination;
         self.project_notices(window, cx);

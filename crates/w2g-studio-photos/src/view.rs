@@ -5,7 +5,7 @@ mod pickers;
 mod selection;
 
 use super::{PhotosPane, STATUSES};
-use gallery::{PHOTO_BOTTOM_INSET, PHOTO_GUTTER, fit_wide_tile, gallery_width};
+use gallery::{PHOTO_BOTTOM_INSET, PHOTO_GUTTER_REM, fit_wide_tile, gallery_width};
 use gpui::prelude::*;
 use gpui::{App, Context, Div, KeyDownEvent, Role, SharedString, Window, div, px};
 use gpui_component::ActiveTheme as _;
@@ -78,12 +78,14 @@ impl Render for PhotosPane {
         let _palette = paint_scope(cx);
         let viewport = content_viewport(window);
         let width = f32::from(viewport.width);
-        let (cols, rows, mut tile, compact) = gallery_metrics(width, f32::from(viewport.height));
+        let rem_size = f32::from(window.rem_size());
+        let (cols, rows, mut tile, compact) =
+            gallery_metrics(width, f32::from(viewport.height), rem_size);
         // Keep the page shape stable when the filter/selection rows wrap. The
         // last measured chrome also seeds the first frame of a window resize.
         if !compact && let Some(chrome) = self.wide_gallery_chrome {
             let height = f32::from(viewport.height - chrome);
-            tile = fit_wide_tile(gallery_width(width), height, cols, rows, tile);
+            tile = fit_wide_tile(gallery_width(width, rem_size), height, cols, rows, tile);
         }
         let columns = usize::try_from(cols).unwrap_or_default();
         if self.visible_columns != columns {
@@ -116,7 +118,7 @@ impl Render for PhotosPane {
             .size_full()
             .min_h_0()
             .gap_2()
-            .px(px(PHOTO_GUTTER))
+            .px(gpui::rems(PHOTO_GUTTER_REM))
             .pt_1()
             .pb(px(PHOTO_BOTTOM_INSET))
             .bg(cx.theme().background)

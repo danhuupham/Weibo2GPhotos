@@ -19,11 +19,11 @@ fn keyboard_first_sync(cx: &mut TestAppContext, save_shortcut: bool) -> TestResu
 
     // From here on, only keyboard events drive the window. Read-only
     // snapshots assert what was actually mounted, dispatched and persisted.
-    cx.simulate_keystrokes("alt-5");
+    cx.simulate_keystrokes("alt-3");
     cx.run_until_parked();
     let pane = studio
         .read_with(cx, |studio, _| studio.albums.clone())
-        .ok_or("Albums did not open with Alt+5")?;
+        .ok_or("Albums did not open with Alt+3")?;
     let before_sync = prepare_profile(cx, &pane, &fixture, save_shortcut)?;
     preview_profile(cx, &pane, &fixture, &before_sync)?;
     run_and_observe(cx, &studio, &pane, &mut fixture, &before_sync)?;

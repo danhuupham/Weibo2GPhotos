@@ -9,6 +9,7 @@ use gpui_component::alert::Alert;
 use gpui_component::button::Button;
 use gpui_component::description_list::{DescriptionItem, DescriptionList};
 use gpui_component::dialog::{Dialog, DialogEntrance};
+use gpui_component::kbd::Kbd;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::skeleton::Skeleton;
 use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _};
@@ -52,7 +53,7 @@ impl PhotosPane {
             .as_ref()
             .and_then(|detail| detail.item.filename.clone())
             .unwrap_or_else(|| format!("{uid} / {pid}"));
-        let nav = [(-1, tr("Previous (←)")), (1, tr("Next (→)"))];
+        let nav = [(-1, tr("Previous"), "←"), (1, tr("Next"), "→")];
         let viewport = content_viewport(window);
         let max_height = (f32::from(viewport.height) * 0.78).max(180.);
         let dialog_width = (viewport.width - px(48.)).clamp(px(560.), px(1100.));
@@ -101,10 +102,12 @@ impl PhotosPane {
                             .child(
                                 row()
                                     .children(nav.into_iter().enumerate().map(
-                                        |(index, (delta, label))| {
+                                        |(index, (delta, label, key))| {
                                             let enabled = self.neighbour(delta).is_some();
                                             Button::new(("photos-loupe-nav", index))
                                                 .label(label)
+                                                .accessibility_label(format!("{label} ({key})"))
+                                                .child(Kbd::label(key).outline())
                                                 .disabled(!enabled)
                                                 .when(enabled, |el| {
                                                     el.on_click(cx.listener(

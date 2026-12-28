@@ -460,6 +460,7 @@ async fn album_status_only_uses_a_roster_skeleton_before_rows_arrive(cx: &mut Te
         .debug_bounds("album-status-title")
         .expect("normal Album Status heading");
     assert!(cx.debug_bounds("album-status-roster").is_none());
+    assert!(cx.debug_bounds("kbd:F5").is_none());
     assert!(has_loading_status(&mut cx, "Refreshing album profiles…"));
 
     cx.run_until_parked();
@@ -473,6 +474,11 @@ async fn album_status_only_uses_a_roster_skeleton_before_rows_arrive(cx: &mut Te
     );
     assert!(cx.debug_bounds("album-status-roster-loading").is_none());
     assert!(!has_loading_status(&mut cx, "Refreshing album profiles…"));
+    for selector in ["kbd:↑/↓", "kbd:Enter", "kbd:F5", "kbd:←/→"] {
+        let key = cx.debug_bounds(selector).expect("Album Status keycap");
+        assert!(key.top() >= loading.bottom() && key.bottom() <= px(560.));
+        assert!(key.left() >= loading.left() && key.right() <= loading.right());
+    }
 
     cx.simulate_keystrokes("down down");
     let scroll_bounds = view.read_with(&cx, |pane, _| pane.scroll.0.borrow().base_handle.bounds());

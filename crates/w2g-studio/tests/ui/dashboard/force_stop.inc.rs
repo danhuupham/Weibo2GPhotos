@@ -40,7 +40,7 @@ fn force_stop_dialog_requires_unmodified_activation_of_the_explicit_choice(
         "the old review cannot confirm the same job"
     );
     cx.simulate_keystrokes("tab");
-    for key in ["ctrl-enter", "shift-space", "alt-4", "ctrl-j"] {
+    for key in ["ctrl-enter", "shift-space", "alt-2", "ctrl-j"] {
         press_force_dialog_key(cx, key).expect("valid test keystroke");
         assert!(
             force_stop_dialog_is_open(cx),

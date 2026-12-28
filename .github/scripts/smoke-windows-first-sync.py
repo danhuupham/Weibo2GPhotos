@@ -96,7 +96,7 @@ def sequence(key, target):
     # WM_CHAR input path without clipboard, layout-dependent VKs or UIA SetValue.
     if key == "fill":
         return [(0, ord(char), flag) for char in journey.TEXT_FIELDS[target] for flag in (4, 6)]
-    chords = {"albums": (0x12, 0x35), "activity": (0x11, 0x4A), "tab": (9,), "enter": (13,)}
+    chords = {"albums": (0x12, 0x33), "activity": (0x11, 0x4A), "tab": (9,), "enter": (13,)}
     keys = chords[key]
     return [(vk, 0, 0) for vk in keys] + [(vk, 0, 2) for vk in reversed(keys)]
 

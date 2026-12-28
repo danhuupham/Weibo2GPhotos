@@ -231,7 +231,8 @@ impl AlbumsPane {
             false,
             cx,
             Self::save,
-        );
+        )
+        .map(w2g_studio_core::theme::save_shortcut);
         #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
         let save = save.debug_selector(|| "save-profile".into());
         div()

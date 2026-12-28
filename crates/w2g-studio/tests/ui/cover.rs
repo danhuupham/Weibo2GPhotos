@@ -173,7 +173,7 @@ fn cover_apply_requires_a_fresh_review_of_the_current_scope(cx: &mut TestAppCont
     let studio = root
         .read_with(cx, |root, _| StudioRoot::entity(root))
         .expect("stock Kit Root contains Studio");
-    cx.simulate_keystrokes("5");
+    cx.simulate_keystrokes("3");
     cx.run_until_parked();
     let albums = studio.read_with(cx, |studio, _| studio.albums.clone().expect("Library pane"));
     albums.update(cx, |pane, _| {
@@ -183,10 +183,10 @@ fn cover_apply_requires_a_fresh_review_of_the_current_scope(cx: &mut TestAppCont
 
     exercise_cover_review_scope(cx, &albums).expect("scope and focus guards");
     click_cover_control(cx, "apply-covers");
-    cx.simulate_keystrokes("4");
+    cx.simulate_keystrokes("2");
     cx.run_until_parked();
     assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Photos));
-    cx.simulate_keystrokes("5");
+    cx.simulate_keystrokes("3");
     cx.run_until_parked();
     assert!(
         cx.debug_bounds("album-confirm").is_none(),
@@ -264,7 +264,7 @@ fn cover_sheet_fits_all_square_candidates_on_one_screen(cx: &mut TestAppContext)
     let studio = root
         .read_with(cx, |root, _| StudioRoot::entity(root))
         .expect("stock Kit Root contains Studio");
-    cx.simulate_keystrokes("5");
+    cx.simulate_keystrokes("3");
     cx.run_until_parked();
     let albums = studio.read_with(cx, |studio, _| studio.albums.clone().expect("Library pane"));
     seed_cover_sheet_candidates(&db_path, ALBUM, &albums, cx).expect("seed cover sheet");

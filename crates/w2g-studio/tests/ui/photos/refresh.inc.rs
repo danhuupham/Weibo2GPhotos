@@ -142,7 +142,7 @@ fn studio_refresh_keeps_settled_empty_and_populated_photos_visible(cx: &mut Test
     });
     let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
     cx.simulate_accessibility_activation();
-    cx.simulate_keystrokes("4");
+    cx.simulate_keystrokes("2");
     cx.run_until_parked();
     let studio = root
         .read_with(cx, |root, _| StudioRoot::entity(root))

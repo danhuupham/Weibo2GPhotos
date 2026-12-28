@@ -199,6 +199,7 @@ impl SettingsPane {
                             pane.save_library(group, window, cx)
                         }),
                     )
+                    .map(w2g_studio_core::theme::save_shortcut)
                     .debug_selector(|| "library-save".into()),
                 )
                 .child(
@@ -337,6 +338,13 @@ impl Draft {
                 ),
             (ConfigGroup::Duplicates, Part::Main) => panel
                 .child(title(tr("Duplicate detection")))
+                .child(note(
+                    gpui::text!(message(
+                        "Use 0–{} bits. Same-UID limits, including overrides, cannot exceed the cross-UID limit.",
+                        &[&w2g_core::constants::PIGEONHOLE_MAX_DISTANCE],
+                    )),
+                    cx,
+                ))
                 .child(fields(0..2, window, cx))
                 .child(toggle!(
                     safety.check_remote_duplicates,

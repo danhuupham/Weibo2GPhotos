@@ -313,7 +313,9 @@ fn reveal_cleanup_preview_end(
         backdrop.x < viewport.left(),
         "test clicks the backdrop outside the review",
     )?;
+    let initial_focus = focused(cx);
     cx.simulate_click(backdrop, Modifiers::none());
+    require(focused(cx) == initial_focus, "rail click stole focus")?;
     let titlebar = cx
         .debug_bounds("studio-theme")
         .ok_or("background titlebar theme control missing")?;
@@ -322,6 +324,12 @@ fn reveal_cleanup_preview_end(
         "the native titlebar hit is outside the review",
     )?;
     cx.simulate_click(titlebar.center(), Modifiers::none());
+    require(focused(cx) == initial_focus, "toolbar click stole focus")?;
+    let accounts = cx
+        .debug_bounds("studio-accounts")
+        .ok_or("missing accounts button")?;
+    cx.simulate_click(accounts.center(), Modifiers::none());
+    require(focused(cx) == initial_focus, "accounts click stole focus")?;
     cx.simulate_keystrokes("pageup");
     let above = review.offset().y;
     require(

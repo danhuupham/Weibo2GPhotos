@@ -46,7 +46,7 @@ fn closing_activity_preserves_keyboard_and_pointer_callers(cx: &mut TestAppConte
     cx.run_until_parked();
 
     // Root shortcuts keep the root focused after dismissal.
-    cx.simulate_keystrokes("alt-4 ctrl-j");
+    cx.simulate_keystrokes("alt-2 ctrl-j");
     assert!(studio.read_with(cx, |studio, _| studio.activity_open));
     cx.simulate_keystrokes("escape");
     cx.update(|window, app| assert!(studio.read(app).focus.is_focused(window)));
@@ -94,7 +94,7 @@ fn closing_activity_preserves_keyboard_and_pointer_callers(cx: &mut TestAppConte
             assert!(input.is_focused(window));
             assert!(window.context_stack().iter().any(|c| c.contains("Input")));
         });
-        cx.simulate_keystrokes("5");
+        cx.simulate_keystrokes("3");
         assert_eq!(
             studio.read_with(cx, |studio, _| studio.page),
             Workspace::Settings
@@ -102,11 +102,11 @@ fn closing_activity_preserves_keyboard_and_pointer_callers(cx: &mut TestAppConte
     }
 
     // Actual keyboard activation of the top-bar button, not Activity's shortcut.
-    cx.simulate_keystrokes("alt-4 tab tab tab tab tab");
+    cx.simulate_keystrokes("alt-2 tab tab tab tab tab");
     let enter = gpui::Keystroke::parse("enter").expect("valid activation key");
     press_enter(cx, &enter);
     assert!(studio.read_with(cx, |studio, _| studio.activity_open));
-    cx.simulate_keystrokes("alt-5");
+    cx.simulate_keystrokes("alt-3");
     assert_eq!(
         studio.read_with(cx, |studio, _| studio.page),
         Workspace::Photos
@@ -118,7 +118,7 @@ fn closing_activity_preserves_keyboard_and_pointer_callers(cx: &mut TestAppConte
         studio.read_with(cx, |studio, _| studio.activity_open),
         "Enter must reopen Activity from its restored button"
     );
-    cx.simulate_keystrokes("ctrl-j alt-5");
+    cx.simulate_keystrokes("ctrl-j alt-3");
     assert_eq!(
         studio.read_with(cx, |studio, _| studio.page),
         Workspace::Albums

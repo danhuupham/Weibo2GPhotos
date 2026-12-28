@@ -40,28 +40,54 @@ preset is stored alongside appearance in the local Studio preferences, not
 derived from the last window bounds. The obsolete `studio-window-size.json`
 does not override it. Position, maximized/fullscreen state and selections
 are not restored. Select a workspace from the left
-rail, or use the shortcuts below. The expanded rail shows number shortcuts and
-local connection status. It collapses to icons in narrow windows. The rail
+rail, or use the shortcuts below. Dashboard, Photos and Albums form the library
+group; Issues, History and Settings follow a divider. Both groups share one Tab
+stop and arrow-key sequence. The expanded rail shows numbered keycaps.
+In narrow windows, hover over a rail icon to see its workspace name.
+The initial Quick Launcher list shows each workspace's Alt+number keycap
+in either layout. The rail
 waits for valid native window bounds during hidden startup so its navigation
-rows are available when Studio is shown. A GPUI Kit toolbar groups
+rows are available when Studio is shown. On Windows, the logo, workspace toolbar
+and window controls form one title bar using the active theme. Drag the logo,
+workspace heading or a blank area to move the window. Minimize and Close use
+Windows caption actions. Both expose **Invoke** to Windows UI Automation.
+Invoking Close posts the same `WM_CLOSE` as a caption click, preserving
+close-to-tray and unsaved-edit review.
+Other platforms retain their system title bars. The GPUI Kit toolbar groups
 the workspace name (along with the **Library** / **Album Status** segmented
 switcher on **Albums**), Quick Launcher, appearance, refresh, Activity and sync
-controls. At compact widths, the Quick Launcher button keeps its label while
-its shortcut hint moves to its tooltip. Sync and save remain separate controls
-and commands. The outlined Quick Launcher sits beside the borderless appearance,
-refresh and Activity controls. A play icon marks **Sync all albums**. Selection,
-disabled controls and destructive confirmations retain distinct states.
-The color-scheme control cycles through Dark, Light and System. System
-follows the window appearance reported by the operating system. You can also
-search for **Cycle color scheme** or **Refresh Studio** in Quick Launcher.
+controls. The search button between the heading and the action group opens
+Quick Launcher, where typing starts. At compact widths its prompt shortens
+but the keycap stays visible. When space is tight on Albums or while jobs
+are active, Activity can collapse to its icon and **Sync all albums** drops
+its play icon but retains its full scope label. Open Activity to see the full
+job phase. Sync and save remain separate commands. Selection, disabled
+controls and destructive confirmations retain distinct states.
+The sun or moon button switches directly to the opposite of the current
+light or dark appearance, even when following the system. Choose **System**
+in **Settings → Appearance & accessibility → Color scheme** to follow the
+operating system again. You can also search for **Toggle color scheme** or
+**Refresh Studio** in Quick Launcher.
 Refresh reloads the current workspace just like the toolbar button.
+
+A status bar stays below the active workspace, outside its scroll region.
+It shows the Studio version, database size and, on wider windows, library
+photo count when the Dashboard snapshot is available. Select the Weibo and
+Google Photos connection indicators to open **Accounts**. At the smallest
+widths, service icons replace the status text and secondary metrics are
+hidden. The tooltip and accessible name retain both full statuses. The bar
+uses the existing local snapshot without a new database query or network check.
 
 The hosted Windows minimized-start smoke checks the restored native client
 size at its observed DPI, native-frame containment within the current monitor's
 work area, Minimize/Maximize button availability, and whether real non-client
-hit tests on the window edges advertise resizing. It sends a title-bar
-double-click only to the verified Studio window and confirms it stays at
-the preset with the same navigation. On a monitor fitting Standard the smoke
+hit tests on the window edges advertise resizing. It verifies the Minimize,
+Close and drag targets with window-local mouse moves and native hit tests,
+then sends a title-bar double-click only to the verified Studio window and
+confirms it stays at the preset with the same navigation. It also invokes
+Minimize and Close via UI Automation, checks for a minimized or tray-hidden
+window respectively, and restores the same window after each action. On a
+monitor fitting Standard the smoke
 also uses the real Settings selector to preview Small, measures both
 clients at the same DPI and HWND with 18px text, confirms all six visible
 navigation rows in the compact Settings preview, cancels the preview, and
@@ -80,12 +106,23 @@ or physical mixed-DPI monitor configuration.
 
 | Shortcut | Action |
 | :--- | :--- |
-| `1` through `6` | Dashboard, Issues, History, Photos, Albums, Settings when no input or modal holds focus |
+| `1` through `6` | Dashboard, Photos, Albums, Issues, History, Settings when no input or modal holds focus |
 | `Alt+1` through `Alt+6` | Switch workspace without taking the number key away from text entry |
-| `Ctrl+K` | Open Quick Launcher |
+| `Ctrl+K` | Open or close Quick Launcher |
 | `Ctrl+J` | Open or close Activity. Escape also closes it. |
 | `Ctrl+R` | Refresh Studio |
-| `Ctrl+S` | Save the active workspace's eligible edits |
+| `Ctrl+S` | Save eligible album profile or current Settings edits |
+| `↑` / `↓`, `Enter`, `Esc` | Navigate Quick Launcher results, run the selection or close |
+| `Ctrl+F`, `Ctrl+←` / `Ctrl+→` | Focus search or change pages in Photos |
+| `←` / `→`, `Esc` | Inspect neighboring photos or close the viewer |
+| `↑` / `↓`, `Enter`, `←` / `→`, `Esc` | Select an Album Status row, open details, pan columns or close details |
+| `F5` | Refresh Album Status or retry unavailable Photos picker choices |
+| `Page Up` / `Page Down` | Scroll focused review, lookup, feedback or notice content |
+
+On macOS, use Command for Quick Launcher, Refresh and Save. Photos also
+accepts the platform modifier for search and paging. Activity uses Control.
+Studio draws key hints with outlined Kit keycaps, including action tooltips.
+The launcher limits the results list to leave room for its shortcut footer.
 
 Unsaved album or settings edits prompt before a workspace change discards
 them. A centered GPUI Kit modal dialog keeps the live workspace visible beneath
@@ -136,11 +173,19 @@ See [job lanes](operations.md#window-tray-and-job-lanes).
 
 #### Dashboard
 
-The four library totals share a summary strip. Select a total with the mouse
-or keyboard to open the corresponding Photos filter, Issues, or Albums.
-Use **Upload activity** to change the chart range. **Uploaded in this range**
-sums the uploads in the visible time slots. Hover over a bar to inspect its
-count. Assistive technology can read every plotted slot without hover.
+The four library totals share the summary region. **Uploaded total** is the
+current library-wide uploaded count. **Failed photos** shows the count needing
+attention, with filtered photos counted separately. Select a total with the
+mouse or keyboard to open the corresponding Photos filter, Issues, or Albums.
+**Upload activity** and **Photo status** share the same top and bottom edges
+when side by side. In narrow windows they stack at their natural heights.
+Use the equal-width range buttons in **Upload activity** to change the chart
+range. A tinted background and heavier label mark the selection. Each
+button's tooltip and accessible description give
+the full range and the time per bar, using the same interval as the query.
+**Uploaded in this range** sums the uploads in the visible time slots. Hover
+over a bar to inspect its count. Assistive technology can read every plotted
+slot without hover.
 Refreshing an already loaded chart range keeps its previous counts and chart
 visible. A small indicator beside the chart title marks the refresh; an
 unchanged status poll does not show it. A range with no cached overview uses
@@ -210,8 +255,10 @@ grid refits its tiles without changing the page or selection. Shift-click
 extends a selection across the page. **Clear** and **Reset filters** return
 keyboard focus to Photos. If you open Activity, open Quick Launcher, or leave
 Photos before releasing the mouse button, Studio cancels the click.
-Each tile shows the album name when available. Open the photo for
-its full frame, identifiers and filename when available. **Copy PID**,
+By default each tile shows the album name when available. When sorting by
+score, the footer prioritizes status and score. Narrow tiles show the number
+before the score label so that an ellipsis cannot hide a digit. Open the photo
+for its full frame, identifiers and filename when available. **Copy PID**,
 **Copy Post ID** and **Copy Media key** copy the complete value even if
 the preview is truncated.
 Grid thumbnails are 1:1 visual crops, centered on a known face when available.
@@ -384,6 +431,16 @@ Select **Apply appearance and language** (or press Ctrl/Cmd+S on **Appearance
 restore the last saved values.
 Resetting appearance defaults does not reset the selected language.
 
+Switching to Issues, History, or Settings briefly accents the toolbar divider
+beneath the new heading. The destination, hit targets, and focus change
+immediately. The cue uses Kit's fast motion token (120 ms by default) in four
+steps. Dashboard, Photos, and both Albums tabs keep their immediate selected
+state with no extra animation wake; GPUI's uncached workspace layout would
+otherwise redraw a full chart, gallery, or roster at each step. Refreshing
+does not restart a cue. **Reduce motion** suppresses it, including an
+in-flight transition. Kit continues to own tab indicators, switches, dialogs,
+sheets, and loading feedback.
+
 ```json
 {
   "version": 7,
@@ -527,8 +584,8 @@ window with the disposable Normal fixture at a requested logical 960×560
 size. It independently checks the input session and exact foreground owner,
 reads only matching UI Automation controls and focus under that window with a
 bounded numeric/name-index protocol (no raw provider output). It first sends
-Alt+4 to open Photos, Tabs twice to the Quick Launcher button, opens it with
-Enter, and verifies that Escape restores focus to that button before Alt+5
+Alt+2 to open Photos, Tabs twice to the Quick Launcher button, opens it with
+Enter, and verifies that Escape restores focus to that button before Alt+3
 must open the Albums pane. Then it opens the scoped Alpine light profile
 removal review. Cancel must receive focus, both Escape and Enter on Cancel
 must restore focus to the opener, and the synthetic configuration and logical
@@ -601,7 +658,7 @@ IDs and generated JPEGs. No account or existing library is needed.
   Vietnamese Restore. The mock provider and offline artwork never access real
   accounts or photos.
 - The [keyboard first-sync integration tests](../../crates/w2g-studio/tests/ui/keyboard_sync.rs)
-  use Alt+5, Tab, Enter, typed input and Ctrl+S (in a separate journey)
+  use Alt+3, Tab, Enter, typed input and Ctrl+S (in a separate journey)
   to create a new profile, verify its binding, check its Weibo source,
   and start its scoped Sync Album. The first pending frame after Enter on
   Save or Sync Album and Ctrl+S from a profile field retains mounted pane

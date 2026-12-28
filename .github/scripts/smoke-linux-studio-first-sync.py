@@ -154,7 +154,7 @@ class Inputs:
 
     def shortcut(self, name):
         self.owner()
-        keyboard.command("xdotool", "key", "--clearmodifiers", {"albums": "alt+5", "activity": "ctrl+j"}[name])
+        keyboard.command("xdotool", "key", "--clearmodifiers", {"albums": "alt+3", "activity": "ctrl+j"}[name])
 
     def default_cancel(self, dialog):
         if dialog != sync.BIND:

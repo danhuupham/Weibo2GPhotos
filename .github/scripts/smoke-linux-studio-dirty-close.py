@@ -228,7 +228,7 @@ class DirtyClose:
         self.unchanged()
 
     def cancel_profile_removal(self):
-        self.keys("alt+5")
+        self.keys("alt+3")
         self.tab_to(self.cover)
         self.keys("Right")
         self.wait(
@@ -266,7 +266,7 @@ class DirtyClose:
             "Settings to replace the review",
             lambda _, shown: self.schedule in shown and self.remove_review not in shown,
         )
-        self.keys("alt+5")
+        self.keys("alt+3")
         self.wait(
             "Album profile to return without a stale review",
             lambda _, shown: heading in shown and self.remove_opener in shown

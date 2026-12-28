@@ -9,7 +9,7 @@ use gpui::{
     actions, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, IconName, IndexPath, Sizable,
+    ActiveTheme, Icon, IconName, IndexPath, Sizable,
     alert::Alert,
     button::Button,
     command::{Command, CommandItem, CommandState},
@@ -24,7 +24,9 @@ use w2g_core::text::vietnamese_fold;
 
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_desktop::types::{AlbumConfigDto, HanMode, SinoLookupReq, SinoLookupRespDto};
+use w2g_studio_core::input::content_viewport;
 use w2g_studio_core::route::{LauncherJob, StudioRoute, Workspace};
+use w2g_studio_core::theme::shortcut_hint;
 
 const fn launcher_job_text(job: LauncherJob) -> &'static str {
     match job {
@@ -38,7 +40,7 @@ pub(super) enum LauncherAction {
     Navigate(StudioRoute),
     Sync(LauncherJob),
     InspectSyncPlan,
-    CycleTheme,
+    ToggleTheme,
     Refresh,
     Activity,
     Close,
@@ -47,6 +49,27 @@ pub(super) enum LauncherAction {
 struct Entry {
     text: SharedString,
     action: LauncherAction,
+}
+
+impl Entry {
+    fn shell_shortcut(&self) -> Option<SharedString> {
+        match &self.action {
+            LauncherAction::Navigate(StudioRoute::Workspace(page)) => Workspace::MAIN
+                .iter()
+                .position(|workspace| workspace == page)
+                .map(|ix| format!("Alt+{}", ix + 1).into()),
+            LauncherAction::Activity => Some("Ctrl+J".into()),
+            LauncherAction::Refresh => Some(
+                if cfg!(target_os = "macos") {
+                    "Cmd+R"
+                } else {
+                    "Ctrl+R"
+                }
+                .into(),
+            ),
+            _ => None,
+        }
+    }
 }
 
 fn matching_entries(
@@ -84,16 +107,17 @@ fn matching_entries(
             action: LauncherAction::Activity,
         });
     }
-    let theme_label = tr("Cycle color scheme");
-    if matches("Cycle color scheme")
+    let theme_label = tr("Toggle color scheme");
+    if matches("Toggle color scheme")
+        || matches(theme_label)
+        || matches("toggle theme dark mode light mode")
+        || matches("Cycle color scheme")
         || matches("Cycle Appearance Theme")
         || matches(tr("Cycle Appearance Theme"))
-        || matches(theme_label)
-        || matches("cycle theme dark light system")
     {
         entries.push(Entry {
             text: theme_label.into(),
-            action: LauncherAction::CycleTheme,
+            action: LauncherAction::ToggleTheme,
         });
     }
     entries.extend(
@@ -333,31 +357,54 @@ impl Launcher {
         }
     }
 
-    fn command(&self, cx: &Context<'_, Self>) -> Command {
+    fn command(&self, window: &Window, cx: &Context<'_, Self>) -> Command {
         let target = cx.weak_entity();
         let generation = self.generation;
+        // Kit caps the results list, not the dialog. Reserve its frame and title,
+        // input, status lane and shortcut footer before sizing the scroll region.
+        let list_height = content_viewport(window).height - px(104.) - window.rem_size() * 11.;
         Command::new(&self.command)
             .placeholder(tr("Search Studio, or use hv: for Hán–Việt"))
             .aria_label(tr("Search Studio"))
             .filterable(false)
             .bordered(true)
-            .max_h(px(364.))
+            .max_h(list_height.clamp(px(96.), px(364.)))
             .items(self.entries.iter().map(|entry| {
                 let icon = match &entry.action {
                     LauncherAction::Navigate(route) => route.workspace().icon(),
                     LauncherAction::Sync(_) | LauncherAction::Refresh => IconName::RefreshCw,
-                    LauncherAction::CycleTheme => IconName::Palette,
+                    LauncherAction::ToggleTheme => IconName::Palette,
                     LauncherAction::Activity => IconName::Calendar,
                     LauncherAction::InspectSyncPlan => IconName::Search,
                     LauncherAction::Close => IconName::Close,
                 };
-                CommandItem::new()
-                    .icon(icon)
+                let item = CommandItem::new()
                     .label(entry.text.clone())
                     .action(Box::new(ChooseEntry {
                         generation,
                         action: entry.action.clone(),
-                    }))
+                    }));
+                // Show the shell accelerators on the initial list. Let Kit draw
+                // filtered rows so it retains its native match highlighting.
+                if self.query.is_empty()
+                    && let Some(hint) = entry.shell_shortcut()
+                {
+                    let label = entry.text.clone();
+                    item.child(move |_, cx| {
+                        h_flex()
+                            .flex_1()
+                            .gap_2()
+                            .child(
+                                Icon::new(icon.clone())
+                                    .size_4()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                            .child(Kbd::label(hint.clone()).outline())
+                    })
+                } else {
+                    item.icon(icon)
+                }
             }))
             .on_query(move |query, window, cx| {
                 let _ = target.update(cx, |launcher, cx| launcher.update_query(query, window, cx));
@@ -402,13 +449,14 @@ impl Render for Launcher {
                     .id(("launcher-results-generation", self.generation))
                     .debug_selector(|| "launcher-command-box".into())
                     .min_h_0()
-                    .child(self.command(cx)),
+                    .child(self.command(window, cx)),
             )
             .when(lookup_mode, |el| el.child(self.render_lookup(compact, cx)))
             .child(self.render_status(lookup_mode, cx))
             .child(
                 v_flex()
                     .debug_selector(|| "launcher-shortcut-footer".into())
+                    .flex_none()
                     .gap_1p5()
                     .pt_2()
                     .border_t_1()
@@ -463,6 +511,14 @@ impl Launcher {
                     ),
                 )
                 .vertical_scrollbar(&self.config_scroll);
+        }
+        if self.query.is_empty() && !self.loading_albums {
+            return slot
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(tr(
+                    "The shortcuts beside results work when Quick Launcher is closed.",
+                ));
         }
         slot.when(!lookup_mode && self.loading_albums, |slot| {
             slot.child(pending_bar(
@@ -584,10 +640,6 @@ fn page_scroll(scroll: &ScrollHandle, event: &KeyDownEvent, window: &mut Window,
     scroll.set_offset(offset);
     cx.stop_propagation();
     window.refresh();
-}
-
-fn shortcut_hint(key: &'static str, label: &'static str) -> Div {
-    h_flex().gap_1().child(Kbd::label(key)).child(label)
 }
 
 fn pending_bar(id: &'static str, label: &str) -> gpui::Stateful<Div> {

@@ -33,6 +33,7 @@ pub struct CleanupReview {
     pub scroll: ScrollHandle,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(super) scroll: ScrollHandle,
+    _host_redirect: Option<gpui::Subscription>,
 }
 
 impl std::fmt::Debug for CleanupReview {
@@ -101,13 +102,7 @@ impl PhotosPane {
         self.cleanup_id = self.cleanup_id.wrapping_add(1);
         let id = self.cleanup_id;
         let empty = targets.is_empty();
-        self.cleanup_review = Some(CleanupReview {
-            id,
-            kind,
-            hidden,
-            result: empty.then(|| Err(tr("No selected photos are on this page.").to_owned())),
-            scroll: ScrollHandle::new(),
-        });
+        let previous_focus = window.focused(cx);
         let pane = cx.weak_entity();
         self.cleanup_dialog_id = Some(window.open_dialog(cx, move |dialog, window, app| {
             if let Some(pane) = pane.upgrade() {
@@ -116,6 +111,27 @@ impl PhotosPane {
                 dialog
             }
         }));
+        // Kit's title-bar strip can focus the dialog host instead of a review control.
+        // Return to Cancel, never Apply, so paging and Escape remain in the review.
+        let host_redirect = window
+            .focused(cx)
+            .filter(|host| Some(host) != previous_focus.as_ref())
+            .map(|host| {
+                let focus = host.clone();
+                cx.on_focus(&host, window, move |pane, window, cx| {
+                    if focus.is_focused(window) && pane.cleanup_cancel.is_rendered(window) {
+                        pane.cleanup_cancel.focus(window, cx);
+                    }
+                })
+            });
+        self.cleanup_review = Some(CleanupReview {
+            id,
+            kind,
+            hidden,
+            result: empty.then(|| Err(tr("No selected photos are on this page.").to_owned())),
+            scroll: ScrollHandle::new(),
+            _host_redirect: host_redirect,
+        });
         self.cleanup_cancel.focus(window, cx);
         cx.emit(PhotoDialogChanged);
         cx.notify();

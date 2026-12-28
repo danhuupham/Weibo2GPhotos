@@ -433,9 +433,9 @@ fn assert_discard_modal(
         gpui::Modifiers::none(),
     );
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "alt-2 cmd-k ctrl-j cmd-r cmd-s"
+        "alt-4 cmd-k ctrl-j cmd-r cmd-s"
     } else {
-        "alt-2 ctrl-k ctrl-j ctrl-r ctrl-s"
+        "alt-4 ctrl-k ctrl-j ctrl-r ctrl-s"
     });
     assert!(screen(cx).is_some_and(|tree| tree.contains(keep) && tree.contains(discard)));
     assert_pending(cx);
@@ -495,6 +495,22 @@ fn assert_discard_layout(
     }
 
     Some(frame)
+}
+
+#[cfg(all(windows, debug_assertions))]
+#[gpui::test]
+fn window_caption_buttons_advertise_invoke(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = fixture_runtime(temp.path());
+    let (_, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    cx.simulate_accessibility_activation();
+    for button in ["Minimize", "Close"] {
+        assert_eq!(
+            supports_a11y_action(cx, tr(button), "Click"),
+            Some(true),
+            "{button}"
+        );
+    }
 }
 
 #[cfg(debug_assertions)]

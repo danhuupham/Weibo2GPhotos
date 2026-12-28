@@ -16,7 +16,7 @@ use gpui_component::{
     ActiveTheme as _, Disableable as _, ElementExt as _, IconName, Selectable as _, Sizable as _,
 };
 use std::sync::Arc;
-use w2g_db::queries::PhotoItem;
+use w2g_db::queries::{PhotoItem, PhotoSortOrder};
 use w2g_studio_core::input::{
     COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport, modal_open, number,
     studio_input_with_inert,
@@ -25,8 +25,8 @@ use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::theme::{empty_state, numeric_font_in};
 
 pub(super) const GRID_GAP: f32 = 10.;
-// Studio's rail and the Photos pane's two 20 px insets are outside the gallery.
-pub(super) const PHOTO_GUTTER: f32 = 20.;
+// Match the Studio toolbar's px_5 (1.25 rem), at every base text size.
+pub(super) const PHOTO_GUTTER_REM: f32 = 1.25;
 pub(super) const PHOTO_BOTTOM_INSET: f32 = 12.;
 pub(super) const TILE_FOOTER_HEIGHT: f32 = 46.;
 pub(super) const WIDE_CHROME_HEIGHT: f32 = 180.;
@@ -73,18 +73,22 @@ fn loading_photo_grid(columns: usize, card_width: f32, compact: bool, cx: &App) 
         .child(photo_grid(columns, card_width, compact).children(squares))
 }
 
-pub(super) fn gallery_width(viewport_width: f32) -> f32 {
+pub(super) fn gallery_width(viewport_width: f32, rem_size: f32) -> f32 {
     let rail = if viewport_width < COMPACT_RAIL_BREAKPOINT {
         f32::from(gpui_component::sidebar::COLLAPSED_WIDTH)
     } else {
         STUDIO_RAIL_WIDTH
     };
-    (viewport_width - rail - 2. * PHOTO_GUTTER).max(300.)
+    (viewport_width - rail - 2. * PHOTO_GUTTER_REM * rem_size).max(300.)
 }
 
 #[must_use]
-pub fn gallery_metrics(viewport_width: f32, viewport_height: f32) -> (i64, i64, f32, bool) {
-    let width = gallery_width(viewport_width);
+pub fn gallery_metrics(
+    viewport_width: f32,
+    viewport_height: f32,
+    rem_size: f32,
+) -> (i64, i64, f32, bool) {
+    let width = gallery_width(viewport_width, rem_size);
     // Compact filters scroll with results, but leave room for a full initial
     // square plus the selection footer even inside the client-drawn frame.
     // The search controls and the sort group share a row above this width.
@@ -430,7 +434,14 @@ impl PhotosPane {
                 gpui::transparent_black()
             })
             .child(open)
-            .child(Self::tile_footer(photo, select_button, cx))
+            .child(Self::tile_footer(
+                index,
+                photo,
+                self.filters.order,
+                size < f32::from(window.rem_size()) * 10.,
+                select_button,
+                cx,
+            ))
     }
 
     fn tile_select_button(
@@ -467,7 +478,10 @@ impl PhotosPane {
     }
 
     fn tile_footer(
+        index: usize,
         photo: &PhotoItem,
+        order: PhotoSortOrder,
+        narrow: bool,
         select_button: Button,
         cx: &mut Context<'_, Self>,
     ) -> Stateful<Div> {
@@ -488,22 +502,55 @@ impl PhotosPane {
             "failed" => cx.theme().danger,
             _ => cx.theme().muted_foreground,
         };
-        let flags = format!(
-            "{:.1}{}{}",
-            photo.photo_score,
-            if photo.is_favorite != 0 {
-                " · ★"
+        let status = photo_status_label(&photo.status);
+        let short_status = match photo.status.as_str() {
+            "no_face" => tr("No face found"),
+            "multi_face" => tr("Many faces"),
+            "trashed" => tr("Trash"),
+            _ => status.as_ref(),
+        };
+        let flags = match (photo.is_favorite != 0, photo.live_video_url.is_some()) {
+            (true, true) => " · ★ · Live",
+            (true, false) => " · ★",
+            (false, true) => " · Live",
+            (false, false) => "",
+        };
+        let scored = order == PhotoSortOrder::Score;
+        let color = if photo.status == "failed" {
+            cx.theme().danger
+        } else {
+            cx.theme().muted_foreground
+        };
+        // Keep the same two accessible text nodes for every sort. In the
+        // narrowest cards, the status takes precedence over secondary context.
+        let (heading, details, tooltip) = if scored {
+            let heading = format!("{short_status}{flags} · {title}");
+            let value = format!("{:.1}", photo.photo_score);
+            let label = tr("Score");
+            // On narrow tiles, let the ellipsis shorten the label instead of the number.
+            let details = if narrow {
+                format!("{value} {label}")
             } else {
-                ""
-            },
-            if photo.live_video_url.is_some() {
-                " · Live"
-            } else {
-                ""
-            },
-        );
+                format!("{label} {value}")
+            };
+            (
+                heading,
+                details,
+                Some(format!(
+                    "{title} · {status}{flags} · {}: {value}",
+                    tr("Photo score"),
+                )),
+            )
+        } else {
+            (title.to_owned(), format!("{status}{flags}"), None)
+        };
         div()
             .id(footer_id)
+            .when_some(tooltip, |footer, summary| {
+                footer.tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(summary.clone()).build(window, cx)
+                })
+            })
             .flex()
             .h(px(TILE_FOOTER_HEIGHT))
             .flex_none()
@@ -513,10 +560,21 @@ impl PhotosPane {
             .px_1p5()
             .child(
                 div()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(gpui::text!(title.to_owned())),
+                    .debug_selector(move || format!("photos-footer-heading-{index}"))
+                    .min_w_0()
+                    .when_else(
+                        scored && narrow,
+                        // Do not let an ellipsis consume the final glyph of
+                        // the status when it just fits a 130 px tile.
+                        |header| header.whitespace_nowrap().overflow_hidden(),
+                        Styled::truncate,
+                    )
+                    .when_else(
+                        scored,
+                        |header| header.text_xs().text_color(color),
+                        |header| header.text_sm().font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(gpui::text!(id = "tile-heading", heading)),
             )
             .child(
                 div()
@@ -525,24 +583,20 @@ impl PhotosPane {
                     .justify_between()
                     .gap_1()
                     .min_w_0()
-                    .child(div().size_1p5().flex_none().rounded_full().bg(status_dot))
-                    .child(numeric_font_in(
+                    .when(!scored, |row| {
+                        row.child(div().size_1p5().flex_none().rounded_full().bg(status_dot))
+                    })
+                    .child(
                         div()
+                            .debug_selector(move || format!("photos-footer-details-{index}"))
                             .min_w_0()
                             .flex_1()
                             .truncate()
                             .text_xs()
-                            .text_color(if photo.status == "failed" {
-                                cx.theme().danger
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .child(gpui::text!(format!(
-                                "{} · {flags}",
-                                photo_status_label(&photo.status)
-                            ))),
-                        cx,
-                    ))
+                            .text_color(color)
+                            .when(!scored, |element| numeric_font_in(element, cx))
+                            .child(gpui::text!(id = "tile-details", details)),
+                    )
                     .child(select_button),
             )
     }

@@ -225,6 +225,7 @@ fn fixture_runtime(home: &std::path::Path) -> DesktopRuntime {
 }
 
 include!("root/shell_geometry.inc.rs");
+include!("root/navigation_motion.inc.rs");
 
 include!("root/modal_accessibility.inc.rs");
 

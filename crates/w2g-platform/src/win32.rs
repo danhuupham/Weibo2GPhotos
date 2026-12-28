@@ -8,8 +8,8 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, GetClientRect, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, IsZoomed, SW_HIDE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetWindowPos, ShowWindow,
+    IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SW_HIDE, SW_RESTORE, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetWindowPos, ShowWindow, WM_CLOSE,
 };
 
 /// Permit `pid` to bring its window to the foreground (best-effort; failures are benign).
@@ -28,6 +28,16 @@ pub fn set_window_visible(hwnd: isize, visible: bool) {
     unsafe {
         ShowWindow(hwnd as HWND, if visible { SW_RESTORE } else { SW_HIDE });
     }
+}
+
+/// Queue a normal close request only for a window owned by the calling UI thread.
+#[must_use]
+pub fn request_window_close(hwnd: isize) -> bool {
+    if window_thread_and_process_id(hwnd).0 != current_thread_id() {
+        return false;
+    }
+    // SAFETY: WM_CLOSE carries no pointers. Posting avoids re-entering the window's close guard.
+    unsafe { PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0) != 0 }
 }
 
 /// Query `(thread_id, process_id)` owning `hwnd`.

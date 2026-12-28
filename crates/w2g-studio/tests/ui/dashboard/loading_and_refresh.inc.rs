@@ -144,7 +144,7 @@ fn initial_studio_loaders_give_way_to_ready_controls(cx: &mut gpui::TestAppConte
     let tree = studio_loader_labels(cx).expect("read Studio accessibility tree");
     assert!(tree.contains("Checking Studio status…"));
     assert!(tree.contains("Loading activity…"));
-    assert!(tree.contains("Uploaded. Checking Studio status…"));
+    assert!(tree.contains("Uploaded total. Checking Studio status…"));
     assert!(cx.debug_bounds("photo-status-loading").is_some());
     let chart = cx
         .debug_bounds("chart-loading")
@@ -196,7 +196,7 @@ fn dashboard_retry_keeps_the_compact_plot_footprint_until_empty_settles(
     });
     cx.run_until_parked();
     let failed = studio_loader_labels(cx).expect("read the settled error view");
-    assert!(!failed.contains("Uploaded. Checking Studio status…"));
+    assert!(!failed.contains("Uploaded total. Checking Studio status…"));
     assert!(cx.debug_bounds("chart-loading").is_none());
     assert!(cx.debug_bounds("photo-status-loading").is_none());
 

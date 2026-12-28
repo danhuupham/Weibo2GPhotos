@@ -1,25 +1,21 @@
 #[gpui::test]
-fn theme_control_cycles_and_changes_the_active_palette(cx: &mut TestAppContext) {
-    use gpui::Modifiers;
+fn theme_control_toggles_and_saves_the_active_palette(cx: &mut TestAppContext) {
     use gpui_component::{ThemeMode, ThemeRegistry};
 
     let temp = tempfile::tempdir().expect("create an isolated Studio home");
     let runtime = fixture_runtime(temp.path());
+    let path = runtime.preferences_path();
     let (studio, cx) = cx.add_window_view(|window, cx| StudioRoot::new(runtime, true, window, cx));
-    cx.run_until_parked();
-    let system_mode = ThemeMode::from(cx.update(|window, _| window.appearance()));
     for (expected, mode) in [
         (theme::Preference::Light, ThemeMode::Light),
-        (theme::Preference::System, system_mode),
         (theme::Preference::Dark, ThemeMode::Dark),
     ] {
-        let button = cx
-            .debug_bounds("studio-theme")
-            .expect("render the theme control");
-        cx.simulate_click(button.center(), Modifiers::default());
-        studio.update(cx, |studio, cx| {
+        click(cx, "studio-theme");
+        let saved = preferences::Style::parse(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.color_scheme, expected);
+        studio.read_with(cx, |_, cx| {
             let _palette = paint_scope(cx);
-            assert_eq!(studio.color_scheme, expected);
+            assert_eq!(preferences::Style::current(cx).color_scheme, expected);
             let mut kit_default = Theme::default();
             let config = match mode {
                 ThemeMode::Light => ThemeRegistry::global(cx).default_light_theme(),
@@ -57,11 +53,11 @@ fn escaping_keyboard_opened_launcher_restores_its_button_and_workspace_shortcuts
         });
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
     };
-    cx.simulate_keystrokes("alt-4 tab tab");
+    cx.simulate_keystrokes("alt-2 tab tab");
     enter(cx);
     cx.run_until_parked();
     assert!(studio.read_with(cx, |studio, _| studio.launcher_open()));
-    cx.simulate_keystrokes("alt-5");
+    cx.simulate_keystrokes("alt-3");
     assert_eq!(
         studio.read_with(cx, |studio, _| studio.page),
         Workspace::Photos
@@ -75,7 +71,7 @@ fn escaping_keyboard_opened_launcher_restores_its_button_and_workspace_shortcuts
         studio.read_with(cx, |studio, _| studio.launcher_open()),
         "Enter must reopen the launcher from its restored button"
     );
-    cx.simulate_keystrokes("escape alt-5");
+    cx.simulate_keystrokes("escape alt-3");
     cx.run_until_parked();
     assert_eq!(
         studio.read_with(cx, |studio, _| studio.page),
@@ -172,7 +168,7 @@ fn launcher_refresh_reloads_the_visible_album_roster_only_on_enter(cx: &mut Test
         cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime.clone(), true, window, cx));
     let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
     cx.simulate_accessibility_activation();
-    cx.simulate_keystrokes("alt-5");
+    cx.simulate_keystrokes("alt-3");
     cx.run_until_parked();
     assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Albums));
     assert!(cx.debug_bounds("album-roster-row-0").is_none());
@@ -213,7 +209,7 @@ fn launcher_refresh_reloads_the_visible_album_roster_only_on_enter(cx: &mut Test
 }
 
 #[gpui::test]
-fn launcher_search_cycles_the_theme_without_switching_workspaces(cx: &mut TestAppContext) {
+fn launcher_search_toggles_the_theme_without_switching_workspaces(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().expect("create an isolated Studio home");
     let runtime = fixture_runtime(temp.path());
     let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
@@ -221,9 +217,12 @@ fn launcher_search_cycles_the_theme_without_switching_workspaces(cx: &mut TestAp
     cx.run_until_parked();
     cx.simulate_keystrokes("6");
     cx.simulate_keystrokes("ctrl-k");
-    studio.update(cx, |studio, _| {
+    studio.read_with(cx, |studio, cx| {
         assert_eq!(studio.page, Workspace::Settings);
-        assert_eq!(studio.color_scheme, theme::Preference::Dark);
+        assert_eq!(
+            preferences::Style::current(cx).color_scheme,
+            theme::Preference::Dark
+        );
         assert!(studio.launcher_open());
     });
     cx.simulate_input("appearance theme");
@@ -233,7 +232,10 @@ fn launcher_search_cycles_the_theme_without_switching_workspaces(cx: &mut TestAp
         let mut expected_light = Theme::default();
         expected_light
             .apply_config(gpui_component::ThemeRegistry::global(cx).default_light_theme());
-        assert_eq!(studio.color_scheme, theme::Preference::Light);
+        assert_eq!(
+            preferences::Style::current(cx).color_scheme,
+            theme::Preference::Light
+        );
         assert_eq!(cx.theme().background, expected_light.background);
         assert_eq!(studio.page, Workspace::Settings);
         assert!(!studio.launcher_open());
@@ -269,7 +271,7 @@ fn check_notice_routes(cx: &mut TestAppContext) -> Option<()> {
             "Sync result fixture".into(),
         ));
     });
-    cx.simulate_keystrokes("4");
+    cx.simulate_keystrokes("2");
     cx.run_until_parked();
     let photos = studio.read_with(cx, |studio, _| studio.photos.clone())?;
     photos.update(cx, |_, cx| {
@@ -304,7 +306,7 @@ fn check_notice_routes(cx: &mut TestAppContext) -> Option<()> {
     );
     cx.simulate_keystrokes("6");
     assert_photo_notice_projection(cx, EARLY, false)?;
-    cx.simulate_keystrokes("4");
+    cx.simulate_keystrokes("2");
     assert_photo_notice_projection(cx, EARLY, true)?;
 
     // A completion from the unmounted Photos pane still belongs there.
@@ -318,7 +320,7 @@ fn check_notice_routes(cx: &mut TestAppContext) -> Option<()> {
         ));
     });
     assert_photo_notice_projection(cx, LATE, false)?;
-    cx.simulate_keystrokes("4");
+    cx.simulate_keystrokes("2");
     assert_photo_notice_projection(cx, LATE, true)?;
     assert!(
         !screen(cx)?.contains(EARLY),

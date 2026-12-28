@@ -28,10 +28,20 @@ fn studio_commands_match_both_languages_in_vietnamese(cx: &mut TestAppContext) {
             ("lam moi studio", "Làm mới Studio", LauncherAction::Refresh),
             ("activity", "Hoạt động", LauncherAction::Activity),
             ("hoat dong", "Hoạt động", LauncherAction::Activity),
-            ("cycle color scheme", scheme, LauncherAction::CycleTheme),
-            ("chuyen che do mau", scheme, LauncherAction::CycleTheme),
-            ("cycle appearance theme", scheme, LauncherAction::CycleTheme),
-            ("doi giao dien sang toi", scheme, LauncherAction::CycleTheme),
+            ("toggle color scheme", scheme, LauncherAction::ToggleTheme),
+            ("toggle theme", scheme, LauncherAction::ToggleTheme),
+            ("cycle color scheme", scheme, LauncherAction::ToggleTheme),
+            ("chuyen che do mau", scheme, LauncherAction::ToggleTheme),
+            (
+                "cycle appearance theme",
+                scheme,
+                LauncherAction::ToggleTheme,
+            ),
+            (
+                "doi giao dien sang toi",
+                scheme,
+                LauncherAction::ToggleTheme,
+            ),
         ] {
             let entries = matching_entries(query, Some(&[]), None);
             assert_eq!(entries.len(), 1, "{query}");
@@ -40,9 +50,25 @@ fn studio_commands_match_both_languages_in_vietnamese(cx: &mut TestAppContext) {
         }
 
         let all = matching_entries("", Some(&[]), None);
+        let expected = [
+            Workspace::Dashboard,
+            Workspace::Photos,
+            Workspace::Albums,
+            Workspace::Issues,
+            Workspace::History,
+            Workspace::Settings,
+        ]
+        .map(|workspace| LauncherAction::Navigate(StudioRoute::Workspace(workspace)));
+        assert_eq!(
+            all.iter()
+                .take(expected.len())
+                .map(|row| row.action.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
         for action in [
             LauncherAction::Activity,
-            LauncherAction::CycleTheme,
+            LauncherAction::ToggleTheme,
             LauncherAction::Refresh,
         ] {
             assert!(all.iter().any(|entry| entry.action == action));
@@ -311,6 +337,16 @@ fn han_viet_lookup_keeps_results_and_copy_in_place(cx: &mut TestAppContext) {
         assert!(cx.debug_bounds("copy-han-viet").is_none());
         assert!(viewport.bottom() <= shell[2].top());
         assert!(shell[2].bottom() <= px(height));
+        for selector in ["kbd:↑/↓", "kbd:Enter", "kbd:Esc"] {
+            let key = cx.debug_bounds(selector).expect("launcher keycap");
+            assert_eq!(shell[2].intersect(&key), key);
+            cx.update(|window, _| {
+                let bounds = key.scale(window.scale_factor());
+                assert!(window.painted_quads().iter().any(|quad| {
+                    quad.bounds == bounds && quad.border_widths.top > gpui::ScaledPixels(0.)
+                }));
+            });
+        }
 
         set_fixture_lookup(&launcher, cx, Lookup::Failed(long.clone()));
         assert_eq!(

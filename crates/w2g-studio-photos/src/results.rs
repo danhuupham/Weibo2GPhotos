@@ -62,8 +62,11 @@ impl PhotosPane {
         // The route owns the initial query. Seed its page size before either a
         // scoped route or the first frame can submit work for the wrong page.
         let viewport = content_viewport(window);
-        let (columns, rows, _, _) =
-            gallery_metrics(f32::from(viewport.width), f32::from(viewport.height));
+        let (columns, rows, _, _) = gallery_metrics(
+            f32::from(viewport.width),
+            f32::from(viewport.height),
+            f32::from(window.rem_size()),
+        );
         Self {
             runtime,
             data,

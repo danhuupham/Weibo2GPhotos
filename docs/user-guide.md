@@ -42,7 +42,8 @@
 
 Studio and `weibo2gphotos auth status` on either platform
 [check the settings locally](../crates/w2g-desktop/src/auth_probe.rs).
-Opening Accounts sends no requests to either service.
+Select the Weibo and Google Photos statuses at the bottom of any workspace
+to open **Accounts**. Opening Accounts sends no requests to either service.
 
 | Status | What it means |
 |---|---|
@@ -60,17 +61,31 @@ authenticated request, a credential change or an app restart. A separate
 `auth status` command checks its own local settings. Use `status --json` to
 inspect a running Studio session. **Clear** removes only the keyring entry.
 
+## Search Studio
+
+Click the search button at the top of any workspace or press **Ctrl+K** to
+open Quick Launcher. The initial list shows the **Alt+1** through **Alt+6**
+shortcuts for switching workspaces outside the launcher. Type an album name
+or a command, use the arrow keys to choose a result, then press **Enter**.
+**Escape** closes the launcher.
+
 ## Read the Dashboard
 
-Select **Uploaded** or **Pending** to open Photos filtered to that status.
-**Filtered & errors** opens Issues, not a list of every filtered photo.
-**Albums** opens the album workspace.
+Select **Uploaded total** or **Pending** to open Photos filtered to that
+status. **Failed photos** opens Issues; the separate filtered-photo count
+excludes failed and trashed photos. **Albums** opens the album workspace.
 
 Change the range in **Upload activity** to see uploads for that period.
+Hover over a range to see how much time each bar covers. For example, **3D**
+shows three days in three-hour intervals.
 **Photo status** still counts the whole library: select a status row to see
 the matching photos. Open **Activity** (Ctrl+J) for jobs and upcoming schedules.
 
 ## Customize Studio
+
+On Windows, drag the logo, workspace title or empty space in the top bar to
+move Studio. Select the sun or moon to switch between light and dark in one
+click. To follow the operating system again, choose **System** in **Color scheme**.
 
 Press **6** outside a text field to open **Settings**. Search in English or
 Vietnamese, with or without accents. Press **Tab** from search to reach the
@@ -83,7 +98,8 @@ Kit's Default theme or a bundled theme for each mode), and pick **Language**
 operating system at launch and falls back to English. Album names stay as
 entered. Type in **Default font** to find an installed or bundled family. If a
 selected font is missing on this machine, Studio keeps your choice and uses the
-system font. You can also change text size and reduce motion.
+system font. **Text size** sets the base font to 14, 16 (default), or 18 logical
+pixels, independent of display scaling. **Reduce motion** limits animation.
 
 **Window size** previews the size of the app without changing text size:
 Small (960 × 560), Standard (1280 × 720, the default), or Large (1600 × 900)

@@ -7,162 +7,126 @@ use gpui::{
     Styled, Window, div, px,
 };
 use gpui_component::alert::Alert;
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::group_box::{GroupBox, GroupBoxVariants};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Icon, IconName, h_flex, v_flex};
+use gpui_component::status_bar::StatusBar;
+use gpui_component::{ActiveTheme, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use w2g_desktop::types::{AppStateDto, ConnectionStatus};
-use w2g_studio_core::input::content_viewport;
+use w2g_studio_core::input::{content_viewport, number};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::route::{SettingsSection as Section, StudioRoute, Workspace};
 use w2g_studio_core::theme::{eyebrow, muted_on_tint, numeric_font_in, paint_scope, section_title};
 
 impl DashboardPane {
-    fn compact_connections(
+    pub fn status_bar(
         &self,
+        width: gpui::Pixels,
+        blocked: bool,
         on_open_accounts: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
         cx: &App,
-    ) -> Div {
-        let dot = self.app.as_ref().and_then(|app| {
-            let checking = matches!(app.auth.weibo_status, ConnectionStatus::Checking)
-                || matches!(app.auth.gp_auth_status, ConnectionStatus::Checking);
-            if checking {
-                return None;
-            }
-            let attention = !matches!(
-                app.auth.weibo_status,
-                ConnectionStatus::Configured | ConnectionStatus::Visitor
-            ) || !matches!(app.auth.gp_auth_status, ConnectionStatus::Configured);
-            Some(if attention {
-                cx.theme().warning
-            } else {
-                cx.theme().success
-            })
-        });
-        let status_summary = self.app.as_ref().map_or_else(
-            || tr("Checking Studio status…").to_owned(),
-            |app| {
-                message(
-                    "Weibo: {} · Google Photos: {}",
-                    &[
-                        &tr(app.auth.weibo_status.label()),
-                        &tr(app.auth.gp_auth_status.label()),
-                    ],
-                )
-            },
-        );
-        let hover = cx.theme().sidebar_accent;
-        let tooltip_text = status_summary.clone();
-        // Keep the toolbar's Tab order stable. Accounts is also in Settings and Quick Launcher.
-        v_flex()
-            .w_full()
-            .items_center()
-            .pt_2()
-            .border_t_1()
-            .border_color(cx.theme().sidebar_border)
+    ) -> StatusBar {
+        // Budget the bar after the rail, allowing for long localized statuses at larger zoom.
+        let rem = cx.theme().font_size;
+        let tiny = width < rem * 48.;
+        let mut details = h_flex()
+            .debug_selector(|| "studio-status-details".into())
+            .gap_4()
+            .whitespace_nowrap()
             .child(
-                h_flex()
-                    .id("rail-connections-compact")
-                    .role(Role::Button)
-                    .aria_label(format!("{}: {status_summary}", tr("Accounts")))
-                    .h_8()
-                    .px_1p5()
-                    .gap_1()
-                    .justify_center()
+                div()
                     .rounded_md()
-                    .hover(move |style| style.bg(hover))
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(tooltip_text.clone())
-                            .build(window, cx)
-                    })
-                    .on_click(on_open_accounts)
-                    .child(Icon::new(IconName::Network).size_4())
-                    .children(dot.map(|color| div().size_1p5().rounded_full().bg(color))),
-            )
-    }
-
-    pub fn connections(
-        &self,
-        compact: bool,
-        on_open_accounts: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-        cx: &App,
-    ) -> Div {
-        if compact {
-            return self.compact_connections(on_open_accounts, cx);
-        }
-        let hover = cx.theme().sidebar_accent;
-        let mut trigger = v_flex()
-            .id("rail-connections")
-            .role(Role::Button)
-            .aria_label(tr("Accounts"))
-            .w_full()
-            .gap_3()
-            .px_1p5()
-            .py_2()
-            .rounded_md()
-            .hover(move |style| style.bg(hover))
-            .on_click(on_open_accounts)
-            .text_sm()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(tr("Connections")),
-                    )
-                    .child(
-                        Icon::new(IconName::ChevronRight)
-                            .size_3()
-                            .text_color(cx.theme().muted_foreground),
-                    ),
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .px_1p5()
+                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
             );
+        let metric = |label: &'static str, value: String| {
+            h_flex().gap_1p5().child(label).child(numeric_font_in(
+                div().text_color(cx.theme().foreground).child(value),
+                cx,
+            ))
+        };
+        if !tiny && let Some(data) = &self.overview {
+            if width >= rem * 60. {
+                details = details.child(metric(
+                    tr("Total photos"),
+                    number(data.summary.photos_total),
+                ));
+            }
+            if let Some(bytes) = data.db_size_bytes {
+                details = details.child(metric(tr("Database"), storage_size(bytes)));
+            }
+        }
+        let mut accounts = Button::new("studio-accounts")
+            .debug_selector(|| "studio-accounts".into())
+            .ghost()
+            .xsmall()
+            .disabled(blocked)
+            .tooltip(tr("Accounts"))
+            .on_click(on_open_accounts);
         if let Some(app) = &self.app {
+            let mut services = h_flex()
+                .debug_selector(|| "studio-status-services".into())
+                .gap_4()
+                .text_xs()
+                .whitespace_nowrap();
             for (name, status) in [
                 ("Weibo", app.auth.weibo_status),
                 (tr("Google Photos"), app.auth.gp_auth_status),
             ] {
-                let color = match status {
-                    ConnectionStatus::Configured => cx.theme().success,
-                    ConnectionStatus::Checking | ConnectionStatus::Visitor => {
-                        cx.theme().muted_foreground
+                let (icon, color) = match status {
+                    ConnectionStatus::Configured => (IconName::CircleCheck, cx.theme().success),
+                    ConnectionStatus::Checking => (IconName::Ellipsis, cx.theme().muted_foreground),
+                    ConnectionStatus::Visitor => {
+                        (IconName::CircleUser, cx.theme().muted_foreground)
                     }
-                    _ => cx.theme().warning,
+                    _ => (IconName::TriangleAlert, cx.theme().warning),
                 };
-                trigger = trigger.child(
-                    v_flex().child(name).child(
-                        h_flex()
-                            .gap_1p5()
-                            .child(div().size_1p5().rounded_full().bg(color))
-                            .child(
-                                div()
-                                    .text_color(muted_on_tint(cx))
-                                    .child(tr(status.label())),
-                            ),
-                    ),
-                );
+                let service = h_flex().gap_1p5();
+                services = services.child(if tiny {
+                    service
+                        .child(Icon::new(icon).size_3p5().text_color(color))
+                        .child(name)
+                } else {
+                    service
+                        .child(div().size_1p5().rounded_full().bg(color))
+                        .child(name)
+                        .child(
+                            div()
+                                .text_color(muted_on_tint(cx))
+                                .child(tr(status.label())),
+                        )
+                });
             }
+            let summary = connection_summary(app);
+            accounts = accounts
+                .accessibility_label(format!("{}: {summary}", tr("Accounts")))
+                .when(tiny, |button| {
+                    button.tooltip(format!("{}\n{summary}", tr("Accounts")))
+                })
+                .child(services)
+                .child(Icon::new(IconName::ChevronRight).size_3());
+        } else {
+            accounts = accounts.label(tr("Checking Studio status…"));
         }
-        let mut footer = v_flex()
-            .w_full()
-            .gap_1()
-            .pt_2()
-            .border_t_1()
-            .border_color(cx.theme().sidebar_border)
-            .child(trigger);
-        if let Some(bytes) = self.overview.as_ref().and_then(|data| data.db_size_bytes) {
-            footer = footer.child(
-                h_flex()
-                    .justify_between()
-                    .px_1p5()
-                    .text_sm()
-                    .text_color(muted_on_tint(cx))
-                    .child(tr("Database"))
-                    .child(numeric_font_in(div().child(storage_size(bytes)), cx)),
-            );
-        }
-        footer
+        StatusBar::new()
+            .h_6()
+            .py_0()
+            .px_5()
+            .left(details)
+            .right(accounts)
     }
+}
+
+fn connection_summary(app: &AppStateDto) -> String {
+    message(
+        "Weibo: {} · Google Photos: {}",
+        &[
+            &tr(app.auth.weibo_status.label()),
+            &tr(app.auth.gp_auth_status.label()),
+        ],
+    )
 }
 
 impl Render for DashboardPane {
@@ -174,9 +138,10 @@ impl Render for DashboardPane {
         let placeholder = cx.theme().skeleton;
         let viewport = content_viewport(window);
         let wide = viewport.width >= px(900.);
-        // Reserve space for the toolbar, library summary and chart controls at the current zoom.
+        // Reserve room for the summary, wrapped chart heading and window chrome.
+        // A tall status list may stretch the panel, but not the plot past the footer.
         let rem = window.rem_size();
-        let plot_height = (viewport.height - rem * 26.).clamp(rem * 7., CHART_PLOT_HEIGHT);
+        let plot_height = (viewport.height - rem * 24.).clamp(rem * 7., CHART_PLOT_HEIGHT);
         let is_new = self.app.as_ref().is_some_and(|app| !app.db_exists);
         let mut body = v_flex().gap_4().px_5().pt_4().pb_5();
         if let Some(app) = &self.app {
@@ -231,13 +196,12 @@ impl Render for DashboardPane {
                 .child(
                     div()
                         .flex()
-                        .gap_5()
-                        .when_else(wide, Styled::items_start, Styled::flex_col)
+                        .gap_4()
+                        .items_stretch()
+                        .when(!wide, Styled::flex_col)
                         .child(
-                            v_flex()
-                                .when(wide, Styled::flex_1)
-                                .min_w_0()
-                                .child(self.chart(&entity, plot_height, cx)),
+                            self.chart(&entity, plot_height, cx)
+                                .when(wide, Styled::flex_1),
                         )
                         .child(
                             photo_status(overview, loading, placeholder, &entity, cx).when(
@@ -323,13 +287,7 @@ fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) ->
     let albums_ready = app.album_count > 0;
     let setup = entity.clone();
     let entity = entity.clone();
-    let accounts_detail = message(
-        "Weibo: {} · Google Photos: {}",
-        &[
-            &tr(app.auth.weibo_status.label()),
-            &tr(app.auth.gp_auth_status.label()),
-        ],
-    );
+    let accounts_detail = connection_summary(app);
     let albums_btn = Button::new("dashboard-open-album-library")
         .icon(IconName::FolderOpen)
         .label(tr("Open album library"))

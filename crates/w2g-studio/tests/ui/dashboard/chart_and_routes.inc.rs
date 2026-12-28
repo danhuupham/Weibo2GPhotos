@@ -125,6 +125,93 @@ fn hydrated_dashboard_exposes_exact_status_counts_as_buttons(cx: &mut gpui::Test
 
 #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
 #[gpui::test]
+fn dashboard_distinguishes_library_range_failure_and_filtered_counts(
+    cx: &mut gpui::TestAppContext,
+) {
+    use w2g_studio_core::preferences::{Language, Style};
+
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    let (home, _studio, pane, cx) =
+        studio_loader_fixture(cx, gpui::size(px(1440.), px(900.))).unwrap();
+    let mut overview = populated_chart_fixture(&home.path().join("fixture.sqlite3"));
+    let summary = &mut Arc::make_mut(&mut overview).summary;
+    summary.photos_by_status = [
+        ("uploaded", 366),
+        ("pending", 26),
+        ("failed", 13),
+        ("no_face", 15),
+        ("multi_face", 15),
+        ("invalid_ratio", 15),
+        ("gif", 15),
+        ("duplicate", 20),
+        ("trashed", 15),
+    ]
+    .map(|(status, count)| (status.to_owned(), count))
+    .into();
+    summary.photos_total = 500;
+    // Caption counts must not masquerade as photo failures.
+    summary.captions.applied = 326;
+    summary.captions.missing = 20;
+    summary.captions.failed = 20;
+    pane.update(cx, |pane, cx| {
+        pane.app = Some(hydrated_loader_app());
+        pane.overview = Some(Arc::clone(&overview));
+        cx.notify();
+    });
+
+    for language in [Language::En, Language::Vi] {
+        cx.update(|window, app| {
+            let mut style = Style::current(app);
+            style.language = language;
+            theme::update(app, style, window.appearance());
+        });
+        cx.run_until_parked();
+        let uploaded = format!("{}: 366.", language.translate("Uploaded total"));
+        let failed = format!("{}: 13.", language.translate("Failed photos"));
+        let filtered = language
+            .translate("Filtered photos: {}")
+            .replace("{}", "80");
+        let range = format!("{}: 11", language.translate("Uploaded in this range"));
+        let tree: serde_json::Value =
+            serde_json::from_str(&studio_loader_labels(cx).unwrap()).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        let label = |role: &str, prefix: &str| -> String {
+            nodes
+                .values()
+                .find_map(|node| {
+                    let aria = &node["aria"];
+                    let text = aria["label"].as_str()?;
+                    (aria["role"] == role && text.starts_with(prefix)).then(|| text.to_owned())
+                })
+                .expect(prefix)
+        };
+        label("Button", &uploaded);
+        assert_eq!(label("Button", &failed), format!("{failed} {filtered}"));
+        assert_eq!(label("Group", &range), range);
+        let (short, long) = match language {
+            Language::Vi => ("12 giờ · 30 phút mỗi cột", "72 ngày · 72 giờ mỗi cột"),
+            _ => ("12 hours · 30 min per bar", "72 days · 72 h per bar"),
+        };
+        for (key, description) in [("12H", short), ("72D", long)] {
+            assert!(
+                nodes.values().any(|node| {
+                    let aria = &node["aria"];
+                    aria["label"] == key && aria["description"] == description
+                }),
+                "missing chart duration for {key}: {description}"
+            );
+        }
+        let summary = cx.debug_bounds("dashboard-metric-0").unwrap();
+        let annotation = cx.debug_bounds("dashboard-range-total").unwrap();
+        let plot = cx.debug_bounds("dashboard-upload-plot").unwrap();
+        assert!(summary.bottom() < annotation.top() && annotation.bottom() < plot.top());
+        assert!(annotation.size.height < summary.size.height / 2.);
+        assert!(plot.size.height <= CHART_PLOT_HEIGHT);
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+#[gpui::test]
 fn dashboard_upload_bar_chart_aligns_painted_bars_with_ticks(cx: &mut gpui::TestAppContext) {
     let (home, _studio, pane, cx) =
         studio_loader_fixture(cx, gpui::size(px(1440.), px(900.))).unwrap();
@@ -254,29 +341,72 @@ fn dashboard_plot_fits_beside_status_at_each_preset(cx: &mut gpui::TestAppContex
         pane.overview = Some(overview);
         cx.notify();
     });
-    for (width, height, size) in [(960., 560., 18), (1280., 720., 16), (1600., 900., 14)] {
-        cx.update(|window, app| {
-            let mut style = Style::current(app);
-            style.language = Language::Vi;
-            style.size = size;
-            theme::update(app, style, window.appearance());
-            app.refresh_windows();
-        });
-        cx.simulate_resize(gpui::size(px(width), px(height)));
-        cx.run_until_parked();
-        let plot = cx.debug_bounds("dashboard-upload-plot").unwrap();
-        let status = cx.debug_bounds("dashboard-photo-status").unwrap();
-        let summary = cx.debug_bounds("dashboard-metric-0").unwrap();
-        assert!(summary.bottom() < plot.top() && summary.bottom() < status.top());
-        assert!(plot.right() < status.left() && status.right() <= px(width));
-        let long = cx.debug_bounds("photo-status-share-no_face").unwrap();
-        let short = cx.debug_bounds("photo-status-share-pending").unwrap();
-        assert_eq!(long.left(), short.left());
-        assert!(long.right() <= status.right());
-        assert!(
-            plot.size.height > px(0.) && plot.bottom() <= px(height),
-            "{plot:?} at {width}x{height}"
-        );
+    for (width, height, size) in [
+        (960., 560., 14),
+        (960., 560., 16),
+        (960., 560., 18),
+        (1280., 720., 16),
+        (1600., 900., 14),
+    ] {
+        for language in [Language::En, Language::Vi] {
+            for scheme in [theme::Preference::Light, theme::Preference::Dark] {
+                cx.update(|window, app| {
+                    let mut style = Style::current(app);
+                    style.language = language;
+                    style.size = size;
+                    style.color_scheme = scheme;
+                    theme::update(app, style, window.appearance());
+                    app.refresh_windows();
+                });
+                cx.simulate_resize(gpui::size(px(width), px(height)));
+                cx.run_until_parked();
+                let plot = cx.debug_bounds("dashboard-upload-plot").unwrap();
+                let status = cx.debug_bounds("dashboard-photo-status").unwrap();
+                let activity = cx.debug_bounds("dashboard-upload-activity").unwrap();
+                assert_eq!(activity.top(), status.top());
+                assert_eq!(
+                    activity.bottom(),
+                    status.bottom(),
+                    "{width}x{height}, {language:?}, {size}px"
+                );
+                let ranges = [
+                    "dashboard-chart-12H",
+                    "dashboard-chart-24H",
+                    "dashboard-chart-3D",
+                    "dashboard-chart-6D",
+                    "dashboard-chart-12D",
+                    "dashboard-chart-24D",
+                    "dashboard-chart-72D",
+                ]
+                .map(|selector| cx.debug_bounds(selector).expect(selector));
+                assert!(
+                    ranges.windows(2).all(|pair| {
+                        pair[0].size == pair[1].size
+                            && pair[0].top() == pair[1].top()
+                            && pair[0].right() < pair[1].left()
+                    }),
+                    "{width}x{height}, {language:?}: {ranges:?}"
+                );
+                assert!(ranges[0].left() > activity.left() && ranges[6].right() < activity.right());
+                let summary = cx.debug_bounds("dashboard-metric-0").unwrap();
+                let annotation = cx.debug_bounds("dashboard-range-total").unwrap();
+                assert!(summary.bottom() < annotation.top() && summary.bottom() < status.top());
+                assert!(annotation.bottom() < plot.top());
+                assert!(annotation.size.height <= px(f32::from(size) * 1.5));
+                assert!(plot.right() < status.left() && status.right() <= px(width));
+                let long = cx.debug_bounds("photo-status-share-no_face").unwrap();
+                let short = cx.debug_bounds("photo-status-share-pending").unwrap();
+                assert_eq!(long.left(), short.left());
+                assert!(long.right() <= status.right());
+                let footer = cx.debug_bounds("studio-status-bar").unwrap();
+                assert!(
+                    plot.size.height > px(0.)
+                        && plot.size.height <= CHART_PLOT_HEIGHT
+                        && plot.bottom() <= footer.top(),
+                    "{plot:?} at {width}x{height}, {language:?}, {scheme:?}, {size}px"
+                );
+            }
+        }
     }
 }
 
@@ -367,8 +497,26 @@ fn kit_dashboard_chart_controls_keep_exact_range(cx: &mut gpui::TestAppContext) 
         cx.simulate_click(bounds.center(), Modifiers::default());
         cx.run_until_parked();
     };
+    let selected = |cx: &mut gpui::VisualTestContext, selector| {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            let bounds = bounds.scale(window.scale_factor());
+            let tint = app
+                .theme()
+                .muted
+                .blend(app.theme().list_highlight_foreground.opacity(0.16));
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.bounds == bounds && quad.background.as_solid() == Some(tint))
+        })
+    };
     assert_eq!(pane.read_with(cx, |pane, _| pane.range), DEFAULT_RANGE);
+    assert!(selected(cx, "dashboard-chart-3D"));
     toggle(cx, "dashboard-chart-6D");
+    assert!(!selected(cx, "dashboard-chart-3D"));
+    assert!(selected(cx, "dashboard-chart-6D"));
     assert_eq!(pane.read_with(cx, |pane, _| pane.range), ("6D", 6, None),);
     // Begin from known focus: four KPI routes followed by the five
     // ranged buttons ending at 12D.
@@ -380,5 +528,7 @@ fn kit_dashboard_chart_controls_keep_exact_range(cx: &mut gpui::TestAppContext) 
     });
     press_force_dialog_key(cx, "enter").unwrap();
     assert_eq!(pane.read_with(cx, |pane, _| pane.range), ("12D", 12, None),);
+    assert!(!selected(cx, "dashboard-chart-6D"));
+    assert!(selected(cx, "dashboard-chart-12D"));
     assert!(!home.path().join("config.toml").exists());
 }

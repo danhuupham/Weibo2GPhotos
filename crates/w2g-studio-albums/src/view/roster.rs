@@ -58,6 +58,7 @@ impl AlbumsPane {
             .min_h_0()
             .child(List::new(&self.roster).size_full());
         div()
+            .debug_selector(|| "album-roster-surface".into())
             .w(px(ROSTER_WIDTH))
             .h_full()
             .min_h_0()
@@ -66,7 +67,7 @@ impl AlbumsPane {
             .flex_col()
             .gap_2p5()
             .p_2p5()
-            .bg(cx.theme().sidebar)
+            .bg(cx.theme().background)
             .border_r_1()
             .border_color(cx.theme().border)
             .child(

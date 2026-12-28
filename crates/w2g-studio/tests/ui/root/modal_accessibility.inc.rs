@@ -108,7 +108,7 @@ fn background_draft_inputs_preserve_undo_and_suppress_a11y_behind_modals(cx: &mu
     cx.run_until_parked();
 
     // 1. Type an edit into Albums -> Profile and select its trailing characters.
-    cx.simulate_keystrokes("5");
+    cx.simulate_keystrokes("3");
     cx.run_until_parked();
     click(cx, "album-stage-1");
     let album_name = studio

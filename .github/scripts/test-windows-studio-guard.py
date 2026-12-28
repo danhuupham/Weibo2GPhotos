@@ -98,7 +98,7 @@ class GuardTests(unittest.TestCase):
         mismatch = review()
         mismatch["inside"][0] = dict(mismatch["inside"][0], id="another-cancel")
         self.rejected(Desktop(), "enter", mismatch, smoke.CANCEL)
-        for key in ("tab", "right", "alt-4", "alt-5"):
+        for key in ("tab", "right", "alt-2", "alt-3"):
             self.rejected(Desktop(), key, review())
         for view, target in (
                 (state(node(smoke.COVER), node(smoke.PROFILE)), smoke.COVER),
@@ -114,11 +114,11 @@ class GuardTests(unittest.TestCase):
         edit = node(smoke.SEARCH, True)
         launcher = state(node(smoke.LAUNCHER_DIALOG), edit, inside=(edit,))
         api = Desktop()
-        for key, view, target in (("alt-4", state(node(smoke.DASHBOARD), button), None),
+        for key, view, target in (("alt-2", state(node(smoke.DASHBOARD), button), None),
                                   ("enter", state(photos, button), smoke.LAUNCHER_BUTTON),
                                   ("escape", launcher, smoke.LAUNCHER_DIALOG),
-                                  ("alt-5", state(photos, button), None)):
-            is_chord = key in ("alt-4", "alt-5")
+                                  ("alt-3", state(photos, button), None)):
+            is_chord = key in ("alt-2", "alt-3")
             api.inserted = 4 if is_chord else 2
             smoke.send_key(api, 123, 456, key, view, target)
             vk = smoke.KEYS[key]
@@ -129,7 +129,7 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(len(api.sent), 4)
 
         for key, view, target in (
-                ("alt-4", state(button), None),
+                ("alt-2", state(button), None),
                 ("enter", state(button), smoke.LAUNCHER_BUTTON),
                 ("enter", state(photos, button, button), smoke.LAUNCHER_BUTTON),
                 ("enter", launcher, smoke.SEARCH),
@@ -137,15 +137,15 @@ class GuardTests(unittest.TestCase):
                 ("escape", state(node(smoke.LAUNCHER_DIALOG), edit, inside=(dict(edit, id="other"),)),
                  smoke.LAUNCHER_DIALOG),
                 ("escape", launcher, None),
-                ("alt-5", state(button, node((50024, "Photos"))), None),  # Sidebar is not the pane.
-                ("alt-5", state(photos, dict(button, visible=False)), None),
-                ("alt-5", state(photos, button, node(smoke.LAUNCHER_DIALOG)), None)):
+                ("alt-3", state(button, node((50024, "Photos"))), None),  # Sidebar is not the pane.
+                ("alt-3", state(photos, dict(button, visible=False)), None),
+                ("alt-3", state(photos, button, node(smoke.LAUNCHER_DIALOG)), None)):
             self.rejected(Desktop(), key, view, target)
 
         for field, value in (("owner", 999), ("modifier", True), ("gui_focus", 999)):
             api = Desktop()
             setattr(api, field, value)
-            self.rejected(api, "alt-5", state(photos, button))
+            self.rejected(api, "alt-3", state(photos, button))
 
     def test_unexpected_menu_blocks_background_input(self):
         self.assertEqual(len(smoke.UIA_NAMES), 11)
@@ -154,7 +154,7 @@ class GuardTests(unittest.TestCase):
                         node((smoke.MENU_KIND, "Unexpected"))):
             background = state(photos, node(smoke.DASHBOARD), node(smoke.LAUNCHER_BUTTON, True),
                                partial)
-            for key in ("tab", "right", "alt-4", "alt-5"):
+            for key in ("tab", "right", "alt-2", "alt-3"):
                 self.rejected(Desktop(), key, background)
         partial = smoke.parse_uia_rows(b"UIA_ROW|A|-1|50009|1|1|1|99:3\nUIA_OK\n")
         self.assertTrue(smoke.menu_present(partial["all"]))
@@ -362,12 +362,12 @@ class GuardTests(unittest.TestCase):
                     self.assertTrue(any(fnmatchcase(path, pattern) for pattern in patterns))
 
     def test_partial_sequences_only_release_pressed_keys_and_fail(self):
-        alt, digit = 0x12, smoke.KEYS["alt-5"]
+        alt, digit = 0x12, smoke.KEYS["alt-3"]
         view = state(node(smoke.PHOTOS_PANE), node(smoke.LAUNCHER_BUTTON, True))
         chord = [(1, alt, 0, 0), (1, digit, 0, 0), (1, digit, 2, 0), (1, alt, 2, 0)]
         tab = [(1, smoke.KEYS["tab"], flags, 0) for flags in (0, 2)]
         for key, workspace, events, missing in (
-                ("alt-5", view, chord, ([], [chord[3]], chord[2:], [chord[3]], [])),
+                ("alt-3", view, chord, ([], [chord[3]], chord[2:], [chord[3]], [])),
                 ("tab", state(), tab, ([], [tab[1]], []))):
             for prefix, releases in enumerate(missing):
                 with self.subTest(key=key, inserted_prefix=prefix):
@@ -404,7 +404,7 @@ class GuardTests(unittest.TestCase):
 
                 api.SendInput = lose_desktop
                 with self.assertRaises(RuntimeError):
-                    smoke.send_key(api, 123, 456, "alt-5", view)
+                    smoke.send_key(api, 123, 456, "alt-3", view)
                 self.assertEqual(len(api.sent), 1)
 
     def test_partial_release_only_cleanup_fails_without_any_more_input(self):
@@ -418,11 +418,11 @@ class GuardTests(unittest.TestCase):
 
         api.SendInput = incomplete
         with self.assertRaisesRegex(RuntimeError, "release-only cleanup"):
-            smoke.send_key(api, 123, 456, "alt-5",
+            smoke.send_key(api, 123, 456, "alt-3",
                            state(node(smoke.PHOTOS_PANE), node(smoke.LAUNCHER_BUTTON, True)))
-        self.assertEqual(api.sent, [[(1, 0x12, 0, 0), (1, 0x35, 0, 0),
-                                    (1, 0x35, 2, 0), (1, 0x12, 2, 0)],
-                                   [(1, 0x35, 2, 0), (1, 0x12, 2, 0)]])
+        self.assertEqual(api.sent, [[(1, 0x12, 0, 0), (1, 0x33, 0, 0),
+                                    (1, 0x33, 2, 0), (1, 0x12, 2, 0)],
+                                   [(1, 0x33, 2, 0), (1, 0x12, 2, 0)]])
 
     def test_fixed_uia_protocol_preserves_exact_scope_and_unknown_focus(self):
         # Root dialog, exact Cancel/Remove, then matching descendants with the

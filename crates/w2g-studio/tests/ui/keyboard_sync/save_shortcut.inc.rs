@@ -60,11 +60,11 @@ fn save_shortcut_from_control(
     let studio = root
         .read_with(cx, |root, _| StudioRoot::entity(root))
         .ok_or("Studio root must be mounted")?;
-    cx.simulate_keystrokes("alt-5");
+    cx.simulate_keystrokes("alt-3");
     cx.run_until_parked();
     let pane = studio
         .read_with(cx, |studio, _| studio.albums.clone())
-        .ok_or("Albums did not open with Alt+5")?;
+        .ok_or("Albums did not open with Alt+3")?;
 
     activate(cx, "New")?;
     tab_to(cx, "TextInput", "Album name")?;

@@ -2,32 +2,68 @@ use super::view::route_control;
 use super::{DashboardPane, RANGES};
 use gpui::prelude::*;
 use gpui::{App, Div, Entity, ParentElement, Pixels, Role, Stateful, Styled, div, px, rems};
-use gpui_component::button::{Button, ButtonGroup};
+use gpui_component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_component::chart::{BarChart, PieChart};
-use gpui_component::group_box::GroupBox;
 use gpui_component::skeleton::Skeleton;
 use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable, h_flex, v_flex};
 use std::cmp::Reverse;
-use w2g_db::queries::{OverviewSummary, UploadBucket};
+use w2g_db::queries::{OverviewSummary, UploadBucket, upload_step_minutes, upload_window_minutes};
 use w2g_desktop::types::AppStateDto;
 use w2g_studio_core::input::number;
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::route::{PHOTO_STATUSES, StudioRoute, Workspace};
 use w2g_studio_core::theme::{muted_on_tint, numeric_font_in, section_title};
 
+// Put the outline on the flex item itself so both panels stretch with the row.
+fn dashboard_panel(id: &'static str, cx: &App) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .debug_selector(move || id.into())
+        .min_w_0()
+        .gap_2()
+        .p_3()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+        .text_color(cx.theme().group_box_foreground)
+}
+
 impl DashboardPane {
-    pub(super) fn chart(&self, entity: &Entity<Self>, height: Pixels, cx: &App) -> GroupBox {
+    pub(super) fn chart(&self, entity: &Entity<Self>, height: Pixels, cx: &App) -> Stateful<Div> {
         let range_pane = entity.clone();
+        let accent = cx.theme().list_highlight_foreground;
         let ranges = ButtonGroup::new("dashboard-chart-ranges")
             .small()
-            .compact()
-            .children(RANGES.into_iter().enumerate().map(|(ix, range)| {
-                Button::new(("chart-range", ix))
-                    .label(range.0)
-                    .selected(range == self.range)
-                    .aria_selected(range == self.range)
-                    .debug_selector(move || format!("dashboard-chart-{}", range.0))
+            .ghost()
+            .flex_none()
+            .p_0p5()
+            .gap_0p5()
+            .rounded_lg()
+            .bg(cx.theme().muted)
+            .children(RANGES.into_iter().map(|range @ (label, days, hours)| {
+                let selected = range == self.range;
+                let step = upload_step_minutes(upload_window_minutes(days, hours));
+                let hint = match hours {
+                    Some(hours) => message("{} hours · {} min per bar", &[&hours, &step]),
+                    None => message("{} days · {} h per bar", &[&days, &(step / 60)]),
+                };
+                Button::new(label)
+                    .w_10()
+                    .h_7()
+                    .px_1()
+                    .rounded_md()
+                    .label(label)
+                    .tooltip(hint)
+                    .selected(selected)
+                    .aria_selected(selected)
+                    .when(selected, |button| {
+                        button
+                            .bg(cx.theme().muted.blend(accent.opacity(0.16)))
+                            .text_color(accent.blend(cx.theme().foreground.opacity(0.25)))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                    })
+                    .debug_selector(move || format!("dashboard-chart-{label}"))
             }))
             .on_click(move |indices, _, cx| {
                 if let Some(range) = indices.first().and_then(|&ix| RANGES.get(ix)).copied() {
@@ -41,9 +77,13 @@ impl DashboardPane {
                     });
                 }
             });
-        let mut plot = GroupBox::new()
-            .id("dashboard-upload-activity")
-            .content_style(gpui::StyleRefinement::default().gap_2().py_3())
+        let total = self.overview.as_ref().map(|data| {
+            data.series
+                .uploads_per_day
+                .iter()
+                .fold(0_i64, |sum, bucket| sum.saturating_add(bucket.count.max(0)))
+        });
+        let mut plot = dashboard_panel("dashboard-upload-activity", cx)
             .child(
                 div()
                     .flex()
@@ -56,37 +96,21 @@ impl DashboardPane {
                         cx,
                     ))
                     .child(ranges),
-            );
+            )
+            .child(range_total(total, self.overview_loading(), cx));
         if self.overview_loading() {
-            plot = plot
-                .child(
-                    h_flex()
-                        .h_20()
-                        .child(div().w_32().h_6().rounded_md().bg(cx.theme().skeleton)),
-                )
-                .child(
-                    div()
-                        .id("chart-loading")
-                        .debug_selector(|| "chart-loading".to_owned())
-                        .role(Role::Status)
-                        .aria_label(tr("Loading activity…"))
-                        .w_full()
-                        .child(Skeleton::new().h(height).rounded_md()),
-                );
+            plot = plot.child(
+                div()
+                    .id("chart-loading")
+                    .debug_selector(|| "chart-loading".to_owned())
+                    .role(Role::Status)
+                    .aria_label(tr("Loading activity…"))
+                    .w_full()
+                    .child(Skeleton::new().h(height).rounded_md()),
+            );
         }
         if let Some(data) = &self.overview {
-            let buckets = &data.series.uploads_per_day;
-            let total = buckets
-                .iter()
-                .fold(0_i64, |sum, bucket| sum.saturating_add(bucket.count.max(0)));
-            plot = plot
-                .child(total_line(
-                    "dashboard-range-total",
-                    total,
-                    tr("Uploaded in this range"),
-                    cx,
-                ))
-                .child(render_uploads(buckets, height, cx));
+            plot = plot.child(render_uploads(&data.series.uploads_per_day, height, cx));
         }
         plot
     }
@@ -108,6 +132,38 @@ fn upload_activity_heading(refreshing: bool, cx: &App) -> Div {
                         .aria_label(tr("Loading activity…"))
                         .child(Spinner::new().xsmall().color(muted))
                 }),
+        )
+}
+
+// The selected interval is a chart annotation, not another library KPI.
+// Keep the same line height when absent, loading, or settled.
+fn range_total(total: Option<i64>, loading: bool, cx: &App) -> Stateful<Div> {
+    let label = tr("Uploaded in this range");
+    let value = total.map(number).unwrap_or_else(|| "—".into());
+    let accessible = if loading {
+        format!("{label}. {}", tr("Loading activity…"))
+    } else {
+        format!("{label}: {value}")
+    };
+    h_flex()
+        .id("dashboard-range-total")
+        .debug_selector(|| "dashboard-range-total".into())
+        .role(Role::Group)
+        .aria_label(accessible)
+        .h_6()
+        .gap_2()
+        .text_sm()
+        .child(div().text_color(cx.theme().muted_foreground).child(label))
+        .when_else(
+            loading,
+            |row| row.child(div().w_12().h_3().rounded_sm().bg(cx.theme().skeleton)),
+            |row| {
+                row.child(
+                    numeric_font_in(div(), cx)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(value),
+                )
+            },
         )
 }
 
@@ -145,7 +201,9 @@ pub(super) fn summary_cards(
     let filtered = summary.map(|s| {
         s.photos_by_status
             .iter()
-            .filter(|(key, _)| !matches!(key.as_str(), "uploaded" | "pending" | "trashed"))
+            .filter(|(key, _)| {
+                !matches!(key.as_str(), "uploaded" | "pending" | "failed" | "trashed")
+            })
             .map(|(_, value)| *value)
             .sum::<i64>()
     });
@@ -154,9 +212,9 @@ pub(super) fn summary_cards(
         .or_else(|| app.map(|s| number(i64::try_from(s.album_count).unwrap_or_default())));
     let metrics = [
         (
-            tr("Uploaded"),
+            tr("Uploaded total"),
             IconName::CircleCheck,
-            cx.theme().blue,
+            cx.theme().muted_foreground,
             uploaded.map(number),
             summary.map(|s| storage_size(u64::try_from(s.uploaded_bytes).unwrap_or_default())),
             summary.map(|s| {
@@ -174,7 +232,11 @@ pub(super) fn summary_cards(
         (
             tr("Pending"),
             IconName::Inbox,
-            cx.theme().warning,
+            if pending.is_some_and(|n| n > 0) {
+                cx.theme().warning
+            } else {
+                cx.theme().muted_foreground
+            },
             pending.map(number),
             summary
                 .filter(|s| count(s, "pending") > 0)
@@ -192,31 +254,22 @@ pub(super) fn summary_cards(
             StudioRoute::PhotosStatus("pending".into()),
         ),
         (
-            tr("Filtered & errors"),
+            tr("Failed photos"),
             IconName::TriangleAlert,
             if failed.is_some_and(|n| n > 0) {
                 cx.theme().danger
             } else {
-                cx.theme().primary
+                cx.theme().muted_foreground
             },
-            filtered.map(number),
-            failed.map(|n| message("{} failed", &[&number(n)])),
-            summary.map(|s| {
-                message(
-                    "{} captioned · {} missing · {} errors",
-                    &[
-                        &number(s.captions.applied),
-                        &number(s.captions.missing),
-                        &number(s.captions.failed),
-                    ],
-                )
-            }),
+            failed.map(number),
+            None,
+            filtered.map(|n| message("Filtered photos: {}", &[&number(n)])),
             StudioRoute::Workspace(Workspace::Issues),
         ),
         (
             tr("Albums"),
             IconName::FolderOpen,
-            cx.theme().primary,
+            cx.theme().muted_foreground,
             albums,
             None,
             summary.map(|s| source_accounts(s.users_total)),
@@ -238,19 +291,23 @@ pub(super) fn summary_cards(
                 .py_2()
                 .rounded_lg()
                 .border_1()
-                .border_color(cx.theme().border.opacity(0.))
+                .border_color(cx.theme().border)
                 .child(metric_heading(label, icon, color, cx))
                 .child(value_row)
-                .child(div().text_sm().text_color(muted_on_tint(cx)).child(detail))
+                .child(
+                    div()
+                        .min_h(rems(1.25))
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(detail),
+                )
         },
     );
     div()
         .flex()
         .flex_wrap()
         .items_stretch()
-        .rounded_lg()
-        .bg(cx.theme().background.blend(cx.theme().blue.opacity(0.07)))
-        .p_1()
+        .gap_2()
         .children(cards)
 }
 
@@ -269,7 +326,7 @@ fn metric_heading(label: &'static str, icon: IconName, color: gpui::Hsla, cx: &A
         .text_sm()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(Icon::new(icon).size_4().text_color(color))
-        .child(div().min_w_0().child(label))
+        .child(div().flex_1().min_w_0().child(label))
         .child(
             Icon::new(IconName::ChevronRight)
                 .size_4()
@@ -294,15 +351,19 @@ fn metric_display(
         );
     }
     let value = value.unwrap_or_else(|| "—".into());
-    let title = format!(
-        "{label}: {value}. {} {detail}",
-        badge.as_deref().unwrap_or_default()
-    );
+    let mut title = format!("{label}: {value}.");
+    for part in badge.as_deref().into_iter().chain([detail]) {
+        if !part.is_empty() {
+            title.push(' ');
+            title.push_str(part);
+        }
+    }
     (title, metric_value(value, badge, cx))
 }
 
 fn metric_value(value: String, badge: Option<String>, cx: &App) -> Div {
     h_flex()
+        .min_h_10()
         .flex_wrap()
         .gap_x_3()
         .child(display_number(value, cx))
@@ -358,33 +419,18 @@ pub(super) fn photo_status(
     placeholder: gpui::Hsla,
     entity: &Entity<DashboardPane>,
     cx: &App,
-) -> Div {
-    let wrapper = v_flex().debug_selector(|| "dashboard-photo-status".to_owned());
-    let widget = GroupBox::new()
-        .id("dashboard-status-panel")
-        .content_style(
-            gpui::StyleRefinement::default()
-                .gap_2()
-                .py_3()
-                .px_4()
-                .rounded_lg()
-                .bg(cx
-                    .theme()
-                    .background
-                    .blend(cx.theme().foreground.opacity(0.045))),
-        )
-        .child(section_title(tr("Photo status")));
+) -> Stateful<Div> {
+    let widget =
+        dashboard_panel("dashboard-photo-status", cx).child(section_title(tr("Photo status")));
     let Some(summary) = summary else {
         if loading {
-            return wrapper.child(widget.child(photo_status_placeholder(placeholder)));
+            return widget.child(photo_status_placeholder(placeholder));
         }
-        return wrapper.child(
-            widget.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(tr("No status data yet.")),
-            ),
+        return widget.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(tr("No status data yet.")),
         );
     };
     let mut rows: Vec<_> = summary
@@ -404,96 +450,94 @@ pub(super) fn photo_status(
         .iter()
         .filter(|(_, n)| *n > 0)
         .map(|(key, n)| (*n as f32, status_color(key, cx)));
-    wrapper.child(
-        widget
-            .child(
-                h_flex()
-                    .justify_between()
-                    .flex_wrap()
-                    .child(total_line(
-                        "dashboard-library-total",
-                        total,
-                        tr("Total photos"),
+    widget
+        .child(
+            h_flex()
+                .justify_between()
+                .flex_wrap()
+                .child(total_line(
+                    "dashboard-library-total",
+                    total,
+                    tr("Total photos"),
+                    cx,
+                ))
+                .when(total > 0, |ring| {
+                    ring.child(
+                        div().size_20().child(
+                            PieChart::new(slices)
+                                .value(|(n, _)| *n)
+                                .color(|(_, color)| *color)
+                                .appear(false)
+                                .interactive(false)
+                                .inner_radius_ratio(0.72),
+                        ),
+                    )
+                }),
+        )
+        .child(
+            v_flex()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .pt_1()
+                .children(rows.into_iter().map(|(key, count)| {
+                    let percent = 100.0 * count as f64 / total.max(1) as f64;
+                    let share = if count > 0 && percent < 0.1 {
+                        "<0.1%".to_owned()
+                    } else {
+                        format!("{percent:.1}%")
+                    };
+                    let status = PHOTO_STATUSES
+                        .iter()
+                        .find(|(id, _)| *id == key)
+                        .map_or(key, |(_, label)| tr(label));
+                    let count = number(count);
+                    route_control(
+                        entity,
+                        format!("photo-status-{key}"),
+                        format!("{status}: {count} ({share})"),
+                        StudioRoute::PhotosStatus(key.into()),
+                        cx,
+                    )
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1p5()
+                    .min_h_7()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .text_sm()
+                    .child(
+                        div()
+                            .flex_none()
+                            .size_2()
+                            .rounded_full()
+                            .bg(status_color(key, cx)),
+                    )
+                    .child(div().flex_1().min_w_0().child(status.to_owned()))
+                    .child(
+                        numeric_font_in(div(), cx)
+                            .flex_none()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(count),
+                    )
+                    .child(numeric_font_in(
+                        div()
+                            .debug_selector(|| format!("photo-status-share-{key}"))
+                            .flex_none()
+                            .text_right()
+                            .w_16()
+                            .text_color(muted_on_tint(cx))
+                            .child(share),
                         cx,
                     ))
-                    .when(total > 0, |ring| {
-                        ring.child(
-                            div().size_20().child(
-                                PieChart::new(slices)
-                                    .value(|(n, _)| *n)
-                                    .color(|(_, color)| *color)
-                                    .appear(false)
-                                    .interactive(false)
-                                    .inner_radius_ratio(0.72),
-                            ),
-                        )
-                    }),
-            )
-            .child(
-                v_flex()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .pt_1()
-                    .children(rows.into_iter().map(|(key, count)| {
-                        let percent = 100.0 * count as f64 / total.max(1) as f64;
-                        let share = if count > 0 && percent < 0.1 {
-                            "<0.1%".to_owned()
-                        } else {
-                            format!("{percent:.1}%")
-                        };
-                        let status = PHOTO_STATUSES
-                            .iter()
-                            .find(|(id, _)| *id == key)
-                            .map_or(key, |(_, label)| tr(label));
-                        let count = number(count);
-                        route_control(
-                            entity,
-                            format!("photo-status-{key}"),
-                            format!("{status}: {count} ({share})"),
-                            StudioRoute::PhotosStatus(key.into()),
-                            cx,
-                        )
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_1p5()
-                        .min_h(rems(2.25))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(gpui::transparent_black())
-                        .text_sm()
-                        .child(
-                            div()
-                                .flex_none()
-                                .size_2()
-                                .rounded_full()
-                                .bg(status_color(key, cx)),
-                        )
-                        .child(div().flex_1().min_w_0().child(status.to_owned()))
-                        .child(
-                            numeric_font_in(div(), cx)
-                                .flex_none()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(count),
-                        )
-                        .child(numeric_font_in(
-                            div()
-                                .debug_selector(|| format!("photo-status-share-{key}"))
-                                .flex_none()
-                                .text_right()
-                                .w_16()
-                                .text_color(muted_on_tint(cx))
-                                .child(share),
-                            cx,
-                        ))
-                        .child(
-                            Icon::new(IconName::ChevronRight)
-                                .size_3()
-                                .text_color(cx.theme().muted_foreground),
-                        )
-                    })),
-            ),
-    )
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size_3()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                })),
+        )
 }
 
 fn photo_status_placeholder(fill: gpui::Hsla) -> Stateful<Div> {
@@ -513,7 +557,7 @@ fn photo_status_placeholder(fill: gpui::Hsla) -> Stateful<Div> {
         .child(v_flex().children((0..3).map(|_| {
             h_flex()
                 .w_full()
-                .h(rems(2.25))
+                .h_7()
                 .px_1()
                 .child(div().w_20().h_2().rounded_md().bg(fill))
         })))

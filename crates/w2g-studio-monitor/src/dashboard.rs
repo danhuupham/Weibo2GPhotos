@@ -48,7 +48,7 @@ const RANGES: [(&str, i64, Option<i64>); 7] = [
     ("24D", 24, None),
     ("72D", 72, None),
 ];
-pub const CHART_PLOT_HEIGHT: gpui::Pixels = px(444.);
+pub const CHART_PLOT_HEIGHT: gpui::Pixels = px(320.);
 
 type OverviewRead = Result<Arc<OverviewPayload>, String>;
 
