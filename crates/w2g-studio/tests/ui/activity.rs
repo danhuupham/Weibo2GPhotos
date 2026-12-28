@@ -126,7 +126,7 @@ fn closing_activity_preserves_keyboard_and_pointer_callers(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn copy_diagnostics_floats_without_shifting_activity_or_leaking_to_other_routes(
+fn copy_diagnostics_stays_in_the_footer_without_shifting_activity_or_leaking_to_other_routes(
     cx: &mut TestAppContext,
 ) {
     assert!(
@@ -177,7 +177,9 @@ fn check_activity_copy_notice(cx: &mut TestAppContext) -> Option<()> {
     cx.run_until_parked();
     assert!(cx.debug_bounds("studio-notice-sync").is_none());
     assert!(cx.debug_bounds("activity-copy-notice").is_none());
+    let before_scroll = diagnostics_bounds(cx)?;
     let geometry = scrolled_activity_geometry(cx)?;
+    assert_eq!(diagnostics_bounds(cx)?, before_scroll);
     exercise_copy_and_dismiss(cx, &studio, geometry)?;
 
     assert!(cx.debug_bounds("activity-copy-notice").is_some());
@@ -198,7 +200,7 @@ fn exercise_copy_and_dismiss(
 ) -> Option<()> {
     let before = diagnostics_bounds(cx)?;
     assert!(before.iter().all(|bounds| {
-        bounds.top() >= geometry.viewport.top() && bounds.bottom() <= geometry.viewport.bottom()
+        bounds.top() >= geometry.viewport.bottom() && bounds.bottom() <= geometry.lane.top()
     }));
     click_activity(cx, "copy-diagnostics")?;
     assert_activity_notice_layout(cx, geometry)?;
@@ -317,6 +319,7 @@ fn activity_shows_all_lanes_and_partial_results_but_copies_only_typed_fields(
     });
     cx.run_until_parked();
     let tree = activity_tree(cx).expect("render Activity");
+    assert!(cx.debug_bounds("activity-job-status").is_none());
     for label in [
         "Kiểm tra cơ sở dữ liệu · đang chờ",
         "Đồng bộ · đang tải lên",
@@ -609,7 +612,7 @@ fn scrolled_activity_geometry(cx: &mut VisualTestContext) -> Option<ActivityGeom
     );
     assert!(
         before.content.bottom() > before.viewport.bottom(),
-        "fixture overflows"
+        "fixture overflows {before:?}"
     );
     scroll_activity(cx, before.viewport);
 

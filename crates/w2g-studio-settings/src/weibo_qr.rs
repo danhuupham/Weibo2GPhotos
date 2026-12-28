@@ -8,7 +8,7 @@ use std::time::Duration;
 use gpui::{App, ClickEvent, Div, ObjectFit, RenderImage, Window, div, img, prelude::*, px};
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable,
-    button::{Button, ButtonVariants},
+    button::Button,
     dialog::{Dialog, DialogFooter, DialogId},
     h_flex,
     spinner::Spinner,
@@ -233,7 +233,6 @@ pub(super) fn render_qr_dialog(
     let _palette = w2g_studio_core::theme::paint_scope(cx);
     let phase = phase.unwrap_or(&QrDialogPhase::Loading);
     let busy = matches!(phase, QrDialogPhase::Loading | QrDialogPhase::Saving);
-    let emphasize_refresh = matches!(phase, QrDialogPhase::Expired | QrDialogPhase::Failed(_));
     let refresh_label = match phase {
         QrDialogPhase::Failed(_) => tr("Try Again"),
         _ => tr("Refresh QR"),
@@ -285,22 +284,16 @@ pub(super) fn render_qr_dialog(
                 .child(status_text),
         );
 
-    let mut refresh_btn = Button::new("weibo-qr-refresh")
+    let refresh_btn = Button::new("weibo-qr-refresh")
         .debug_selector(|| "weibo-qr-refresh".to_owned())
         .label(refresh_label)
         .icon(IconName::RefreshCw)
         .disabled(busy)
         .on_click(move |event, window, cx| on_refresh(event, window, cx));
-    refresh_btn = if emphasize_refresh {
-        refresh_btn.primary()
-    } else {
-        refresh_btn.outline()
-    };
 
     let cancel_btn = Button::new("weibo-qr-cancel")
         .debug_selector(|| "weibo-qr-cancel".to_owned())
         .label(tr("Cancel"))
-        .outline()
         .on_click(move |event, window, cx| on_cancel(event, window, cx));
 
     dialog

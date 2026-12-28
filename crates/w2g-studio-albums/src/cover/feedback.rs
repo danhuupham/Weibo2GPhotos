@@ -5,7 +5,7 @@ use gpui_component::button::Button;
 use gpui_component::checkbox::Checkbox;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::skeleton::Skeleton;
-use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_component::{ActiveTheme as _, Disableable as _};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::theme::eyebrow;
 use w2g_sync::maint::set_covers::ExactCoverScope;
@@ -74,7 +74,6 @@ impl AlbumsPane {
                     .when(cached_error.is_some(), |row| {
                         row.child(
                             Button::new("retry-cover-refresh")
-                                .small()
                                 .label(tr("Retry"))
                                 .track_focus(&self.retry_cover_focus)
                                 .disabled(self.covers.loading)
@@ -218,7 +217,6 @@ impl AlbumsPane {
                             cx,
                             |pane, _, cx| pane.plan_cover_job(cx),
                         )
-                        .outline()
                         .when(scope_ready, |apply| {
                             apply.track_focus(&self.apply_cover_focus)
                         })

@@ -3,9 +3,7 @@ mod editor;
 pub(super) mod review_dialog;
 mod roster;
 
-pub(super) use controls::{
-    album_notice_label, album_read_status, button, primary_button, source_count,
-};
+pub(super) use controls::{album_notice_label, album_read_status, button, source_count};
 
 use crate::state::Stage;
 use crate::{AlbumsPane, ROSTER_WIDTH};

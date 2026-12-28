@@ -8,14 +8,8 @@ use gpui::{
     App, Context, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, IconName, Sizable,
-    alert::Alert,
-    button::{Button, ButtonVariants},
-    h_flex,
-    scroll::ScrollableElement,
-    skeleton::Skeleton,
-    tag::Tag,
-    v_flex,
+    ActiveTheme, IconName, Selectable, Sizable, alert::Alert, button::Button, h_flex,
+    scroll::ScrollableElement, skeleton::Skeleton, tag::Tag, v_flex,
 };
 use w2g_core::datetime::parse_stored_datetime;
 use w2g_core::logging::log_warn;
@@ -454,7 +448,6 @@ impl HistoryPane {
             .child(
                 h_flex().child(
                     Button::new(format!("history-error-{}", entry.key))
-                        .ghost()
                         .debug_selector(move || format!("history-error-{button_key}"))
                         .aria_expanded(open)
                         .label(if open {
@@ -502,17 +495,14 @@ impl HistoryPane {
         let chip = |label: &'static str, value: Option<JobKind>, entity: &Entity<Self>| {
             let selected = self.filter == value;
             let entity = entity.clone();
-            let button = Button::new(format!(
+            Button::new(format!(
                 "history-filter-{}",
                 value.map_or("all", JobKind::as_str)
             ))
-            .label(label);
-            let button = if selected {
-                button.secondary()
-            } else {
-                button.ghost()
-            };
-            button.on_click(move |_, _, cx| {
+            .label(label)
+            .selected(selected)
+            .toggled(selected)
+            .on_click(move |_, _, cx| {
                 entity.update(cx, |pane, cx| {
                     pane.filter = value;
                     cx.notify();

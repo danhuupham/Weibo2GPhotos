@@ -86,7 +86,6 @@ impl AlbumsPane {
                                 pane.request_destination(Destination::New, window, cx);
                             },
                         )
-                        .outline()
                         .icon(IconName::Plus)
                         .when(!self.writing, |button| {
                             button.track_focus(&self.save_focus.new_profile)

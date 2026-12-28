@@ -222,8 +222,7 @@ impl PhotosPane {
             if compact {
                 div().w_full().flex_none().child(content)
             } else {
-                // Kit's vertical scrollbar hides itself when the grid fits without overflow,
-                // and appears only if wrapped filters shrink the gallery.
+                // Keep scrolling available if the window is too short to fit usable tiles.
                 div()
                     .relative()
                     .w_full()
@@ -275,7 +274,8 @@ impl PhotosPane {
         let last_index = items.len().saturating_sub(1);
         let grid = photo_grid(columns, card_width, compact).children(items.iter().enumerate().map(
             |(index, photo)| {
-                self.tile(index, card_width, photo, window, cx)
+                let last_compact_row = compact && index / columns == last_index / columns;
+                self.tile(index, card_width, photo, last_compact_row, window, cx)
                     .when(index == last_index, |tile| {
                         tile.debug_selector(|| "photos-tile-last".to_owned())
                     })
@@ -290,9 +290,6 @@ impl PhotosPane {
         window: &Window,
         cx: &Context<'_, Self>,
     ) -> Stateful<Div> {
-        if !self.selection.selected.is_empty() || self.busy {
-            return gallery;
-        }
         let prior = self.wide_gallery_chrome;
         let viewport = content_viewport(window);
         let pane = cx.weak_entity();
@@ -321,6 +318,7 @@ impl PhotosPane {
         index: usize,
         size: f32,
         photo: &PhotoItem,
+        last_compact_row: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
@@ -356,8 +354,15 @@ impl PhotosPane {
         };
         let identify = photo.filename.as_deref().unwrap_or(&photo.pid);
         let album = photo.album_name.as_deref().unwrap_or_default();
-        let select_button =
-            Self::tile_select_button(index, key.clone(), identify, selected, enabled, cx);
+        let select_button = Self::tile_select_button(
+            index,
+            key.clone(),
+            identify,
+            selected,
+            enabled,
+            last_compact_row,
+            cx,
+        );
         let open = div()
             .id(tile_id)
             .debug_selector(|| format!("photos-media-{index}"))
@@ -399,7 +404,7 @@ impl PhotosPane {
                     }
                     let modifiers = event.modifiers();
                     if modifiers.shift || modifiers.control || modifiers.platform {
-                        this.select_tile(&key, modifiers.shift, cx);
+                        this.select_tile(&key, modifiers.shift, last_compact_row, cx);
                         this.focus.focus(window, cx);
                     } else {
                         this.open_photo_from_tile(key.clone(), opener.clone(), window, cx);
@@ -434,6 +439,7 @@ impl PhotosPane {
         identify: &str,
         selected: bool,
         enabled: bool,
+        last_compact_row: bool,
         cx: &mut Context<'_, Self>,
     ) -> Button {
         let select_label = if selected {
@@ -455,7 +461,7 @@ impl PhotosPane {
             .debug_selector(|| format!("photos-select-{index}"))
             .when(enabled, |el| {
                 el.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                    this.select_tile(&select_key, event.modifiers().shift, cx);
+                    this.select_tile(&select_key, event.modifiers().shift, last_compact_row, cx);
                 }))
             })
     }
@@ -541,7 +547,13 @@ impl PhotosPane {
             )
     }
 
-    fn select_tile(&mut self, key: &PhotoKey, range: bool, cx: &mut Context<'_, Self>) {
+    fn select_tile(
+        &mut self,
+        key: &PhotoKey,
+        range: bool,
+        last_compact_row: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.loading || self.busy {
             return;
         }
@@ -556,12 +568,17 @@ impl PhotosPane {
                 self.selection.toggle(photo);
             }
         }
+        // A page that fits is also at the bottom until the selection bar appears.
+        if last_compact_row && self.body_scroll.offset().y <= -self.body_scroll.max_offset().y {
+            self.body_scroll.scroll_to_bottom();
+        }
         cx.notify();
     }
 
     pub(super) fn footer(
         &self,
         compact: bool,
+        selection: Option<Div>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
@@ -645,12 +662,12 @@ impl PhotosPane {
                     .when(load_failed, |el| {
                         el.child(
                             Button::new("photos-retry")
-                                .small()
                                 .label(tr("Retry thumbnails"))
                                 .on_click(cx.listener(|this, _, _, cx| this.retry_thumbnails(cx))),
                         )
                     }),
             )
+            .children(selection)
             .child(self.pagination_controls(current, pages, compact, window, cx))
     }
 
@@ -669,7 +686,7 @@ impl PhotosPane {
             "Page",
             false,
             modal_inert,
-            gpui_component::Size::Small,
+            gpui_component::Size::Medium,
             window,
             cx,
         );
@@ -678,7 +695,6 @@ impl PhotosPane {
                 Pagination::new("photos-pages")
                     .current_page(usize::try_from(current).unwrap_or(1))
                     .total_pages(usize::try_from(pages).unwrap_or(1))
-                    .small()
                     .p_0()
                     .when(compact, Pagination::compact)
                     .disabled(modal_inert)
@@ -691,8 +707,6 @@ impl PhotosPane {
             .child(div().w(px(72.)).child(jump_input))
             .child(
                 Button::new("photos-page-go")
-                    .small()
-                    .outline()
                     .label(tr("Go"))
                     .accessibility_label(tr("Go to page"))
                     .debug_selector(|| "photos-page-go".into())

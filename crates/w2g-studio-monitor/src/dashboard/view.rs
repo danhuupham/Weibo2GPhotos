@@ -7,7 +7,7 @@ use gpui::{
     Styled, Window, div, px,
 };
 use gpui_component::alert::Alert;
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::Button;
 use gpui_component::group_box::{GroupBox, GroupBoxVariants};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Icon, IconName, h_flex, v_flex};
@@ -201,7 +201,6 @@ impl Render for DashboardPane {
                     .child(
                         div().flex().child(
                             Button::new("retry-dashboard")
-                                .outline()
                                 .label(tr("Retry"))
                                 .debug_selector(|| "dashboard-retry-overview".to_owned())
                                 .on_click(move |_, _, cx| {
@@ -327,7 +326,6 @@ fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) ->
         .icon(IconName::FolderOpen)
         .label(tr("Open album library"))
         .debug_selector(|| "dashboard-open-album-library".to_owned())
-        .when_else(accounts_ready, ButtonVariants::primary, Button::outline)
         .on_click(move |_, _, cx| {
             entity.update(cx, |_, cx| {
                 cx.emit(StudioRoute::Workspace(Workspace::Albums));
@@ -337,7 +335,6 @@ fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) ->
         .icon(IconName::Network)
         .label(tr("Check accounts"))
         .debug_selector(|| "dashboard-check-connections".to_owned())
-        .when_else(!accounts_ready, ButtonVariants::primary, Button::outline)
         .on_click(move |_, _, cx| {
             setup.update(cx, |_, cx| {
                 cx.emit(StudioRoute::Settings(Section::Connections));
@@ -417,114 +414,130 @@ fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) ->
         )
 }
 
-pub fn render_activity(app: &AppStateDto, wide: bool, cx: &App) -> GroupBox {
-    GroupBox::new()
-        .outline()
-        .content_style(gpui::StyleRefinement::default().gap_2())
-        .id("dashboard-studio-activity")
-        .child(
-            h_flex()
-                .gap_2()
-                .child(
-                    Icon::new(IconName::Calendar)
-                        .size_4()
-                        .text_color(cx.theme().primary),
-                )
-                .child(section_title(tr("Studio activity"))),
-        )
+pub fn render_activity(app: &AppStateDto, cx: &App) -> Div {
+    let locked = app.external_lock_holder.is_some();
+    let mut jobs = app.activity_jobs().peekable();
+    v_flex()
+        .gap_4()
         .text_sm()
-        .children(app.activity_jobs().map(active_job_row))
+        .when(locked || jobs.peek().is_none(), |panel| {
+            let (label, color) = if locked {
+                (tr(super::EXTERNAL_LIBRARY_LOCK_REASON), cx.theme().warning)
+            } else {
+                (tr("No active jobs"), cx.theme().muted_foreground)
+            };
+            panel.child(
+                div()
+                    .id("activity-job-status")
+                    .debug_selector(|| "activity-job-status".into())
+                    .role(Role::Status)
+                    .aria_label(label)
+                    .text_color(color)
+                    .child(label),
+            )
+        })
+        .children(jobs.map(active_job_row))
         .children(app.last_outcome.as_ref().map(|last| last_job_row(last, cx)))
-        .child(render_schedules(app, wide, cx))
+        .child(render_schedules(app, cx))
 }
 
-fn render_schedules(app: &AppStateDto, wide: bool, cx: &App) -> Stateful<Div> {
+fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
     let watch = &app.live_watch;
     let schedule = &app.schedule;
     let config_valid = app.config_error.is_none();
+    let paused = tr("Paused by configuration");
+    let unavailable = tr("No next run available");
     let watch_status = if !config_valid {
-        tr("Live Feed Watch · Paused by configuration").to_owned()
+        paused.to_owned()
     } else if watch.enabled {
         message(
-            "Live Feed Watch · {} · Every {} min",
+            "{} · Every {} min",
             &[&tr(watch.state.display_label()), &watch.interval_minutes],
         )
     } else {
-        tr("Live Feed Watch · Off").to_owned()
+        tr("Off").to_owned()
     };
-    let sync_status = match (
+    let sync = match (
         config_valid,
         schedule.auto_sync_enabled,
         schedule.next_sync_at.as_deref(),
     ) {
-        (false, ..) => tr("Scheduled sync · Paused by configuration").to_owned(),
-        (_, false, _) => tr("Scheduled sync · Off").to_owned(),
-        (_, _, Some(due)) => message("Next sync: {}", &[&due]),
-        _ => tr("Scheduled sync · No next run available").to_owned(),
+        (false, ..) => paused,
+        (_, false, _) => tr("Off"),
+        (_, _, Some(due)) => due,
+        _ => unavailable,
     };
-    let cleanup_status = match (
+    let cleanup = match (
         config_valid,
         schedule.auto_trash_enabled,
         schedule.cleanup_scope,
         schedule.next_trash_at.as_deref(),
     ) {
-        (false, ..) => tr("Scheduled cleanup · Paused by configuration").to_owned(),
-        (_, false, ..) => tr("Scheduled cleanup · Off").to_owned(),
-        (_, _, None, _) => tr("Scheduled cleanup · Scope unavailable").to_owned(),
-        (_, _, Some(scope), _) if scope.allowed_mode.is_none() => {
-            tr("Scheduled cleanup · Blocked").to_owned()
-        }
-        (_, _, _, Some(due)) => message("Next cleanup: {}", &[&due]),
-        _ => tr("Scheduled cleanup · No next run available").to_owned(),
+        (false, ..) => paused,
+        (_, false, ..) => tr("Off"),
+        (_, _, None, _) => tr("Scope unavailable"),
+        (_, _, Some(scope), _) if scope.allowed_mode.is_none() => tr("Blocked"),
+        (_, _, _, Some(due)) => due,
+        _ => unavailable,
     };
-    let border = cx.theme().border;
     let warning = cx.theme().warning;
-    div()
+    let line = |id: &'static str, label: &'static str, value: &str| {
+        h_flex()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .role(Role::Group)
+            .aria_label(label)
+            .gap_3()
+            .justify_between()
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label),
+            )
+            .child(numeric_font_in(
+                div()
+                    .min_w_0()
+                    .text_right()
+                    .when(!config_valid, |value| value.text_color(warning))
+                    .child(gpui::Text::new("value".into(), value.to_owned().into())),
+                cx,
+            ))
+    };
+    v_flex()
         .id("dashboard-schedules")
         .debug_selector(|| "dashboard-schedules".to_owned())
         .role(Role::Group)
         .aria_label(tr("Studio schedules"))
-        .text_color(cx.theme().muted_foreground)
-        .flex()
-        .when_else(wide, gpui::Styled::gap_4, |row| row.flex_col().gap_1())
-        .min_w_0()
-        .child(
-            v_flex()
-                .min_w_0()
-                .when(wide, Styled::flex_1)
-                .child(
-                    schedule_line("dashboard-watch-status", watch_status)
-                        .when(!config_valid, |line| line.text_color(warning)),
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .pt_4()
+        .gap_2()
+        .child(eyebrow(tr("Schedule"), cx))
+        .child(line(
+            "dashboard-watch-status",
+            tr("Live Feed Watch"),
+            &watch_status,
+        ))
+        .when(config_valid && watch.enabled, |rows| {
+            rows.when_some(watch.next_check_at.as_deref(), |rows, due| {
+                rows.child(line("dashboard-watch-next", tr("Next check"), due))
+            })
+            .when_some(watch.last_error.as_ref(), |rows, error| {
+                rows.child(
+                    div()
+                        .id("dashboard-watch-error")
+                        .text_color(warning)
+                        .child(gpui::Text::new("error".into(), error.clone().into())),
                 )
-                .when(config_valid && watch.enabled, |rows| {
-                    rows.children(watch.next_check_at.as_ref().map(|due| {
-                        schedule_line("dashboard-watch-next", message("Next check: {}", &[&due]))
-                    }))
-                    .children(watch.last_error.as_ref().map(|error| {
-                        schedule_line("dashboard-watch-error", error.clone()).text_color(warning)
-                    }))
-                }),
-        )
-        .children(
-            [
-                schedule_line("dashboard-sync-status", sync_status)
-                    .when(!config_valid, |line| line.text_color(warning)),
-                schedule_line("dashboard-cleanup-status", cleanup_status)
-                    .when(!config_valid, |line| line.text_color(warning)),
-            ]
-            .map(|line| {
-                line.when(wide, |line| {
-                    line.flex_1().pl_4().border_l_1().border_color(border)
-                })
-            }),
-        )
-}
-
-fn schedule_line(id: &'static str, text: String) -> Stateful<Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .child(gpui::Text::new("label".into(), text.into()))
+            })
+        })
+        .child(line("dashboard-sync-status", tr("Next sync"), sync))
+        .child(line(
+            "dashboard-cleanup-status",
+            tr("Next cleanup"),
+            cleanup,
+        ))
 }
 
 pub(super) fn route_control(

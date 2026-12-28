@@ -54,6 +54,10 @@ fn check_external_lock_layout(
     });
     let before = locked_toolbar_bounds(cx);
     assert!(before.iter().all(Option::is_some));
+    assert_eq!(
+        cx.debug_bounds("open-activity")?.size.height,
+        cx.debug_bounds(ALL_ALBUMS_SYNC_LABEL)?.size.height
+    );
     for locked in [true, false, true] {
         pane.update(cx, |pane, cx| {
             let app = pane.app.as_mut().expect("synthetic Dashboard state");
@@ -280,6 +284,14 @@ fn wide_dashboard_keeps_schedules_visible_with_large_counts(cx: &mut gpui::TestA
         cx.notify();
     });
     let tree = activity_tree(cx).expect("activity sheet tree");
+    let body = cx.debug_bounds("studio-activity-scroll").unwrap();
+    let status = cx.debug_bounds("activity-job-status").unwrap();
+    let last = cx.debug_bounds("activity-last-job").unwrap();
+    let schedule = cx.debug_bounds("dashboard-schedules").unwrap();
+    assert!(body.size.width < px(600.));
+    assert!(status.bottom() <= last.top() && last.bottom() <= schedule.top());
+    assert_eq!(status.left(), schedule.left());
+    assert!(!tree.contains("Studio activity"));
     assert!(tree.contains("2026-01-01 13:00") && tree.contains("2026-01-01 14:00"));
     assert!(cx.debug_bounds("dashboard-watch-next").is_some());
     assert!(cx.debug_bounds("dashboard-sync-status").is_some());

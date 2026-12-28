@@ -309,7 +309,7 @@ mod tests {
         let source = r#"tr("Close");
             locale::tr("Album Status");
             locale::message("Last job · {} · {}", values);
-            message("Next check: {}", values);
+            message("{} · Every {} min", values);
             message.push_str(" • ");
             shown_message("not a translation");
             shownmessage("not a translation either");
@@ -323,7 +323,7 @@ mod tests {
                 "Close",
                 "Album Status",
                 "Last job · {} · {}",
-                "Next check: {}",
+                "{} · Every {} min",
                 "Album name must not be empty.",
                 "Stopping sync...",
             ]

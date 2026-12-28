@@ -9,7 +9,7 @@ use gpui::{App, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelu
 use gpui_component::{
     ActiveTheme, Icon, IconName, Sizable,
     alert::Alert,
-    button::{Button, ButtonVariants},
+    button::Button,
     group_box::{GroupBox, GroupBoxVariants},
     h_flex,
     scroll::ScrollableElement,
@@ -241,7 +241,6 @@ impl IssuesPane {
             .gap_1()
             .child(
                 Button::new(selector.clone())
-                    .ghost()
                     .aria_expanded(open)
                     .accessibility_label(label)
                     .w_full()
@@ -296,7 +295,6 @@ impl IssuesPane {
             &[&target.pid, &target.uid],
         );
         Button::new(selector.clone())
-            .outline()
             .label(tr("Retry…"))
             .accessibility_label(question.clone())
             .debug_selector(move || selector)
@@ -452,20 +450,17 @@ impl IssuesPane {
                     .when(self.report.is_some(), |layout| {
                         layout.child(note(tr("Showing the last available results.")))
                     })
-                    .child(
-                        h_flex().child(
-                            Button::new("issue-retry-read")
-                                .secondary()
-                                .label(tr("Retry"))
-                                .on_click(move |_, _, cx| {
-                                    retry.update(cx, |pane, cx| {
-                                        pane.loaded_version = None;
-                                        pane.last_read = None;
-                                        pane.refresh(cx);
-                                    });
-                                }),
+                    .child(h_flex().child(
+                        Button::new("issue-retry-read").label(tr("Retry")).on_click(
+                            move |_, _, cx| {
+                                retry.update(cx, |pane, cx| {
+                                    pane.loaded_version = None;
+                                    pane.last_read = None;
+                                    pane.refresh(cx);
+                                });
+                            },
                         ),
-                    )
+                    ))
                     .into_any_element(),
             );
         }
@@ -546,7 +541,6 @@ fn route_button(
 ) -> Button {
     let entity = entity.clone();
     Button::new(id.clone())
-        .secondary()
         .label(label)
         .debug_selector(move || id)
         .on_click(move |_, _, cx| {

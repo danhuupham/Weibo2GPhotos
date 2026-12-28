@@ -2,7 +2,7 @@ use super::StudioRoot;
 use super::events::refresh_in;
 use gpui::prelude::*;
 use gpui::{AnyView, App, Context, Pixels, Render, Role, Window, div, px};
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::Button;
 use gpui_component::kbd::Kbd;
 use gpui_component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_component::tab::{Tab, TabBar};
@@ -171,10 +171,10 @@ impl StudioRoot {
                             .min_w_0()
                             .flex_wrap()
                             .gap_1p5()
-                            .child(
+                            // ToolbarGroup::child converts buttons to compact ghost controls.
+                            .content(
                                 Button::new("open-studio-launcher")
                                     .track_focus(&self.launcher_button_focus)
-                                    .outline()
                                     .icon(IconName::Search)
                                     .label(tr("Quick launcher"))
                                     .when_else(
@@ -186,9 +186,8 @@ impl StudioRoot {
                                         studio.toggle_launcher(window, cx);
                                     })),
                             )
-                            .child(
+                            .content(
                                 Button::new("studio-theme")
-                                    .ghost()
                                     .icon(appearance)
                                     .accessibility_label(self.color_scheme.label())
                                     .tooltip(self.color_scheme.label())
@@ -197,9 +196,8 @@ impl StudioRoot {
                                         studio.cycle_theme(window, cx);
                                     })),
                             )
-                            .child(
+                            .content(
                                 Button::new("refresh-studio")
-                                    .ghost()
                                     .track_focus(&self.dashboard.read(cx).refresh_focus)
                                     .icon(IconName::RefreshCw)
                                     .accessibility_label(tr("Refresh Studio"))
@@ -209,7 +207,7 @@ impl StudioRoot {
                                     })),
                             )
                             .content(divider(cx))
-                            .child(self.render_activity_button(
+                            .content(self.render_activity_button(
                                 library_locked,
                                 active_job_running,
                                 cx,
@@ -227,7 +225,6 @@ impl StudioRoot {
     ) -> Button {
         Button::new("open-activity")
             .track_focus(&self.activity_button_focus)
-            .outline()
             .icon(if library_locked {
                 IconName::TriangleAlert
             } else {

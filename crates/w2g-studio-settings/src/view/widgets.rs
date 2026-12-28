@@ -235,7 +235,6 @@ pub(crate) fn button(
 ) -> Button {
     Button::new(id)
         .label(label)
-        .outline()
         .disabled(!enabled)
         .on_click(on_click)
 }

@@ -102,7 +102,8 @@ impl Render for PhotosPane {
             .when(!compact, Styled::size_full)
             .child(self.filter_card(compact, window, cx))
             .child(self.gallery(columns, tile, compact, window, cx));
-        let show_selection_bar = !self.selection.selected.is_empty() || self.busy;
+        let mut selection = (!self.selection.selected.is_empty() || self.busy)
+            .then(|| self.selection_bar(compact, cx));
         div()
             .id("photos-pane")
             .track_focus(&self.focus)
@@ -137,10 +138,8 @@ impl Render for PhotosPane {
                     )
                     .when(compact, |wrap| wrap.vertical_scrollbar(&self.body_scroll)),
             )
-            .when(show_selection_bar, |pane| {
-                pane.child(self.selection_bar(cx))
-            })
-            .child(self.footer(compact, window, cx))
+            .when(compact, |pane| pane.children(selection.take()))
+            .child(self.footer(compact, selection, window, cx))
     }
 }
 

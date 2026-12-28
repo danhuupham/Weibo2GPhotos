@@ -290,8 +290,6 @@ impl PhotosPane {
                     .debug_selector(|| LOUPE_DETAILS_ACTIONS_SELECTOR.to_owned())
                     .child(
                         Button::new("photos-loupe-cover")
-                            .small()
-                            .outline()
                             .label(if self.loupe.cover_busy {
                                 tr("Setting cover…")
                             } else {
@@ -308,8 +306,6 @@ impl PhotosPane {
                     .when(!self.runtime.is_demo(), |row| {
                         row.child(
                             Button::new("photos-loupe-weibo")
-                                .small()
-                                .outline()
                                 .icon(IconName::ExternalLink)
                                 .label(tr("Open on Weibo"))
                                 .track_focus(&scroll.actions[1])
@@ -483,8 +479,6 @@ fn ledger_copy_rows(
         let value = value?.clone();
         Some(
             Button::new(SharedString::from(format!("photos-copy-{label}")))
-                .small()
-                .outline()
                 .w_full()
                 .icon(IconName::Copy)
                 .track_focus(handle)

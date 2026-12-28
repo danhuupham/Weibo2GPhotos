@@ -1,10 +1,10 @@
 use crate::state::{Confirmation, Destination, Field, Stage};
-use crate::view::{button, primary_button};
+use crate::view::button;
 use crate::{AlbumDraft, AlbumsPane, TriBool};
 use gpui::prelude::*;
 use gpui::{Context, Div, Window, div, px};
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme as _, IconName, Sizable as _};
+use gpui_component::button::Button;
+use gpui_component::{ActiveTheme as _, IconName};
 use w2g_studio_core::input::studio_input;
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::theme::{empty_state, section_title};
@@ -33,8 +33,6 @@ impl AlbumsPane {
             .pt_3()
             .child(
                 Button::new("profile-toggle-screening")
-                    .ghost()
-                    .small()
                     .icon(if screening_open {
                         IconName::ChevronDown
                     } else {
@@ -142,10 +140,11 @@ impl AlbumsPane {
                 cx,
             )
             .child(
-                primary_button(
+                button(
                     "empty-create-album",
                     tr("Create your first album"),
                     !self.writing,
+                    false,
                     cx,
                     |pane, window, cx| {
                         pane.request_destination(Destination::New, window, cx);
@@ -225,10 +224,11 @@ impl AlbumsPane {
     }
 
     pub(crate) fn profile_buttons(&self, cx: &mut Context<'_, Self>) -> Div {
-        let save = primary_button(
+        let save = button(
             "save-profile",
             tr("Save profile"),
             !self.writing && self.config_error.is_none() && (self.is_dirty() || self.creating),
+            false,
             cx,
             Self::save,
         );

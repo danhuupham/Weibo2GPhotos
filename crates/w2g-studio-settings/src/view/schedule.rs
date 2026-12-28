@@ -3,7 +3,6 @@ use crate::view::{button, note, pending_line, warning};
 use crate::{ARCHIVE_WARNING, CLEANUP_MODE_LABEL, SettingsPane, WATCH_CHECK_LABEL};
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Window, div, px};
-use gpui_component::button::ButtonVariants;
 use gpui_component::form::{Field, Form};
 use gpui_component::scroll::{ScrollableElement as _, ScrollableMask};
 use gpui_component::select::Select;
@@ -538,7 +537,6 @@ impl SettingsPane {
                     self.schedule_dirty && self.saving_settings.is_none(),
                     cx.listener(|this, _, window, cx| this.save_schedule(window, cx)),
                 )
-                .primary()
                 .debug_selector(|| "settings-save-schedule".into()),
             )
             .child(

@@ -20,7 +20,12 @@ pub fn active_job_row(job: &ActiveJobDto) -> gpui::Stateful<Div> {
     );
     v_flex()
         .id(("activity-job", job.id))
-        .child(gpui::Text::new("phase".into(), heading.into()))
+        .gap_1()
+        .child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(gpui::Text::new("phase".into(), heading.into())),
+        )
         .when_some(job.scope.as_deref(), |row, scope| {
             row.child(scope_label(scope))
         })
@@ -94,27 +99,36 @@ pub fn last_job_row(last: &LastJobOutcomeDto, cx: &gpui::App) -> gpui::Stateful<
         .join(" · ");
     v_flex()
         .id("activity-last-job")
+        .debug_selector(|| "activity-last-job".into())
+        .gap_1()
         .child(
-            div().text_color(color).child(gpui::Text::new(
-                "result".into(),
-                message(
-                    "Last job · {} · {}",
-                    &[&tr(last.kind.display_label()), &label],
-                )
-                .into(),
-            )),
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(color)
+                .child(gpui::Text::new(
+                    "result".into(),
+                    message(
+                        "Last job · {} · {}",
+                        &[&tr(last.kind.display_label()), &label],
+                    )
+                    .into(),
+                )),
         )
         .when_some(last.scope.as_deref(), |row, scope| {
             row.child(scope_label(scope))
-        })
-        .when(!counts.is_empty(), |row| {
-            row.child(gpui::Text::new("counts".into(), counts.into()))
         })
         .when(!last.summary.trim().is_empty(), |row| {
             row.child(gpui::Text::new(
                 "summary".into(),
                 local_job_text(&last.summary, last.local_summary.as_deref()).into(),
             ))
+        })
+        .when(!counts.is_empty(), |row| {
+            row.child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(gpui::Text::new("counts".into(), counts.into())),
+            )
         })
         .when_some(
             last.error
