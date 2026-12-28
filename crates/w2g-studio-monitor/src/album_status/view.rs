@@ -97,7 +97,6 @@ impl AlbumStatusPane {
             .when(count > 0, |controls| {
                 controls.child(
                     Button::new("album-details")
-                        .outline()
                         .label(tr("Saved destination"))
                         .accessibility_label(tr("Saved destination for the selected album"))
                         .on_click(cx.listener(|view, _, _, cx| view.open_details(cx))),
@@ -134,7 +133,6 @@ impl AlbumStatusPane {
                 panel.child(
                     div().flex().justify_center().pb_4().child(
                         Button::new("status-open-library")
-                            .outline()
                             .icon(IconName::FolderOpen)
                             .label(tr("Open Albums"))
                             .on_click(cx.listener(|_, _, _, cx| {
@@ -222,24 +220,19 @@ impl AlbumStatusPane {
                         )
                         .child(
                             Button::new("open-album-photos")
-                                .outline()
                                 .icon(IconName::GalleryVerticalEnd)
                                 .label(tr("View Photos"))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(StudioRoute::PhotosAlbum(photos_name.clone()));
                                 })),
                         )
-                        .child(
-                            Button::new("open-album")
-                                .outline()
-                                .label(tr("Open album"))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(StudioRoute::SelectAlbum(name.clone()));
-                                })),
-                        )
+                        .child(Button::new("open-album").label(tr("Open album")).on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                cx.emit(StudioRoute::SelectAlbum(name.clone()));
+                            }),
+                        ))
                         .child(
                             Button::new("close-album-details")
-                                .outline()
                                 .label(tr("Close"))
                                 .accessibility_label(tr("Close saved destination details, Escape"))
                                 .track_focus(&self.close_details_focus)

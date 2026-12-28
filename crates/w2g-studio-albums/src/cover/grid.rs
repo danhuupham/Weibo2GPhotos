@@ -8,9 +8,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::skeleton::Skeleton;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
-};
+use gpui_component::{ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _};
 use std::sync::Arc;
 use w2g_db::records::CoverSlotKey;
 use w2g_studio_core::locale::{message, tr};
@@ -100,9 +98,6 @@ impl AlbumsPane {
                 )
                 .child(
                     Button::new("cover-page-prev")
-                        .xsmall()
-                        .h(px(27.))
-                        .px_2()
                         .label(tr("Previous"))
                         .disabled(!prev_enabled)
                         .when(!prev_enabled, |item| item.role(Role::Label).tab_stop(false))
@@ -115,9 +110,6 @@ impl AlbumsPane {
                 )
                 .child(
                     Button::new("cover-page-next")
-                        .xsmall()
-                        .h(px(27.))
-                        .px_2()
                         .label(tr("Next"))
                         .disabled(!next_enabled)
                         .when(!next_enabled, |item| item.role(Role::Label).tab_stop(false))
@@ -189,9 +181,6 @@ impl AlbumsPane {
         let pill = if let Some(target_page) = jump_page {
             let enabled = !self.cover_review_open();
             Button::new("cover-jump-saved")
-                .small()
-                .h(px(29.))
-                .px_1p5()
                 .selected(true)
                 .disabled(!enabled)
                 .when(!enabled, |pill| pill.role(Role::Label).tab_stop(false))
@@ -212,7 +201,7 @@ impl AlbumsPane {
                 .aria_label(caption)
                 .flex()
                 .items_center()
-                .h(px(29.))
+                .h_8()
                 .px_1p5()
                 .rounded_md()
                 .border_1()
@@ -247,7 +236,7 @@ impl AlbumsPane {
             .gap_2()
             .when(self.reading_first_binding(), |row| {
                 // Reserve one target row at the active text size until the bindings arrive.
-                row.child(div().h(px(29.)).invisible())
+                row.child(div().h_8().invisible())
             })
             .children(
                 self.covers

@@ -4,7 +4,6 @@ use crate::view::{button, note, warning};
 use crate::{DEFAULT_FONT_LABEL, RESET_STYLE_LABEL, SettingsPane};
 use gpui::prelude::*;
 use gpui::{Context, Div, Entity, Window, div};
-use gpui_component::button::ButtonVariants;
 use gpui_component::select::{Select, SelectState};
 use gpui_component::setting::{SettingField, SettingGroup, SettingItem};
 use gpui_component::{ActiveTheme, h_flex, v_flex};
@@ -82,7 +81,6 @@ impl SettingsPane {
                                 can_save,
                                 cx.listener(|this, _, window, cx| this.save_general(window, cx)),
                             )
-                            .primary()
                             .debug_selector(|| "settings-save-general".into()),
                         )
                         .child(
@@ -189,7 +187,6 @@ impl SettingsPane {
                             );
                         }),
                     )
-                    .outline()
                     .debug_selector(|| "reset-style".into())
                 }))
             })

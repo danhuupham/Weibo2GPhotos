@@ -1,7 +1,6 @@
 use crate::{AlbumsPane, Confirmation, album_read_status, button};
 use gpui::prelude::*;
 use gpui::{ClipboardItem, Context, Div, Role, Stateful, Window, div, px};
-use gpui_component::button::ButtonVariants as _;
 use gpui_component::{ActiveTheme as _, IconName};
 use w2g_studio_core::input::studio_input;
 use w2g_studio_core::locale::{message, tr};
@@ -83,7 +82,6 @@ impl AlbumsPane {
                                     cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
                                 },
                             )
-                            .ghost()
                             .icon(IconName::Copy),
                         )
                     }),
@@ -212,7 +210,6 @@ impl AlbumsPane {
                                 cx.notify();
                             },
                         )
-                        .outline()
                         .when(self.can_review_binding(cx), |button| {
                             button.track_focus(&self.bind_focus)
                         }),

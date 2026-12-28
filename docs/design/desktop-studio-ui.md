@@ -46,7 +46,9 @@ the workspace name (along with the **Library** / **Album Status** segmented
 switcher on **Albums**), Quick Launcher, appearance, refresh, Activity and sync
 controls. At compact widths, the Quick Launcher button keeps its label while
 its shortcut hint moves to its tooltip. Sync and save remain separate controls
-and commands.
+and commands. Studio uses the default GPUI Kit
+button for ordinary commands, including toolbar and dialog actions. Selection,
+disabled controls and destructive confirmations retain distinct states.
 The color-scheme control cycles through Dark, Light and System. System
 follows the window appearance reported by the operating system. You can also
 search for **Cycle color scheme** or **Refresh Studio** in Quick Launcher.
@@ -91,11 +93,13 @@ Activity button.
 
 Studio shows progress and exposes the stop actions for running jobs. The
 runtime owns graceful shutdown and rejects jobs blocked by other work.
-Activity lists all accepted job lanes, not just the sync and maintenance
-summaries used by the toolbar. Dashboard and Activity share the same job rows,
-typed outcomes and known counts. Copy diagnostics from a whitelist of job and
-connection states, version, platform and counts; never include raw errors,
-progress messages, paths, identifiers or names.
+Activity starts with running jobs and indicates when Studio is idle or locked.
+The latest result, scheduled runs and shortcuts follow. The sheet scales with text
+size. It uses the Dashboard snapshot and lists every accepted job, including
+jobs outside the two toolbar summaries. **Refresh status** and **Copy
+diagnostics** stay in the footer while the job list scrolls. The report
+includes job and connection states, version, platform and known counts.
+It excludes raw errors, progress messages, paths, identifiers and names.
 See [job lanes](operations.md#window-tray-and-job-lanes).
 
 ### Runtime and verification
@@ -178,8 +182,9 @@ The single filter bar holds note search, searchable album and account pickers,
 status and sort dropdowns, **Reset filters** when a filter or non-default sort
 is active, and **Select page**. The album and account menus open below their
 controls. Press Escape to close a menu and keep the current filter. Use
-**Select** on a tile or **Select page** to reveal the contextual bulk-action
-bar docked above pagination without shifting the photo grid. Shift-click
+**Select** on a tile or **Select page** to show bulk actions beside pagination
+on wide screens or above it on compact screens. If the controls wrap, the
+grid refits its tiles without changing the page or selection. Shift-click
 extends a selection across the page. **Clear** and **Reset filters** return
 keyboard focus to Photos. If you open Activity, open Quick Launcher, or leave
 Photos before releasing the mouse button, Studio cancels the click.

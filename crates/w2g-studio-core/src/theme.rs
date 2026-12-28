@@ -143,9 +143,10 @@ pub fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
             ThemeMode::Light => Rc::clone(ThemeRegistry::global(cx).default_light_theme()),
             ThemeMode::Dark => Rc::clone(ThemeRegistry::global(cx).default_dark_theme()),
         });
-    // Apply the GPUI Kit theme config unmodified, then apply native font/size preferences.
     Theme::update(cx, |theme| {
         theme.apply_config(&config);
+        // Studio's native title bar is already outside the client area.
+        theme.sheet.margin_top = px(0.);
         theme.font_family = font_family.clone();
         theme.font_size = px(f32::from(style.size));
     });

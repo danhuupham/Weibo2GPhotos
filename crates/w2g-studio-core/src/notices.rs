@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme, Disableable, WindowExt,
-    button::{Button, ButtonVariants},
+    button::Button,
     notification::{Notification, NotificationDelivery},
     scroll::ScrollableElement,
 };
@@ -487,7 +487,6 @@ impl Notice {
                 "dismiss-studio-notice-{key}"
             )))
             .track_focus(&action_focus)
-            .ghost()
             .icon(gpui_component::IconName::Close)
             .tooltip(tr("Dismiss"))
             .accessibility_label(tr("Dismiss"))

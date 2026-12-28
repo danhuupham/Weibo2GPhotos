@@ -10,7 +10,6 @@ use crate::SettingsPane;
 use crate::search::SectionExt;
 use gpui::prelude::*;
 use gpui::{Context, IntoElement, Render, Window, div};
-use gpui_component::button::ButtonVariants;
 use gpui_component::live_region::LiveRegion;
 use gpui_component::setting::Settings;
 use gpui_component::{ActiveTheme, IconName, h_flex, v_flex};
@@ -148,7 +147,6 @@ impl Render for SettingsPane {
                                     this.apply_style(Style::current(cx), cx);
                                 }),
                             )
-                            .primary()
                             .debug_selector(|| "apply-style".into()),
                         )
                         .child(

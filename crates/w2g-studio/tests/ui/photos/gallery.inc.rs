@@ -243,6 +243,19 @@ fn photos_gallery_fills_viewport_height_without_bottom_void(cx: &mut TestAppCont
                 slack <= px(12.),
                 "{width}x{height}: gallery {gallery:?}, body {body:?}, last_tile {last_tile:?}, slack {slack:?} (per_page={count})"
             );
+            pane.update(cx, |pane, cx| {
+                pane.body_scroll.scroll_to_bottom();
+                cx.notify();
+            });
+            settle_gallery_layout(cx);
+            let last = cx.debug_bounds("photos-tile-last").unwrap();
+            cx.simulate_click(
+                last.center(),
+                gpui::Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+            );
         } else {
             assert!(
                 last_tile.bottom() <= gallery.bottom(),
@@ -271,6 +284,33 @@ fn photos_gallery_fills_viewport_height_without_bottom_void(cx: &mut TestAppCont
                     "{width}x{height}: wide gallery should fit without vertical scroll"
                 );
             });
+            click_cleanup_control(cx, "photos-select-0").expect("select a photo");
+        }
+        settle_gallery_layout(cx);
+        let container = if compact {
+            "photos-body"
+        } else {
+            "photos-gallery"
+        };
+        let visible = cx.debug_bounds(container).unwrap();
+        let selected_last = cx.debug_bounds("photos-tile-last").unwrap();
+        let actions = cx.debug_bounds("photos-selection-actions").unwrap();
+        assert!(
+            selected_last.bottom() <= visible.bottom() && visible.bottom() <= actions.top(),
+            "{width}x{height}: last tile {selected_last:?} clipped by selection in {visible:?}"
+        );
+        pane.read_with(cx, |pane, _| {
+            if !compact {
+                assert_eq!(pane.gallery_scroll.max_offset().y, px(0.));
+            }
+            assert_eq!(pane.query_id, query);
+            assert_eq!(pane.page_items().len(), count);
+            assert_eq!(pane.selection.selected.len(), 1);
+        });
+        click_cleanup_control(cx, "photos-clear").expect("clear selection");
+        settle_gallery_layout(cx);
+        if !compact {
+            assert_eq!(cx.debug_bounds("photos-tile-last"), Some(last_tile));
         }
     }
     check_photo_notice(cx, &pane, &fixture);

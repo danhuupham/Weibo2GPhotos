@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::{
     ActiveTheme, IconName, IndexPath, Sizable,
     alert::Alert,
-    button::{Button, ButtonVariants as _},
+    button::Button,
     command::{Command, CommandItem, CommandState},
     empty::{Empty, EmptyDescription, EmptyHeader},
     h_flex,
@@ -429,15 +429,11 @@ impl Render for Launcher {
                                     .child(shortcut_hint("Enter", tr("Open or run")))
                                     .child(shortcut_hint("Esc", tr("Close"))),
                             )
-                            .child(
-                                Button::new("launcher-close")
-                                    .xsmall()
-                                    .ghost()
-                                    .label(tr("Close"))
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(LauncherAction::Close);
-                                    })),
-                            ),
+                            .child(Button::new("launcher-close").label(tr("Close")).on_click(
+                                cx.listener(|_, _, _, cx| {
+                                    cx.emit(LauncherAction::Close);
+                                }),
+                            )),
                     )
                     .child(tr("hv: sends lookup text to HVDic (hvdic.thivien.net).")),
             )
@@ -534,8 +530,6 @@ impl Launcher {
                     slot.child(
                         Button::new("copy-han-viet")
                             .debug_selector(|| "copy-han-viet".into())
-                            .small()
-                            .outline()
                             .label(tr("Copy"))
                             .on_click(cx.listener(|launcher, _, _, cx| {
                                 if let Lookup::Ready(text) = &launcher.lookup {

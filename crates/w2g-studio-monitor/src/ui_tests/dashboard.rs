@@ -9,7 +9,7 @@ use w2g_studio_core::theme::paint_scope;
 
 use crate::dashboard::view::render_activity;
 
-const COMPACT_ACTIVITY_WIDTH: f32 = 730.;
+const COMPACT_ACTIVITY_WIDTH: f32 = 420.;
 
 struct ActivityFixture(AppStateDto);
 
@@ -20,7 +20,7 @@ impl Render for ActivityFixture {
             div()
                 .debug_selector(|| "dashboard-activity-fixture".to_owned())
                 .w(px(COMPACT_ACTIVITY_WIDTH))
-                .child(render_activity(&self.0, false, cx)),
+                .child(render_activity(&self.0, cx)),
         )
     }
 }
@@ -76,13 +76,15 @@ fn check_dashboard_activity_schedules(cx: &mut gpui::TestAppContext) -> Result<(
     let (activity, cx) = cx.add_window_view(|_, _| ActivityFixture(app));
     cx.simulate_resize(gpui::size(px(960.), px(560.)));
     cx.simulate_accessibility_activation();
-    let next_sync = format!("Next sync: {SYNC}");
     check_activity_text(
         &activity_tree(cx)?,
         &[
-            &format!("Next check: {WATCH}"),
-            &next_sync,
-            &format!("Next cleanup: {CLEANUP}"),
+            "Next check",
+            WATCH,
+            "Next sync",
+            SYNC,
+            "Next cleanup",
+            CLEANUP,
         ],
         &[],
     )?;
@@ -101,11 +103,7 @@ fn check_dashboard_activity_schedules(cx: &mut gpui::TestAppContext) -> Result<(
     });
     check_activity_text(
         &activity_tree(cx)?,
-        &[
-            "Watch needs a fresh login",
-            &next_sync,
-            "Scheduled cleanup · Blocked",
-        ],
+        &["Watch needs a fresh login", SYNC, "Blocked"],
         &[WATCH, CLEANUP],
     )?;
 
@@ -116,11 +114,8 @@ fn check_dashboard_activity_schedules(cx: &mut gpui::TestAppContext) -> Result<(
     });
     check_activity_text(
         &activity_tree(cx)?,
-        &[
-            "Scheduled cleanup · Scope unavailable",
-            "Scheduled sync · No next run available",
-        ],
-        &[CLEANUP],
+        &["Scope unavailable", "No next run available"],
+        &[SYNC, CLEANUP],
     )?;
 
     activity.update(cx, |fixture, cx| {
@@ -131,11 +126,15 @@ fn check_dashboard_activity_schedules(cx: &mut gpui::TestAppContext) -> Result<(
     });
     check_activity_text(
         &activity_tree(cx)?,
+        &["Paused by configuration"],
         &[
-            "Scheduled sync · Paused by configuration",
-            "Scheduled cleanup · Paused by configuration",
+            "Watch needs a fresh login",
+            WATCH,
+            SYNC,
+            CLEANUP,
+            "Scope unavailable",
+            "No next run available",
         ],
-        &["Watch needs a fresh login", WATCH, SYNC, CLEANUP],
     )
 }
 
@@ -182,8 +181,8 @@ fn check_activity_layout(cx: &mut gpui::VisualTestContext) -> Result<(), String>
             .debug_bounds(selector)
             .ok_or_else(|| format!("render schedule row {selector}"))?;
         check(
-            row.left() >= area.left() && row.right() <= area.right(),
-            || format!("Schedule row {selector} at {row:?} exceeds area {area:?}"),
+            row.left() == area.left() && row.right() == area.right(),
+            || format!("Schedule row {selector} at {row:?} misaligned in {area:?}"),
         )?;
         check(row.top() >= bottom, || {
             format!("Schedule row {selector} at {row:?} overlaps previous row ending at {bottom:?}")

@@ -24,7 +24,6 @@ impl DashboardPane {
         let ranges = ButtonGroup::new("dashboard-chart-ranges")
             .small()
             .compact()
-            .outline()
             .children(RANGES.into_iter().enumerate().map(|(ix, range)| {
                 Button::new(("chart-range", ix))
                     .label(range.0)

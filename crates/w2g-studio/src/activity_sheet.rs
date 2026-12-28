@@ -2,21 +2,16 @@
 
 use gpui::{Context, Div, Render, Role, Subscription, WeakEntity, Window, div, prelude::*, px};
 use gpui_component::{
-    ActiveTheme, Icon, IconName, WindowExt,
-    button::{Button, ButtonVariants},
-    group_box::{GroupBox, GroupBoxVariants},
-    h_flex,
-    skeleton::Skeleton,
-    v_flex,
+    ActiveTheme, Icon, IconName, WindowExt, button::Button, h_flex, skeleton::Skeleton, v_flex,
 };
 use w2g_studio_core::{
-    diagnostics::{DIAGNOSTICS_DISCLOSURE, diagnostics_clipboard},
+    diagnostics::{DIAGNOSTICS_DISCLOSURE, copy_diagnostics_button, diagnostics_clipboard},
     input::content_viewport,
     locale::tr,
     route::{SettingsSection as Section, StudioRoute, Workspace},
     theme,
 };
-use w2g_studio_monitor::dashboard::{DashboardPane, EXTERNAL_LIBRARY_LOCK_REASON, render_activity};
+use w2g_studio_monitor::dashboard::{DashboardPane, render_activity};
 
 use crate::root::{ReturnFocus, StudioRoot};
 
@@ -34,7 +29,7 @@ impl Render for ActivityView {
         self.owner
             .update(cx, |root, cx| {
                 if self.footer {
-                    root.activity_copy_notice(cx).into_any_element()
+                    root.activity_diagnostics(cx).into_any_element()
                 } else {
                     root.activity_panel(cx).into_any_element()
                 }
@@ -93,7 +88,7 @@ impl StudioRoot {
             let owner = owner.clone();
             sheet
                 .title(tr("Activity"))
-                .size(px(860.).min(content_viewport(window).width * 0.92))
+                .size((window.rem_size() * 32.).min(content_viewport(window).width * 0.92))
                 .overlay_closable(true)
                 .on_close(move |_, window, cx| {
                     // Kit has already closed the sheet when this callback runs.
@@ -129,81 +124,50 @@ impl StudioRoot {
 
     pub(crate) fn activity_panel(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let app = self.dashboard.read(cx).app.as_ref();
-        let mut panel = v_flex()
-            .w_full()
-            .max_w(px(860.))
-            .mx_auto()
-            .gap_4()
-            .px_1()
-            .py_2();
+        let mut panel = v_flex().w_full().gap_4().py_2();
         if let Some(app) = app {
-            panel = panel.child(render_activity(app, false, cx));
-            let locked = app.external_lock_holder.is_some();
-            let job_status = if locked {
-                Some(tr(EXTERNAL_LIBRARY_LOCK_REASON))
-            } else if app.activity_jobs().next().is_none() {
-                Some(tr("No active jobs"))
-            } else {
-                None
-            };
-            let warning_color = cx.theme().warning;
-            let muted_color = cx.theme().muted_foreground;
-            panel = panel.child(
-                div()
-                    .id("activity-job-status")
-                    .debug_selector(|| "activity-job-status".into())
-                    .h_5()
-                    .flex_none()
-                    .text_sm()
-                    .text_color(muted_color)
-                    .when_some(job_status, |status, label| {
-                        status
-                            .role(Role::Status)
-                            .aria_label(label)
-                            .child(label)
-                            .when(locked, |status| status.text_color(warning_color))
-                    }),
-            );
-            if !app.auth.gp_auth_ok {
-                panel = panel.child(
-                    div()
-                        .text_sm()
-                        .text_color(warning_color)
-                        .child(tr("Check your Google Photos connection before uploading.")),
-                );
-            }
+            panel = panel.child(render_activity(app, cx));
             let links = [
                 (
-                    tr("History"),
+                    "History",
                     IconName::FileText,
                     StudioRoute::Workspace(Workspace::History),
                 ),
                 (
-                    tr("Failed photos"),
+                    "Failed photos",
                     IconName::CircleAlert,
                     StudioRoute::PhotosStatus("failed".into()),
                 ),
                 (
-                    tr("Open trash"),
+                    "Open trash",
                     IconName::Delete,
                     StudioRoute::PhotosStatus("trashed".into()),
                 ),
                 (
-                    Section::Connections.label(),
+                    Section::Connections.label_key(),
                     IconName::Network,
                     StudioRoute::Settings(Section::Connections),
                 ),
             ]
             .into_iter()
             .map(|(label, icon, route)| Self::activity_route_button(label, icon, route, cx));
-            panel = panel
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .child(theme::eyebrow(tr("Quick actions"), cx))
-                        .child(h_flex().gap_2().flex_wrap().children(links)),
-                )
-                .child(self.activity_diagnostics(cx));
+            panel = panel.child(
+                v_flex()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_4()
+                    .child(theme::eyebrow(tr("Quick actions"), cx))
+                    .when(!app.auth.gp_auth_ok, |actions| {
+                        actions.child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().warning)
+                                .child(tr("Check your Google Photos connection before uploading.")),
+                        )
+                    })
+                    .child(h_flex().gap_2().flex_wrap().children(links)),
+            );
         } else {
             panel = panel.child(activity_status_placeholder(cx.theme().skeleton));
         }
@@ -220,13 +184,13 @@ impl StudioRoot {
     }
 
     pub(crate) fn activity_route_button(
-        label: &'static str,
+        key: &'static str,
         icon: IconName,
         route: StudioRoute,
         cx: &Context<'_, Self>,
     ) -> Button {
-        Button::new(label)
-            .outline()
+        let label = tr(key);
+        Button::new(key)
             .icon(icon)
             .label(label)
             .debug_selector(move || format!("activity-route-{label}"))
@@ -237,13 +201,12 @@ impl StudioRoot {
             }))
     }
 
-    fn activity_diagnostics(&self, cx: &Context<'_, Self>) -> GroupBox {
-        let copy = Button::new("copy-diagnostics")
-            .outline()
-            .icon(IconName::Copy)
+    fn activity_diagnostics(&self, cx: &Context<'_, Self>) -> Div {
+        if self.dashboard.read(cx).app.is_none() {
+            return div();
+        }
+        let copy = copy_diagnostics_button("copy-diagnostics")
             .track_focus(&self.activity_copy_focus)
-            .debug_selector(|| "copy-diagnostics".into())
-            .label(tr("Copy diagnostics"))
             .on_click(cx.listener(|root, _, _, cx| {
                 if let Some(state) = &root.dashboard.read(cx).app {
                     cx.write_to_clipboard(diagnostics_clipboard(state));
@@ -252,7 +215,6 @@ impl StudioRoot {
                 }
             }));
         let refresh = Button::new("retry-status")
-            .ghost()
             .icon(IconName::RefreshCw)
             .debug_selector(|| "retry-activity-status".into())
             .label(tr("Refresh status"))
@@ -261,101 +223,81 @@ impl StudioRoot {
                 root.dashboard.update(cx, DashboardPane::reload);
                 cx.notify();
             }));
-        GroupBox::new()
-            .id("activity-diagnostics")
-            .outline()
-            .title(tr("Diagnostics"))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(tr(DIAGNOSTICS_DISCLOSURE)),
-            )
+        v_flex()
+            .w_full()
+            .gap_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .pt_3()
             .child(h_flex().gap_2().flex_wrap().child(copy).child(refresh))
+            .child(
+                v_flex()
+                    .debug_selector(|| "activity-notice-lane".into())
+                    .min_h_10()
+                    .justify_center()
+                    .when_else(
+                        self.copied_activity,
+                        |lane| lane.child(self.activity_copy_notice(cx)),
+                        |lane| {
+                            lane.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(tr(DIAGNOSTICS_DISCLOSURE)),
+                            )
+                        },
+                    ),
+            )
     }
 
-    fn activity_copy_notice(&self, cx: &Context<'_, Self>) -> Div {
-        // Reserve a footer at the active text scale. The notice uses a two-rem
-        // button, rem-based padding/insets, and room for a wrapped translation.
-        // The footer stays the same size whether or not the notice is present.
-        div()
-            .debug_selector(|| "activity-notice-lane".into())
-            .relative()
-            .flex_none()
-            .h(gpui::rems(4.5))
-            .w_full()
-            .max_w(px(860.))
-            .mx_auto()
-            .when(self.copied_activity, |lane| {
-                lane.child(
-                    div()
-                        .id("activity-copy-notice")
-                        .debug_selector(|| "activity-copy-notice".into())
-                        .absolute()
-                        .bottom_2()
-                        .right_5()
-                        .max_w(gpui::relative(0.9))
-                        .occlude()
-                        .child(
-                            GroupBox::new()
-                                .id("activity-copy-group")
-                                .fill()
-                                .content_style(gpui::StyleRefinement::default().p_2())
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .child(
-                                            Icon::new(IconName::CircleCheck)
-                                                .size_4()
-                                                .text_color(cx.theme().success),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("activity-copy-status")
-                                                .role(Role::Status)
-                                                .aria_label(tr("Diagnostics copied."))
-                                                .min_w_0()
-                                                .whitespace_normal()
-                                                .child(tr("Diagnostics copied.")),
-                                        )
-                                        .child(
-                                            Button::new("dismiss-activity-copy")
-                                                .ghost()
-                                                .track_focus(&self.activity_notice_focus)
-                                                .label(tr("Dismiss"))
-                                                .debug_selector(|| "dismiss-activity-copy".into())
-                                                .on_click(cx.listener(|root, _, window, cx| {
-                                                    if root.activity_notice_focus.is_focused(window)
-                                                    {
-                                                        root.activity_copy_focus.focus(window, cx);
-                                                    }
-                                                    root.copied_activity = false;
-                                                    cx.notify();
-                                                })),
-                                        ),
-                                ),
-                        ),
-                )
-            })
+    fn activity_copy_notice(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+        h_flex()
+            .id("activity-copy-notice")
+            .debug_selector(|| "activity-copy-notice".into())
+            .gap_2()
+            .child(
+                Icon::new(IconName::CircleCheck)
+                    .size_4()
+                    .text_color(cx.theme().success),
+            )
+            .child(
+                div()
+                    .id("activity-copy-status")
+                    .role(Role::Status)
+                    .aria_label(tr("Diagnostics copied."))
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .child(tr("Diagnostics copied.")),
+            )
+            .child(
+                Button::new("dismiss-activity-copy")
+                    .track_focus(&self.activity_notice_focus)
+                    .label(tr("Dismiss"))
+                    .debug_selector(|| "dismiss-activity-copy".into())
+                    .on_click(cx.listener(|root, _, window, cx| {
+                        if root.activity_notice_focus.is_focused(window) {
+                            root.activity_copy_focus.focus(window, cx);
+                        }
+                        root.copied_activity = false;
+                        cx.notify();
+                    })),
+            )
     }
 }
 
-// A single Kit pulse leaves the rest of the initial Activity card static.
+// Only the first line pulses while Activity loads.
 fn activity_status_placeholder(fill: gpui::Hsla) -> gpui::Stateful<Div> {
-    div()
+    v_flex()
         .id("activity-status-loading")
         .debug_selector(|| "activity-status-loading".to_owned())
         .role(Role::Status)
         .aria_label(tr("Checking Studio status…"))
-        .child(
-            GroupBox::new()
-                .id("activity-loading-group")
-                .outline()
-                .child(Skeleton::new().w(px(152.)).max_w_full().h_3().rounded_md())
-                .children(
-                    [0.66, 0.42]
-                        .into_iter()
-                        .map(|width| div().w(gpui::relative(width)).h_3().rounded_md().bg(fill)),
-                ),
+        .gap_3()
+        .child(Skeleton::new().w(px(152.)).max_w_full().h_3().rounded_md())
+        .children(
+            [0.66, 0.42]
+                .into_iter()
+                .map(|width| div().w(gpui::relative(width)).h_3().rounded_md().bg(fill)),
         )
 }

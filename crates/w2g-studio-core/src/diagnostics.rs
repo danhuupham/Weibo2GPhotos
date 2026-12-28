@@ -1,10 +1,20 @@
 //! Privacy-safe Studio diagnostics report shared by Activity and Settings.
 
-use gpui::ClipboardItem;
+use crate::locale::tr;
+use gpui::{ClipboardItem, InteractiveElement as _};
+use gpui_component::{IconName, button::Button};
 use w2g_desktop::types::{AppStateDto, JobKind, JobOutcomeCounts};
 
 /// User-facing disclosure explaining what the diagnostics clipboard copy contains.
 pub const DIAGNOSTICS_DISCLOSURE: &str = "Includes version, connection states, job phase and counts. Excludes names, paths, IDs and raw errors.";
+
+#[must_use]
+pub fn copy_diagnostics_button(id: &'static str) -> Button {
+    Button::new(id)
+        .icon(IconName::Copy)
+        .label(tr("Copy diagnostics"))
+        .debug_selector(move || id.to_owned())
+}
 
 /// Iterate over non-`None` job outcome counts with `(field_name, template, value)`.
 pub fn known_counts(

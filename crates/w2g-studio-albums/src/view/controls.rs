@@ -5,7 +5,7 @@ use crate::view::review_dialog::album_action_handler;
 use crate::{AlbumProblem, AlbumsPane, ReviewReturnFocus, scoped_sync_request};
 use gpui::prelude::*;
 use gpui::{Context, Div, Role, SharedString, Stateful, Window, div, px};
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::Button;
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _};
@@ -237,23 +237,6 @@ impl AlbumsPane {
     }
 }
 
-#[derive(Clone, Copy)]
-enum ButtonLook {
-    Normal,
-    Selected,
-    Primary,
-}
-
-impl ButtonLook {
-    const fn from_selected(selected: bool) -> Self {
-        if selected {
-            Self::Selected
-        } else {
-            Self::Normal
-        }
-    }
-}
-
 pub(crate) fn button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
@@ -262,58 +245,13 @@ pub(crate) fn button(
     cx: &mut Context<'_, AlbumsPane>,
     action: impl Fn(&mut AlbumsPane, &mut Window, &mut Context<'_, AlbumsPane>) + 'static,
 ) -> Button {
-    labeled_control(
-        id,
-        label,
-        enabled,
-        ButtonLook::from_selected(active),
-        ReviewReturnFocus::Pane,
-        cx,
-        action,
-    )
-}
-
-pub(crate) fn primary_button(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    enabled: bool,
-    cx: &mut Context<'_, AlbumsPane>,
-    action: impl Fn(&mut AlbumsPane, &mut Window, &mut Context<'_, AlbumsPane>) + 'static,
-) -> Button {
-    labeled_control(
-        id,
-        label,
-        enabled,
-        ButtonLook::Primary,
-        ReviewReturnFocus::Pane,
-        cx,
-        action,
-    )
-}
-
-fn labeled_control(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    enabled: bool,
-    look: ButtonLook,
-    return_focus: ReviewReturnFocus,
-    cx: &mut Context<'_, AlbumsPane>,
-    action: impl Fn(&mut AlbumsPane, &mut Window, &mut Context<'_, AlbumsPane>) + 'static,
-) -> Button {
-    let mut item = Button::new(id)
-        .small()
-        .h(px(29.))
+    Button::new(id)
         .label(label)
-        .disabled(!enabled);
-    item = match look {
-        ButtonLook::Primary => item.primary(),
-        ButtonLook::Selected => item.selected(true),
-        ButtonLook::Normal => item,
-    };
-    if enabled {
-        item = item.on_click(cx.listener(album_action_handler(return_focus, action)));
-    }
-    item
+        .selected(active)
+        .disabled(!enabled)
+        .when(enabled, |item| {
+            item.on_click(cx.listener(album_action_handler(ReviewReturnFocus::Pane, action)))
+        })
 }
 
 pub(crate) fn album_read_status(id: &'static str, label: &'static str) -> Stateful<Div> {

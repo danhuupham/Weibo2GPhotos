@@ -222,8 +222,7 @@ impl PhotosPane {
             if compact {
                 div().w_full().flex_none().child(content)
             } else {
-                // Kit's vertical scrollbar hides itself when the grid fits without overflow,
-                // and appears only if wrapped filters shrink the gallery.
+                // Keep scrolling available if the window is too short to fit usable tiles.
                 div()
                     .relative()
                     .w_full()
@@ -290,9 +289,6 @@ impl PhotosPane {
         window: &Window,
         cx: &Context<'_, Self>,
     ) -> Stateful<Div> {
-        if !self.selection.selected.is_empty() || self.busy {
-            return gallery;
-        }
         let prior = self.wide_gallery_chrome;
         let viewport = content_viewport(window);
         let pane = cx.weak_entity();
@@ -556,12 +552,18 @@ impl PhotosPane {
                 self.selection.toggle(photo);
             }
         }
+        // Keep the last compact row visible when the selection bar grows.
+        let bottom = self.body_scroll.max_offset().y;
+        if bottom > px(0.) && self.body_scroll.offset().y <= -bottom {
+            self.body_scroll.scroll_to_bottom();
+        }
         cx.notify();
     }
 
     pub(super) fn footer(
         &self,
         compact: bool,
+        selection: Option<Div>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
@@ -645,12 +647,12 @@ impl PhotosPane {
                     .when(load_failed, |el| {
                         el.child(
                             Button::new("photos-retry")
-                                .small()
                                 .label(tr("Retry thumbnails"))
                                 .on_click(cx.listener(|this, _, _, cx| this.retry_thumbnails(cx))),
                         )
                     }),
             )
+            .children(selection)
             .child(self.pagination_controls(current, pages, compact, window, cx))
     }
 
@@ -669,7 +671,7 @@ impl PhotosPane {
             "Page",
             false,
             modal_inert,
-            gpui_component::Size::Small,
+            gpui_component::Size::Medium,
             window,
             cx,
         );
@@ -678,7 +680,6 @@ impl PhotosPane {
                 Pagination::new("photos-pages")
                     .current_page(usize::try_from(current).unwrap_or(1))
                     .total_pages(usize::try_from(pages).unwrap_or(1))
-                    .small()
                     .p_0()
                     .when(compact, Pagination::compact)
                     .disabled(modal_inert)
@@ -691,8 +692,6 @@ impl PhotosPane {
             .child(div().w(px(72.)).child(jump_input))
             .child(
                 Button::new("photos-page-go")
-                    .small()
-                    .outline()
                     .label(tr("Go"))
                     .accessibility_label(tr("Go to page"))
                     .debug_selector(|| "photos-page-go".into())

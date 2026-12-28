@@ -212,7 +212,6 @@ impl AlbumsPane {
             confirmation,
             Confirmation::Remove { .. } | Confirmation::Discard { .. }
         );
-        let emphasize_commit = matches!(confirmation, Confirmation::ApplyCovers { .. });
         let initial_focus = Cell::new(true);
         let cancel_focus = self.cancel_focus.clone();
         let review_scope = self.save_focus.review.clone();
@@ -274,7 +273,6 @@ impl AlbumsPane {
                                 Button::new(("album-confirm", review_id))
                                     .label(commit_label)
                                     .when(destructive, ButtonVariants::danger)
-                                    .when(emphasize_commit, ButtonVariants::primary)
                                     .debug_selector(|| "album-confirm".into())
                                     .on_click(move |_, window, cx| confirm(window, cx)),
                             ),

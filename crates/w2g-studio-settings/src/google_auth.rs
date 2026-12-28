@@ -6,7 +6,7 @@ use gpui::{App, ClickEvent, Entity, Subscription, Window, div, prelude::*, rems}
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
     alert::Alert,
-    button::{Button, ButtonVariants},
+    button::Button,
     dialog::{Dialog, DialogFooter, DialogId},
     h_flex,
     input::InputState,
@@ -130,7 +130,6 @@ pub(super) fn render_google_auth_dialog(
     let cancel_btn = Button::new("google-auth-cancel")
         .debug_selector(|| "google-auth-cancel".to_owned())
         .label(tr("Cancel"))
-        .outline()
         .on_click(move |event, window, cx| (actions.cancel)(event, window, cx));
 
     let footer = match phase {
@@ -138,7 +137,6 @@ pub(super) fn render_google_auth_dialog(
             let verify_btn = Button::new("google-auth-verify")
                 .debug_selector(|| "google-auth-verify".to_owned())
                 .label(tr("Verify account"))
-                .primary()
                 .disabled(busy || !has_token)
                 .on_click(move |event, window, cx| (actions.verify)(event, window, cx));
             DialogFooter::new().child(
@@ -154,7 +152,6 @@ pub(super) fn render_google_auth_dialog(
             let back_btn = Button::new("google-auth-back")
                 .debug_selector(|| "google-auth-back".to_owned())
                 .label(tr("Back"))
-                .outline()
                 .on_click(move |event, window, cx| (actions.back)(event, window, cx));
             let confirm_label = match decision {
                 GoogleAccountDecision::ConnectFresh | GoogleAccountDecision::RefreshSameAccount => {
@@ -172,7 +169,6 @@ pub(super) fn render_google_auth_dialog(
                 let confirm_btn = Button::new("google-auth-confirm")
                     .debug_selector(|| "google-auth-confirm".to_owned())
                     .label(label)
-                    .primary()
                     .on_click(move |event, window, cx| (actions.confirm)(event, window, cx));
                 row = row.child(confirm_btn);
             }
@@ -184,7 +180,6 @@ pub(super) fn render_google_auth_dialog(
             let saving_btn = Button::new("google-auth-saving")
                 .debug_selector(|| "google-auth-saving".to_owned())
                 .label(tr("Saving…"))
-                .primary()
                 .disabled(true);
             DialogFooter::new().child(h_flex().w_full().justify_end().gap_2().child(saving_btn))
         }
@@ -217,7 +212,6 @@ fn render_input_body(
         .debug_selector(|| "google-auth-open-signin".to_owned())
         .icon(IconName::ExternalLink)
         .label(tr("Open Google sign-in"))
-        .outline()
         .on_click(|_, _, cx| cx.open_url(EMBEDDED_SETUP_URL));
 
     let token_field = secret_input(

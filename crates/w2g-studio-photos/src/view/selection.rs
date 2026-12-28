@@ -3,7 +3,7 @@ use crate::PhotosPane;
 use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, Role, div};
 use gpui_component::button::Button;
-use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _};
+use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _};
 use w2g_studio_core::locale::{message, tr};
 use w2g_sync::maint::photo_actions::PhotoActionKind;
 
@@ -11,7 +11,6 @@ impl PhotosPane {
     pub(super) fn select_page_button(&self, page_selected: bool, cx: &Context<'_, Self>) -> Button {
         let can_select = !self.loading && !self.busy && !self.page_items().is_empty();
         Button::new("photos-select-page")
-            .outline()
             .label(if page_selected {
                 tr("Deselect page")
             } else {
@@ -29,7 +28,7 @@ impl PhotosPane {
             })
     }
 
-    pub(super) fn selection_bar(&self, cx: &mut Context<'_, Self>) -> Div {
+    pub(super) fn selection_bar(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
         let generation = self.workspace_generation;
         let items = self.page_items();
         let (visible, uploaded) = self.selection.page_counts(items);
@@ -43,8 +42,6 @@ impl PhotosPane {
             message("{} selected", &[&count])
         };
         let clear = Button::new("photos-clear")
-            .small()
-            .outline()
             .label(tr("Clear"))
             .accessibility_label(tr("Clear selection"))
             .debug_selector(|| "photos-clear".to_owned())
@@ -62,14 +59,17 @@ impl PhotosPane {
             });
         row()
             .flex_none()
-            .flex_wrap()
-            .justify_between()
-            .px_3()
-            .py_1p5()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().primary.opacity(0.35))
-            .bg(cx.theme().list_active)
+            .max_w_full()
+            .gap_3()
+            .when(compact, |bar| {
+                bar.justify_between()
+                    .px_3()
+                    .py_1p5()
+                    .rounded_lg()
+                    .bg(cx.theme().list_active)
+                    .border_1()
+                    .border_color(cx.theme().primary.opacity(0.35))
+            })
             .child(
                 row()
                     .child(
@@ -149,7 +149,6 @@ impl PhotosPane {
             };
             controls = controls.child(
                 Button::new(("photos-action", index))
-                    .small()
                     .label(label)
                     .disabled(!enabled)
                     .debug_selector(move || text.to_owned())

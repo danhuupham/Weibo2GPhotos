@@ -6,7 +6,7 @@ use gpui::{
     App, Context, Div, ElementId, Entity, FocusHandle, Focusable as _, Role, SharedString,
     Stateful, Subscription, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::Button;
 use gpui_component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_component::group_box::{GroupBox, GroupBoxVariants};
 use gpui_component::searchable_list::{SearchableListItem, SearchableVec};
@@ -494,7 +494,6 @@ impl PhotosPane {
                 let label = tr("Retry choices");
                 slot.child(
                     Button::new("photos-picker-retry")
-                        .ghost()
                         .compact()
                         .size_full()
                         .icon(IconName::RefreshCw)
@@ -532,7 +531,6 @@ impl PhotosPane {
     fn reset_filters_button(&self, cx: &Context<'_, Self>) -> Button {
         let generation = self.workspace_generation;
         Button::new("photos-reset")
-            .outline()
             .label(tr("Reset filters"))
             .debug_selector(|| "photos-reset-filters".to_owned())
             .on_click(cx.listener(move |this, _, window, cx| {

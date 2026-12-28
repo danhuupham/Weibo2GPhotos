@@ -1,10 +1,12 @@
-use crate::view::{button, note, pending_line, title};
+use crate::view::{note, pending_line, title};
 use crate::{SettingsPane, show_notice};
 use gpui::prelude::*;
 use gpui::{App, Context, Div};
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
-use w2g_studio_core::diagnostics::{DIAGNOSTICS_DISCLOSURE, diagnostics_clipboard};
+use gpui_component::button::Button;
+use gpui_component::{ActiveTheme, Disableable, IconName, h_flex, v_flex};
+use w2g_studio_core::diagnostics::{
+    DIAGNOSTICS_DISCLOSURE, copy_diagnostics_button, diagnostics_clipboard,
+};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::notices::NoticeSource;
 
@@ -49,11 +51,9 @@ impl SettingsPane {
                     ))
                     .child(
                         h_flex().gap_2().child(
-                            button(
-                                "settings-copy-diagnostics",
-                                tr("Copy diagnostics"),
-                                self.app.is_some(),
-                                cx.listener(|this, _, _, cx| {
+                            copy_diagnostics_button("settings-copy-diagnostics")
+                                .disabled(self.app.is_none())
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(app) = &this.app {
                                         cx.write_to_clipboard(diagnostics_clipboard(app));
                                         show_notice(
@@ -62,9 +62,7 @@ impl SettingsPane {
                                             cx,
                                         );
                                     }
-                                }),
-                            )
-                            .debug_selector(|| "settings-copy-diagnostics".to_owned()),
+                                })),
                         ),
                     ),
             )
@@ -81,7 +79,8 @@ fn local_path(label: &str, id: &'static str, path: Option<&str>, cx: &App) -> Di
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .p_2p5()
+                .px_2p5()
+                .py_1()
                 .rounded_md()
                 .border_1()
                 .border_color(cx.theme().border)
@@ -94,8 +93,6 @@ fn local_path(label: &str, id: &'static str, path: Option<&str>, cx: &App) -> Di
                 )
                 .child(
                     Button::new(gpui::SharedString::from(format!("copy-path-{id}")))
-                        .small()
-                        .ghost()
                         .icon(IconName::Copy)
                         .label(tr("Copy"))
                         .accessibility_label(message("Copy {}", &[&label]))
