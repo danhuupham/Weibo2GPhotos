@@ -1,4 +1,4 @@
-//! Windows session-end (shutdown/logoff) notification via a hidden top-level window.
+//! Windows session-end (shutdown/logoff) and Studio work-area notifications via a hidden top-level window.
 //!
 //! Console control handlers never fire for `CTRL_LOGOFF_EVENT`/`CTRL_SHUTDOWN_EVENT`
 //! in processes that load `user32`/`gdi32` (this binary does, via winit/tray), so the
@@ -15,8 +15,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
     GetMessageW, GetWindowLongPtrW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetWindowLongPtrW, TranslateMessage, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_NCCREATE,
-    WM_NCDESTROY, WM_QUERYENDSESSION, WNDCLASSEXW, WS_OVERLAPPED,
+    SPI_SETWORKAREA, SetWindowLongPtrW, TranslateMessage, WM_CLOSE, WM_DESTROY, WM_ENDSESSION,
+    WM_NCCREATE, WM_NCDESTROY, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WNDCLASSEXW, WS_OVERLAPPED,
 };
 
 /// Wide window-class name bytes for `"Weibo2GPhotosSessionEndWindow"` plus NUL.
@@ -36,6 +36,7 @@ static CLASS_NAME: [u16; 30] = wide_class_name();
 
 struct SessionState {
     callback: Arc<dyn Fn() + Send + Sync>,
+    work_area_changed: Option<Arc<dyn Fn() + Send + Sync>>,
     fired: AtomicBool,
 }
 
@@ -105,10 +106,34 @@ impl Drop for SessionEndGuard {
 pub fn install_session_end_handler(
     callback: Arc<dyn Fn() + Send + Sync>,
 ) -> Option<SessionEndGuard> {
+    install_handler(callback, None)
+}
+
+/// Install the same session-end guard with an additional notification when
+/// Windows changes the desktop work area (for example, a moved taskbar).
+/// Both callbacks run on the pump thread; they must not block, panic, or
+/// interact with the Studio UI directly. The work-area callback may run repeatedly.
+#[must_use]
+pub fn install_studio_session_handler(
+    on_end: Arc<dyn Fn() + Send + Sync>,
+    on_work_area_changed: Arc<dyn Fn() + Send + Sync>,
+) -> Option<SessionEndGuard> {
+    install_handler(on_end, Some(on_work_area_changed))
+}
+
+fn install_handler(
+    callback: Arc<dyn Fn() + Send + Sync>,
+    work_area_changed: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> Option<SessionEndGuard> {
+    let state = SessionState {
+        callback,
+        work_area_changed,
+        fired: AtomicBool::new(false),
+    };
     let (tx, rx) = mpsc::channel::<Option<(isize, ThreadId)>>();
     let handle = thread::Builder::new()
         .name("w2g-session-end".to_owned())
-        .spawn(move || pump_thread(callback, &tx))
+        .spawn(move || pump_thread(state, &tx))
         .ok()?;
     if let Ok(Some((hwnd, thread_id))) = rx.recv() {
         Some(SessionEndGuard {
@@ -122,14 +147,11 @@ pub fn install_session_end_handler(
     }
 }
 
-fn pump_thread(
-    callback: Arc<dyn Fn() + Send + Sync>,
-    tx: &mpsc::Sender<Option<(isize, ThreadId)>>,
-) {
+fn pump_thread(state: SessionState, tx: &mpsc::Sender<Option<(isize, ThreadId)>>) {
     // The pump thread owns the state for the window's whole lifetime: `_state`
     // drops only after the pump exits (window already gone), so creation failure
     // at any point frees it exactly once — no leak, no double free.
-    let Some((hwnd, _state)) = create_session_window(callback) else {
+    let Some((hwnd, _state)) = create_session_window(state) else {
         let _ = tx.send(None);
         return;
     };
@@ -185,16 +207,11 @@ fn register_class() -> bool {
     })
 }
 
-fn create_session_window(
-    callback: Arc<dyn Fn() + Send + Sync>,
-) -> Option<(HWND, Arc<SessionState>)> {
+fn create_session_window(state: SessionState) -> Option<(HWND, Arc<SessionState>)> {
     if !register_class() {
         return None;
     }
-    let state = Arc::new(SessionState {
-        callback,
-        fired: AtomicBool::new(false),
-    });
+    let state = Arc::new(state);
     let state_ptr = Arc::as_ptr(&state);
     // SAFETY: registered class and instance; `WM_NCCREATE` stores `state_ptr` as
     // userdata borrowed from `state`, which the pump thread keeps alive (returned
@@ -234,6 +251,19 @@ fn fire_session_callback(hwnd: HWND) {
     // SAFETY: userdata points at the state owned by this pump thread's `Arc`, which
     // outlives every message dispatched here; `fire_once` clones what it invokes.
     unsafe { (*state).fire_once() }
+}
+
+fn notify_work_area_changed(hwnd: HWND) {
+    let state = session_state(hwnd);
+    if state.is_null() {
+        return;
+    }
+    // SAFETY: userdata is borrowed from the pump thread's live Arc. Clone the
+    // callback before invoking it, as it may cause reentrant window destruction.
+    let callback = unsafe { (*state).work_area_changed.clone() };
+    if let Some(callback) = callback {
+        callback();
+    }
 }
 
 /// Clear the userdata pointer at `WM_NCDESTROY`. Nothing is freed here: the pump
@@ -279,6 +309,12 @@ unsafe extern "system" fn session_wnd_proc(
             }
             0
         }
+        WM_SETTINGCHANGE if wparam == SPI_SETWORKAREA as usize => {
+            // Windows sets wParam to the SystemParametersInfo action. No
+            // lParam/string dereference is needed.
+            notify_work_area_changed(hwnd);
+            0
+        }
         WM_CLOSE => {
             // SAFETY: `hwnd` is our own live window.
             unsafe { DestroyWindow(hwnd) };
@@ -318,6 +354,7 @@ mod tests {
         let count = Arc::new(AtomicUsize::new(0));
         let state = SessionState {
             callback: counting_callback(Arc::clone(&count)),
+            work_area_changed: None,
             fired: AtomicBool::new(false),
         };
         state.fire_once();
@@ -345,5 +382,44 @@ mod tests {
         // SAFETY: same live window as above.
         unsafe { SendMessageW(hwnd, WM_ENDSESSION, 1, 0) };
         assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn work_area_notifications_are_repeatable_and_independent_of_session_end() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SPI_SETBEEP;
+
+        let end_count = Arc::new(AtomicUsize::new(0));
+        let work_count = Arc::new(AtomicUsize::new(0));
+        let guard = install_studio_session_handler(
+            counting_callback(Arc::clone(&end_count)),
+            counting_callback(Arc::clone(&work_count)),
+        )
+        .expect("Studio notification window");
+        let hwnd = guard.hwnd as HWND;
+        // SAFETY: Each synthetic message is sent only to this test's own
+        // hidden HWND, with no pointer data; no global settings change occurs.
+        unsafe {
+            SendMessageW(hwnd, WM_SETTINGCHANGE, SPI_SETBEEP as usize, 0);
+            SendMessageW(hwnd, WM_SETTINGCHANGE, 0, 0);
+            SendMessageW(hwnd, WM_QUERYENDSESSION, 0, 0);
+            SendMessageW(hwnd, WM_ENDSESSION, 0, 0);
+        }
+        assert_eq!(work_count.load(Ordering::SeqCst), 0);
+        assert_eq!(end_count.load(Ordering::SeqCst), 0);
+        // SAFETY: Same test-owned hidden HWND.
+        unsafe {
+            SendMessageW(hwnd, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0);
+        }
+        assert_eq!(work_count.load(Ordering::SeqCst), 1);
+        assert_eq!(end_count.load(Ordering::SeqCst), 0);
+        // SAFETY: Same test-owned hidden HWND.
+        unsafe {
+            SendMessageW(hwnd, WM_ENDSESSION, 1, 0);
+            SendMessageW(hwnd, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0);
+            SendMessageW(hwnd, WM_ENDSESSION, 1, 0);
+            SendMessageW(hwnd, WM_SETTINGCHANGE, SPI_SETBEEP as usize, 0);
+        }
+        assert_eq!(work_count.load(Ordering::SeqCst), 2);
+        assert_eq!(end_count.load(Ordering::SeqCst), 1);
     }
 }

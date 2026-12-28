@@ -86,6 +86,7 @@ impl SectionExt for Section {
                 DEFAULT_FONT_LABEL,
                 RESET_STYLE_LABEL,
                 "Text size",
+                "Window size",
                 "Reduce motion",
             ],
             Self::Schedule => &[

@@ -23,19 +23,7 @@ impl StudioRoot {
     ) {
         let studio = studio.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
-            let observed_size = studio.upgrade().and_then(|studio| {
-                studio
-                    .read(cx)
-                    .window_size_observation
-                    .as_ref()
-                    .map(Rc::clone)
-            });
-            let hidden = if let Some(observed_size) = observed_size {
-                observed_size.capture_before_hide(window, &hide_window)
-            } else {
-                hide_window(window)
-            };
-            if hidden {
+            if hide_window(window) {
                 return false;
             }
             studio
@@ -62,7 +50,6 @@ impl StudioRoot {
             return false;
         }
         if !self.has_unsaved_form(cx) {
-            self.capture_pending_window_size(window);
             return true;
         }
         if self.pending_route.is_some() || window.has_active_prompt() {
@@ -285,7 +272,6 @@ impl StudioRoot {
     fn discard_and_continue(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.close_discard(window, cx);
         if self.close_review.take().is_some() {
-            self.capture_pending_window_size(window);
             window.remove_window();
             return;
         }

@@ -113,7 +113,12 @@ fn open_named(
                 bar.title = Some(title.into());
             }
             let window = cx.open_window(options, move |window, cx| {
-                cx.new(|cx| StudioRoot::in_kit(runtime, true, window, cx))
+                cx.new(|cx| {
+                    // Keep the caller's explicit synthetic viewport for initial
+                    // probes; changes in Appearance still exercise the actual host.
+                    crate::shell::window::observe_presets(window, cx, false);
+                    StudioRoot::in_kit(runtime, true, window, cx)
+                })
             });
             cx.spawn(async move |cx| {
                 if window.await.is_ok() {

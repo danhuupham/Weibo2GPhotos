@@ -19,7 +19,7 @@ const MAX_FONT_FAMILY_BYTES: usize = 160;
 const SYSTEM_FONT_FAMILY: &str = ".SystemUIFont";
 const PLEX_SANS: &str = "IBM Plex Sans";
 const PLEX_SERIF: &str = "IBM Plex Serif";
-const STYLE_VERSION: u8 = 6;
+const STYLE_VERSION: u8 = 7;
 
 static SYSTEM_LANGUAGE: std::sync::OnceLock<Language> = std::sync::OnceLock::new();
 
@@ -146,6 +146,27 @@ impl FontCatalog {
     }
 }
 
+/// User-selected client size in logical pixels, independent of DPI and text size.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowSizePreset {
+    Compact,
+    #[default]
+    Standard,
+    Large,
+}
+
+impl WindowSizePreset {
+    #[must_use]
+    pub const fn dimensions(self) -> (u16, u16) {
+        match self {
+            Self::Compact => (960, 560),
+            Self::Standard => (1280, 720),
+            Self::Large => (1600, 900),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Style {
@@ -157,6 +178,8 @@ pub struct Style {
     pub font: Typeface,
     pub size: u8,
     pub reduce_motion: bool,
+    #[serde(default)]
+    pub window_size: WindowSizePreset,
 }
 
 impl Default for Style {
@@ -170,6 +193,7 @@ impl Default for Style {
             font: Typeface::System,
             size: 16,
             reduce_motion: false,
+            window_size: WindowSizePreset::default(),
         }
     }
 }
@@ -194,6 +218,12 @@ impl Style {
             return None;
         }
         let mut style = serde_json::from_slice::<Self>(data).ok()?;
+        // v6 predates window presets. Preserve every other preference and only
+        // write v7 when the user next applies a saved change.
+        if style.version == 6 {
+            style.version = STYLE_VERSION;
+            style.window_size = WindowSizePreset::default();
+        }
         if style.version != STYLE_VERSION || !matches!(style.size, 14 | 16 | 18) {
             return None;
         }
@@ -343,6 +373,35 @@ mod tests {
                 "{legacy_or_invalid}"
             );
         }
+    }
+
+    #[test]
+    fn version_six_keeps_other_settings_and_only_a_named_preset_round_trips() {
+        let previous = br#"{"version":6,"color_scheme":"dark","light_theme":"default","dark_theme":"solarized-dark","language":"vi","font":"serif","size":18,"reduce_motion":true}"#;
+        let style = Style::parse(previous).expect("v6 reads with a standard window");
+        assert_eq!(style.window_size, WindowSizePreset::Standard);
+        assert_eq!(style.language, Language::Vi);
+        assert_eq!(style.dark_theme, DarkTheme::SolarizedDark);
+        assert_eq!(style.font, Typeface::Serif);
+        assert_eq!(style.size, 18);
+        assert!(style.reduce_motion);
+        for preset in [
+            WindowSizePreset::Compact,
+            WindowSizePreset::Standard,
+            WindowSizePreset::Large,
+        ] {
+            let mut changed = style.clone();
+            changed.window_size = preset;
+            let value = serde_json::to_value(&changed).unwrap();
+            assert_eq!(value["version"], STYLE_VERSION);
+            assert_eq!(
+                Style::parse(&serde_json::to_vec(&value).unwrap()),
+                Some(changed)
+            );
+        }
+        let mut invalid = serde_json::to_value(style).unwrap();
+        invalid["window_size"] = serde_json::json!({"width": 1600, "height": 900});
+        assert!(Style::parse(&serde_json::to_vec(&invalid).unwrap()).is_none());
     }
 
     #[cfg(feature = "gpui-ui-test")]

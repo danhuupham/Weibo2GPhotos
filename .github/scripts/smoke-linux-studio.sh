@@ -6,7 +6,7 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 binary=$(realpath -- "${1:?usage: smoke-linux-studio.sh path/to/weibo2gphotos}")
 mode=${2:-ipc}
 case $mode in
-  ipc|window-close|window-size) ;;
+  ipc|window-close|window-size|window-size-roomy) ;;
   dirty-window-close)
     # The AT-SPI service is D-Bus activated and can write a desktop preference.
     # Give just this fixture a new bus, home, and in-memory settings backend.
@@ -29,7 +29,7 @@ case $mode in
     [[ $language == en || $language == vi ]]
     mode=dirty-window-close
     ;;
-  *) echo 'Expected ipc, window-close, dirty-window-close, or window-size.' >&2; exit 2 ;;
+  *) echo 'Expected ipc, window-close, dirty-window-close, window-size, or window-size-roomy.' >&2; exit 2 ;;
 esac
 display=${DISPLAY:?run under an isolated Xvfb display}
 icd=${VK_DRIVER_FILES:?point VK_DRIVER_FILES at the lavapipe manifest}
@@ -101,13 +101,20 @@ phase='seeding a local album'
 printf '[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = false\n' >"$home/config.toml"
 if [[ $mode == dirty-window-close ]]; then
   printf 'auto_sync_times = ["08:30"]\n' >>"$home/config.toml"
-  printf '{"version":6,"color_scheme":"dark","light_theme":"default","dark_theme":"default","language":"%s","font":"sans","size":18,"reduce_motion":true}\n' \
+  printf '{"version":7,"color_scheme":"dark","light_theme":"default","dark_theme":"default","language":"%s","font":"sans","size":18,"reduce_motion":true,"window_size":"compact"}\n' \
     "$language" >"$home/studio-preferences.json"
   cp -- "$home/studio-preferences.json" "$home/preferences.before"
+elif [[ $mode == window-size || $mode == window-size-roomy ]]; then
+  # The same synthetic Large preference must fit on a roomy display, and
+  # downgrade on the 1600x900 display with window decorations.
+  printf '%s\n' '{"version":7,"color_scheme":"dark","light_theme":"default","dark_theme":"default","language":"en","font":"sans","size":16,"reduce_motion":true,"window_size":"large"}' >"$home/studio-preferences.json"
+  cp -- "$home/studio-preferences.json" "$home/preferences.before"
+  printf '%s\n' '{"width":1200,"height":700}' >"$home/studio-window-size.json"
+  cp -- "$home/studio-window-size.json" "$home/window-size.before"
 fi
 app+=(--home "$home")
 timeout 10 "${app[@]}" album set --name 'Synthetic Studio smoke' --uids 123456 --json >/dev/null
-if [[ $mode == dirty-window-close || $mode == window-size ]]; then
+if [[ $mode == dirty-window-close || $mode == window-size || $mode == window-size-roomy ]]; then
   timeout 10 "${app[@]}" album list --json >"$home/albums.before"
 fi
 
@@ -211,15 +218,14 @@ finish_studio() {
 start_studio
 if [[ $mode != ipc ]]; then
   managed_studio_window
-  if [[ $mode == window-size ]]; then
+  if [[ $mode == window-size || $mode == window-size-roomy ]]; then
     # shellcheck source=smoke-linux-studio-window-size.sh
     source "$(dirname -- "${BASH_SOURCE[0]}")/smoke-linux-studio-window-size.sh"
-    verify_remembered_window_size
+    verify_window_presets
     exit 0
   fi
   if [[ $mode == dirty-window-close ]]; then
-    phase="resizing the $language fixture to its compact X11 client size"
-    timeout 5 wmctrl -i -r "$xid" -e 0,-1,-1,960,560
+    phase="checking the $language fixture opened at its compact preset"
     deadline=$((SECONDS + 10))
     until geometry=$(timeout 2 xdotool getwindowgeometry --shell "$window") &&
       grep -Fxq 'WIDTH=960' <<<"$geometry" && grep -Fxq 'HEIGHT=560' <<<"$geometry"; do

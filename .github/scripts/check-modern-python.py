@@ -44,10 +44,12 @@ def main(output, sources):
 
     minimized = trees[".github/scripts/smoke-windows-studio-minimized.py"]
     studio = trees[".github/scripts/smoke-windows-studio.py"]
+    presets = trees[".github/scripts/windows-studio-presets.py"]
     fragments = {name: literal_assignment(minimized, name, {}) for name in ("UIA_INIT", "UIA_END")}
     scripts = {
         "uia-preflight.ps1": literal_assignment(minimized, "UIA_PREFLIGHT", fragments),
         "uia-minimized.ps1": literal_assignment(minimized, "READ_UIA", fragments),
+        "uia-presets.ps1": fragments["UIA_INIT"] + literal_assignment(presets, "UIA_ACTION", {}) + fragments["UIA_END"],
         "uia-profile.ps1": literal_assignment(studio, "READ_UIA", {
             f"uia.{name}": fragment for name, fragment in fragments.items()
         }),

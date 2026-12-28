@@ -40,6 +40,8 @@ fn search_finds_group_titles_and_controls_in_either_language() {
                 "Color scheme",
                 "che do mau",
                 "Default font",
+                "Window size",
+                "kich thuoc cua so",
                 "Reduce motion",
                 "Giảm chuyển động",
             ],
