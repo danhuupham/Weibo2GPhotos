@@ -241,7 +241,7 @@ impl ListDelegate for AlbumRoster {
                                             .size_2()
                                             .rounded_full()
                                             .border_1()
-                                            .border_color(cx.theme().sidebar)
+                                            .border_color(cx.theme().background)
                                             .bg(if needs_cover {
                                                 cx.theme().warning
                                             } else {

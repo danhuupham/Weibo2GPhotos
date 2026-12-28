@@ -320,7 +320,7 @@ fn departed_photos_tile_release_does_not_open_a_loupe(cx: &mut TestAppContext) {
     );
     assert_eq!(cx.debug_bounds("photos-loupe-close"), None);
 
-    cx.simulate_keystrokes("alt-4");
+    cx.simulate_keystrokes("alt-2");
     cx.run_until_parked();
     let key = pane.read_with(cx, |pane, _| photo_key(&pane.page_items()[0]));
     open_first_tile(cx).unwrap();
@@ -355,7 +355,7 @@ fn departed_photos_review_release_does_not_open_a_cleanup(cx: &mut TestAppContex
         assert_eq!(pane.selection.selected.len(), targets.len());
     });
 
-    cx.simulate_keystrokes("alt-4");
+    cx.simulate_keystrokes("alt-2");
     cx.run_until_parked();
     let opener = open_cleanup_layout_review(cx, &pane).unwrap();
     assert_eq!(

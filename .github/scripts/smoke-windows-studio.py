@@ -42,7 +42,7 @@ LAUNCHER_DIALOG = (50032, "Studio quick launcher")
 SEARCH = (50004, "Search Studio")
 MENU_KIND = 50009  # UIA_MenuControlTypeId
 MENU_ITEM_KIND = 50011  # UIA_MenuItemControlTypeId
-KEYS = {"alt-4": 0x34, "alt-5": 0x35, "tab": 9, "right": 0x27, "enter": 13, "escape": 27}
+KEYS = {"alt-2": 0x32, "alt-3": 0x33, "tab": 9, "right": 0x27, "enter": 13, "escape": 27}
 UIA_NAMES = tuple(dict.fromkeys(name for _, name in (
     PROFILE, OPENER, (50020, REVIEW_DETAIL), CANCEL, COMMIT, DASHBOARD, PHOTOS_PANE, LAUNCHER_BUTTON,
     LAUNCHER_DIALOG, SEARCH, COVER)))
@@ -288,21 +288,21 @@ def send_key(api, hwnd, pid, key, state, target=None):
         require(ready, "Escape requires the intended focused synthetic overlay")
     else:
         require(no_overlay, "navigation refused while an overlay is open")
-        if key == "alt-4":
+        if key == "alt-2":
             require(present(nodes, DASHBOARD) and present(nodes, LAUNCHER_BUTTON),
                     "Photos shortcut requires the owned Studio workspace")
-        elif key == "alt-5":
+        elif key == "alt-3":
             require(present(nodes, PHOTOS_PANE) and focused(nodes, LAUNCHER_BUTTON),
                     "Albums shortcut requires restored launcher-button focus in Photos")
         elif key == "right":
             require(target == COVER and focused(nodes, COVER) and present(nodes, PROFILE),
                     "Right arrow requires focused Albums Cover tab with Profile tab visible")
-    send_pair(api, hwnd, pid, KEYS[key], alt=key in ("alt-4", "alt-5"))
+    send_pair(api, hwnd, pid, KEYS[key], alt=key in ("alt-2", "alt-3"))
 
 
 def send_pair(api, hwnd, pid, vk, *, alt=False):
     """Send one guarded key, optionally one of the two fixed workspace chords."""
-    require(not alt or vk in (0x34, 0x35), "unapproved Alt chord")
+    require(not alt or vk in (0x32, 0x33), "unapproved Alt chord")
     require(c.sizeof(probe.Input) == (40 if c.sizeof(probe.HANDLE) == 8 else 28),
             "unexpected INPUT ABI")
     sequence = ((vk, 0), (vk, 2))
@@ -429,7 +429,7 @@ class Journey:
     def run(self):
         before = snapshot(self.home)
         self.wait("owned Dashboard accessibility tree", lambda s: present(s["all"], DASHBOARD), limit=30)
-        self.key("alt-4")
+        self.key("alt-2")
         self.wait("Photos pane, not just its sidebar row", lambda s: present(s["all"], PHOTOS_PANE))
         self.key("tab")
         self.key("tab")
@@ -440,8 +440,8 @@ class Journey:
         self.wait("launcher dismissed and its Photos toolbar button refocused", lambda s:
                   not matches(s["all"], LAUNCHER_DIALOG) and present(s["all"], PHOTOS_PANE)
                   and focused(s["all"], LAUNCHER_BUTTON))
-        self.key("alt-5")
-        self.wait("Albums stage tabs after Alt+5", lambda s:
+        self.key("alt-3")
+        self.wait("Albums stage tabs after Alt+3", lambda s:
                   present(s["all"], COVER) and present(s["all"], PROFILE)
                   and not matches(s["all"], PHOTOS_PANE))
         require(snapshot(self.home) == before, "launcher keyboard journey changed synthetic fixture")
@@ -507,7 +507,7 @@ def run_demo(binary, api, journey_type, prefix):
 def run(binary):
     uia.uia_preflight()
     run_demo(binary, native_api(), Journey, "w2g-windows-smoke-")
-    print("Windows Studio demo passed: Photos launcher focus restored and Alt+5 opened Albums, "
+    print("Windows Studio demo passed: Photos launcher focus restored and Alt+3 opened Albums, "
           "scoped profile removal Escape/Enter Cancel, opener focus restored, "
           "synthetic fixture unchanged, clean Close. No tray or high-DPI claim.")
 

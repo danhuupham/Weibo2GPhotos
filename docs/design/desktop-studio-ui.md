@@ -80,7 +80,7 @@ or physical mixed-DPI monitor configuration.
 
 | Shortcut | Action |
 | :--- | :--- |
-| `1` through `6` | Dashboard, Issues, History, Photos, Albums, Settings when no input or modal holds focus |
+| `1` through `6` | Dashboard, Photos, Albums, Issues, History, Settings when no input or modal holds focus |
 | `Alt+1` through `Alt+6` | Switch workspace without taking the number key away from text entry |
 | `Ctrl+K` | Open Quick Launcher |
 | `Ctrl+J` | Open or close Activity. Escape also closes it. |
@@ -136,10 +136,12 @@ See [job lanes](operations.md#window-tray-and-job-lanes).
 
 #### Dashboard
 
-The four library totals share a summary strip. Select a total with the mouse
-or keyboard to open the corresponding Photos filter, Issues, or Albums.
-Use **Upload activity** to change the chart range. **Uploaded in this range**
-sums the uploads in the visible time slots. Hover over a bar to inspect its
+The four library totals share the summary region. **Uploaded total** is the
+current library-wide uploaded count. **Failed photos** shows the count needing
+attention, with filtered photos counted separately. Select a total with the
+mouse or keyboard to open the corresponding Photos filter, Issues, or Albums.
+Use **Upload activity** to change the chart range. Its smaller **Uploaded in
+this range** figure sums the uploads in the visible time slots. Hover over a bar to inspect its
 count. Assistive technology can read every plotted slot without hover.
 Refreshing an already loaded chart range keeps its previous counts and chart
 visible. A small indicator beside the chart title marks the refresh; an
@@ -384,6 +386,15 @@ Select **Apply appearance and language** (or press Ctrl/Cmd+S on **Appearance
 restore the last saved values.
 Resetting appearance defaults does not reset the selected language.
 
+Switching top-level workspaces briefly accents the toolbar divider beneath the
+new heading. The destination, hit targets, and focus change immediately. The
+cue uses Kit's fast motion token (120 ms by default) in four paint steps;
+refreshing or switching between the two Albums tabs does not restart it.
+**Reduce motion** suppresses the cue, including an in-flight transition. Kit
+continues to own tab indicators, switches, dialogs, sheets, and loading
+feedback. Gallery rows, notification text, and confirmation actions do not
+gain an extra animation.
+
 ```json
 {
   "version": 7,
@@ -527,8 +538,8 @@ window with the disposable Normal fixture at a requested logical 960×560
 size. It independently checks the input session and exact foreground owner,
 reads only matching UI Automation controls and focus under that window with a
 bounded numeric/name-index protocol (no raw provider output). It first sends
-Alt+4 to open Photos, Tabs twice to the Quick Launcher button, opens it with
-Enter, and verifies that Escape restores focus to that button before Alt+5
+Alt+2 to open Photos, Tabs twice to the Quick Launcher button, opens it with
+Enter, and verifies that Escape restores focus to that button before Alt+3
 must open the Albums pane. Then it opens the scoped Alpine light profile
 removal review. Cancel must receive focus, both Escape and Enter on Cancel
 must restore focus to the opener, and the synthetic configuration and logical
@@ -601,7 +612,7 @@ IDs and generated JPEGs. No account or existing library is needed.
   Vietnamese Restore. The mock provider and offline artwork never access real
   accounts or photos.
 - The [keyboard first-sync integration tests](../../crates/w2g-studio/tests/ui/keyboard_sync.rs)
-  use Alt+5, Tab, Enter, typed input and Ctrl+S (in a separate journey)
+  use Alt+3, Tab, Enter, typed input and Ctrl+S (in a separate journey)
   to create a new profile, verify its binding, check its Weibo source,
   and start its scoped Sync Album. The first pending frame after Enter on
   Save or Sync Album and Ctrl+S from a profile field retains mounted pane

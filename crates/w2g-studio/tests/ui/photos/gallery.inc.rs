@@ -182,6 +182,209 @@ fn studio_photo_grid_renders_square_media_and_first_row_actions(cx: &mut TestApp
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppContext) {
+    use w2g_db::queries::PhotoSortOrder;
+
+    let _locale = locale::lock_component_locale_for_test();
+    let temp = tempfile::tempdir().unwrap();
+    let db_path = temp.path().join("empty.sqlite3");
+    drop(w2g_db::SyncDatabase::open(&db_path).unwrap());
+    let mut fixture = make_cleanup_fixture(&temp.path().join("fixture.sqlite3")).unwrap();
+    fixture.photo_score = 100.0;
+    fixture.is_favorite = 1;
+    fixture.live_video_url = Some("https://example.invalid/live".to_owned());
+    let runtime = offline_runtime(DesktopRuntime::with_credential_store(
+        temp.path().to_path_buf(),
+        temp.path().join("config.toml"),
+        db_path,
+        Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    ));
+    for (text_size, language, scheme) in [
+        (14, Language::En, theme::Preference::Light),
+        (18, Language::Vi, theme::Preference::Dark),
+    ] {
+        cx.update(|app| {
+            let mut style = Style::default().with_language(language);
+            style.size = text_size;
+            style.color_scheme = scheme;
+            style.reduce_motion = true;
+            app.set_global(style);
+        });
+        let runtime = runtime.clone();
+        let (root, visual) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        visual.simulate_accessibility_activation();
+        let studio = root
+            .read_with(visual, |root, _| StudioRoot::entity(root))
+            .unwrap();
+        visual.update(|window, app| {
+            studio.update(app, |studio, cx| {
+                studio.navigate(StudioRoute::Workspace(Workspace::Photos), window, cx);
+            });
+        });
+        visual.run_until_parked();
+        let pane = studio.read_with(visual, |studio, _| studio.photos.as_ref().unwrap().clone());
+        for (width, height) in [(960., 560.), (1600., 900.)] {
+            visual.simulate_resize(size(px(width), px(height)));
+            visual.run_until_parked();
+            pane.update(visual, |pane, cx| {
+                pane.filters.order = PhotoSortOrder::Newest;
+                pane.selection.clear();
+                populate_grid(pane, &fixture).unwrap();
+                cx.notify();
+            });
+            settle_gallery_layout(visual);
+            let toolbar = visual.debug_bounds("studio-toolbar").unwrap();
+            let heading = visual.debug_bounds("workspace-heading").unwrap();
+            let body = visual.debug_bounds("photos-body").unwrap();
+            let media = visual.debug_bounds("photos-media-0").unwrap();
+            let (rem, scale) =
+                visual.update(|window, _| (window.rem_size(), window.scale_factor()));
+            assert_eq!(rem, px(f32::from(text_size)));
+            let inset = rem * 1.25;
+            let close = |a, b| (f32::from(a - b) * scale).abs() <= 1.;
+            assert!(close(body.left() - toolbar.left(), inset));
+            assert!(close(toolbar.right() - body.right(), inset));
+            assert!(close(heading.left(), body.left()));
+            assert_eq!(media.size.width, media.size.height);
+            let tree = |visual: &mut VisualTestContext| {
+                visual.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    window.debug_a11y_tree_json().unwrap()
+                })
+            };
+            let labels = tree(visual);
+            assert!(!labels.contains("100.0"));
+            assert!(labels.contains(language.translate("Uploaded")));
+            assert!(labels.contains("★") && labels.contains("Live"));
+            assert!(labels.contains("Mùa thu Hà Nội 微博精选"));
+            let select = visual.debug_bounds("photos-select-0").unwrap();
+            visual.simulate_click(select.center(), gpui::Modifiers::none());
+            visual.run_until_parked();
+            assert_eq!(
+                pane.read_with(visual, |pane, _| pane.selection.selected.len()),
+                1
+            );
+            assert_eq!(visual.debug_bounds("photos-media-0"), Some(media));
+
+            pane.update(visual, |pane, cx| {
+                pane.filters.order = PhotoSortOrder::Score;
+                let page = pane.page.as_mut().unwrap();
+                page.items[1].status = "no_face".to_owned();
+                page.items[2].status = "multi_face".to_owned();
+                cx.notify();
+            });
+            settle_gallery_layout(visual);
+            let labels = tree(visual);
+            assert!(labels.contains(&format!("{}: 100.0", language.translate("Photo score"))));
+            assert!(labels.contains(language.translate("Uploaded")));
+            assert!(labels.contains("★") && labels.contains("Live"));
+            assert_score_footer_fit(visual, language, true);
+            for (selectors, status) in [
+                (
+                    ("photos-score-status-1", "photos-album-title-1"),
+                    "No face found",
+                ),
+                (
+                    ("photos-score-status-2", "photos-album-title-2"),
+                    "Many faces",
+                ),
+            ] {
+                assert_score_status_fit(visual, selectors, language.translate(status));
+            }
+            assert_eq!(
+                pane.read_with(visual, |pane, _| pane.selection.selected.len()),
+                1
+            );
+        }
+        // At the smallest supported fallback tile, the value must still fit
+        // next to Select even if an unusually wide font elides the label.
+        visual.simulate_resize(size(px(640.), px(480.)));
+        visual.run_until_parked();
+        pane.update(visual, |pane, cx| {
+            pane.selection.clear();
+            pane.filters.order = PhotoSortOrder::Score;
+            populate_grid(pane, &fixture).unwrap();
+            cx.notify();
+        });
+        settle_gallery_layout(visual);
+        let media = visual.debug_bounds("photos-media-0").unwrap();
+        assert!(media.size.width <= px(130.));
+        assert_score_footer_fit(visual, language, false);
+    }
+}
+
+#[cfg(debug_assertions)]
+fn assert_score_footer_fit(
+    cx: &mut VisualTestContext,
+    language: Language,
+    require_full_label: bool,
+) {
+    let group = cx.debug_bounds("photos-score-0").unwrap();
+    let label = cx.debug_bounds("photos-score-label-0").unwrap();
+    let value = cx.debug_bounds("photos-score-value-0").unwrap();
+    let select = cx.debug_bounds("photos-select-0").unwrap();
+    assert!(label.size.width > px(0.) && value.size.width > px(0.));
+    assert!(label.left() >= group.left() && label.right() <= value.left());
+    assert!(value.right() <= group.right() && group.right() <= select.left());
+    assert_score_status_fit(
+        cx,
+        ("photos-score-status-0", "photos-album-title-0"),
+        language.translate("Uploaded"),
+    );
+    if require_full_label {
+        assert_footer_text_fits(cx, label, language.translate("Score"));
+    }
+}
+
+#[cfg(debug_assertions)]
+fn assert_score_status_fit(
+    cx: &mut VisualTestContext,
+    selectors: (&'static str, &'static str),
+    text: &str,
+) {
+    let status = cx.debug_bounds(selectors.0).unwrap();
+    let title = cx.debug_bounds(selectors.1).unwrap();
+    assert!(status.right() <= title.left());
+    assert_footer_text_fits(cx, status, text);
+}
+
+#[cfg(debug_assertions)]
+fn assert_footer_text_fits(
+    cx: &mut VisualTestContext,
+    bounds: gpui::Bounds<gpui::Pixels>,
+    text: &str,
+) {
+    let measured = cx.update(|window, app| {
+        let run = gpui::TextRun {
+            len: text.len(),
+            font: gpui::font(gpui_component::Theme::global(app).font_family.clone()),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(
+                text.to_owned().into(),
+                window.rem_size() * 0.75,
+                &[run],
+                None,
+            )
+            .width
+    });
+    assert!(
+        bounds.size.width + px(1.) >= measured,
+        "{text} bounds {bounds:?} are narrower than shaped text {measured:?}"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn photos_gallery_fills_viewport_height_without_bottom_void(cx: &mut TestAppContext) {
     use gpui::{px, size};
 
@@ -232,7 +435,7 @@ fn photos_gallery_fills_viewport_height_without_bottom_void(cx: &mut TestAppCont
         let last_tile = cx
             .debug_bounds("photos-tile-last")
             .expect("last photo tile");
-        let (_, _, _, compact) = gallery_metrics(width, height);
+        let (_, _, _, compact) = gallery_metrics(width, height, 16.);
         let container_bottom = if compact {
             body.bottom()
         } else {

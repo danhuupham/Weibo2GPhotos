@@ -155,7 +155,7 @@ fn keyboard_keeps_the_highlighted_match_during_roster_refresh(cx: &mut TestAppCo
     studio.read_with(cx, |studio, _| {
         assert_eq!(studio.page, Workspace::Dashboard);
     });
-    cx.simulate_keystrokes("4");
+    cx.simulate_keystrokes("2");
     studio.read_with(cx, |studio, _| {
         assert_eq!(studio.page, Workspace::Photos);
     });

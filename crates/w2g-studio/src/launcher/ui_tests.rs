@@ -40,6 +40,22 @@ fn studio_commands_match_both_languages_in_vietnamese(cx: &mut TestAppContext) {
         }
 
         let all = matching_entries("", Some(&[]), None);
+        let expected = [
+            Workspace::Dashboard,
+            Workspace::Photos,
+            Workspace::Albums,
+            Workspace::Issues,
+            Workspace::History,
+            Workspace::Settings,
+        ]
+        .map(|workspace| LauncherAction::Navigate(StudioRoute::Workspace(workspace)));
+        assert_eq!(
+            all.iter()
+                .take(expected.len())
+                .map(|row| row.action.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
         for action in [
             LauncherAction::Activity,
             LauncherAction::CycleTheme,

@@ -112,7 +112,7 @@ class Journey:
         self.window = window
         self.children = (app, wm)
 
-    def state(self, *, inspect_descriptions=None):
+    def state(self, *, inspect_descriptions=None, tree_items=None):
         desktop = Atspi.get_desktop(0)
         if desktop is None:
             return None
@@ -134,6 +134,8 @@ class Journey:
                 continue
             label = (node.get_role(), node.get_name() or "")
             labels.add(label)
+            if tree_items is not None and label[0] == Atspi.Role.TREE_ITEM:
+                tree_items[path] = label[1]
             if inspect_descriptions is not None and label[0] == BUTTON and label[1].startswith("Inspect "):
                 inspect_descriptions[label[1]] = node.get_description() or ""
             if label[0] == Atspi.Role.LIST:
@@ -178,7 +180,7 @@ class Journey:
         raise RuntimeError("Tab did not reach " + description)
 
     def inspect_activity(self):
-        self.keys("alt+4")
+        self.keys("alt+2")
         opener = (BUTTON, "Activity")
         dialog = (Atspi.Role.DIALOG, "Activity")
         self.observe("Photos gallery", lambda s: (Atspi.Role.LANDMARK, "Photo results") in s.labels)
@@ -192,7 +194,7 @@ class Journey:
             ))
 
     def inspect_album_photo(self):
-        self.keys("alt+5")
+        self.keys("alt+3")
         self.observe("initial album heading",
                      lambda s: (Atspi.Role.HEADING, "Alpine light") in s.labels)
         self.tab_to("saved album roster", lambda label: label[0] == Atspi.Role.LIST)
@@ -236,7 +238,7 @@ class Journey:
                      and s.focus.label == opener)
 
     def inspect_history(self):
-        self.keys("alt+3")
+        self.keys("alt+5")
         show = (BUTTON, "Show error details")
         hide = (BUTTON, "Hide error details")
         self.observe("run history with hidden synthetic errors", lambda s: (

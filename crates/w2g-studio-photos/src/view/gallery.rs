@@ -16,7 +16,7 @@ use gpui_component::{
     ActiveTheme as _, Disableable as _, ElementExt as _, IconName, Selectable as _, Sizable as _,
 };
 use std::sync::Arc;
-use w2g_db::queries::PhotoItem;
+use w2g_db::queries::{PhotoItem, PhotoSortOrder};
 use w2g_studio_core::input::{
     COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport, modal_open, number,
     studio_input_with_inert,
@@ -25,8 +25,8 @@ use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::theme::{empty_state, numeric_font_in};
 
 pub(super) const GRID_GAP: f32 = 10.;
-// Studio's rail and the Photos pane's two 20 px insets are outside the gallery.
-pub(super) const PHOTO_GUTTER: f32 = 20.;
+// Match the Studio toolbar's px_5 (1.25 rem), at every base text size.
+pub(super) const PHOTO_GUTTER_REM: f32 = 1.25;
 pub(super) const PHOTO_BOTTOM_INSET: f32 = 12.;
 pub(super) const TILE_FOOTER_HEIGHT: f32 = 46.;
 pub(super) const WIDE_CHROME_HEIGHT: f32 = 180.;
@@ -73,18 +73,22 @@ fn loading_photo_grid(columns: usize, card_width: f32, compact: bool, cx: &App) 
         .child(photo_grid(columns, card_width, compact).children(squares))
 }
 
-pub(super) fn gallery_width(viewport_width: f32) -> f32 {
+pub(super) fn gallery_width(viewport_width: f32, rem_size: f32) -> f32 {
     let rail = if viewport_width < COMPACT_RAIL_BREAKPOINT {
         f32::from(gpui_component::sidebar::COLLAPSED_WIDTH)
     } else {
         STUDIO_RAIL_WIDTH
     };
-    (viewport_width - rail - 2. * PHOTO_GUTTER).max(300.)
+    (viewport_width - rail - 2. * PHOTO_GUTTER_REM * rem_size).max(300.)
 }
 
 #[must_use]
-pub fn gallery_metrics(viewport_width: f32, viewport_height: f32) -> (i64, i64, f32, bool) {
-    let width = gallery_width(viewport_width);
+pub fn gallery_metrics(
+    viewport_width: f32,
+    viewport_height: f32,
+    rem_size: f32,
+) -> (i64, i64, f32, bool) {
+    let width = gallery_width(viewport_width, rem_size);
     // Compact filters scroll with results, but leave room for a full initial
     // square plus the selection footer even inside the client-drawn frame.
     // The search controls and the sort group share a row above this width.
@@ -430,7 +434,13 @@ impl PhotosPane {
                 gpui::transparent_black()
             })
             .child(open)
-            .child(Self::tile_footer(photo, select_button, cx))
+            .child(Self::tile_footer(
+                index,
+                photo,
+                self.filters.order,
+                select_button,
+                cx,
+            ))
     }
 
     fn tile_select_button(
@@ -467,7 +477,9 @@ impl PhotosPane {
     }
 
     fn tile_footer(
+        index: usize,
         photo: &PhotoItem,
+        order: PhotoSortOrder,
         select_button: Button,
         cx: &mut Context<'_, Self>,
     ) -> Stateful<Div> {
@@ -488,20 +500,77 @@ impl PhotosPane {
             "failed" => cx.theme().danger,
             _ => cx.theme().muted_foreground,
         };
-        let flags = format!(
-            "{:.1}{}{}",
-            photo.photo_score,
-            if photo.is_favorite != 0 {
-                " · ★"
-            } else {
-                ""
-            },
-            if photo.live_video_url.is_some() {
-                " · Live"
-            } else {
-                ""
-            },
-        );
+        let status = photo_status_label(&photo.status);
+        let mut details = status.to_string();
+        let short_status = match photo.status.as_str() {
+            "no_face" => tr("No face found"),
+            "multi_face" => tr("Many faces"),
+            "trashed" => tr("Trash"),
+            _ => status.as_ref(),
+        };
+        if photo.is_favorite != 0 {
+            details.push_str(" · ★");
+        }
+        if photo.live_video_url.is_some() {
+            details.push_str(" · Live");
+        }
+        let scored = order == PhotoSortOrder::Score;
+        let dot = || div().size_1p5().flex_none().rounded_full().bg(status_dot);
+        let color = if photo.status == "failed" {
+            cx.theme().danger
+        } else {
+            cx.theme().muted_foreground
+        };
+        // Score sorting reserves the metadata row for the value and Select,
+        // while the title row prioritizes an explicit status over the album
+        // name. The complete album, status and flags remain in the tooltip.
+        let metadata = if scored {
+            let value = format!("{:.1}", photo.photo_score);
+            let summary = format!("{title} · {details} · {}: {value}", tr("Photo score"));
+            div()
+                .id("score-summary")
+                .role(Role::Group)
+                .aria_label(summary.clone())
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(summary.clone()).build(window, cx)
+                })
+                .debug_selector(move || format!("photos-score-{index}"))
+                .flex()
+                .items_center()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .text_xs()
+                .text_color(color)
+                .child(
+                    div()
+                        .debug_selector(move || format!("photos-score-label-{index}"))
+                        .min_w_0()
+                        .truncate()
+                        .child(tr("Score")),
+                )
+                .child(numeric_font_in(
+                    div()
+                        .debug_selector(move || format!("photos-score-value-{index}"))
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .child(gpui::text!(value)),
+                    cx,
+                ))
+                .into_any_element()
+        } else {
+            numeric_font_in(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .text_xs()
+                    .text_color(color)
+                    .child(gpui::text!(details)),
+                cx,
+            )
+            .into_any_element()
+        };
         div()
             .id(footer_id)
             .flex()
@@ -513,10 +582,62 @@ impl PhotosPane {
             .px_1p5()
             .child(
                 div()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(gpui::text!(title.to_owned())),
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .when(scored, |header| {
+                        header.child(
+                            div()
+                                .debug_selector(move || format!("photos-score-status-{index}"))
+                                .flex_none()
+                                .max_w_full()
+                                .truncate()
+                                .text_xs()
+                                .text_color(color)
+                                .child(gpui::text!(short_status.to_owned())),
+                        )
+                    })
+                    .child(
+                        // Secondary context may shrink or elide on small tiles,
+                        // so it cannot squeeze the status below its text width.
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .when(scored, |context| context.pl_1().gap_1())
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("photos-album-title-{index}"))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(gpui::text!(title.to_owned())),
+                            )
+                            .when(scored && photo.is_favorite != 0, |context| {
+                                context.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(color)
+                                        .child("★"),
+                                )
+                            })
+                            .when(scored && photo.live_video_url.is_some(), |context| {
+                                context.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(color)
+                                        .child("Live"),
+                                )
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -525,24 +646,8 @@ impl PhotosPane {
                     .justify_between()
                     .gap_1()
                     .min_w_0()
-                    .child(div().size_1p5().flex_none().rounded_full().bg(status_dot))
-                    .child(numeric_font_in(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_xs()
-                            .text_color(if photo.status == "failed" {
-                                cx.theme().danger
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .child(gpui::text!(format!(
-                                "{} · {flags}",
-                                photo_status_label(&photo.status)
-                            ))),
-                        cx,
-                    ))
+                    .when(!scored, |row| row.child(dot()))
+                    .child(metadata)
                     .child(select_button),
             )
     }

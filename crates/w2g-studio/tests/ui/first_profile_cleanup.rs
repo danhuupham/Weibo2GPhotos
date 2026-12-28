@@ -38,7 +38,7 @@ pub(super) fn run_first_profile_cleanup(
 ) -> FixtureResult {
     remote.assert_mutations(&[]);
     let rows = FixtureRows::seed(db)?;
-    cx.simulate_keystrokes("alt-4");
+    cx.simulate_keystrokes("alt-2");
     cx.run_until_parked();
     let pane = studio.read_with(cx, |studio, _| -> FixtureResult<_> {
         require_equal(&studio.page, &Workspace::Photos)?;

@@ -54,20 +54,12 @@ fn assert_localized_tile_text(values: &[String], known: &str) {
         values.iter().any(|value| value == "Album Beta"),
         "{values:?}"
     );
+    assert!(values.iter().any(|value| value == known), "{values:?}");
     assert!(
-        values.iter().any(|value| value.starts_with(known)),
+        values.iter().any(|value| value == "future status"),
         "{values:?}"
     );
-    assert!(
-        values
-            .iter()
-            .any(|value| value.starts_with("future status · ")),
-        "{values:?}"
-    );
-    assert!(
-        !values.iter().any(|value| value.starts_with("no face · ")),
-        "{values:?}"
-    );
+    assert!(!values.iter().any(|value| value == "no face"), "{values:?}");
 }
 
 #[gpui::test]
@@ -126,8 +118,8 @@ fn photos_tiles_and_loupe_localize_status_without_changing_photo_keys(cx: &mut T
     cx.run_until_parked();
 
     let languages = [
-        (Language::En, "No face · "),
-        (Language::Vi, "Không thấy khuôn mặt · "),
+        (Language::En, "No face"),
+        (Language::Vi, "Không thấy khuôn mặt"),
     ];
     for (language, known) in languages {
         let values = photo_text_values(cx, language, None).expect("read rendered Photos tile text");
@@ -151,7 +143,7 @@ fn photos_tiles_and_loupe_localize_status_without_changing_photo_keys(cx: &mut T
     for (language, known) in languages {
         let values = photo_text_values(cx, language, Some("synthetic-preview.jpg"))
             .expect("read rendered Loupe text");
-        let expected = format!("{known}Album Alpha · 100");
+        let expected = format!("{known} · Album Alpha · 100");
         assert!(values.contains(&expected), "{values:?}");
         let (cover, label, caption) = if language == Language::Vi {
             (

@@ -226,6 +226,18 @@ fn localized_preferences_preview_cancel_and_apply_without_saving_jobs(cx: &mut T
     assert_eq!(&*gpui_component::locale(), system.locale_id());
     click(cx, "cancel-style");
     cx.update(|_, app| assert_eq!(Style::current(app).language, Language::En));
+    assert!(screen(cx).is_some_and(|tree| tree.contains("16 px (default)")));
+    pick_appearance_by_keyboard(
+        cx,
+        "style-text-size-picker",
+        "Search options",
+        "14",
+        "style-option-14 px",
+        "style-option-18 px",
+    );
+    assert_eq!(cx.update(|_, app| Style::current(app).size), 14);
+    click(cx, "cancel-style");
+    assert_eq!(cx.update(|_, app| Style::current(app).size), 16);
     assert!(!path.exists());
     for (width, height) in [(960., 560.), (1440., 900.), (1600., 900.)] {
         cx.simulate_resize(size(px(width), px(height)));
@@ -234,13 +246,14 @@ fn localized_preferences_preview_cancel_and_apply_without_saving_jobs(cx: &mut T
         click(cx, "style-option-Tiếng Việt");
         click(cx, "style-color-scheme");
         click(cx, "style-option-Sáng");
+        assert!(screen(cx).is_some_and(|tree| tree.contains("16 px (mặc định)")));
         pick_appearance_by_keyboard(
             cx,
             "style-text-size-picker",
             "Tìm tùy chọn",
-            "Lớn",
-            "style-option-Lớn",
-            "style-option-Nhỏ",
+            "18",
+            "style-option-18 px",
+            "style-option-14 px",
         );
         let apply = cx.debug_bounds("apply-style").unwrap();
         assert!(apply.bottom() <= px(height) && apply.right() <= px(width));

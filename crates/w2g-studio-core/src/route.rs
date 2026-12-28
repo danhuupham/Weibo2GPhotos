@@ -1,6 +1,6 @@
 //! Typed cross-workspace navigation routes shared across Studio crates.
 
-use gpui::actions;
+use gpui::{App, KeyBinding, actions};
 use gpui_component::IconName;
 use w2g_desktop::config_service::ConfigGroup;
 
@@ -41,10 +41,10 @@ impl Workspace {
     /// Primary workspaces shown in the Studio navigation rail.
     pub const MAIN: [Self; 6] = [
         Self::Dashboard,
-        Self::Issues,
-        Self::History,
         Self::Photos,
         Self::Albums,
+        Self::Issues,
+        Self::History,
         Self::Settings,
     ];
 
@@ -83,6 +83,27 @@ impl Workspace {
             Self::AlbumStatus => "Album Status",
             Self::Settings => "Settings",
         }
+    }
+}
+
+/// Bind the rail's numbered shortcuts in a caller-owned focus context.
+/// The displayed order is also the shortcut order, including album reviews.
+pub fn bind_workspace_keys(cx: &mut App, plain: Option<&str>, modified: Option<&str>) {
+    let numbers = ["1", "2", "3", "4", "5", "6"];
+    let chords = ["alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6"];
+    for (index, workspace) in Workspace::MAIN.into_iter().enumerate() {
+        let binding = |key, context| match workspace {
+            Workspace::Dashboard => KeyBinding::new(key, DashboardTab, context),
+            Workspace::Photos => KeyBinding::new(key, PhotosTab, context),
+            Workspace::Albums | Workspace::AlbumStatus => KeyBinding::new(key, AlbumsTab, context),
+            Workspace::Issues => KeyBinding::new(key, IssuesTab, context),
+            Workspace::History => KeyBinding::new(key, HistoryTab, context),
+            Workspace::Settings => KeyBinding::new(key, SettingsTab, context),
+        };
+        cx.bind_keys([
+            binding(numbers[index], plain),
+            binding(chords[index], modified),
+        ]);
     }
 }
 

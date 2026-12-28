@@ -9,7 +9,7 @@ use w2g_studio_core::notices::NoticeSource;
 use w2g_studio_core::preferences::{FontCatalog, Language, Style, Typeface, WindowSizePreset};
 use w2g_studio_core::theme::Preference;
 
-const TEXT_SIZES: [(u8, &str); 3] = [(14, "Small"), (16, "Default"), (18, "Large")];
+const TEXT_SIZES: [(u8, &str); 3] = [(14, "14 px"), (16, "16 px (default)"), (18, "18 px")];
 const WINDOW_SIZES: [(WindowSizePreset, &str); 3] = [
     (WindowSizePreset::Compact, "Small (960 × 560)"),
     (WindowSizePreset::Standard, "Standard (1280 × 720)"),

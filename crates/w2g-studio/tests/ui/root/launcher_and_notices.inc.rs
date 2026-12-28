@@ -57,11 +57,11 @@ fn escaping_keyboard_opened_launcher_restores_its_button_and_workspace_shortcuts
         });
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
     };
-    cx.simulate_keystrokes("alt-4 tab tab");
+    cx.simulate_keystrokes("alt-2 tab tab");
     enter(cx);
     cx.run_until_parked();
     assert!(studio.read_with(cx, |studio, _| studio.launcher_open()));
-    cx.simulate_keystrokes("alt-5");
+    cx.simulate_keystrokes("alt-3");
     assert_eq!(
         studio.read_with(cx, |studio, _| studio.page),
         Workspace::Photos
@@ -75,7 +75,7 @@ fn escaping_keyboard_opened_launcher_restores_its_button_and_workspace_shortcuts
         studio.read_with(cx, |studio, _| studio.launcher_open()),
         "Enter must reopen the launcher from its restored button"
     );
-    cx.simulate_keystrokes("escape alt-5");
+    cx.simulate_keystrokes("escape alt-3");
     cx.run_until_parked();
     assert_eq!(
         studio.read_with(cx, |studio, _| studio.page),
@@ -172,7 +172,7 @@ fn launcher_refresh_reloads_the_visible_album_roster_only_on_enter(cx: &mut Test
         cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime.clone(), true, window, cx));
     let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
     cx.simulate_accessibility_activation();
-    cx.simulate_keystrokes("alt-5");
+    cx.simulate_keystrokes("alt-3");
     cx.run_until_parked();
     assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Albums));
     assert!(cx.debug_bounds("album-roster-row-0").is_none());
@@ -269,7 +269,7 @@ fn check_notice_routes(cx: &mut TestAppContext) -> Option<()> {
             "Sync result fixture".into(),
         ));
     });
-    cx.simulate_keystrokes("4");
+    cx.simulate_keystrokes("2");
     cx.run_until_parked();
     let photos = studio.read_with(cx, |studio, _| studio.photos.clone())?;
     photos.update(cx, |_, cx| {
@@ -304,7 +304,7 @@ fn check_notice_routes(cx: &mut TestAppContext) -> Option<()> {
     );
     cx.simulate_keystrokes("6");
     assert_photo_notice_projection(cx, EARLY, false)?;
-    cx.simulate_keystrokes("4");
+    cx.simulate_keystrokes("2");
     assert_photo_notice_projection(cx, EARLY, true)?;
 
     // A completion from the unmounted Photos pane still belongs there.
@@ -318,7 +318,7 @@ fn check_notice_routes(cx: &mut TestAppContext) -> Option<()> {
         ));
     });
     assert_photo_notice_projection(cx, LATE, false)?;
-    cx.simulate_keystrokes("4");
+    cx.simulate_keystrokes("2");
     assert_photo_notice_projection(cx, LATE, true)?;
     assert!(
         !screen(cx)?.contains(EARLY),

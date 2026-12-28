@@ -62,9 +62,9 @@ inspect a running Studio session. **Clear** removes only the keyring entry.
 
 ## Read the Dashboard
 
-Select **Uploaded** or **Pending** to open Photos filtered to that status.
-**Filtered & errors** opens Issues, not a list of every filtered photo.
-**Albums** opens the album workspace.
+Select **Uploaded total** or **Pending** to open Photos filtered to that
+status. **Failed photos** opens Issues; the separate filtered-photo count
+excludes failed and trashed photos. **Albums** opens the album workspace.
 
 Change the range in **Upload activity** to see uploads for that period.
 **Photo status** still counts the whole library: select a status row to see
@@ -83,7 +83,8 @@ Kit's Default theme or a bundled theme for each mode), and pick **Language**
 operating system at launch and falls back to English. Album names stay as
 entered. Type in **Default font** to find an installed or bundled family. If a
 selected font is missing on this machine, Studio keeps your choice and uses the
-system font. You can also change text size and reduce motion.
+system font. **Text size** sets the base font to 14, 16 (default), or 18 logical
+pixels, independent of display scaling. **Reduce motion** limits animation.
 
 **Window size** previews the size of the app without changing text size:
 Small (960 × 560), Standard (1280 × 720, the default), or Large (1600 × 900)

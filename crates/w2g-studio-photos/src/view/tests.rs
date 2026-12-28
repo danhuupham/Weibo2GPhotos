@@ -15,13 +15,13 @@ fn gallery_tracks_fit_the_remainder_beside_the_workspace_rail() {
         (1600., 900., 7, 3),
         (1920., 1080., 9, 4),
     ] {
-        let (columns, rows, tile, compact) = gallery_metrics(width, height);
+        let (columns, rows, tile, compact) = gallery_metrics(width, height, 16.);
         assert_eq!(
             (columns, rows),
             (expected_columns, expected_rows),
             "{width}x{height}"
         );
-        let gallery = gallery_width(width);
+        let gallery = gallery_width(width, 16.);
         assert!(tile * columns as f32 + GRID_GAP * (columns - 1) as f32 <= gallery);
         if !compact {
             let visible_height = (height - WIDE_CHROME_HEIGHT).max(200.);
@@ -36,11 +36,30 @@ fn gallery_tracks_fit_the_remainder_beside_the_workspace_rail() {
 }
 
 #[test]
+fn gallery_spacing_uses_the_base_text_size() {
+    use w2g_studio_core::input::{COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH};
+
+    for width in [960., 1440.] {
+        let rail = if width < COMPACT_RAIL_BREAKPOINT {
+            f32::from(gpui_component::sidebar::COLLAPSED_WIDTH)
+        } else {
+            STUDIO_RAIL_WIDTH
+        };
+        for rem in [14., 16., 18.] {
+            let available = gallery_width(width, rem);
+            assert_eq!(available, width - rail - rem * 2.5);
+            let (cols, _, tile, _) = gallery_metrics(width, 900., rem);
+            assert!(cols as f32 * tile + (cols - 1) as f32 * GRID_GAP <= available);
+        }
+    }
+}
+
+#[test]
 fn wide_tiles_fit_the_measured_height_without_repaginating() {
-    let (cols, rows, estimate, compact) = gallery_metrics(1280., 720.);
+    let (cols, rows, estimate, compact) = gallery_metrics(1280., 720., 16.);
     assert_eq!((cols, rows, compact), (5, 2, false));
     assert_eq!(px(estimate), px(200.));
-    let width = gallery_width(1280.);
+    let width = gallery_width(1280., 16.);
     let measured = 480.0;
     let fitted = fit_wide_tile(width, measured, cols, rows, estimate);
     assert_eq!(px(fitted), px(189.));

@@ -37,6 +37,16 @@ STATUS_LABELS = {
 }
 
 
+def workspace_shortcuts(tree_items):
+    # The observer is shared by both archived builds. Resolve each build's
+    # actual rail order before measuring, not the current branch's key mapping.
+    expected = {"Dashboard", "Photos", "Albums", "Issues", "History", "Settings"}
+    rows = [name for _, name in sorted(tree_items.items()) if name in expected]
+    if len(rows) != len(expected) or set(rows) != expected:
+        return None
+    return {name: f"alt+{index}" for index, name in enumerate(rows, 1)}
+
+
 def dashboard_buttons(counts, total, locale):
     if sum(counts.values()) != total:
         raise ValueError("synthetic fixture cardinality changed")
@@ -276,12 +286,17 @@ def run(args):
                matched_status_controls=len(expected))
 
         if args.scenario == "large" and args.locale == "en" and args.launch == "warm":
+            def rail():
+                items = {}
+                return journey.state(tree_items=items) and workspace_shortcuts(items)
+
+            routes = helper.wait("all six ordered navigation rows", rail, (app, wm))
             prior = chart(state) or helper.wait("initial upload chart",
                         lambda: (s := journey.state()) and chart(s), (app, wm))
             journey.tab_to("72D range", lambda label: label[1] == "72D")
             observe("chart-72d", lambda s: chart(s) and chart(s) != prior, lambda: journey.keys("Return"))
             heading = (helper.Atspi.Role.HEADING, "Alpine light · 001")
-            observe("albums", lambda s: heading in s.labels, lambda: journey.keys("alt+5"))
+            observe("albums", lambda s: heading in s.labels, lambda: journey.keys(routes["Albums"]))
             journey.tab_to("album search", lambda label: label[1] == "Search titles, Han or Weibo UID")
             matches = {f"Bờ biển · {i:03}" for i in range(2, 101, 20)}
             initial = helper.wait("initial mounted roster", lambda: (s := journey.state())
@@ -386,11 +401,11 @@ def run(args):
             # Same retained workspace, different real screens. Sample every cycle;
             # do not interpret a plateau from just the process' peak high-water mark.
             for _ in range(10):
-                observe("dashboard-revisit", dash, lambda: journey.keys("alt+1"))
+                observe("dashboard-revisit", dash, lambda: journey.keys(routes["Dashboard"]))
                 started = time.monotonic()
                 gallery = observe("photos-revisit",
                                   lambda s: scoped(s) and (settled_page(s) or (0, 0))[:2] == (total, deep),
-                                  lambda: journey.keys("alt+4"))
+                                  lambda: journey.keys(routes["Photos"]))
             thumbnails_settled("revisited-deep-page-thumbnails-settled", started, gallery)
             report("navigation-settled")
         journey.keys("alt+F4")

@@ -433,9 +433,9 @@ fn assert_discard_modal(
         gpui::Modifiers::none(),
     );
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "alt-2 cmd-k ctrl-j cmd-r cmd-s"
+        "alt-4 cmd-k ctrl-j cmd-r cmd-s"
     } else {
-        "alt-2 ctrl-k ctrl-j ctrl-r ctrl-s"
+        "alt-4 ctrl-k ctrl-j ctrl-r ctrl-s"
     });
     assert!(screen(cx).is_some_and(|tree| tree.contains(keep) && tree.contains(discard)));
     assert_pending(cx);

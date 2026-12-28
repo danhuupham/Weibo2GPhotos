@@ -32,6 +32,22 @@ class MetricOutputTest(unittest.TestCase):
             self.assertIn("synthetic desktop diagnostic", console.getvalue())
 
 
+class WorkspaceShortcutTest(unittest.TestCase):
+    def test_resolves_both_native_orders_and_rejects_incomplete_or_ambiguous_rail(self):
+        for order, photo, album in (
+            (("Dashboard", "Issues", "History", "Photos", "Albums", "Settings"), "alt+4", "alt+5"),
+            (("Dashboard", "Photos", "Albums", "Issues", "History", "Settings"), "alt+2", "alt+3"),
+        ):
+            # Native stack traversal visits children in reverse; path sorting
+            # must recover their actual order before assigning keyboard keys.
+            rows = {(1, i): name for i, name in reversed(list(enumerate(order)))}
+            routes = bench.workspace_shortcuts(rows)
+            self.assertEqual(routes["Photos"], photo)
+            self.assertEqual(routes["Albums"], album)
+            self.assertIsNone(bench.workspace_shortcuts({path: name for path, name in rows.items() if name != "Photos"}))
+            self.assertIsNone(bench.workspace_shortcuts({**rows, (2, 0): "Photos"}))
+
+
 class DashboardTest(unittest.TestCase):
     def test_queries_must_match_exact_translated_count_controls(self):
         counts = {"uploaded": 1_199_999, "pending": 800_000, "failed": 1}

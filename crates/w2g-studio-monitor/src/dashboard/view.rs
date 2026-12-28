@@ -174,7 +174,8 @@ impl Render for DashboardPane {
         let placeholder = cx.theme().skeleton;
         let viewport = content_viewport(window);
         let wide = viewport.width >= px(900.);
-        // Reserve space for the toolbar, library summary and chart controls at the current zoom.
+        // Keep the proven compact footprint at large text sizes; the new cap
+        // limits sparse charts on roomy desktops without obscuring their ticks.
         let rem = window.rem_size();
         let plot_height = (viewport.height - rem * 26.).clamp(rem * 7., CHART_PLOT_HEIGHT);
         let is_new = self.app.as_ref().is_some_and(|app| !app.db_exists);
@@ -231,7 +232,7 @@ impl Render for DashboardPane {
                 .child(
                     div()
                         .flex()
-                        .gap_5()
+                        .gap_4()
                         .when_else(wide, Styled::items_start, Styled::flex_col)
                         .child(
                             v_flex()

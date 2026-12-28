@@ -68,7 +68,7 @@ fn startup_sidebar_rows_after_hidden_restore(cx: &mut TestAppContext) {
         // second row rather than bypassing it with a global shortcut.
         cx.simulate_keystrokes("tab down enter");
         cx.run_until_parked();
-        assert!(studio.read_with(&cx, |studio, _| studio.page == Workspace::Issues));
+        assert!(studio.read_with(&cx, |studio, _| studio.page == Workspace::Photos));
     }
 }
 
@@ -94,7 +94,7 @@ fn sidebar_keyboard_navigation_after_hide_and_restore(cx: &mut TestAppContext) {
         let active = tree["active_descendant_focus"]
             .as_str()
             .expect("sidebar has a focused row before hiding");
-        assert_eq!(tree["nodes"][active]["aria"]["label"], tr("Issues"));
+        assert_eq!(tree["nodes"][active]["aria"]["label"], tr("Photos"));
         assert!(studio.read_with(&cx, |studio, _| studio.page == Workspace::Dashboard));
 
         cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
@@ -118,7 +118,7 @@ fn sidebar_keyboard_navigation_after_hide_and_restore(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
         assert!(
-            studio.read_with(&cx, |studio, _| studio.page == Workspace::Issues),
+            studio.read_with(&cx, |studio, _| studio.page == Workspace::Photos),
             "keyboard sidebar navigation failed after restore (invalid extent: {invalid_extent})"
         );
     }
@@ -144,10 +144,10 @@ fn keyboard_navigation_mounts_each_workspace_and_controls_the_launcher(cx: &mut 
     for (key, expected) in [
         ("6", Workspace::Settings),
         ("1", Workspace::Dashboard),
-        ("2", Workspace::Issues),
-        ("3", Workspace::History),
-        ("4", Workspace::Photos),
-        ("5", Workspace::Albums),
+        ("2", Workspace::Photos),
+        ("3", Workspace::Albums),
+        ("4", Workspace::Issues),
+        ("5", Workspace::History),
         ("6", Workspace::Settings),
     ] {
         cx.simulate_keystrokes(key);
@@ -178,6 +178,55 @@ fn keyboard_navigation_mounts_each_workspace_and_controls_the_launcher(cx: &mut 
         assert!(!studio.launcher_open());
         assert_eq!(studio.page, Workspace::Settings);
     });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn rail_clicks_and_number_chords_follow_the_same_visible_order(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = fixture_runtime(temp.path());
+    let (studio, cx) =
+        cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    let studio = studio.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let routes = [
+        ("workspace-shortcut-1", "alt-1", Workspace::Dashboard),
+        ("workspace-shortcut-2", "alt-2", Workspace::Photos),
+        ("workspace-shortcut-3", "alt-3", Workspace::Albums),
+        ("workspace-shortcut-4", "alt-4", Workspace::Issues),
+        ("workspace-shortcut-5", "alt-5", Workspace::History),
+        ("workspace-shortcut-6", "alt-6", Workspace::Settings),
+    ];
+    let bounds = routes.map(|(row, _, _)| cx.debug_bounds(row).expect("visible number in rail"));
+    assert!(
+        bounds
+            .windows(2)
+            .all(|pair| pair[0].bottom() < pair[1].top())
+    );
+    for (row, key, expected) in routes {
+        let other = if expected == Workspace::Dashboard {
+            "6"
+        } else {
+            "1"
+        };
+        cx.simulate_keystrokes(other);
+        click(cx, row);
+        assert_eq!(studio.read_with(cx, |s, _| s.page), expected);
+        cx.simulate_keystrokes(other);
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(studio.read_with(cx, |s, _| s.page), expected);
+        let tree: serde_json::Value = serde_json::from_str(&screen(cx).unwrap()).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        assert!(nodes.values().any(|node| {
+            let aria = &node["aria"];
+            aria["role"] == "TreeItem"
+                && aria["selected"] == true
+                && aria["label"] == tr(expected.label())
+        }));
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -216,7 +265,7 @@ fn history_page_lists_persisted_job_runs(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1440.), px(900.)));
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
-    cx.simulate_keystrokes("3");
+    cx.simulate_keystrokes("5");
     cx.run_until_parked();
     studio.update(cx, |studio, _| {
         assert_eq!(studio.page, Workspace::History);
@@ -277,7 +326,7 @@ fn full_sync_is_labeled_for_all_albums_even_in_scoped_views(cx: &mut TestAppCont
     let studio = root.read_with(cx, |root, _| {
         StudioRoot::entity(root).expect("mount Studio inside Kit")
     });
-    cx.simulate_keystrokes("5");
+    cx.simulate_keystrokes("3");
     cx.run_until_parked();
     let row = cx
         .debug_bounds("album-roster-row-0")
@@ -435,8 +484,8 @@ fn kit_issues_disclosures_and_routes_open_the_synthetic_photo(cx: &mut TestAppCo
     assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Dashboard));
     cx.simulate_keystrokes("tab");
     cx.run_until_parked();
-    // The stock sidebar has one Tab stop; arrow navigation selects its second item.
-    cx.simulate_keystrokes("home down enter");
+    // The stock sidebar has one Tab stop; arrow navigation selects its fourth item.
+    cx.simulate_keystrokes("home down down down enter");
     cx.run_until_parked();
     assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Issues));
 

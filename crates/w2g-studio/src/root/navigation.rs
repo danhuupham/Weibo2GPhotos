@@ -194,6 +194,10 @@ impl StudioRoot {
         if self.page == Workspace::Albums && destination != Workspace::Albums {
             refresh(self.albums.as_ref(), cx, AlbumsPane::leave_workspace);
         }
+        if destination.tab() != self.page.tab() {
+            self.navigation_cue
+                .update(cx, |cue, cx| cue.enter(destination.tab(), cx));
+        }
         self.page = destination;
         self.project_notices(window, cx);
         self.focus.focus(window, cx);

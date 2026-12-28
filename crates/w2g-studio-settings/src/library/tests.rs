@@ -140,6 +140,8 @@ fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui
         saved.screening.solo_only
     );
     open(ConfigGroup::Duplicates, cx);
+    let range = format!("0–{} bits", w2g_core::constants::PIGEONHOLE_MAX_DISTANCE);
+    assert!(tree(cx).contains(&range));
     click(cx, "library-add");
     click(cx, "library-revert");
     pane.update(cx, |pane, _| assert!(pane.is_dirty()));

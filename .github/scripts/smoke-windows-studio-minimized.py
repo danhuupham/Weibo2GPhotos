@@ -28,7 +28,7 @@ TITLE = "Weibo2GPhotos Studio"
 ALBUM = "Synthetic Studio smoke"
 # Win32 window styles. A disabled resize frame must not also disable minimize.
 WS_THICKFRAME, WS_MAXIMIZEBOX, WS_MINIMIZEBOX = 0x40000, 0x10000, 0x20000
-NAVIGATION = ("Dashboard", "Issues", "History", "Photos", "Albums", "Settings")
+NAVIGATION = ("Dashboard", "Photos", "Albums", "Issues", "History", "Settings")
 DASHBOARD_CONTROL = "3D"  # Default Dashboard-only upload-activity chart range button.
 UIA_NAMES = NAVIGATION + (DASHBOARD_CONTROL,)
 UIA_STAGES = ("startup", "framework", "load_types", "load_client", "resolve_types", "loaded",

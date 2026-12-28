@@ -92,6 +92,7 @@ impl StudioRoot {
                 })
                 .suffix(move |_, cx| {
                     div()
+                        .debug_selector(move || format!("workspace-shortcut-{}", ix + 1))
                         .text_sm()
                         .text_color(theme::muted_on_tint(cx))
                         .child((ix + 1).to_string())
@@ -172,6 +173,7 @@ impl StudioRoot {
             });
         div()
             .debug_selector(|| "studio-toolbar".into())
+            .relative()
             .flex_none()
             .border_b_1()
             .border_color(cx.theme().border)
@@ -235,6 +237,7 @@ impl StudioRoot {
                             .content(DashboardPane::controls(&self.dashboard, cx)),
                     ),
             )
+            .child(self.navigation_cue.clone())
     }
 
     fn render_activity_button(
@@ -394,7 +397,7 @@ impl Render for StudioRoot {
                         .flex()
                         .flex_col()
                         .child(
-                            self.render_toolbar(compact, cx).relative().when(
+                            self.render_toolbar(compact, cx).when(
                                 dialog_open || shell_overlay_open,
                                 |toolbar| {
                                     toolbar.child(loupe_input_shield("studio-loupe-toolbar-shield"))

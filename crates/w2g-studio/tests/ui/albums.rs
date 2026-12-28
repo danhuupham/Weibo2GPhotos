@@ -132,7 +132,7 @@ fn album_workspace_tabs_activate_only_on_commit_and_keep_the_dirty_route_guard(
     let studio = root
         .read_with(cx, |root, _| StudioRoot::entity(root))
         .expect("stock Kit Root contains Studio");
-    cx.simulate_keystrokes("5");
+    cx.simulate_keystrokes("3");
     cx.run_until_parked();
     let albums = studio.read_with(cx, |studio, _| studio.albums.clone().expect("Library pane"));
     cx.update(|window, app| {
@@ -283,7 +283,7 @@ fn assert_dirty_review_route(
         click_album_action(cx, "add-album").is_ok(),
         "reopen a dirty transition review"
     );
-    cx.simulate_keystrokes("alt-4");
+    cx.simulate_keystrokes("alt-2");
     cx.run_until_parked();
     assert!(albums.read_with(cx, |pane, _| pane.confirmation.is_none()));
     assert_dirty_library(cx, studio, albums, Some(Workspace::Photos));
@@ -653,7 +653,7 @@ fn open_first_profile_journey(
     let studio = root
         .read_with(cx, |root, _| StudioRoot::entity(root))
         .ok_or("Kit hosts Studio")?;
-    cx.simulate_keystrokes("5");
+    cx.simulate_keystrokes("3");
     cx.run_until_parked();
     let pane = studio
         .read_with(cx, |studio, _| studio.albums.clone())
@@ -836,7 +836,7 @@ fn roster_first_enter_works_after_pointer_release_while_unmounted(cx: &mut TestA
     let studio = root
         .read_with(cx, |root, _| StudioRoot::entity(root))
         .expect("stock Kit Root contains Studio");
-    cx.simulate_keystrokes("alt-5");
+    cx.simulate_keystrokes("alt-3");
     cx.run_until_parked();
     let pane = studio.read_with(cx, |studio, _| studio.albums.clone().expect("Library pane"));
     pane.update_in(cx, |pane, window, cx| {
@@ -864,7 +864,7 @@ fn roster_first_enter_works_after_pointer_release_while_unmounted(cx: &mut TestA
         button: gpui::MouseButton::Left,
         click_count: 1,
     });
-    cx.simulate_keystrokes("alt-5");
+    cx.simulate_keystrokes("alt-3");
     cx.run_until_parked();
     assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Albums));
     assert!(pane.read_with(cx, |pane, _| {
