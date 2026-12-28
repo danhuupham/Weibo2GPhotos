@@ -327,6 +327,16 @@ fn han_viet_lookup_keeps_results_and_copy_in_place(cx: &mut TestAppContext) {
         assert!(cx.debug_bounds("copy-han-viet").is_none());
         assert!(viewport.bottom() <= shell[2].top());
         assert!(shell[2].bottom() <= px(height));
+        for selector in ["kbd:↑/↓", "kbd:Enter", "kbd:Esc"] {
+            let key = cx.debug_bounds(selector).expect("launcher keycap");
+            assert_eq!(shell[2].intersect(&key), key);
+            cx.update(|window, _| {
+                let bounds = key.scale(window.scale_factor());
+                assert!(window.painted_quads().iter().any(|quad| {
+                    quad.bounds == bounds && quad.border_widths.top > gpui::ScaledPixels(0.)
+                }));
+            });
+        }
 
         set_fixture_lookup(&launcher, cx, Lookup::Failed(long.clone()));
         assert_eq!(

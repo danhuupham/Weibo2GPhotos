@@ -40,21 +40,32 @@ preset is stored alongside appearance in the local Studio preferences, not
 derived from the last window bounds. The obsolete `studio-window-size.json`
 does not override it. Position, maximized/fullscreen state and selections
 are not restored. Select a workspace from the left
-rail, or use the shortcuts below. The expanded rail shows number shortcuts and
-local connection status. It collapses to icons in narrow windows. The rail
+rail, or use the shortcuts below. Dashboard, Photos and Albums form the library
+group; Issues, History and Settings follow a divider. Both groups share one Tab
+stop and arrow-key sequence. The expanded rail shows numbered keycaps.
+In narrow windows, hover over a rail icon to see its workspace name.
+The initial Quick Launcher list shows each workspace's Alt+number keycap
+in either layout. The rail
 waits for valid native window bounds during hidden startup so its navigation
 rows are available when Studio is shown. A GPUI Kit toolbar groups
 the workspace name (along with the **Library** / **Album Status** segmented
 switcher on **Albums**), Quick Launcher, appearance, refresh, Activity and sync
-controls. At compact widths, the Quick Launcher button keeps its label while
-its shortcut hint moves to its tooltip. Sync and save remain separate controls
-and commands. The outlined Quick Launcher sits beside the borderless appearance,
-refresh and Activity controls. A play icon marks **Sync all albums**. Selection,
-disabled controls and destructive confirmations retain distinct states.
+controls. The search button between the heading and the action group opens
+Quick Launcher, where typing starts. At compact widths its prompt shortens
+but the keycap stays visible. On Albums, Activity can collapse to its icon
+so the tabs and sync action stay on the same row. Sync and save remain
+separate commands. A play icon marks **Sync all albums**. Selection, disabled
+controls and destructive confirmations retain distinct states.
 The color-scheme control cycles through Dark, Light and System. System
 follows the window appearance reported by the operating system. You can also
 search for **Cycle color scheme** or **Refresh Studio** in Quick Launcher.
 Refresh reloads the current workspace just like the toolbar button.
+
+A status bar stays below the active workspace, outside its scroll region.
+It shows the Studio version, database size and, on wider windows, library
+photo count when the Dashboard snapshot is available. Select the Weibo and
+Google Photos connection indicators to open **Accounts**. The bar uses the
+existing local snapshot without a new database query or network check.
 
 The hosted Windows minimized-start smoke checks the restored native client
 size at its observed DPI, native-frame containment within the current monitor's
@@ -82,10 +93,21 @@ or physical mixed-DPI monitor configuration.
 | :--- | :--- |
 | `1` through `6` | Dashboard, Photos, Albums, Issues, History, Settings when no input or modal holds focus |
 | `Alt+1` through `Alt+6` | Switch workspace without taking the number key away from text entry |
-| `Ctrl+K` | Open Quick Launcher |
+| `Ctrl+K` | Open or close Quick Launcher |
 | `Ctrl+J` | Open or close Activity. Escape also closes it. |
 | `Ctrl+R` | Refresh Studio |
-| `Ctrl+S` | Save the active workspace's eligible edits |
+| `Ctrl+S` | Save eligible album profile or current Settings edits |
+| `↑` / `↓`, `Enter`, `Esc` | Navigate Quick Launcher results, run the selection or close |
+| `Ctrl+F`, `Ctrl+←` / `Ctrl+→` | Focus search or change pages in Photos |
+| `←` / `→`, `Esc` | Inspect neighboring photos or close the viewer |
+| `↑` / `↓`, `Enter`, `←` / `→`, `Esc` | Select an Album Status row, open details, pan columns or close details |
+| `F5` | Refresh Album Status or retry unavailable Photos picker choices |
+| `Page Up` / `Page Down` | Scroll focused review, lookup, feedback or notice content |
+
+On macOS, use Command for Quick Launcher, Refresh and Save. Photos also
+accepts the platform modifier for search and paging. Activity uses Control.
+Studio draws key hints with outlined Kit keycaps, including action tooltips.
+The launcher limits the results list to leave room for its shortcut footer.
 
 Unsaved album or settings edits prompt before a workspace change discards
 them. A centered GPUI Kit modal dialog keeps the live workspace visible beneath
@@ -140,9 +162,12 @@ The four library totals share the summary region. **Uploaded total** is the
 current library-wide uploaded count. **Failed photos** shows the count needing
 attention, with filtered photos counted separately. Select a total with the
 mouse or keyboard to open the corresponding Photos filter, Issues, or Albums.
-Use **Upload activity** to change the chart range. Its smaller **Uploaded in
-this range** figure sums the uploads in the visible time slots. Hover over a bar to inspect its
-count. Assistive technology can read every plotted slot without hover.
+Use **Upload activity** to change the chart range. The selected button uses
+the theme's primary fill. Each button's tooltip and accessible description give
+the full range and the time per bar, using the same interval as the query.
+**Uploaded in this range** sums the uploads in the visible time slots. Hover
+over a bar to inspect its count. Assistive technology can read every plotted
+slot without hover.
 Refreshing an already loaded chart range keeps its previous counts and chart
 visible. A small indicator beside the chart title marks the refresh; an
 unchanged status poll does not show it. A range with no cached overview uses

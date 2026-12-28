@@ -81,6 +81,7 @@ impl SettingsPane {
                                 can_save,
                                 cx.listener(|this, _, window, cx| this.save_general(window, cx)),
                             )
+                            .map(w2g_studio_core::theme::save_shortcut)
                             .debug_selector(|| "settings-save-general".into()),
                         )
                         .child(

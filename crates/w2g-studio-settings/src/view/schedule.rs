@@ -568,6 +568,7 @@ impl SettingsPane {
                     self.schedule_dirty && self.saving_settings.is_none(),
                     cx.listener(|this, _, window, cx| this.save_schedule(window, cx)),
                 )
+                .map(w2g_studio_core::theme::save_shortcut)
                 .debug_selector(|| "settings-save-schedule".into()),
             )
             .child(

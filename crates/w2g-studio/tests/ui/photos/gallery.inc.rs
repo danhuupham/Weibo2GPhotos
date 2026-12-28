@@ -169,7 +169,11 @@ fn studio_photo_grid_renders_square_media_and_first_row_actions(cx: &mut TestApp
         } else {
             0.
         };
-        assert_eq!(footer.bottom(), px(height - 12. - frame_bottom));
+        let status = cx
+            .debug_bounds("studio-status-bar")
+            .expect("workspace status");
+        assert_eq!(status.bottom(), px(height - frame_bottom));
+        assert_eq!(footer.bottom(), status.top() - px(12.));
         check_grid_position(cx, select.center())
             .expect("open and close both filters before selecting a photo");
         pane.update(cx, |pane, cx| {

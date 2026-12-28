@@ -42,7 +42,8 @@
 
 Studio and `weibo2gphotos auth status` on either platform
 [check the settings locally](../crates/w2g-desktop/src/auth_probe.rs).
-Opening Accounts sends no requests to either service.
+Select the Weibo and Google Photos statuses at the bottom of any workspace
+to open **Accounts**. Opening Accounts sends no requests to either service.
 
 | Status | What it means |
 |---|---|
@@ -60,6 +61,14 @@ authenticated request, a credential change or an app restart. A separate
 `auth status` command checks its own local settings. Use `status --json` to
 inspect a running Studio session. **Clear** removes only the keyring entry.
 
+## Search Studio
+
+Click the search button at the top of any workspace or press **Ctrl+K** to
+open Quick Launcher. The initial list shows the **Alt+1** through **Alt+6**
+shortcuts for switching workspaces outside the launcher. Type an album name
+or a command, use the arrow keys to choose a result, then press **Enter**.
+**Escape** closes the launcher.
+
 ## Read the Dashboard
 
 Select **Uploaded total** or **Pending** to open Photos filtered to that
@@ -67,6 +76,8 @@ status. **Failed photos** opens Issues; the separate filtered-photo count
 excludes failed and trashed photos. **Albums** opens the album workspace.
 
 Change the range in **Upload activity** to see uploads for that period.
+Hover over a range to see how much time each bar covers. For example, **3D**
+shows three days in three-hour intervals.
 **Photo status** still counts the whole library: select a status row to see
 the matching photos. Open **Activity** (Ctrl+J) for jobs and upcoming schedules.
 

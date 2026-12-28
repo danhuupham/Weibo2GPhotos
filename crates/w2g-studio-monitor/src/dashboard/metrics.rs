@@ -9,7 +9,7 @@ use gpui_component::skeleton::Skeleton;
 use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable, h_flex, v_flex};
 use std::cmp::Reverse;
-use w2g_db::queries::{OverviewSummary, UploadBucket};
+use w2g_db::queries::{OverviewSummary, UploadBucket, upload_step_minutes, upload_window_minutes};
 use w2g_desktop::types::AppStateDto;
 use w2g_studio_core::input::number;
 use w2g_studio_core::locale::{message, tr};
@@ -22,12 +22,24 @@ impl DashboardPane {
         let ranges = ButtonGroup::new("dashboard-chart-ranges")
             .small()
             .compact()
-            .children(RANGES.into_iter().enumerate().map(|(ix, range)| {
-                Button::new(("chart-range", ix))
-                    .label(range.0)
-                    .selected(range == self.range)
-                    .aria_selected(range == self.range)
-                    .debug_selector(move || format!("dashboard-chart-{}", range.0))
+            .children(RANGES.into_iter().map(|range @ (label, days, hours)| {
+                let selected = range == self.range;
+                let step = upload_step_minutes(upload_window_minutes(days, hours));
+                let hint = match hours {
+                    Some(hours) => message("{} hours · {} min per bar", &[&hours, &step]),
+                    None => message("{} days · {} h per bar", &[&days, &(step / 60)]),
+                };
+                Button::new(label)
+                    .label(label)
+                    .tooltip(hint)
+                    .selected(selected)
+                    .aria_selected(selected)
+                    .when(selected, |button| {
+                        button
+                            .bg(cx.theme().primary)
+                            .text_color(cx.theme().primary_foreground)
+                    })
+                    .debug_selector(move || format!("dashboard-chart-{label}"))
             }))
             .on_click(move |indices, _, cx| {
                 if let Some(range) = indices.first().and_then(|&ix| RANGES.get(ix)).copied() {

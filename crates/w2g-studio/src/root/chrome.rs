@@ -68,19 +68,22 @@ impl StudioRoot {
         &self,
         logo: Arc<gpui::RenderImage>,
         compact: bool,
+        window: &Window,
         cx: &Context<'_, Self>,
     ) -> Sidebar<SidebarMenu> {
         let accent = cx.theme().list_highlight_foreground;
-        let menu = Workspace::MAIN.into_iter().enumerate().map(|(ix, page)| {
+        let mut menu = Workspace::MAIN.into_iter().enumerate().map(|(ix, page)| {
             let active = page == self.page.tab();
-            SidebarMenuItem::new(tr(page.label()))
+            let number = ix + 1;
+            let label = tr(page.label());
+            SidebarMenuItem::new(label)
                 .id(page.label())
-                .icon(
-                    Icon::new(page.icon())
-                        .size_4()
-                        .when(active, |icon| icon.text_color(accent)),
-                )
-                .when(!compact, |item| item.min_h_10().text_sm().px_3().gap_x_3())
+                .icon(Icon::new(page.icon()).size_4().text_color(if active {
+                    accent
+                } else {
+                    theme::muted_on_tint(cx)
+                }))
+                .when(!compact, |item| item.min_h_9().text_sm().px_2().gap_x_2())
                 .when(active, |item| {
                     item.label_style(
                         gpui::StyleRefinement::default()
@@ -91,26 +94,30 @@ impl StudioRoot {
                     )
                 })
                 .suffix(move |_, cx| {
-                    div()
-                        .debug_selector(move || format!("workspace-shortcut-{}", ix + 1))
-                        .text_sm()
+                    Kbd::label(number.to_string())
+                        .outline()
                         .text_color(theme::muted_on_tint(cx))
-                        .child((ix + 1).to_string())
                 })
                 .active(active)
                 .on_click(cx.listener(move |root, _, window, cx| {
                     root.navigate(StudioRoute::Workspace(page), window, cx);
                 }))
         });
-        let open_accounts = cx.listener(|root, _, window, cx| {
-            root.navigate(
-                StudioRoute::Settings(SettingsSection::Connections),
-                window,
-                cx,
-            );
-        });
+        // One Kit sidebar keeps both groups on the same arrow-key path and Tab stop.
+        // Kit virtualizes menu groups. Leave room for the brand, insets and three
+        // utility rows, but let the list scroll naturally on a short display.
+        let library = SidebarMenu::new()
+            .gap_1()
+            .min_h((content_viewport(window).height - window.rem_size() * 16.).max(px(0.)))
+            .children(menu.by_ref().take(3));
+        let operations = SidebarMenu::new()
+            .mt_3()
+            .pt_3()
+            .border_t_1()
+            .border_color(cx.theme().sidebar_border)
+            .gap_1()
+            .children(menu);
         Sidebar::new("studio-navigation")
-            .bg(cx.theme().sidebar.blend(accent.opacity(0.06)))
             // Snap to the same width the gallery uses, without Kit's animated pixel wrapper.
             .when_else(
                 compact,
@@ -118,25 +125,51 @@ impl StudioRoot {
                 |rail| rail.w(px(STUDIO_RAIL_WIDTH)).collapsible(false),
             )
             .header(Self::rail_brand(logo, compact, cx))
-            .child(SidebarMenu::new().children(menu))
-            .footer(
-                self.dashboard
-                    .read(cx)
-                    .connections(compact, open_accounts, cx),
+            .child(library)
+            .child(operations)
+    }
+
+    fn launcher_button(&self, compact: bool, cx: &Context<'_, Self>) -> Button {
+        let launcher_hint = if cfg!(target_os = "macos") {
+            "Cmd+K"
+        } else {
+            "Ctrl+K"
+        };
+        Button::new("open-studio-launcher")
+            .debug_selector(|| "studio-search".into())
+            .outline()
+            .flex_1()
+            .min_w(gpui::rems(if compact { 7. } else { 12. }))
+            .max_w(gpui::rems(22.5))
+            .track_focus(&self.launcher_button_focus)
+            .accessibility_label(tr("Quick launcher"))
+            .tooltip(tr("Quick launcher"))
+            .icon(IconName::Search)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme::muted_on_tint(cx))
+                    .child(if compact {
+                        tr("Search Studio…")
+                    } else {
+                        tr("Search albums and commands…")
+                    }),
             )
+            .child(Kbd::label(launcher_hint).outline())
+            .on_click(cx.listener(|studio, _, window, cx| {
+                studio.toggle_launcher(window, cx);
+            }))
     }
 
     fn render_toolbar(&self, compact: bool, cx: &Context<'_, Self>) -> gpui::Div {
-        let library_locked = self
-            .dashboard
-            .read(cx)
-            .app
-            .as_ref()
-            .is_some_and(|app| app.external_lock_holder.is_some());
-        let (launcher_hint, launcher_tooltip) = if cfg!(target_os = "macos") {
-            ("Cmd+K", tr("Quick launcher (Cmd+K)"))
+        let app = self.dashboard.read(cx).app.as_ref();
+        let library_locked = app.is_some_and(|app| app.external_lock_holder.is_some());
+        let refresh_hint = if cfg!(target_os = "macos") {
+            "Cmd+R"
         } else {
-            ("Ctrl+K", tr("Quick launcher (Ctrl+K)"))
+            "Ctrl+R"
         };
         let appearance = match self.color_scheme {
             theme::Preference::Light => IconName::Sun,
@@ -151,20 +184,18 @@ impl StudioRoot {
                 .flex_none()
                 .bg(cx.theme().border)
         };
-        let active_job_running = self
-            .dashboard
-            .read(cx)
-            .app
-            .as_ref()
-            .is_some_and(|app| app.active_job.is_some() || app.maintenance_job.is_some());
+        let active_job_running =
+            app.is_some_and(|app| app.active_job.is_some() || app.maintenance_job.is_some());
         let heading_area = h_flex()
+            .min_w(gpui::rems(8.))
             .gap_3()
             .child(
                 div()
                     .id("workspace-heading")
                     .debug_selector(|| "workspace-heading".into())
                     .role(Role::Heading)
-                    .text_2xl()
+                    .text_xl()
+                    .line_height(gpui::relative(1.25))
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(tr(self.page.tab().label())),
             )
@@ -180,32 +211,19 @@ impl StudioRoot {
             .child(
                 Toolbar::new("studio-action-bar")
                     .px_5()
-                    .py_3()
+                    .min_h_10()
+                    .py_1()
                     .flex_none()
                     .flex_wrap()
                     .justify_between()
                     .gap_2()
                     .content(heading_area)
+                    .content(self.launcher_button(compact, cx))
                     .child(
                         ToolbarGroup::new("studio-workspace-actions")
                             .min_w_0()
                             .flex_wrap()
                             .gap_1p5()
-                            .content(
-                                Button::new("open-studio-launcher")
-                                    .outline()
-                                    .track_focus(&self.launcher_button_focus)
-                                    .icon(IconName::Search)
-                                    .label(tr("Quick launcher"))
-                                    .when_else(
-                                        compact,
-                                        |button| button.tooltip(launcher_tooltip),
-                                        |button| button.child(Kbd::label(launcher_hint).ml_2()),
-                                    )
-                                    .on_click(cx.listener(|studio, _, window, cx| {
-                                        studio.toggle_launcher(window, cx);
-                                    })),
-                            )
                             .content(
                                 Button::new("studio-theme")
                                     .ghost()
@@ -223,13 +241,21 @@ impl StudioRoot {
                                     .track_focus(&self.dashboard.read(cx).refresh_focus)
                                     .icon(IconName::RefreshCw)
                                     .accessibility_label(tr("Refresh Studio"))
-                                    .tooltip(tr("Refresh Studio (Ctrl+R)"))
+                                    .debug_selector(|| "refresh-studio".into())
+                                    .map(|button| {
+                                        theme::shortcut_tooltip(
+                                            button,
+                                            refresh_hint,
+                                            tr("Refresh Studio"),
+                                        )
+                                    })
                                     .on_click(cx.listener(|studio, _, window, cx| {
                                         studio.refresh_status(window, cx);
                                     })),
                             )
                             .content(divider(cx))
                             .content(self.render_activity_button(
+                                compact && self.page.tab() == Workspace::Albums,
                                 library_locked,
                                 active_job_running,
                                 cx,
@@ -242,6 +268,7 @@ impl StudioRoot {
 
     fn render_activity_button(
         &self,
+        icon_only: bool,
         library_locked: bool,
         active_job_running: bool,
         cx: &Context<'_, Self>,
@@ -254,15 +281,16 @@ impl StudioRoot {
             } else {
                 IconName::Calendar
             })
-            .label(tr("Activity"))
+            .accessibility_label(tr("Activity"))
+            .when(!icon_only, |button| button.label(tr("Activity")))
             .when(active_job_running, |button| {
                 button.child(div().ml_1().size_2().rounded_full().bg(cx.theme().primary))
             })
-            .tooltip(if library_locked {
-                tr(dashboard::EXTERNAL_LIBRARY_LOCK_REASON)
-            } else {
-                tr("Activity (Ctrl+J)")
-            })
+            .when_else(
+                library_locked,
+                |button| button.tooltip(tr(dashboard::EXTERNAL_LIBRARY_LOCK_REASON)),
+                |button| theme::shortcut_tooltip(button, "Ctrl+J", tr("Activity")),
+            )
             .debug_selector(|| "open-activity".into())
             .on_click(cx.listener(|root, _, window, cx| {
                 root.toggle_activity(window, cx);
@@ -322,10 +350,25 @@ impl Render for StudioRoot {
                 .photos
                 .as_ref()
                 .is_some_and(|pane| pane.read(cx).dialog_is_open());
-        let compact = content_viewport(window).width < px(COMPACT_RAIL_BREAKPOINT);
+        let width = content_viewport(window).width;
+        let compact = width < px(COMPACT_RAIL_BREAKPOINT);
+        // An expanded rail can still leave the Albums tabs short of space at 18px.
+        let compact_toolbar = compact || width - px(STUDIO_RAIL_WIDTH) < window.rem_size() * 56.;
         let logo = self.scaled_logo(window, cx);
-        let rail =
-            self.render_rail_shell(logo, compact, dialog_open || shell_overlay_open, window, cx);
+        let blocked = dialog_open || shell_overlay_open;
+        let rail = self.render_rail_shell(logo, compact, blocked, window, cx);
+        let status = self.dashboard.read(cx).status_bar(
+            compact,
+            blocked,
+            cx.listener(|root, _, window, cx| {
+                root.navigate(
+                    StudioRoute::Settings(SettingsSection::Connections),
+                    window,
+                    cx,
+                );
+            }),
+            cx,
+        );
         div()
             .id("studio")
             .debug_selector(|| "studio-frame".into())
@@ -397,8 +440,8 @@ impl Render for StudioRoot {
                         .flex()
                         .flex_col()
                         .child(
-                            self.render_toolbar(compact, cx).when(
-                                dialog_open || shell_overlay_open,
+                            self.render_toolbar(compact_toolbar, cx).when(
+                                blocked,
                                 |toolbar| {
                                     toolbar.child(loupe_input_shield("studio-loupe-toolbar-shield"))
                                 },
@@ -410,6 +453,14 @@ impl Render for StudioRoot {
                         .children(
                             self.active_pane()
                                 .map(|pane| div().flex_1().min_h_0().debug_selector(|| "studio-active-pane".into()).child(pane)),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .debug_selector(|| "studio-status-bar".into())
+                                .child(status)
+                                .when(blocked, |bar| bar.child(loupe_input_shield("studio-status-shield"))),
                         ),
                 ),
             )
@@ -432,7 +483,8 @@ impl StudioRoot {
             .into_iter()
             .all(|extent| extent > px(0.) && extent.as_f32().is_finite())
         {
-            self.render_rail(logo, compact, cx).into_any_element()
+            self.render_rail(logo, compact, window, cx)
+                .into_any_element()
         } else {
             div().into_any_element()
         };

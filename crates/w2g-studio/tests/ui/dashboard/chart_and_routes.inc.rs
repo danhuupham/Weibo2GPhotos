@@ -188,6 +188,19 @@ fn dashboard_distinguishes_library_range_failure_and_filtered_counts(
         label("Button", &uploaded);
         assert_eq!(label("Button", &failed), format!("{failed} {filtered}"));
         assert_eq!(label("Group", &range), range);
+        let (short, long) = match language {
+            Language::Vi => ("12 giờ · 30 phút mỗi cột", "72 ngày · 72 giờ mỗi cột"),
+            _ => ("12 hours · 30 min per bar", "72 days · 72 h per bar"),
+        };
+        for (key, description) in [("12H", short), ("72D", long)] {
+            assert!(
+                nodes.values().any(|node| {
+                    let aria = &node["aria"];
+                    aria["label"] == key && aria["description"] == description
+                }),
+                "missing chart duration for {key}: {description}"
+            );
+        }
         let summary = cx.debug_bounds("dashboard-metric-0").unwrap();
         let annotation = cx.debug_bounds("dashboard-range-total").unwrap();
         let plot = cx.debug_bounds("dashboard-upload-plot").unwrap();
@@ -451,8 +464,21 @@ fn kit_dashboard_chart_controls_keep_exact_range(cx: &mut gpui::TestAppContext) 
         cx.simulate_click(bounds.center(), Modifiers::default());
         cx.run_until_parked();
     };
+    let selected = |cx: &mut gpui::VisualTestContext, selector| {
+        let bounds = cx.debug_bounds(selector).unwrap();
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            let bounds = bounds.scale(window.scale_factor());
+            window.painted_quads().iter().any(|quad| {
+                quad.bounds == bounds && quad.background.as_solid() == Some(app.theme().primary)
+            })
+        })
+    };
     assert_eq!(pane.read_with(cx, |pane, _| pane.range), DEFAULT_RANGE);
+    assert!(selected(cx, "dashboard-chart-3D"));
     toggle(cx, "dashboard-chart-6D");
+    assert!(!selected(cx, "dashboard-chart-3D"));
+    assert!(selected(cx, "dashboard-chart-6D"));
     assert_eq!(pane.read_with(cx, |pane, _| pane.range), ("6D", 6, None),);
     // Begin from known focus: four KPI routes followed by the five
     // ranged buttons ending at 12D.
@@ -464,5 +490,7 @@ fn kit_dashboard_chart_controls_keep_exact_range(cx: &mut gpui::TestAppContext) 
     });
     press_force_dialog_key(cx, "enter").unwrap();
     assert_eq!(pane.read_with(cx, |pane, _| pane.range), ("12D", 12, None),);
+    assert!(!selected(cx, "dashboard-chart-6D"));
+    assert!(selected(cx, "dashboard-chart-12D"));
     assert!(!home.path().join("config.toml").exists());
 }

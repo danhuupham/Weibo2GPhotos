@@ -150,6 +150,7 @@ impl Render for SettingsPane {
                                     this.apply_style(Style::current(cx), cx);
                                 }),
                             )
+                            .map(w2g_studio_core::theme::save_shortcut)
                             .debug_selector(|| "apply-style".into()),
                         )
                         .child(

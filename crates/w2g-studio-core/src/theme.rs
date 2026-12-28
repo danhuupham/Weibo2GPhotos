@@ -10,7 +10,11 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Theme, ThemeMode, ThemeRegistry,
+    button::Button,
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
+    h_flex,
+    kbd::Kbd,
+    tooltip::Tooltip,
 };
 
 /// Initialize Studio's GPUI Component theme and locale overrides once per `App`.
@@ -197,6 +201,36 @@ pub fn muted_on_tint(cx: &App) -> gpui::Hsla {
     cx.theme()
         .muted_foreground
         .blend(cx.theme().foreground.opacity(0.16))
+}
+
+/// Keep the keycap and its localized action together when a footer wraps.
+#[must_use]
+pub fn shortcut_hint(key: &'static str, label: &'static str) -> Div {
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .child(Kbd::label(key).outline())
+        .child(label)
+}
+
+/// Kit's built-in tooltip key binding deliberately omits the keycap frame.
+#[must_use]
+pub fn shortcut_tooltip(mut button: Button, key: &'static str, label: &'static str) -> Button {
+    button.interactivity().tooltip(move |window, cx| {
+        Tooltip::element(move |_, _| shortcut_hint(key, label)).build(window, cx)
+    });
+    button
+}
+
+/// Only attach to actions handled by the workspace save binding.
+#[must_use]
+pub fn save_shortcut(button: Button) -> Button {
+    let key = if cfg!(target_os = "macos") {
+        "Cmd+S"
+    } else {
+        "Ctrl+S"
+    };
+    shortcut_tooltip(button, key, tr("Save changes"))
 }
 
 #[must_use]

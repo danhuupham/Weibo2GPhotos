@@ -12,7 +12,7 @@ use gpui_component::{
 use w2g_studio_core::{
     locale::{message, tr},
     route::{StudioRoute, Workspace},
-    theme,
+    theme::{self, shortcut_hint},
 };
 
 use super::data::SavedDestination;
@@ -355,13 +355,17 @@ impl Render for AlbumStatusPane {
                         .flex_none()
                         .min_h_6()
                         .flex()
+                        .flex_wrap()
                         .items_center()
+                        .gap_x_3()
+                        .gap_y_1()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .when(has_rows, |hint| {
-                            hint.child(tr(
-                                "↑/↓ Select · Enter Details · F5 Refresh · ←/→ Scroll columns",
-                            ))
+                            hint.child(shortcut_hint("↑/↓", tr("Select")))
+                                .child(shortcut_hint("Enter", tr("Details")))
+                                .child(shortcut_hint("F5", tr("Refresh")))
+                                .child(shortcut_hint("←/→", tr("Scroll columns")))
                         }),
                 )
             })

@@ -68,6 +68,61 @@ fn appearance_light_and_dark_themes_stay_independent_without_layout_shift(cx: &m
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn shell_hints_and_account_status_follow_their_controls(cx: &mut TestAppContext) {
+    let _locale = locale::lock_component_locale_for_test();
+    cx.update(|app| {
+        let mut style = preferences::Style::current(app);
+        style.language = preferences::Language::Vi;
+        style.size = 18;
+        app.set_global(style);
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = fixture_runtime(temp.path());
+    let (_, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    let refresh = if cfg!(target_os = "macos") {
+        "kbd:Cmd+R"
+    } else {
+        "kbd:Ctrl+R"
+    };
+    for (width, height) in [(960., 560.), (1100., 640.), (1440., 900.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        for (control, key) in [("refresh-studio", refresh), ("open-activity", "kbd:Ctrl+J")] {
+            let target = cx.debug_bounds(control).expect(control);
+            cx.simulate_mouse_move(target.center(), None, gpui::Modifiers::none());
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+            cx.update(|window, app| window.draw(app).clear(app));
+            assert!(cx.debug_bounds(key).is_some(), "{width}: missing {key}");
+        }
+        cx.simulate_keystrokes("alt-3");
+        cx.run_until_parked();
+        let search = cx.debug_bounds("studio-search").unwrap();
+        let actions = cx.debug_bounds("studio-theme").unwrap();
+        assert_eq!(
+            search.center().y,
+            actions.center().y,
+            "{width}: one toolbar row"
+        );
+        click(cx, "studio-search");
+        let footer = cx.debug_bounds("launcher-shortcut-footer").unwrap();
+        assert!(
+            footer.bottom() <= px(height) - px(32.),
+            "{width}: {footer:?}"
+        );
+        cx.simulate_keystrokes("escape alt-6");
+        super::settings::select_page(cx, Section::Appearance);
+        assert!(cx.debug_bounds("settings-connections-content").is_none());
+        cx.simulate_keystrokes("alt-2");
+        cx.run_until_parked();
+        click(cx, "studio-accounts");
+        assert!(cx.debug_bounds("settings-connections-content").is_some());
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn quick_launcher_and_activity_keep_shell_geometry_and_dismiss_on_backdrop(
     cx: &mut TestAppContext,
 ) {
@@ -81,14 +136,52 @@ fn quick_launcher_and_activity_keep_shell_geometry_and_dismiss_on_backdrop(
             "studio-rail",
             "studio-toolbar",
             "workspace-heading",
+            "studio-search",
             "studio-active-pane",
+            "studio-status-bar",
         ]
         .map(|selector| cx.debug_bounds(selector).expect(selector))
     };
-    for (width, height) in [(960., 560.), (1440., 900.)] {
+    for (width, height) in [(960., 560.), (1280., 720.), (1600., 900.)] {
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
         let baseline = shell_bounds(cx);
+
+        let [rail, toolbar, title, search, pane, status] = baseline;
+        assert_eq!(status.left(), toolbar.left());
+        assert_eq!(status.right(), toolbar.right());
+        assert_eq!(status.top(), pane.bottom());
+        assert_eq!(status.bottom(), rail.bottom());
+        let accounts = cx.debug_bounds("studio-accounts").unwrap();
+        assert!(status.contains(&accounts.center()));
+        let actions = cx.debug_bounds("studio-theme").unwrap();
+        assert!(title.right() < search.left() && search.right() < actions.left());
+        assert_eq!(search.center().y, actions.center().y);
+        assert!(search.size.width >= px(200.), "{width}: {search:?}");
+        let key = if cfg!(target_os = "macos") {
+            "kbd:Cmd+K"
+        } else {
+            "kbd:Ctrl+K"
+        };
+        let hint = cx.debug_bounds(key).expect("visible launcher shortcut");
+        assert!(search.contains(&hint.center()) && hint.right() < search.right());
+        click(cx, "studio-search");
+        assert!(studio.read_with(cx, |root, _| root.launcher_open()));
+        let first = cx.debug_bounds("kbd:Alt+1").expect("Dashboard shortcut");
+        let last = cx.debug_bounds("kbd:Alt+6").expect("Settings shortcut");
+        assert!(first.bottom() < last.top() && first.right() == last.right());
+        let footer = cx.debug_bounds("launcher-shortcut-footer").unwrap();
+        assert!(
+            footer.bottom() <= px(height) - px(32.),
+            "{width}: {footer:?}"
+        );
+        for key in ["kbd:↑/↓", "kbd:Enter", "kbd:Esc"] {
+            let hint = cx.debug_bounds(key).expect(key);
+            assert_eq!(footer.intersect(&hint), hint);
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(shell_bounds(cx), baseline);
 
         // Quick Launcher opens without shifting shell chrome, blocks clicks on background
         // controls, closes on backdrop click, and restores focus to its opener.

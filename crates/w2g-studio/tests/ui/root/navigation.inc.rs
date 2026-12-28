@@ -192,19 +192,23 @@ fn rail_clicks_and_number_chords_follow_the_same_visible_order(cx: &mut TestAppC
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
     let routes = [
-        ("workspace-shortcut-1", "alt-1", Workspace::Dashboard),
-        ("workspace-shortcut-2", "alt-2", Workspace::Photos),
-        ("workspace-shortcut-3", "alt-3", Workspace::Albums),
-        ("workspace-shortcut-4", "alt-4", Workspace::Issues),
-        ("workspace-shortcut-5", "alt-5", Workspace::History),
-        ("workspace-shortcut-6", "alt-6", Workspace::Settings),
+        ("kbd:1", "alt-1", Workspace::Dashboard),
+        ("kbd:2", "alt-2", Workspace::Photos),
+        ("kbd:3", "alt-3", Workspace::Albums),
+        ("kbd:4", "alt-4", Workspace::Issues),
+        ("kbd:5", "alt-5", Workspace::History),
+        ("kbd:6", "alt-6", Workspace::Settings),
     ];
     let bounds = routes.map(|(row, _, _)| cx.debug_bounds(row).expect("visible number in rail"));
     assert!(
         bounds
             .windows(2)
-            .all(|pair| pair[0].bottom() < pair[1].top())
+            .all(|pair| pair[0].bottom() < pair[1].top() && pair[0].right() == pair[1].right())
     );
+    assert!(bounds[3].top() - bounds[2].bottom() > bounds[2].top() - bounds[1].bottom());
+    cx.simulate_keystrokes("tab home down down down enter");
+    cx.run_until_parked();
+    assert_eq!(studio.read_with(cx, |s, _| s.page), Workspace::Issues);
     for (row, key, expected) in routes {
         let other = if expected == Workspace::Dashboard {
             "6"

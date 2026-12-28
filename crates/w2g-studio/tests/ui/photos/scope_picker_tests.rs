@@ -310,6 +310,12 @@ fn retry_choices_uses_one_stable_control_for_keyboard_and_pointer(cx: &mut TestA
                 keystroke: gpui::Keystroke::parse("enter").expect("valid Enter event"),
             });
         } else if input == "f5" {
+            cx.simulate_mouse_move(settled[2].center(), None, Modifiers::none());
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+            cx.update(|window, app| window.draw(app).clear(app));
+            assert!(cx.debug_bounds("kbd:F5").is_some());
             cx.simulate_keystrokes("f5");
         } else {
             let retry = cx

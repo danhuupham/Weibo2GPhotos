@@ -199,6 +199,7 @@ impl SettingsPane {
                             pane.save_library(group, window, cx)
                         }),
                     )
+                    .map(w2g_studio_core::theme::save_shortcut)
                     .debug_selector(|| "library-save".into()),
                 )
                 .child(
