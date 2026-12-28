@@ -16,12 +16,14 @@ use w2g_studio_core::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeTex
 use w2g_studio_core::route::LauncherJob;
 
 impl DashboardPane {
-    pub fn controls(entity: &Entity<Self>, cx: &App) -> Div {
+    pub fn controls(entity: &Entity<Self>, compact: bool, cx: &App) -> Div {
         let pane = entity.read(cx);
         let mut controls = div().min_w_0().flex().flex_col().gap_2();
         if let Some(app) = &pane.app {
             let disabled = pane.action_task.is_some() || pane.force_review.is_some();
             let (sync, maintenance) = active_jobs(app);
+            // Activity retains the full phase for each job when the caption is crowded.
+            let compact = compact || maintenance.is_some();
             let mut buttons = div().flex().flex_wrap().gap_2();
             if let Some(job) = maintenance {
                 buttons = buttons.child(stop_control(
@@ -29,6 +31,7 @@ impl DashboardPane {
                     job,
                     disabled,
                     pane.force_trigger.as_ref(),
+                    compact,
                     cx,
                 ));
             }
@@ -38,6 +41,7 @@ impl DashboardPane {
                     job,
                     disabled,
                     pane.force_trigger.as_ref(),
+                    compact,
                     cx,
                 ));
             } else {
@@ -49,6 +53,9 @@ impl DashboardPane {
                         disabled || !can_start(app),
                         JobAction::Start,
                     )
+                    .when_else(compact, Styled::px_1p5, |button| {
+                        button.icon(IconName::Play)
+                    })
                     .when(app.external_lock_holder.is_some(), |button| {
                         button.tooltip(tr(EXTERNAL_LIBRARY_LOCK_REASON))
                     })
@@ -348,9 +355,6 @@ fn job_button(
     let entity = entity.clone();
     Button::new(id)
         .label(label)
-        .when(matches!(action, JobAction::Start), |item| {
-            item.icon(IconName::Play)
-        })
         .disabled(disabled)
         .on_click(move |_, _, cx| {
             entity.update(cx, |pane, cx| pane.handle_job_action(action, cx));
@@ -362,6 +366,7 @@ fn stop_control(
     job: &ActiveJobDto,
     disabled: bool,
     force_trigger: Option<&ForceTrigger>,
+    compact: bool,
     cx: &App,
 ) -> Div {
     let label = tr(job.kind.display_label());
@@ -396,11 +401,13 @@ fn stop_control(
     };
     h_flex()
         .gap_2()
-        .child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(format!("{}: {}", label, job_phase(job))),
-        )
+        .when(!compact, |row| {
+            row.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{}: {}", label, job_phase(job))),
+            )
+        })
         .child(button)
 }

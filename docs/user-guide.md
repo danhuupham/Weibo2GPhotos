@@ -83,6 +83,10 @@ the matching photos. Open **Activity** (Ctrl+J) for jobs and upcoming schedules.
 
 ## Customize Studio
 
+On Windows, drag the logo, workspace title or empty space in the top bar to
+move Studio. Select the sun or moon to switch between light and dark in one
+click. To follow the operating system again, choose **System** in **Color scheme**.
+
 Press **6** outside a text field to open **Settings**. Search in English or
 Vietnamese, with or without accents. Press **Tab** from search to reach the
 page list, use the arrow keys to move and press **Enter** to open a page.

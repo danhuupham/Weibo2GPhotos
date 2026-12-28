@@ -190,11 +190,6 @@ pub struct StudioRoot {
     pub(crate) activity_notice_focus: FocusHandle,
     pub(crate) return_focus: Option<ReturnFocus>,
     pub(crate) hydration_started: bool,
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    #[doc(hidden)]
-    pub color_scheme: theme::Preference,
-    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    pub(crate) color_scheme: theme::Preference,
     preferences: Arc<preferences::PreferenceWrites>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     #[doc(hidden)]
@@ -279,7 +274,6 @@ impl StudioRoot {
         Self::init_kit(cx);
         Launcher::bind_keys(cx);
         let style = preferences::Style::current(cx);
-        let saved_scheme = style.color_scheme;
         theme::update(cx, style, window.appearance());
         let dashboard = cx.new(|cx| DashboardPane::new(runtime.clone(), cx));
         let route = Self::subscribe(&dashboard, window, cx);
@@ -323,7 +317,6 @@ impl StudioRoot {
             activity_notice_focus: cx.focus_handle(),
             return_focus: None,
             hydration_started: false,
-            color_scheme: saved_scheme,
             style_write: None,
             style_failed: false,
         };

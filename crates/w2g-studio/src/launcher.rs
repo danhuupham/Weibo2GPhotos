@@ -40,7 +40,7 @@ pub(super) enum LauncherAction {
     Navigate(StudioRoute),
     Sync(LauncherJob),
     InspectSyncPlan,
-    CycleTheme,
+    ToggleTheme,
     Refresh,
     Activity,
     Close,
@@ -107,16 +107,17 @@ fn matching_entries(
             action: LauncherAction::Activity,
         });
     }
-    let theme_label = tr("Cycle color scheme");
-    if matches("Cycle color scheme")
+    let theme_label = tr("Toggle color scheme");
+    if matches("Toggle color scheme")
+        || matches(theme_label)
+        || matches("toggle theme dark mode light mode")
+        || matches("Cycle color scheme")
         || matches("Cycle Appearance Theme")
         || matches(tr("Cycle Appearance Theme"))
-        || matches(theme_label)
-        || matches("cycle theme dark light system")
     {
         entries.push(Entry {
             text: theme_label.into(),
-            action: LauncherAction::CycleTheme,
+            action: LauncherAction::ToggleTheme,
         });
     }
     entries.extend(
@@ -372,7 +373,7 @@ impl Launcher {
                 let icon = match &entry.action {
                     LauncherAction::Navigate(route) => route.workspace().icon(),
                     LauncherAction::Sync(_) | LauncherAction::Refresh => IconName::RefreshCw,
-                    LauncherAction::CycleTheme => IconName::Palette,
+                    LauncherAction::ToggleTheme => IconName::Palette,
                     LauncherAction::Activity => IconName::Calendar,
                     LauncherAction::InspectSyncPlan => IconName::Search,
                     LauncherAction::Close => IconName::Close,

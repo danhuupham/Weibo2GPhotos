@@ -47,18 +47,25 @@ In narrow windows, hover over a rail icon to see its workspace name.
 The initial Quick Launcher list shows each workspace's Alt+number keycap
 in either layout. The rail
 waits for valid native window bounds during hidden startup so its navigation
-rows are available when Studio is shown. A GPUI Kit toolbar groups
+rows are available when Studio is shown. On Windows, the logo, workspace toolbar
+and window controls form one title bar using the active theme. Drag the logo,
+workspace heading or a blank area to move the window. Minimize and Close use
+Windows caption actions, including the normal close-to-tray and review guards.
+Other platforms retain their system title bars. The GPUI Kit toolbar groups
 the workspace name (along with the **Library** / **Album Status** segmented
 switcher on **Albums**), Quick Launcher, appearance, refresh, Activity and sync
 controls. The search button between the heading and the action group opens
 Quick Launcher, where typing starts. At compact widths its prompt shortens
-but the keycap stays visible. On Albums, Activity can collapse to its icon
-so the tabs and sync action stay on the same row. Sync and save remain
-separate commands. A play icon marks **Sync all albums**. Selection, disabled
+but the keycap stays visible. When space is tight on Albums or while jobs
+are active, Activity can collapse to its icon and **Sync all albums** drops
+its play icon but retains its full scope label. Open Activity to see the full
+job phase. Sync and save remain separate commands. Selection, disabled
 controls and destructive confirmations retain distinct states.
-The color-scheme control cycles through Dark, Light and System. System
-follows the window appearance reported by the operating system. You can also
-search for **Cycle color scheme** or **Refresh Studio** in Quick Launcher.
+The sun or moon button switches directly to the opposite of the current
+light or dark appearance, even when following the system. Choose **System**
+in **Settings → Appearance & accessibility → Color scheme** to follow the
+operating system again. You can also search for **Toggle color scheme** or
+**Refresh Studio** in Quick Launcher.
 Refresh reloads the current workspace just like the toolbar button.
 
 A status bar stays below the active workspace, outside its scroll region.
@@ -70,9 +77,11 @@ existing local snapshot without a new database query or network check.
 The hosted Windows minimized-start smoke checks the restored native client
 size at its observed DPI, native-frame containment within the current monitor's
 work area, Minimize/Maximize button availability, and whether real non-client
-hit tests on the window edges advertise resizing. It sends a title-bar
-double-click only to the verified Studio window and confirms it stays at
-the preset with the same navigation. On a monitor fitting Standard the smoke
+hit tests on the window edges advertise resizing. It verifies the Minimize,
+Close and drag targets with window-local mouse moves and native hit tests,
+then sends a title-bar double-click only to the verified Studio window and
+confirms it stays at the preset with the same navigation. On a monitor
+fitting Standard the smoke
 also uses the real Settings selector to preview Small, measures both
 clients at the same DPI and HWND with 18px text, confirms all six visible
 navigation rows in the compact Settings preview, cancels the preview, and

@@ -78,10 +78,9 @@ fn settings_shortcut_saves_only_the_visible_language_or_appearance_draft(cx: &mu
     let saved = || Style::parse(&std::fs::read(&path).unwrap()).unwrap();
     super::settings::select_page(cx, Section::Appearance);
     assert!(cx.debug_bounds("style-language-picker").is_some());
-    // The toolbar and Launcher share this command. Cycling from System
-    // back to the saved Dark scheme clears the draft without writing.
+    // Toggling the preview back to the saved Dark scheme clears the draft without writing.
     click(cx, "style-color-scheme");
-    click(cx, "style-option-System");
+    click(cx, "style-option-Light");
     assert!(cx.debug_bounds("cancel-style").is_some());
     click(cx, "studio-theme");
     assert!(cx.debug_bounds("cancel-style").is_none());

@@ -34,25 +34,25 @@ pub enum Preference {
     System,
 }
 
+/// Toggle the visible mode even when the saved or previewed scheme follows System.
+#[must_use]
+pub fn toggle_target(cx: &App) -> Preference {
+    match cx.theme().mode {
+        ThemeMode::Dark => Preference::Light,
+        ThemeMode::Light => Preference::Dark,
+    }
+}
+
+#[must_use]
+pub fn toggle_action(cx: &App) -> (IconName, &'static str) {
+    if toggle_target(cx) == Preference::Light {
+        (IconName::Sun, tr("Switch to light mode"))
+    } else {
+        (IconName::Moon, tr("Switch to dark mode"))
+    }
+}
+
 impl Preference {
-    #[must_use]
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Dark => Self::Light,
-            Self::Light => Self::System,
-            Self::System => Self::Dark,
-        }
-    }
-
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Dark => tr("Color scheme: Dark"),
-            Self::Light => tr("Color scheme: Light"),
-            Self::System => tr("Color scheme: System"),
-        }
-    }
-
     const fn mode(self, appearance: WindowAppearance) -> ThemeMode {
         match self {
             Self::Dark => ThemeMode::Dark,
@@ -149,7 +149,7 @@ pub fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
         });
     Theme::update(cx, |theme| {
         theme.apply_config(&config);
-        // Studio's native title bar is already outside the client area.
+        // Studio sheets cover the workspace toolbar as well as the active pane.
         theme.sheet.margin_top = px(0.);
         theme.font_family = font_family.clone();
         theme.font_size = px(f32::from(style.size));
@@ -273,10 +273,6 @@ mod tests {
 
     #[test]
     fn preserves_dark_light_and_system_appearance_for_studio_and_settings() {
-        assert_eq!(Preference::Dark.next(), Preference::Light);
-        assert_eq!(Preference::Light.next(), Preference::System);
-        assert_eq!(Preference::System.next(), Preference::Dark);
-
         assert_eq!(
             Preference::Dark.mode(WindowAppearance::Light),
             ThemeMode::Dark
@@ -379,8 +375,10 @@ mod tests {
             style.color_scheme = Preference::System;
             update(cx, style.clone(), WindowAppearance::Dark);
             assert_eq!(active_palette(cx), "Catppuccin Frappe");
+            assert_eq!(toggle_target(cx), Preference::Light);
             update(cx, style, WindowAppearance::Light);
             assert_eq!(active_palette(cx), "Default Light");
+            assert_eq!(toggle_target(cx), Preference::Dark);
             assert_eq!(Theme::global(cx).font_family, Typeface::Serif.family());
             assert_eq!(Theme::global(cx).font_size, px(18.));
         });

@@ -28,10 +28,20 @@ fn studio_commands_match_both_languages_in_vietnamese(cx: &mut TestAppContext) {
             ("lam moi studio", "Làm mới Studio", LauncherAction::Refresh),
             ("activity", "Hoạt động", LauncherAction::Activity),
             ("hoat dong", "Hoạt động", LauncherAction::Activity),
-            ("cycle color scheme", scheme, LauncherAction::CycleTheme),
-            ("chuyen che do mau", scheme, LauncherAction::CycleTheme),
-            ("cycle appearance theme", scheme, LauncherAction::CycleTheme),
-            ("doi giao dien sang toi", scheme, LauncherAction::CycleTheme),
+            ("toggle color scheme", scheme, LauncherAction::ToggleTheme),
+            ("toggle theme", scheme, LauncherAction::ToggleTheme),
+            ("cycle color scheme", scheme, LauncherAction::ToggleTheme),
+            ("chuyen che do mau", scheme, LauncherAction::ToggleTheme),
+            (
+                "cycle appearance theme",
+                scheme,
+                LauncherAction::ToggleTheme,
+            ),
+            (
+                "doi giao dien sang toi",
+                scheme,
+                LauncherAction::ToggleTheme,
+            ),
         ] {
             let entries = matching_entries(query, Some(&[]), None);
             assert_eq!(entries.len(), 1, "{query}");
@@ -58,7 +68,7 @@ fn studio_commands_match_both_languages_in_vietnamese(cx: &mut TestAppContext) {
         );
         for action in [
             LauncherAction::Activity,
-            LauncherAction::CycleTheme,
+            LauncherAction::ToggleTheme,
             LauncherAction::Refresh,
         ] {
             assert!(all.iter().any(|entry| entry.action == action));

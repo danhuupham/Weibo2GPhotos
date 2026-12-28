@@ -12,6 +12,7 @@ fn appearance_light_and_dark_themes_stay_independent_without_layout_shift(cx: &m
     let temp = tempfile::tempdir().expect("isolated Studio home");
     let runtime = fixture_runtime(temp.path());
     let (_, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    cx.simulate_accessibility_activation();
     cx.simulate_resize(size(px(1440.), px(900.)));
     cx.run_until_parked();
     cx.simulate_keystrokes("6");
@@ -46,24 +47,31 @@ fn appearance_light_and_dark_themes_stay_independent_without_layout_shift(cx: &m
         "changing Color scheme must not shift Settings rows"
     );
 
-    // Toolbar cycle button switches cleanly back through System -> Dark without losing either theme.
-    click(cx, "studio-theme");
-    let system_expected = match cx.update(|window, _| window.appearance()) {
-        gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight => "Aurora Light",
-        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => "Catppuccin Frappe",
-    };
-    cx.update(|_, app| assert_eq!(theme::active_palette(app), system_expected));
-    assert_eq!(
-        cx.debug_bounds("style-language-picker"),
-        Some(language_before)
-    );
+    for (label, palette) in [
+        ("Switch to dark mode", "Catppuccin Frappe"),
+        ("Switch to light mode", "Aurora Light"),
+    ] {
+        assert!(screen(cx).is_some_and(|tree| tree.contains(label)));
+        click(cx, "studio-theme");
+        cx.update(|_, app| assert_eq!(theme::active_palette(app), palette));
+        assert_eq!(
+            cx.debug_bounds("style-language-picker"),
+            Some(language_before)
+        );
+    }
 
+    click(cx, "style-color-scheme");
+    click(cx, "style-option-System");
+    let target = cx.update(|_, app| {
+        assert_eq!(Style::current(app).color_scheme, theme::Preference::System);
+        if app.theme().is_dark() {
+            theme::Preference::Light
+        } else {
+            theme::Preference::Dark
+        }
+    });
     click(cx, "studio-theme");
-    cx.update(|_, app| assert_eq!(theme::active_palette(app), "Catppuccin Frappe"));
-    assert_eq!(
-        cx.debug_bounds("style-language-picker"),
-        Some(language_before)
-    );
+    cx.update(|_, app| assert_eq!(Style::current(app).color_scheme, target));
 }
 
 #[cfg(debug_assertions)]
@@ -105,6 +113,35 @@ fn shell_hints_and_account_status_follow_their_controls(cx: &mut TestAppContext)
             actions.center().y,
             "{width}: one toolbar row"
         );
+        #[cfg(windows)]
+        {
+            let brand = cx.debug_bounds("studio-brand").unwrap();
+            let toolbar = cx.debug_bounds("studio-toolbar").unwrap();
+            let minimize = cx.debug_bounds("studio-window-minimize").unwrap();
+            let close = cx.debug_bounds("studio-window-close").unwrap();
+            assert_eq!(brand.top(), toolbar.top());
+            assert_eq!(brand.bottom(), toolbar.bottom(), "{width}: {toolbar:?}");
+            assert_eq!(brand.right(), toolbar.left());
+            assert_eq!(close.right(), toolbar.right());
+            assert_eq!(minimize.right(), close.left());
+            assert!(
+                search.right() < actions.left(),
+                "{width}: {search:?} {actions:?}"
+            );
+            for control in [
+                "workspace-heading",
+                "refresh-studio",
+                "open-activity",
+                "Sync all albums",
+            ] {
+                let bounds = cx.debug_bounds(control).expect(control);
+                assert_eq!(bounds.center().y, close.center().y, "{width}: {control}");
+                assert!(
+                    bounds.right() <= minimize.left(),
+                    "{width}: {control} {bounds:?}, {minimize:?}, {search:?}"
+                );
+            }
+        }
         click(cx, "studio-search");
         let footer = cx.debug_bounds("launcher-shortcut-footer").unwrap();
         assert!(

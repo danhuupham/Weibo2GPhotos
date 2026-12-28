@@ -23,7 +23,6 @@ impl StudioRoot {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.color_scheme = style.color_scheme;
         theme::update(cx, style, window.appearance());
         cx.refresh_windows();
     }

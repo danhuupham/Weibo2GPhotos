@@ -119,6 +119,9 @@ fn window_options_inner(cx: &App, minimized: bool) -> WindowOptions {
         is_resizable: false,
         titlebar: Some(TitlebarOptions {
             title: Some(WINDOW_TITLE.into()),
+            // Studio draws the Windows caption in its toolbar. Keep the real
+            // title for the taskbar, Alt+Tab and accessibility clients.
+            appears_transparent: cfg!(windows),
             ..Default::default()
         }),
         app_id: Some("weibo2gphotos-studio".to_owned()),

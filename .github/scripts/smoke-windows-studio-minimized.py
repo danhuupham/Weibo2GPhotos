@@ -285,16 +285,18 @@ def self_test():
             "caption availability predicate accepted an enabled maximize button")
     # Stand-in uses the same caption routine; no WinDLL, HWND or native input.
     def title_bar(_, info):
-        info._obj.rect = w.RECT(100, 10, 1000, 40)
+        info._obj.rect = w.RECT(122, 48, 1060, 72)
         info._obj.state[3] = 1
         return True
 
-    def hit_test(_, message, _wparam, _lparam, _flags, _timeout, result):
-        result._obj.value = 2 if message == 0x84 else 0
+    def hit_test(_, message, _wparam, point, _flags, _timeout, result):
+        hits = {pack_screen_point(1040, 60): 20, pack_screen_point(1000, 60): 8, pack_screen_point(120, 60): 2}
+        result._obj.value = hits.get(point, 1) if message == 0x84 else 0
         return 1
 
     api = Mock()
     api.GetTitleBarInfo.side_effect = title_bar
+    api.GetDpiForWindow.return_value = 96
     api.IsZoomed.return_value = False
     api.SendMessageTimeoutW.side_effect = hit_test
     owned = Mock()
@@ -302,8 +304,11 @@ def self_test():
             time, "monotonic", side_effect=[0., 0.5]):
         verify_caption_double_click(api, 123, owned, [100, 40, 960, 560])
     messages = [call.args[:4] for call in api.SendMessageTimeoutW.call_args_list]
-    require(messages == [(123, 0x84, 0, pack_screen_point(550, 25)),
-                         (123, 0xA3, 2, pack_screen_point(550, 25))],
+    expected = []
+    for x in (940, 900, 20):
+        expected.extend([(123, 0x200, 0, pack_screen_point(x, 20)),
+                         (123, 0x84, 0, pack_screen_point(x + 100, 60))])
+    require(messages == [*expected, (123, 0xA3, 2, pack_screen_point(120, 60))],
             "caption sequence must contain exactly one targeted double-click on a proven hit")
     api.SendMessageTimeoutW.reset_mock()
     owned.side_effect = [None, None, RuntimeError("lost owner")]
@@ -489,20 +494,30 @@ def verify_caption_double_click(api, hwnd, assert_owned, client):
             "native caption must permit Minimize but not Maximize")
     area = title.rect
     require(area.left < area.right and area.top < area.bottom, "native caption has no screen area")
-    # Use an actual caption hit, not a coordinate that may name a control on a
-    # different theme/DPI. Only this owned HWND receives our messages.
-    caption = None
-    for fraction in (2, 3, 1):
-        point = pack_screen_point(area.left + (area.right - area.left) * fraction // 4,
-                                  (area.top + area.bottom) // 2)
+    # GPUI tests the last client mouse position for its custom caption. Send
+    # WM_MOUSEMOVE only to this HWND before WM_NCHITTEST, without moving the
+    # desktop pointer. Probe both controls without pressing either of them.
+    left, top, width, height = client
+    dpi = api.GetDpiForWindow(hwnd)
+    require(dpi > 0, "title bar DPI unavailable")
+    inset = round(20 * dpi / 96)
+
+    def caption_hit(x, expected):
+        require(0 <= x < width and 0 <= inset < height, "caption probe outside Studio")
+        point = pack_screen_point(left + x, top + inset)
         result = c.c_size_t()
+        assert_owned()
+        require(api.SendMessageTimeoutW(hwnd, 0x200, 0, pack_screen_point(x, inset), 2, 500, c.byref(result)),
+                "owned caption hover timed out")
         assert_owned()
         require(api.SendMessageTimeoutW(hwnd, 0x84, 0, point, 2, 500, c.byref(result)),
                 "native title bar hit test timed out")
-        if result.value == 2:  # HTCAPTION
-            caption = point
-            break
-    require(caption is not None, "no safe native HTCAPTION point found")
+        require(result.value == expected, "unexpected native caption hit target")
+        return point
+
+    caption_hit(width - inset, 20)  # HTCLOSE
+    caption_hit(width - 3 * inset, 8)  # HTMINBUTTON
+    caption = caption_hit(inset, 2)  # HTCAPTION on the logo instead of the search field
     assert_owned()
     result = c.c_size_t()
     # A real WM_NCLBUTTONDBLCLK at HTCAPTION, not global pointer injection.

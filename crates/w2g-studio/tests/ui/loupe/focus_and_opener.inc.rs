@@ -247,9 +247,9 @@ fn loupe_traps_real_tab_and_restores_the_original_tile_after_reorder(cx: &mut Te
         .expect("background theme button");
     cx.simulate_click(theme.center(), Modifiers::default());
     cx.simulate_keystrokes("1");
-    studio.read_with(cx, |studio, _| {
+    studio.read_with(cx, |studio, app| {
         assert_eq!(
-            studio.color_scheme,
+            w2g_studio_core::preferences::Style::current(app).color_scheme,
             w2g_studio_core::theme::Preference::Dark
         );
         assert_eq!(studio.page, Workspace::Photos);

@@ -7,7 +7,7 @@ use gpui_component::kbd::Kbd;
 use gpui_component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::toolbar::{Toolbar, ToolbarGroup};
-use gpui_component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex};
 use std::sync::Arc;
 use w2g_studio_albums::AlbumsPane;
 use w2g_studio_core::assets::W2G_LOGO_PNG;
@@ -41,32 +41,30 @@ impl StudioRoot {
 
     fn rail_brand(logo: Arc<gpui::RenderImage>, compact: bool, cx: &App) -> gpui::Div {
         h_flex()
+            .debug_selector(|| "studio-brand".into())
+            .when(cfg!(windows), |bar| {
+                bar.window_control_area(gpui::WindowControlArea::Drag)
+            })
+            .flex_none()
+            .h(cx.theme().font_size * 2.5 + px(1.))
+            .border_b_1()
+            .border_color(cx.theme().border)
             .gap_2()
-            .py_2()
+            .when_else(compact, Styled::justify_center, Styled::pl_3)
             .child(gpui::img(logo).size_8().flex_none())
             .when(!compact, |row| {
                 row.child(
-                    v_flex()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .whitespace_nowrap()
-                                .child("Weibo2GPhotos"),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme::muted_on_tint(cx))
-                                .child("Studio"),
-                        ),
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .whitespace_nowrap()
+                        .child("Weibo2GPhotos"),
                 )
             })
     }
 
     fn render_rail(
         &self,
-        logo: Arc<gpui::RenderImage>,
         compact: bool,
         window: &Window,
         cx: &Context<'_, Self>,
@@ -124,7 +122,6 @@ impl StudioRoot {
                 |rail| rail.w_auto().collapsed(true),
                 |rail| rail.w(px(STUDIO_RAIL_WIDTH)).collapsible(false),
             )
-            .header(Self::rail_brand(logo, compact, cx))
             .child(library)
             .child(operations)
     }
@@ -171,11 +168,7 @@ impl StudioRoot {
         } else {
             "Ctrl+R"
         };
-        let appearance = match self.color_scheme {
-            theme::Preference::Light => IconName::Sun,
-            theme::Preference::Dark => IconName::Moon,
-            theme::Preference::System => IconName::Palette,
-        };
+        let (appearance, theme_label) = theme::toggle_action(cx);
         let divider = |cx: &Context<'_, Self>| {
             div()
                 .w(px(1.))
@@ -186,9 +179,12 @@ impl StudioRoot {
         };
         let active_job_running =
             app.is_some_and(|app| app.active_job.is_some() || app.maintenance_job.is_some());
+        let compact_actions =
+            compact && (self.page.tab() == Workspace::Albums || active_job_running);
         let heading_area = h_flex()
+            .flex_none()
             .min_w(gpui::rems(8.))
-            .gap_3()
+            .when_else(compact_actions, Styled::gap_1, Styled::gap_3)
             .child(
                 div()
                     .id("workspace-heading")
@@ -200,69 +196,90 @@ impl StudioRoot {
                     .child(tr(self.page.tab().label())),
             )
             .when(self.page.tab() == Workspace::Albums, |row| {
-                row.child(self.render_album_navigation(cx))
+                row.child(div().occlude().child(self.render_album_navigation(cx)))
             });
         div()
             .debug_selector(|| "studio-toolbar".into())
             .relative()
+            .flex()
+            .items_stretch()
             .flex_none()
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                Toolbar::new("studio-action-bar")
-                    .px_5()
-                    .min_h_10()
-                    .py_1()
-                    .flex_none()
-                    .flex_wrap()
-                    .justify_between()
-                    .gap_2()
-                    .content(heading_area)
-                    .content(self.launcher_button(compact, cx))
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    // Only the heading and unoccupied space should return HTCAPTION.
+                    .when(cfg!(windows), |bar| {
+                        bar.window_control_area(gpui::WindowControlArea::Drag)
+                    })
                     .child(
-                        ToolbarGroup::new("studio-workspace-actions")
-                            .min_w_0()
+                        Toolbar::new("studio-action-bar")
+                            .px_5()
+                            .when(cfg!(windows), Styled::pr_2)
+                            .min_h_10()
+                            .py_1()
+                            .w_full()
                             .flex_wrap()
-                            .gap_1p5()
-                            .content(
-                                Button::new("studio-theme")
-                                    .ghost()
-                                    .icon(appearance)
-                                    .accessibility_label(self.color_scheme.label())
-                                    .tooltip(self.color_scheme.label())
-                                    .debug_selector(|| "studio-theme".to_owned())
-                                    .on_click(cx.listener(|studio, _, window, cx| {
-                                        studio.cycle_theme(window, cx);
-                                    })),
-                            )
-                            .content(
-                                Button::new("refresh-studio")
-                                    .ghost()
-                                    .track_focus(&self.dashboard.read(cx).refresh_focus)
-                                    .icon(IconName::RefreshCw)
-                                    .accessibility_label(tr("Refresh Studio"))
-                                    .debug_selector(|| "refresh-studio".into())
-                                    .map(|button| {
-                                        theme::shortcut_tooltip(
-                                            button,
-                                            refresh_hint,
-                                            tr("Refresh Studio"),
+                            .justify_between()
+                            .when_else(compact_actions, Styled::gap_1, Styled::gap_2)
+                            .content(heading_area)
+                            .content(self.launcher_button(compact, cx).occlude())
+                            .child(
+                                ToolbarGroup::new("studio-workspace-actions")
+                                    .flex_none()
+                                    .when_else(compact_actions, Styled::gap_1, Styled::gap_1p5)
+                                    .content(
+                                        Button::new("studio-theme")
+                                            .ghost()
+                                            .occlude()
+                                            .icon(appearance)
+                                            .accessibility_label(theme_label)
+                                            .tooltip(theme_label)
+                                            .debug_selector(|| "studio-theme".to_owned())
+                                            .on_click(cx.listener(|studio, _, window, cx| {
+                                                studio.toggle_theme(window, cx);
+                                            })),
+                                    )
+                                    .content(
+                                        Button::new("refresh-studio")
+                                            .ghost()
+                                            .occlude()
+                                            .track_focus(&self.dashboard.read(cx).refresh_focus)
+                                            .icon(IconName::RefreshCw)
+                                            .accessibility_label(tr("Refresh Studio"))
+                                            .debug_selector(|| "refresh-studio".into())
+                                            .map(|button| {
+                                                theme::shortcut_tooltip(
+                                                    button,
+                                                    refresh_hint,
+                                                    tr("Refresh Studio"),
+                                                )
+                                            })
+                                            .on_click(cx.listener(|studio, _, window, cx| {
+                                                studio.refresh_status(window, cx);
+                                            })),
+                                    )
+                                    .content(divider(cx))
+                                    .content(self.render_activity_button(
+                                        compact_actions,
+                                        library_locked,
+                                        active_job_running,
+                                        cx,
+                                    ))
+                                    .content(
+                                        DashboardPane::controls(
+                                            &self.dashboard,
+                                            compact_actions,
+                                            cx,
                                         )
-                                    })
-                                    .on_click(cx.listener(|studio, _, window, cx| {
-                                        studio.refresh_status(window, cx);
-                                    })),
-                            )
-                            .content(divider(cx))
-                            .content(self.render_activity_button(
-                                compact && self.page.tab() == Workspace::Albums,
-                                library_locked,
-                                active_job_running,
-                                cx,
-                            ))
-                            .content(DashboardPane::controls(&self.dashboard, cx)),
+                                        .occlude(),
+                                    ),
+                            ),
                     ),
             )
+            .when(cfg!(windows), |bar| bar.child(window_controls(cx)))
             .child(self.navigation_cue.clone())
     }
 
@@ -275,6 +292,7 @@ impl StudioRoot {
     ) -> Button {
         Button::new("open-activity")
             .ghost()
+            .occlude()
             .track_focus(&self.activity_button_focus)
             .icon(if library_locked {
                 IconName::TriangleAlert
@@ -353,7 +371,7 @@ impl Render for StudioRoot {
         let width = content_viewport(window).width;
         let compact = width < px(COMPACT_RAIL_BREAKPOINT);
         // An expanded rail can still leave the Albums tabs short of space at 18px.
-        let compact_toolbar = compact || width - px(STUDIO_RAIL_WIDTH) < window.rem_size() * 56.;
+        let compact_toolbar = compact || width - px(STUDIO_RAIL_WIDTH) < window.rem_size() * 61.;
         let logo = self.scaled_logo(window, cx);
         let blocked = dialog_open || shell_overlay_open;
         let rail = self.render_rail_shell(logo, compact, blocked, window, cx);
@@ -483,8 +501,7 @@ impl StudioRoot {
             .into_iter()
             .all(|extent| extent > px(0.) && extent.as_f32().is_finite())
         {
-            self.render_rail(logo, compact, window, cx)
-                .into_any_element()
+            self.render_rail(compact, window, cx).into_any_element()
         } else {
             div().into_any_element()
         };
@@ -494,9 +511,16 @@ impl StudioRoot {
             .debug_selector(|| "studio-rail".into())
             .relative()
             .flex()
+            .flex_col()
             .flex_none()
+            .w(if compact {
+                gpui_component::sidebar::COLLAPSED_WIDTH
+            } else {
+                px(STUDIO_RAIL_WIDTH)
+            })
             .h_full()
-            .child(rail)
+            .child(Self::rail_brand(logo, compact, cx))
+            .child(div().flex_1().min_h_0().child(rail))
             .when(shield_input, |shell| {
                 shell.child(loupe_input_shield("studio-loupe-rail-shield"))
             })
@@ -597,6 +621,47 @@ fn render_scaled_logo_inner(target_px: u32) -> Arc<gpui::RenderImage> {
         bgra
     };
     Arc::new(gpui::RenderImage::new([image::Frame::new(resized_bgra)]))
+}
+
+// The fixed-size host has no Maximize action. As in Kit's TitleBar, native
+// hit testing dispatches Minimize and WM_CLOSE through the window close guard.
+fn window_controls(cx: &App) -> impl IntoElement {
+    use gpui::WindowControlArea::{Close, Min};
+    let button = |id: &'static str, label, icon, area| {
+        h_flex()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Button)
+            .aria_label(label)
+            .window_control_area(area)
+            .w_11()
+            .h_full()
+            .justify_center()
+            .hover(|style| {
+                if area == Close {
+                    style
+                        .bg(cx.theme().danger)
+                        .text_color(cx.theme().danger_foreground)
+                } else {
+                    style.bg(cx.theme().secondary_hover)
+                }
+            })
+            .child(Icon::new(icon).small())
+    };
+    h_flex()
+        .flex_none()
+        .child(button(
+            "studio-window-minimize",
+            tr("Minimize"),
+            IconName::WindowMinimize,
+            Min,
+        ))
+        .child(button(
+            "studio-window-close",
+            tr("Close"),
+            IconName::WindowClose,
+            Close,
+        ))
 }
 
 fn loupe_input_shield(id: &'static str) -> impl IntoElement {
