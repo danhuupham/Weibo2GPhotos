@@ -226,6 +226,10 @@ impl ListDelegate for AlbumRoster {
                                 .justify_center()
                                 .bg(cx.theme().muted)
                                 .text_color(cx.theme().muted_foreground)
+                                .when(active, |tile| {
+                                    tile.bg(cx.theme().list_highlight_foreground.opacity(0.14))
+                                        .text_color(cx.theme().foreground)
+                                })
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(monogram)
                                 .when_some(entry.cover_needs, |badge, needs_cover| {
@@ -263,7 +267,7 @@ impl ListDelegate for AlbumRoster {
                                     div()
                                         .w_full()
                                         .truncate()
-                                        .text_xs()
+                                        .text_sm()
                                         .text_color(cx.theme().muted_foreground)
                                         .child(entry.detail),
                                 ),

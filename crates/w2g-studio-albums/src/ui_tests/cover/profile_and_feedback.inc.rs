@@ -207,6 +207,10 @@ fn check_cover_apply_geometry(cx: &mut TestAppContext, text_size: u8) -> Option<
     let stage_content = cx.debug_bounds("album-stage-content")?;
     let feedback = cx.debug_bounds("cover-feedback-zone")?;
     assert!(
+        cx.debug_bounds("add-album")?.right() <= stage_content.left(),
+        "keep the New button inside the roster"
+    );
+    assert!(
         first_album.bottom() <= roster_footer.top(),
         "keep the roster usable"
     );

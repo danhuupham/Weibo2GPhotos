@@ -26,7 +26,7 @@ fn painted_upload_bars(
         window.draw(app).clear(app);
         let scale = window.scale_factor();
         let plot = plot.scale(scale);
-        let color = app.theme().success;
+        let color = app.theme().blue;
         let mut bars = window
             .painted_quads()
             .iter()
@@ -192,6 +192,7 @@ fn kit_dashboard_bar_chart_shows_uploaded_counts_and_retains_plot(cx: &mut gpui:
         .expect("native Kit bar chart");
     assert_eq!(plot.size.height, CHART_PLOT_HEIGHT);
     let labels = read_plot_label(cx);
+    assert!(labels.contains("Uploaded in this range: 11"));
     assert!(labels.contains("2026-01-22 · Uploaded: 0"));
     assert!(labels.contains("2026-01-23 · Uploaded: 8"));
     assert!(labels.contains("2026-01-24 · Uploaded: 3"));
@@ -225,6 +226,7 @@ fn kit_dashboard_bar_chart_shows_uploaded_counts_and_retains_plot(cx: &mut gpui:
     });
     cx.run_until_parked();
     let labels = read_plot_label(cx);
+    assert!(labels.contains("Uploaded in this range: 0"));
     assert!(labels.contains("No activity in this range."));
     assert!(cx.debug_bounds("dashboard-upload-plot").is_none());
     assert_eq!(
@@ -237,7 +239,50 @@ fn kit_dashboard_bar_chart_shows_uploaded_counts_and_retains_plot(cx: &mut gpui:
 
 #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
 #[gpui::test]
-fn dashboard_group_box_kpis_are_keyboard_routes(cx: &mut gpui::TestAppContext) {
+fn dashboard_plot_fits_beside_status_at_each_preset(cx: &mut gpui::TestAppContext) {
+    use w2g_studio_core::preferences::{Language, Style};
+
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    let (home, _studio, pane, cx) =
+        studio_loader_fixture(cx, gpui::size(px(960.), px(560.))).unwrap();
+    pane.update(cx, |pane, cx| {
+        pane.app = Some(hydrated_loader_app());
+        let mut overview = populated_chart_fixture(&home.path().join("fixture.sqlite3"));
+        let summary = &mut Arc::make_mut(&mut overview).summary;
+        summary.photos_total = 12345;
+        summary.photos_by_status.insert("no_face".into(), 12345);
+        pane.overview = Some(overview);
+        cx.notify();
+    });
+    for (width, height, size) in [(960., 560., 18), (1280., 720., 16), (1600., 900., 14)] {
+        cx.update(|window, app| {
+            let mut style = Style::current(app);
+            style.language = Language::Vi;
+            style.size = size;
+            theme::update(app, style, window.appearance());
+            app.refresh_windows();
+        });
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        cx.run_until_parked();
+        let plot = cx.debug_bounds("dashboard-upload-plot").unwrap();
+        let status = cx.debug_bounds("dashboard-photo-status").unwrap();
+        let summary = cx.debug_bounds("dashboard-metric-0").unwrap();
+        assert!(summary.bottom() < plot.top() && summary.bottom() < status.top());
+        assert!(plot.right() < status.left() && status.right() <= px(width));
+        let long = cx.debug_bounds("photo-status-share-no_face").unwrap();
+        let short = cx.debug_bounds("photo-status-share-pending").unwrap();
+        assert_eq!(long.left(), short.left());
+        assert!(long.right() <= status.right());
+        assert!(
+            plot.size.height > px(0.) && plot.bottom() <= px(height),
+            "{plot:?} at {width}x{height}"
+        );
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+#[gpui::test]
+fn dashboard_metrics_are_keyboard_routes(cx: &mut gpui::TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let runtime = DesktopRuntime::with_credential_store(
         home.path().to_path_buf(),

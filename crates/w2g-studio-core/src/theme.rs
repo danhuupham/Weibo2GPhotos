@@ -191,6 +191,14 @@ impl Drop for PaintScope {
     }
 }
 
+/// Keep secondary labels legible on the tinted sidebar and dashboard panels.
+#[must_use]
+pub fn muted_on_tint(cx: &App) -> gpui::Hsla {
+    cx.theme()
+        .muted_foreground
+        .blend(cx.theme().foreground.opacity(0.16))
+}
+
 #[must_use]
 pub fn section_title(label: &'static str) -> Div {
     div()

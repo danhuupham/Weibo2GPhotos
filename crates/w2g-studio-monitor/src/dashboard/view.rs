@@ -1,5 +1,5 @@
-use super::DashboardPane;
 use super::metrics::{photo_status, storage_size, summary_cards};
+use super::{CHART_PLOT_HEIGHT, DashboardPane};
 use crate::activity::{active_job_row, last_job_row};
 use gpui::prelude::*;
 use gpui::{
@@ -15,7 +15,7 @@ use w2g_desktop::types::{AppStateDto, ConnectionStatus};
 use w2g_studio_core::input::content_viewport;
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::route::{SettingsSection as Section, StudioRoute, Workspace};
-use w2g_studio_core::theme::{eyebrow, numeric_font_in, paint_scope, section_title};
+use w2g_studio_core::theme::{eyebrow, muted_on_tint, numeric_font_in, paint_scope, section_title};
 
 impl DashboardPane {
     fn compact_connections(
@@ -96,17 +96,21 @@ impl DashboardPane {
             .role(Role::Button)
             .aria_label(tr("Accounts"))
             .w_full()
-            .gap_1p5()
+            .gap_3()
             .px_1p5()
             .py_2()
             .rounded_md()
             .hover(move |style| style.bg(hover))
             .on_click(on_open_accounts)
-            .text_xs()
+            .text_sm()
             .child(
                 h_flex()
                     .justify_between()
-                    .child(eyebrow(tr("Connections"), cx))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(tr("Connections")),
+                    )
                     .child(
                         Icon::new(IconName::ChevronRight)
                             .size_3()
@@ -126,17 +130,16 @@ impl DashboardPane {
                     _ => cx.theme().warning,
                 };
                 trigger = trigger.child(
-                    h_flex()
-                        .justify_between()
-                        .gap_1()
-                        .child(div().truncate().child(name))
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .flex_none()
-                                .child(div().size_1p5().rounded_full().bg(color))
-                                .child(div().text_color(color).child(tr(status.label()))),
-                        ),
+                    v_flex().child(name).child(
+                        h_flex()
+                            .gap_1p5()
+                            .child(div().size_1p5().rounded_full().bg(color))
+                            .child(
+                                div()
+                                    .text_color(muted_on_tint(cx))
+                                    .child(tr(status.label())),
+                            ),
+                    ),
                 );
             }
         }
@@ -152,8 +155,8 @@ impl DashboardPane {
                 h_flex()
                     .justify_between()
                     .px_1p5()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_sm()
+                    .text_color(muted_on_tint(cx))
                     .child(tr("Database"))
                     .child(numeric_font_in(div().child(storage_size(bytes)), cx)),
             );
@@ -169,8 +172,11 @@ impl Render for DashboardPane {
         let overview = self.overview.as_ref().map(|data| &data.summary);
         let loading = self.overview_loading();
         let placeholder = cx.theme().skeleton;
-        let width = content_viewport(window).width;
-        let wide = width >= px(900.);
+        let viewport = content_viewport(window);
+        let wide = viewport.width >= px(900.);
+        // Reserve space for the toolbar, library summary and chart controls at the current zoom.
+        let rem = window.rem_size();
+        let plot_height = (viewport.height - rem * 26.).clamp(rem * 7., CHART_PLOT_HEIGHT);
         let is_new = self.app.as_ref().is_some_and(|app| !app.db_exists);
         let mut body = v_flex().gap_4().px_5().pt_4().pb_5();
         if let Some(app) = &self.app {
@@ -225,19 +231,24 @@ impl Render for DashboardPane {
                 .child(
                     div()
                         .flex()
-                        .gap_4()
-                        .when_else(wide, Styled::items_stretch, Styled::flex_col)
+                        .gap_5()
+                        .when_else(wide, Styled::items_start, Styled::flex_col)
                         .child(
                             v_flex()
-                                .flex_1()
+                                .when(wide, Styled::flex_1)
                                 .min_w_0()
-                                .child(self.chart(&entity, cx).flex_1()),
+                                .child(self.chart(&entity, plot_height, cx)),
                         )
                         .child(
-                            photo_status(overview, loading, placeholder, &entity, cx)
-                                .when(wide, |status| {
-                                    status.w(gpui::relative(0.34)).min_w(px(300.)).flex_none()
-                                }),
+                            photo_status(overview, loading, placeholder, &entity, cx).when(
+                                wide,
+                                |status| {
+                                    status
+                                        .w(gpui::relative(0.34))
+                                        .min_w(gpui::rems(18.))
+                                        .flex_none()
+                                },
+                            ),
                         ),
                 )
             }))
@@ -267,10 +278,7 @@ fn library_setup_step(
         .min_w(px(220.))
         .items_start()
         .gap_3()
-        .p_3()
-        .rounded_md()
-        .border_1()
-        .border_color(cx.theme().border)
+        .py_2()
         .child(
             h_flex()
                 .size_6()
@@ -278,7 +286,7 @@ fn library_setup_step(
                 .justify_center()
                 .rounded_full()
                 .bg(fill)
-                .text_xs()
+                .text_sm()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(ink)
                 .when_else(
@@ -303,7 +311,7 @@ fn library_setup_step(
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .child(detail),
                 ),
@@ -341,7 +349,7 @@ fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) ->
             });
         });
     GroupBox::new()
-        .outline()
+        .fill()
         .id("dashboard-library-setup")
         .content_style(gpui::StyleRefinement::default().gap_4().p_5())
         .child(
@@ -548,7 +556,7 @@ pub(super) fn route_control(
     cx: &App,
 ) -> Stateful<Div> {
     let entity = entity.clone();
-    let hover = cx.theme().list_hover;
+    let hover = cx.theme().foreground.opacity(0.065);
     let selected = cx.theme().list_active;
     let accent = cx.theme().primary;
     div()

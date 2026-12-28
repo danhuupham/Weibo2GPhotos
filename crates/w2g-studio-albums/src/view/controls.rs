@@ -5,7 +5,7 @@ use crate::view::review_dialog::album_action_handler;
 use crate::{AlbumProblem, AlbumsPane, ReviewReturnFocus, scoped_sync_request};
 use gpui::prelude::*;
 use gpui::{Context, Div, Role, SharedString, Stateful, Window, div, px};
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _};
@@ -66,7 +66,7 @@ impl AlbumsPane {
                             )
                             .children(source_detail.map(|text| {
                                 div()
-                                    .text_xs()
+                                    .text_sm()
                                     .text_color(cx.theme().muted_foreground)
                                     .whitespace_nowrap()
                                     .child(text)
@@ -168,16 +168,20 @@ impl AlbumsPane {
                         }
                     },
                 )
+                .ghost()
                 .debug_selector(|| "inspect-album-plan".into()),
             )
-            .child(button(
-                "view-album-photos",
-                tr("View Photos"),
-                has_selection,
-                false,
-                cx,
-                |pane, _, cx| pane.relay_photos(cx),
-            ))
+            .child(
+                button(
+                    "view-album-photos",
+                    tr("View Photos"),
+                    has_selection,
+                    false,
+                    cx,
+                    |pane, _, cx| pane.relay_photos(cx),
+                )
+                .ghost(),
+            )
     }
 
     pub(crate) fn change_stage(

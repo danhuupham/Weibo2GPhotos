@@ -136,6 +136,9 @@ impl Render for SettingsPane {
                     h_flex()
                         .flex_none()
                         .flex_wrap()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().sidebar)
                         .gap_2()
                         .p_3()
                         .child(
