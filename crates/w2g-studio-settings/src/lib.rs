@@ -7,6 +7,7 @@ mod actions;
 mod credentials;
 mod google_auth;
 mod google_signin;
+mod library;
 mod pickers;
 mod search;
 mod state;
@@ -72,6 +73,7 @@ pub struct SettingsPane {
     visible_page: Rc<std::cell::Cell<Option<Section>>>,
     original: Option<Style>,
     runtime: DesktopRuntime,
+    library: Vec<library::Draft>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub app: Option<AppStateDto>,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]

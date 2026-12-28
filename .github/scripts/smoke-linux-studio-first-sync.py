@@ -157,7 +157,7 @@ class Inputs:
         keyboard.command("xdotool", "key", "--clearmodifiers", {"albums": "alt+5", "activity": "ctrl+j"}[name])
 
     def default_cancel(self, dialog):
-        if dialog not in (sync.BIND, sync.PREVIEW):
+        if dialog != sync.BIND:
             raise RuntimeError("unknown first-sync review")
         title = sync.REVIEW_TITLES[dialog]
         cancel = (title, Atspi.Role.PUSH_BUTTON, "Cancel")

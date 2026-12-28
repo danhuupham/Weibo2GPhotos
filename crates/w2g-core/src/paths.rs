@@ -96,6 +96,26 @@ pub fn resolve_path_from_root(project_root: &Path, p: &Path) -> PathBuf {
     normalize_lexical_or_canonical(&joined)
 }
 
+/// Return the sibling OS lock path for read-modify-write edits to a config file.
+#[must_use]
+pub fn resolve_config_lock_path(config_path: &Path) -> PathBuf {
+    let resolved = resolve_path(config_path);
+    let parent = resolved
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let lock_name = match resolved
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+    {
+        Some(name) if name.starts_with('.') => format!("{name}.lock"),
+        Some(name) => format!(".{name}.lock"),
+        None => ".config.toml.lock".to_owned(),
+    };
+    parent.join(lock_name)
+}
+
 /// Resolve a relative path against the current working directory.
 #[must_use]
 pub fn resolve_path(p: &Path) -> PathBuf {

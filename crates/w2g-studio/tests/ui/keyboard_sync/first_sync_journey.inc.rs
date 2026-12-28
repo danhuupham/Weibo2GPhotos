@@ -151,22 +151,11 @@ fn preview_profile(
 ) -> TestResult {
     let db = &fixture.db;
     let remote = &fixture.remote;
-    activate(cx, "Preview sync…")?;
-    let cancel = pane.read_with(cx, |pane, _| pane.cancel_focus.clone());
+    activate(cx, "Check Weibo photos")?;
     require(
-        cx.update(|window, _| cancel.is_focused(window)),
-        "Preview review defaults to Cancel",
+        pane.read_with(cx, |pane, _| pane.confirmation.is_none()),
+        "Checking Weibo should start directly",
     )?;
-    require(
-        pane.read_with(cx, |pane, _| {
-            matches!(
-                &pane.confirmation, Some(Confirmation::Preview { name, sources, .. })
-                    if name == FIRST && sources == &[SOURCE]
-            )
-        }),
-        "Preview review must contain only the selected saved source",
-    )?;
-    activate(cx, "Confirm")?;
     wait_until(cx, "read-only preview", |cx| {
         Ok(pane.read_with(cx, |pane, _| {
             matches!(

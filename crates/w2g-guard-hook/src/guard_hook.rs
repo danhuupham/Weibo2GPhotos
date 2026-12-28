@@ -1,10 +1,10 @@
 //! Self-contained `PreToolUse` safety hook: evaluates `PreToolUse` JSON
 //! (`toolCall` or `tool_name`/`tool_input`, `Path`/`path`/`file_path`
 //! style aliases) for shell, file-write/edit, and file-read tools and
-//! emits `{"decision":"allow"|"deny"|"force_ask", ...}`. The state
-//! database (`state.sqlite3`) stays blocked outside CLI maintenance.
+//! emits `{"decision":"allow"|"deny"|"force_ask", ...}` for the selected library.
 
 mod evaluate;
+mod library;
 mod path_rules;
 mod protocol;
 mod shell_rules;

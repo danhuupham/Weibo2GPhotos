@@ -83,14 +83,47 @@ defaults** previews appearance defaults without changing your language. The
 [format](design/desktop-studio-ui.md#appearance-and-language) includes only
 appearance and language, not your installed font list.
 
-On Windows, open **General** to change login startup or close-to-tray
-behavior. Select **Save General** to apply those choices or **Revert Draft**
-to restore their saved values. **Sync & schedules** has its own Save and
-Revert controls. Saving one page leaves other drafts untouched. On
-Linux, **General** explains why the app exits when its window closes.
-**Storage & diagnostics** shows the local database path, the configuration file
-path, and sanitized diagnostics. Quit Studio before editing its configuration
-file.
+### Which settings can I edit in Studio?
+
+Use the save button on the current page or **Ctrl+S** to apply its changes.
+**Revert Draft** restores the saved values on that page. Other drafts stay untouched.
+
+| Where to edit | What changes | Where it is saved |
+| --- | --- | --- |
+| **General** on Windows | Close to tray | `close_to_tray` under `[desktop]` in `config.toml` |
+| **General** on Windows | Launch at sign-in | Windows startup entry |
+| **Sync & schedules** | Live Feed Watch, sync and cleanup timers | `[desktop]` in `config.toml` |
+| **Sync & schedules** → **Scheduled Cleanup** | Selecting an Archive mode and saving allows moving tracked photos from Archive to Trash across all albums | `scheduled_cleanup` and `scheduled_archive_allow_all_albums` under `[search_trash]` in `config.toml` |
+| **Photo defaults** | Face filters, aspect ratios, favorites and metadata | `[screening]`, `[favorites]` and `[metadata]` |
+| **Duplicates** | Distance limits, UID overrides and how to handle duplicates | `[phash]` and `[safety]` |
+| **Trash rules** | Collections, keyword rules, album filters and permissions for scheduled cleanup | `[search_trash]` |
+| **Performance** | Workers, memory, page delay and feed discovery | `[runtime]` and `[discovery]` |
+| **Albums** → **Profile** → **Screening and favorites** | Portrait filters and favorite rules for the selected album | Album overrides in `state.sqlite3` |
+
+### Set up Trash rules
+
+1. Choose collections from the list or add keywords. Remove unsupported
+   entries from an older configuration before saving.
+2. Limit the search to specific albums. Enter one album per line. An empty
+   include list matches no albums. Switching off **Limit to included albums**
+   removes that limit. Exclusions win and keyword filters can narrow the scope.
+3. Check the counts for manual and scheduled searches. These count eligible
+   sources, not photos. Allow unrestricted scheduled searches only if intended.
+   Save the rules, then use **Edit schedule** to set the mode and timing.
+
+**Archive to Trash** covers all tracked archived photos, including manually
+archived items. Search filters do not apply. Selecting an Archive mode and
+saving the schedule grants this permission.
+
+See [Edit global settings](cli-and-automation.md#edit-global-settings) for CLI
+examples and [TOML sections](design/configuration-and-profiles.md#toml-sections)
+for defaults.
+
+**Settings** → **Storage & diagnostics** shows the database and configuration
+paths and sanitized diagnostics. Copy the configuration path, wait for active
+jobs to finish and quit Studio before editing the file. On Linux, closing the
+window exits Studio. On Windows, choose **Quit Weibo2GPhotos** from the tray
+if Studio is still running.
 
 ## Review activity and recover photos
 
@@ -160,12 +193,12 @@ you specified another filename. In `status --json`, compare `db_path` with
 
 ### The preview reports uploads
 
-In a [CLI dry run](cli-and-automation.md#preview-one-album), the
+In a [CLI dry run](cli-and-automation.md#inspect-one-album), the
 [upload counter](../crates/w2g-sync/src/scheduler/streaming_upload.rs) counts
 photos that passed screening. No photos go to Google Photos. Discovery can still
 save the next page cursor and
 [pending photos](design/storage-and-run-safety.md#the-queue). A later live sync
-can upload those photos even with `--wall-pages 1`. Studio's **Preview sync…**
+can upload those photos even with `--wall-pages 1`. Studio's **Check Weibo photos**
 reports counts from the first Weibo wall page per saved source. It does not
 screen, queue, or estimate uploads.
 
@@ -221,8 +254,7 @@ Never include cookies or credentials in prompts.
    it.
 3. Inspect and
    [explicitly bind](cli-and-automation.md#bind-a-google-photos-destination)
-   the chosen Google Photos destination with `album bind`, then
-   [preview the sync](cli-and-automation.md#preview-one-album) before uploading.
+   the chosen Google Photos destination with `album bind`.
 
 ## Inspect albums and photos
 

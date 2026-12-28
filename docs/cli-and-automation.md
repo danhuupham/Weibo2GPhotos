@@ -2,7 +2,8 @@
 
 [Project home](../README.md) ·
 [Bind a destination](#bind-a-google-photos-destination) ·
-[Preview one album](#preview-one-album) ·
+[Inspect one album](#inspect-one-album) ·
+[Settings](#edit-global-settings) ·
 [Screening & metadata](#choose-a-photo-screening-mode) ·
 [Studio CLI equivalents](#use-studio-workflows-from-the-cli) ·
 [Schedules & startup](#configure-schedules-and-windows-startup-from-the-cli) ·
@@ -47,16 +48,15 @@ Keep the same app home and album name for the following steps. In PowerShell,
 
    Creation uses the local title and refuses an existing exact-title match.
    After saving the new ID, the command sets **Newest first**. If sorting fails,
-   the binding stays saved. Preview the
-   [sort retry](design/metadata-and-covers.md#album-sort-order) with
-   `set-sort-order --album "Event Archive" --dry-run`. Check every target before
-   removing `--dry-run` because the command includes all year shards. Binding an
+   the binding stays saved. The
+   [sort retry](design/metadata-and-covers.md#album-sort-order) applies to
+   all year shards, so check the target before retrying. Binding an
    existing ID preserves its order. An existing remote album can have a
    different title if you know its exact ID. Keep any valid saved ID; changing
    it requires `--replace` and an explicit choice of where future uploads should
    go. A successful read check does not grant write access.
 
-## Preview one album
+## Inspect one album
 
 **Inspect the plan without running anything.** In Studio, choose **Inspect
 sync plan** in the Quick launcher for all sources, or **Inspect plan** in an
@@ -72,8 +72,7 @@ The plan reads local state only: it does not read provider credentials, start a
 job, update the queue or verify remote access. Local album numbers and saved
 Google album IDs are shown separately. Pending counts are a snapshot, not a
 prediction. Missing or conflicting bindings block remote writes; a saved ID
-must still pass the access check at execution. Add `--dry-run` to `--plan`
-to inspect dry-run permissions **without** starting discovery. JSON and TOON
+must still pass the access check at execution. JSON and TOON
 use the discriminator `kind: "sync_run_plan"`; these reports are not
 execution receipts.
 With explicit `--uids`, the request targets one local album. For UIDs
@@ -84,27 +83,43 @@ an existing UID to that album. The plan reports the image-wall page ceiling
 (the CLI default and `--wall-pages 0` mean no explicit cap). This is not
 the number of pages that discovery will find.
 
-In Studio, select the saved profile under **Albums** and choose **Preview
-sync…**. Check the saved sources and destination, then confirm. Studio reads the
-first Weibo wall page per saved source. It counts untracked photo IDs, IDs
-tracked for this or another source, and entries without a photo ID. It does not
-screen photos, save pending items, or contact Google Photos. The Weibo session
-can refresh as usual.
+For a quick source check in Studio, select a saved profile under **Albums** and
+choose **Check Weibo photos**. Studio reads the first Weibo wall page per saved
+source and counts tracked, untracked and missing photo IDs. This can refresh
+the Weibo session. It does not screen photos, add pending items or contact
+Google Photos.
 
-To test screening in the CLI instead, replace `Event Archive` with the saved
-album name in this PowerShell example:
+Use `sync --dry-run` only to test screening. It contacts Weibo and can save
+discovery progress and [pending photos](design/storage-and-run-safety.md#the-queue)
+in `state.sqlite3`. A later live sync can upload those photos. The `uploaded`
+count estimates uploads without writing to Google Photos.
+
+## Edit global settings
+
+`config show` displays saved settings with defaults for omitted fields. It
+can include private album names, UIDs and search terms. It does not show the
+normalized runtime configuration: for example, a repeated collection is
+listed as saved but selected only once at runtime. `config collections`
+lists all accepted choices.
 
 ```powershell
-$w2g = './target/release/weibo2gphotos.exe'
-& $w2g sync --dry-run --wall-pages 1 --album "Event Archive"
+& $w2g config show
+& $w2g config collections
+& $w2g config set runtime.cpu_threads=4 'metadata.mode="preserve"'
+& $w2g config set --collection "Screenshots & recordings" --collection "Receipts"
 ```
 
-The CLI dry run contacts Weibo, reads up to one image-wall page per account and
-checks which photos pass the selected screening mode. It does not check Google
-Photos write access or change the remote library. It can save discovery progress
-and [pending photos](design/storage-and-run-safety.md#the-queue) in
-`state.sqlite3`. A later live sync can upload those photos. In the preview
-summary, `uploaded` counts photos that would be uploaded.
+`config set` validates and saves all changes together. Each `section.key=value`
+takes a TOML value. Arrays and tables replace the entire field. Use
+`--unset section.key` to restore its default. All three commands support
+`--json` and `--toon`.
+
+Repeat `--collection` once per choice to replace the selection in that order,
+including any unsupported entries. Use `--unset search_trash.collections` to
+clear it. Changes can affect the next scheduled cleanup.
+
+`config set`, `schedule set` and `photo set-cover` save locally as soon as they
+succeed. They reject `--dry-run` without saving anything.
 
 ## Choose a photo screening mode
 
@@ -201,14 +216,13 @@ number of posts scanned.
 
 ```bash
 "$w2g" schedule show --json
-"$w2g" schedule set --sync on --sync-at 08:00,18:30 --dry-run --json
 "$w2g" schedule set --sync on --sync-at 08:00,18:30 --json
 "$w2g" schedule run --apply --json
 ```
 
 Only the selected settings change; surrounding TOML comments are kept. Enabling
 Sync or scheduled cleanup requires at least one fixed time or a nonzero hourly
-interval, even in a dry run. If a saved schedule has neither, add a time or turn
+interval. If a saved schedule has neither, add a time or turn
 it off with `schedule set --sync off` or `schedule set --trash off`. Use an
 empty `--sync-at` or `--trash-at` to clear fixed times, use `0` to turn off an
 hourly interval, and use `--cleanup-mode` (`search-and-trash`,

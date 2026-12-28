@@ -1,9 +1,9 @@
 # Weibo2GPhotos agent guide
 
-- Never delete or externally modify `state.sqlite3`, or expose credentials
-  and personal media. Use synthetic fixtures, mocks and temporary databases
-  for development. Follow [storage and run safety](docs/design/storage-and-run-safety.md)
-  for schema upgrades, resets, locking and recovery. Check `auth status` before
+- Never delete or externally modify a real library's database or sidecars,
+  or expose credentials and personal media. Use synthetic fixtures, mocks
+  and isolated temporary databases for development. Follow [storage and run safety](docs/design/storage-and-run-safety.md)
+  for schema checks, resets, locking and recovery. Check `auth status` before
   authorized live checks.
 - Find the owner in the [codebase map](docs/CODEBASE_MAP.md) and follow the
   [architecture boundaries](docs/design/architecture.md). Use the

@@ -47,7 +47,6 @@ struct PhotoShowJson<'a> {
 #[derive(Serialize)]
 struct PhotoSetCoverJson<'a> {
     ok: bool,
-    dry_run: bool,
     db_path: String,
     uid: &'a str,
     pid: &'a str,
@@ -370,37 +369,22 @@ pub(crate) fn cmd_photo_set_cover(
     }
     let db = ReadOnlyDb::open(db_path)?;
     let uid = resolve_photo_uid(&db, pid, args.uid.as_deref())?;
-    let Some((resolved_album_name, media_key)) = db.resolve_photo_cover_target(&uid, pid)? else {
-        return Err(invalid_input(format!(
-            "Photo {uid}:{pid} cannot be a cover: it must be uploaded, belong to an album, and have a media key."
-        )));
-    };
     drop(db);
-    let album_name = if args.dry_run {
-        resolved_album_name
-    } else {
-        // Print the title of the committed pick, not the earlier read-only resolution.
-        PickerState::new(db_path.to_path_buf())
-            .pick_cover_blocking(&uid, pid)?
-            .0
-    };
+    let (target, _) =
+        PickerState::new(db_path.to_path_buf()).pick_cover_target_blocking(&uid, pid)?;
+    let album_name = target.title;
+    let media_key = target.record.media_key;
     if let Some(format) = args.output.format() {
         format.write(
             out,
             &PhotoSetCoverJson {
                 ok: true,
-                dry_run: args.dry_run,
                 db_path: db_path.display().to_string(),
                 uid: &uid,
                 pid,
                 album_name: &album_name,
                 media_key: &media_key,
             },
-        )?;
-    } else if args.dry_run {
-        writeln!(
-            out,
-            "[dry-run] would set cover for '{album_name}' -> {media_key} ({uid}:{pid})"
         )?;
     } else {
         writeln!(

@@ -2,6 +2,7 @@ use crate::state::TimerField;
 use crate::{CLEANUP_MODE_LABEL, DEFAULT_FONT_LABEL, RESET_STYLE_LABEL, WATCH_CHECK_LABEL};
 use gpui_component::setting::SelectIndex;
 use w2g_core::text::vietnamese_fold;
+use w2g_desktop::config_service::ConfigGroup;
 use w2g_studio_core::appearance::all_variant_names;
 use w2g_studio_core::preferences::{Language, Style};
 use w2g_studio_core::route::SettingsSection as Section;
@@ -21,7 +22,10 @@ impl SectionExt for Section {
 
     fn index(self) -> SelectIndex {
         SelectIndex {
-            page_ix: self as usize,
+            page_ix: Section::ALL
+                .iter()
+                .position(|item| *item == self)
+                .expect("registered settings page"),
             group_ix: None,
         }
     }
@@ -37,7 +41,7 @@ impl SectionExt for Section {
                     [terms.into(), folded.into()]
                 })
             });
-        KEYWORDS[self as usize].clone()
+        KEYWORDS[self.index().page_ix].clone()
     }
 
     fn search_terms(self) -> String {
@@ -59,6 +63,18 @@ impl SectionExt for Section {
                 "Sync & schedules scheduled cleanup archive trash interval hours times live feed watch minutes \
                  save schedule Đồng bộ và lịch chạy dọn dẹp định kỳ hẹn giờ \
                  theo dõi bảng tin phút lưu lịch"
+            }
+            Self::Library(ConfigGroup::Performance) => {
+                "runtime discovery download_ceiling upload_ceiling cpu_threads ready_pool_mb wall_page_delay feed_discovery feed_group_id tải lên tải xuống bộ nhớ bảng tin"
+            }
+            Self::Library(ConfigGroup::Photos) => {
+                "screening mode portrait all_photos face_confidence_threshold min_face_ratio solo_only multi_face_confidence_threshold enable_aspect_ratio_filter aspect_ratios favorites best_photos min_score metadata preserve curate lọc ảnh chân dung tỷ lệ yêu thích chú thích"
+            }
+            Self::Library(ConfigGroup::Duplicates) => {
+                "phash same_uid_threshold cross_uid_threshold same_uid_overrides safety check_remote_duplicates trash_displaced_duplicates chống trùng ngưỡng an toàn"
+            }
+            Self::Library(ConfigGroup::Search) => {
+                "search_trash search rules cleanup thùng rác collections keywords include_albums exclude_albums search_allow_all_albums archive_allow_all_albums từ khóa bộ sưu tập loại trừ"
             }
             Self::Storage => {
                 "Storage local files paths database SQLite diagnostics photo history \
@@ -98,6 +114,8 @@ impl SectionExt for Section {
                 "Search & Trash",
                 "Archive to Trash",
             ],
+            Self::Library(ConfigGroup::Search) => &w2g_core::config_profiles::COLLECTION_CHOICES,
+            Self::Library(_) => &[],
             Self::Storage => &[
                 "Local database",
                 "Configuration file",

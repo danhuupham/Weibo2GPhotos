@@ -7,9 +7,8 @@ use w2g_core::shutdown::StopEvent;
 use super::{
     COLLECTION_PAGE_LIMIT, DEEPEN_MAX_EXTRA_PAGES, DEFAULT_COLLECTION_MAX_PAGES, RpcBudget,
     SEARCH_KEYWORD_GAP_SEC, SEARCH_PAGE_GAP_SEC, SEARCH_PAGE_SIZE, SearchOptions, SearchPurpose,
-    SearchSourceKind, SearchWalkBlock, SearchWalkReport, collection_label_from_url,
-    collection_url_hint, decode_jspb_items_and_token, decode_proto_search_page,
-    encode_collection_search_request_from_filter, extract_collection_filter_from_url,
+    SearchSourceKind, SearchWalkBlock, SearchWalkReport, decode_jspb_items_and_token,
+    decode_proto_search_page, encode_collection_search_request_from_filter,
     extract_jspb_dedup_keys,
 };
 use crate::error::{RpcError, compact_error, is_auth_failure};
@@ -512,14 +511,14 @@ fn collect_search_sources(
             completed_sources: if blocked.is_none() { states.len() } else { 0 },
             ..SearchWalkReport::default()
         };
-        for url in collections {
+        for name in collections {
             if !report.can_continue() {
                 break;
             }
             let mut collection = SearchWalkReport::default();
-            match walk_collection_url(
+            match walk_collection(
                 client,
-                url,
+                name,
                 DEFAULT_COLLECTION_MAX_PAGES,
                 &mut options,
                 &mut collection,
@@ -532,7 +531,7 @@ fn collect_search_sources(
                     let Some(reason) = recoverable_read_failure(&err) else {
                         return Err(err);
                     };
-                    let label = collection_label_from_url(url);
+                    let label = name.to_owned();
                     log_warn(
                         "mobile.search",
                         Some("collection_read_failed"),
@@ -574,25 +573,9 @@ fn collect_search_sources(
     result
 }
 
-fn resolve_collection_source(
+fn walk_collection(
     client: &Client,
-    url: &str,
-) -> Result<Option<(String, Vec<u8>)>, RpcError> {
-    let is_documents_url =
-        (url.starts_with("https://") || url.starts_with("http://")) && url.contains("/documents/");
-    if is_documents_url {
-        Ok(Some((
-            collection_label_from_url(url),
-            extract_collection_filter_from_url(url)?,
-        )))
-    } else {
-        client.resolve_named_collection_filter(url)
-    }
-}
-
-fn walk_collection_url(
-    client: &Client,
-    url: &str,
+    name: &str,
     max_pages: usize,
     options: &mut SearchOptions<'_>,
     report: &mut SearchWalkReport,
@@ -602,7 +585,7 @@ fn walk_collection_url(
         return Ok(None);
     }
     if let Some((used, limit)) = budget_has_room(&mut options.budget) {
-        let hint = collection_url_hint(url);
+        let hint = format!("'{name}'");
         log_warn(
             "mobile.search",
             Some("collection_budget_exhausted"),
@@ -618,8 +601,8 @@ fn walk_collection_url(
         report.blocked = Some(SearchWalkBlock::Budget);
         return Ok(None);
     }
-    let Some((label, filter_bytes)) = resolve_collection_source(client, url)? else {
-        let hint = collection_url_hint(url);
+    let Some((label, filter_bytes)) = client.resolve_named_collection_filter(name)? else {
+        let hint = format!("'{name}'");
         log_warn(
             "mobile.search",
             Some("collection_not_found"),
@@ -628,9 +611,7 @@ fn walk_collection_url(
                 "Utility collection {hint} was not found in Google Photos clusters; skipping."
             ),
         );
-        report
-            .unavailable_collections
-            .push(collection_label_from_url(url));
+        report.unavailable_collections.push(name.to_owned());
         return Ok(None);
     };
     let keys = walk_collection_pages(client, &label, &filter_bytes, max_pages, options, report)?;
@@ -760,10 +741,10 @@ fn walk_collection_pages(
     Ok(keys)
 }
 
-/// Walk utility collections (plain names or `/documents/...` URLs) via binary Protobuf `PhotosSearchItems`.
+/// Walk selected utility collections via binary Protobuf `PhotosSearchItems`.
 pub fn collect_collection_dedup_keys<F>(
     client: &Client,
-    urls: &[String],
+    names: &[String],
     mut options: SearchOptions<'_>,
     mut on_result: F,
 ) -> Result<SearchWalkReport, RpcError>
@@ -776,10 +757,10 @@ where
     } else {
         options.max_pages
     };
-    for url in urls {
+    for name in names {
         let mut collection = SearchWalkReport::default();
         if let Some((label, keys)) =
-            walk_collection_url(client, url, effective_max, &mut options, &mut collection)?
+            walk_collection(client, name, effective_max, &mut options, &mut collection)?
             && collection.pages_read != 0
         {
             on_result(label, keys);

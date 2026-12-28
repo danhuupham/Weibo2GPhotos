@@ -176,6 +176,7 @@ pub(super) fn dispatch_with_io(
             args,
             &mut io,
         ),
+        Commands::Config(args) => args.run(&paths.config_path, &mut io),
         Commands::Startup(args) => schedule::startup(
             &paths.app_home,
             cli.config.is_some() || cli.db.is_some(),

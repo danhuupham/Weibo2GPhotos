@@ -64,7 +64,6 @@ impl AlbumsPane {
 
     pub(crate) fn cancel_return_focus(&self) -> ReviewReturnFocus {
         match self.confirmation {
-            Some(Confirmation::Preview { .. }) => ReviewReturnFocus::PreviewSync,
             Some(Confirmation::Bind { .. }) => ReviewReturnFocus::BindDestination,
             Some(Confirmation::Remove { .. }) => ReviewReturnFocus::RemoveProfile,
             Some(Confirmation::ApplyCovers { .. }) => ReviewReturnFocus::ApplyCovers,
@@ -79,7 +78,6 @@ impl AlbumsPane {
         cx: &mut gpui::App,
     ) {
         let focus = match target {
-            ReviewReturnFocus::PreviewSync if self.can_review_preview() => &self.preview_focus,
             ReviewReturnFocus::BindDestination if self.can_review_binding(cx) => &self.bind_focus,
             ReviewReturnFocus::RemoveProfile if self.can_remove_profile() => &self.remove_focus,
             ReviewReturnFocus::ApplyCovers
@@ -132,10 +130,6 @@ impl AlbumsPane {
 
     pub(crate) fn review_detail(&self, confirmation: &Confirmation) -> String {
         match confirmation {
-            Confirmation::Preview { name, sources, .. } => message(
-                "Preview “{}” · Weibo UID {} · {}. Read the first wall page for each saved source. No library changes, uploads or Google Photos access checks.",
-                &[&name, &sources.join(", "), &self.preview_destination()],
-            ),
             Confirmation::Bind {
                 name, destination, ..
             } => message(
@@ -188,7 +182,6 @@ impl AlbumsPane {
             return;
         }
         let opener = match self.cancel_return_focus() {
-            ReviewReturnFocus::PreviewSync => &self.preview_focus,
             ReviewReturnFocus::BindDestination => &self.bind_focus,
             ReviewReturnFocus::RemoveProfile => &self.remove_focus,
             ReviewReturnFocus::ApplyCovers => &self.apply_cover_focus,
@@ -201,7 +194,6 @@ impl AlbumsPane {
             _ => tr("Confirm"),
         };
         let title = match confirmation {
-            Confirmation::Preview { .. } => tr("Preview sync…"),
             Confirmation::Bind { .. } => tr("Review destination…"),
             Confirmation::Discard { .. } => tr("Discard unsaved changes?"),
             Confirmation::Remove { .. } => tr("Remove local profile"),
@@ -298,12 +290,16 @@ pub(crate) fn album_action_handler(
         let reviewing = pane.confirmation.is_some();
         let writing = pane.writing;
         let sync_starting = pane.sync_starting;
+        let checking = pane.preview_cancel.is_some();
         action(pane, window, cx);
         if pane.confirmation.is_some() {
             pane.present_confirmation(window, cx);
         } else if reviewing && pane.confirmation.is_none() {
             pane.restore_review_focus(return_focus, window, cx);
-        } else if (!writing && pane.writing) || (!sync_starting && pane.sync_starting) {
+        } else if (!writing && pane.writing)
+            || (!sync_starting && pane.sync_starting)
+            || checking != pane.preview_cancel.is_some()
+        {
             // The dispatched control becomes disabled while the request is
             // pending. Keep a mounted keyboard scope before its focus is
             // lost, rather than reclaiming focus when the worker completes.

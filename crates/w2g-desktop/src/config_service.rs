@@ -1,5 +1,8 @@
 //! Cached configuration service, atomic TOML CRUD, and DTO projection for Desktop Studio.
 
+mod library;
+pub use library::ConfigGroup;
+
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -260,9 +263,7 @@ impl ConfigService {
         maintenance: bool,
     ) -> Result<Settings, BackendError> {
         self.require_live()?;
-        let configured_albums = if !maintenance {
-            crate::app_ops::load_sync_albums(&self.db_path).map_err(db_err_to_backend)?
-        } else if self.db_path.is_file() {
+        let configured_albums = if self.db_path.is_file() {
             ReadOnlyDb::open(&self.db_path)
                 .and_then(|ro| ro.list_configured_albums())
                 .map_err(db_err_to_backend)?
@@ -391,7 +392,6 @@ impl ConfigService {
         let mut cleanup_conflict = false;
         let (saved, _, _) = edit_schedule_before_commit(
             &self.config_path,
-            false,
             |old, old_cleanup| {
                 let (desktop, cleanup, close_to_tray) = match edit {
                     SettingsEdit::General { close_to_tray } => {

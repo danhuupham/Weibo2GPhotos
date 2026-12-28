@@ -18,7 +18,7 @@ fn stale_cleanup_edit_cannot_restore_archive_or_touch_startup() {
             .scheduled_archive_allow_all_albums
     );
     // Another process changes the saved mode using the same writer as the CLI.
-    w2g_platform::desktop_config::edit_schedule_settings(&config, false, |desktop, _| {
+    w2g_platform::desktop_config::edit_schedule_settings(&config, |desktop, _| {
         Ok((
             desktop.clone(),
             CleanupModeSettings::selected(ScheduledCleanup::SearchAndTrash),
@@ -65,7 +65,7 @@ fn stale_cleanup_edit_cannot_restore_archive_or_touch_startup() {
 fn watch_only_save_preserves_cleanup_edits_from_another_process() {
     let (_home, config, runtime, mut req) = schedule_fixture();
     // CLI-style config edit after the Studio draft captured Search/1h/no fixed time.
-    w2g_platform::desktop_config::edit_schedule_settings(&config, false, |old, _| {
+    w2g_platform::desktop_config::edit_schedule_settings(&config, |old, _| {
         let mut next = old.clone();
         next.auto_trash_interval_hours = 24;
         next.auto_trash_times = vec!["05:00".to_owned()];
@@ -90,7 +90,7 @@ fn watch_only_save_preserves_cleanup_edits_from_another_process() {
 fn general_save_changes_only_requested_fields_and_schedule_preserves_current_tray() {
     let (_home, config, runtime, mut schedule) = schedule_fixture();
     // Simulate an external schedule/cleanup edit after the draft opened.
-    w2g_platform::desktop_config::edit_schedule_settings(&config, false, |old, _| {
+    w2g_platform::desktop_config::edit_schedule_settings(&config, |old, _| {
         let mut next = old.clone();
         next.auto_trash_interval_hours = 24;
         next.auto_trash_times = vec!["05:00".to_owned()];
@@ -185,7 +185,7 @@ fn tray_startup_edit_is_ordered_with_general_save_omitting_startup() {
 #[test]
 fn general_startup_failure_preserves_disk_and_partial_success_is_reported() {
     let (_home, config, runtime, _schedule) = schedule_fixture();
-    w2g_platform::desktop_config::edit_schedule_settings(&config, false, |old, mode| {
+    w2g_platform::desktop_config::edit_schedule_settings(&config, |old, mode| {
         let mut next = old.clone();
         next.close_to_tray = false;
         Ok((next, mode))

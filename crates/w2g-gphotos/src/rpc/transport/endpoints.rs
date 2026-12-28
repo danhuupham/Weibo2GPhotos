@@ -377,7 +377,7 @@ impl RpcApi {
         self.post_jspb_with_retry(&self.endpoints.search_items_url, args, false)
     }
 
-    /// Execute a binary-Protobuf `PhotosSearchItems` call (utility `/documents/...` collections; single-attempt for 1-to-1 `RpcBudget` accounting).
+    /// Execute a binary-Protobuf `PhotosSearchItems` call (utility collections; single-attempt for 1-to-1 `RpcBudget` accounting).
     pub fn search_items_proto(&self, proto_bytes: &[u8]) -> Result<Vec<u8>, RpcError> {
         let resp = self.post_rpc(
             &self.endpoints.search_items_url,

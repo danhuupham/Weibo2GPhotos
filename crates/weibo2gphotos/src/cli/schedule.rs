@@ -101,11 +101,6 @@ struct ScheduleSetArgs {
     watch_every_minutes: Option<u32>,
     #[arg(long, value_enum, help = "Set Studio's close-to-tray behavior")]
     close_to_tray: Option<Toggle>,
-    #[arg(
-        long,
-        help = "Validate and show the result without writing config.toml"
-    )]
-    dry_run: bool,
     #[command(flatten)]
     output: OutputArgs,
 }
@@ -158,7 +153,6 @@ pub(super) fn schedule(
                 &doc.desktop,
                 &doc.search_trash,
                 db_path.is_file(),
-                false,
                 false,
                 io,
             )
@@ -226,34 +220,22 @@ fn set_schedule(
     args: &ScheduleSetArgs,
     io: &mut CliIo<'_>,
 ) -> Result<i32, AppError> {
-    let _guard = if args.dry_run {
-        None
-    } else {
-        Some(acquire_config_lock(config_path)?)
-    };
+    let _guard = acquire_config_lock(config_path)?;
     let (desktop, search_trash, changed) =
-        edit_schedule_settings(config_path, args.dry_run, |old, old_cleanup| {
+        edit_schedule_settings(config_path, |old, old_cleanup| {
             let next_desktop = apply_schedule_edits(old, args)?;
             let next_cleanup = args.cleanup_mode.map_or(old_cleanup, |mode| {
                 CleanupModeSettings::selected(mode.into_mode())
             });
             Ok((next_desktop, next_cleanup))
         })?;
-    show_schedule(
-        &desktop,
-        &search_trash,
-        db_path.is_file(),
-        args.dry_run,
-        changed,
-        io,
-    )
+    show_schedule(&desktop, &search_trash, db_path.is_file(), changed, io)
 }
 
 fn show_schedule(
     settings: &DesktopSettings,
     search_trash: &SearchTrashConfig,
     db_exists: bool,
-    dry_run: bool,
     changed: bool,
     io: &mut CliIo<'_>,
 ) -> Result<i32, AppError> {
@@ -272,14 +254,11 @@ fn show_schedule(
         format.write(
             io.out,
             &serde_json::json!({
-                "ok": true, "dry_run": dry_run, "changed": changed, "schedule": schedule,
+                "ok": true, "changed": changed, "schedule": schedule,
                 "next_runs_are_estimates": true
             }),
         )?;
     } else {
-        if dry_run {
-            writeln!(io.out, "Preview; configuration was not changed.")?;
-        }
         writeln!(
             io.out,
             "Sync: {} (times: {}; every {} h; next estimate: {})",
@@ -343,7 +322,9 @@ fn run_schedule(
     validate_config_doc(&doc)?;
     let duplicate_trash_at_start = doc.safety.trash_displaced_duplicates;
     let _lock = lock_foreground_app(db_path, ForegroundMode::Scheduler)?;
-    w2g_desktop::app_ops::upgrade_state_for_startup(db_path, app_home)?;
+    if db_path.is_file() {
+        w2g_db::require_current_schema(db_path, "scheduler")?;
+    }
     let shutdown = Arc::new(GracefulShutdown::new());
     let _signal = install_signal_handler(&shutdown);
     let runtime = DesktopRuntime::new(
@@ -535,25 +516,8 @@ mod tests {
         let config = dir.path().join("config.toml");
         let db = dir.path().join("state.sqlite3");
 
-        // Missing config.toml and missing state.sqlite3: dry-run previews mode without creating files.
-        let preview_args = ScheduleArgs {
-            action: ScheduleAction::Set(ScheduleSetArgs {
-                sync: None,
-                sync_at: None,
-                sync_every_hours: None,
-                trash: None,
-                trash_at: None,
-                trash_every_hours: None,
-                cleanup_mode: Some(CleanupModeArg::Both),
-                watch: None,
-                watch_every_minutes: None,
-                close_to_tray: None,
-                dry_run: true,
-                output: OutputArgs {
-                    json: true,
-                    toon: false,
-                },
-            }),
+        let show = ScheduleArgs {
+            action: ScheduleAction::Show(OutputArgs::default()),
         };
         let mut out = Vec::new();
         let mut err = Vec::new();
@@ -563,14 +527,16 @@ mod tests {
             err: &mut err,
         };
         assert_eq!(
-            schedule(dir.path(), &config, &db, &preview_args, &mut io).unwrap(),
+            schedule(dir.path(), &config, &db, &show, &mut io).unwrap(),
             0
         );
         assert!(!config.exists());
         let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
-        assert_eq!(json["dry_run"], true);
-        assert_eq!(json["changed"], true);
-        assert_eq!(json["schedule"]["cleanup_scope"]["configured_mode"], "both");
+        assert_eq!(json["changed"], false);
+        assert_eq!(
+            json["schedule"]["cleanup_scope"]["configured_mode"],
+            "search_and_trash"
+        );
         assert!(json["schedule"]["cleanup_scope"]["allowed_mode"].is_null());
 
         // Applying persists scheduled_cleanup and text show reports mode and source counts.
@@ -587,7 +553,6 @@ mod tests {
                 watch: None,
                 watch_every_minutes: None,
                 close_to_tray: None,
-                dry_run: false,
                 output: OutputArgs::default(),
             }),
         };

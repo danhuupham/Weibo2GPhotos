@@ -7827,7 +7827,6 @@ dependencies = [
  "httpdate",
  "indexmap",
  "jiff 1.1.1",
- "percent-encoding",
  "rand 0.10.5",
  "regex",
  "reqwest 0.13.5",
@@ -7882,7 +7881,6 @@ name = "w2g-gphotos"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "percent-encoding",
  "prost",
  "rand 0.10.5",
  "reqwest 0.13.5",

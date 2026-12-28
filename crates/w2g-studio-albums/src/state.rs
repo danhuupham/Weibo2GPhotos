@@ -41,11 +41,6 @@ pub enum Destination {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[doc(hidden)]
 pub enum Confirmation {
-    Preview {
-        id: u64,
-        name: String,
-        sources: Vec<String>,
-    },
     Bind {
         id: u64,
         name: String,
@@ -72,7 +67,6 @@ impl Confirmation {
     pub const fn review_id(&self) -> u64 {
         match self {
             Self::ApplyCovers { id, .. }
-            | Self::Preview { id, .. }
             | Self::Bind { id, .. }
             | Self::Remove { id, .. }
             | Self::Discard { id, .. } => *id,

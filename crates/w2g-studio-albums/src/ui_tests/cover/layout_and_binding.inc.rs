@@ -13,9 +13,7 @@ fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAp
         pane.covers.thumbnail_stub = Some(Arc::new(|pid| {
             (pid != "fit-pid-40").then(|| border_fixture(24, 24))
         }));
-        pane.notice = Some(Ok(crate::AlbumReceipt::Label(
-            "Primary destination saved. Preview before uploading.",
-        )));
+        pane.notice = Some(Ok(crate::AlbumReceipt::Label("Primary destination saved.")));
         pane.refresh(window, cx);
     });
     cx.run_until_parked();

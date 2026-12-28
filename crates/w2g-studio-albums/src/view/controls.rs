@@ -84,7 +84,6 @@ impl AlbumsPane {
 
     fn render_album_tools(&self, cx: &mut Context<'_, Self>) -> Div {
         let has_selection = self.selected.is_some() && !self.creating;
-        let preview_enabled = self.can_review_preview();
         let sync_enabled = self.can_start_selected_sync() && self.confirmation.is_none();
         div()
             .flex()
@@ -94,13 +93,13 @@ impl AlbumsPane {
             .child(if self.preview_cancel.is_some() {
                 button(
                     "cancel-album-preview",
-                    tr("Cancel preview"),
+                    tr("Cancel check"),
                     true,
                     false,
                     cx,
                     |pane, _, cx| {
                         pane.cancel_preview();
-                        pane.notice = Some(Ok(AlbumReceipt::Label("Preview cancelled.")));
+                        pane.notice = Some(Ok(AlbumReceipt::Label("Check cancelled.")));
                         cx.notify();
                     },
                 )
@@ -108,13 +107,13 @@ impl AlbumsPane {
             } else {
                 button(
                     "preview-selected-album",
-                    tr("Preview sync…"),
-                    preview_enabled,
+                    tr("Check Weibo photos"),
+                    sync_enabled,
                     false,
                     cx,
-                    |pane, _, cx| pane.review_preview(cx),
+                    |pane, _, cx| pane.check_weibo_photos(cx),
                 )
-                .when(preview_enabled, |button| {
+                .when(sync_enabled, |button| {
                     button.track_focus(&self.preview_focus)
                 })
                 .debug_selector(|| "preview-selected-album".into())
@@ -137,7 +136,7 @@ impl AlbumsPane {
                 button(
                     "inspect-album-plan",
                     tr("Inspect plan"),
-                    preview_enabled,
+                    sync_enabled,
                     false,
                     cx,
                     |pane, window, cx| {

@@ -11,6 +11,7 @@ use std::sync::{LazyLock, Mutex};
 use w2g_core::config::{Settings, resolve_lock_path_with_root};
 use w2g_core::datetime::local_now;
 use w2g_core::logging::log_debug;
+pub use w2g_core::paths::resolve_config_lock_path;
 use w2g_core::paths::resolve_path;
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::HANDLE;
@@ -67,34 +68,10 @@ pub fn resolve_lock_path(settings: &Settings) -> PathBuf {
         .join(".weibo2gphotos.lock")
 }
 
-fn sibling_dir_lock_path(dir: &Path, fallback_name: &str) -> PathBuf {
-    let resolved = resolve_path(dir);
-    let parent = resolved
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let lock_name = match resolved
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|s| !s.is_empty())
-    {
-        Some(name) if name.starts_with('.') => format!("{name}.lock"),
-        Some(name) => format!(".{name}.lock"),
-        None => fallback_name.to_owned(),
-    };
-    parent.join(lock_name)
-}
-
 /// Return the OS lock path guarding Google Photos maintenance jobs under `app_home`.
 #[must_use]
 pub fn resolve_gphotos_maint_lock_path(app_home: &Path) -> PathBuf {
     app_home.join(".gphotos_maint.lock")
-}
-
-/// Return the sibling OS lock path guarding `config.toml` read-modify-write.
-#[must_use]
-pub fn resolve_config_lock_path(config_path: &Path) -> PathBuf {
-    sibling_dir_lock_path(config_path, ".config.toml.lock")
 }
 
 /// Acquire the short-lived sibling lock around a `config.toml` read-modify-write.

@@ -15,8 +15,6 @@ pub enum AppError {
     InvalidInput(String),
     #[error("Lock error: {0}")]
     Lock(#[from] w2g_platform::lock::LockError),
-    #[error("{0}")]
-    StartupUpgrade(#[from] w2g_desktop::app_ops::StartupUpgradeError),
     #[error("Desktop IPC error: {0}")]
     Ipc(#[from] w2g_desktop::ipc::IpcError),
     #[error("Cover error: {0}")]

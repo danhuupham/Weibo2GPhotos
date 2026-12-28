@@ -11,6 +11,7 @@ use gpui_component::{ActiveTheme, Disableable, h_flex, v_flex};
 use w2g_core::config_profiles::{
     MAX_INTERVAL_HOURS, MAX_WATCH_INTERVAL_MINUTES, MIN_WATCH_INTERVAL_MINUTES,
 };
+use w2g_desktop::config_service::ConfigGroup;
 use w2g_desktop::types::{
     AppStateDto, CleanupScopeDto, LiveWatchState, LiveWatchStatusDto, ScheduledCleanup,
 };
@@ -40,7 +41,11 @@ pub(crate) fn cleanup_view(
     };
     let Some(scope) = app.schedule.cleanup_scope else {
         return CleanupView {
-            state: if app.config_error.is_some() {
+            state: if app.config_error.as_deref()
+                == Some(w2g_core::config_profiles::UNSUPPORTED_COLLECTION)
+            {
+                tr("Open Trash rules to replace unsupported collections.")
+            } else if app.config_error.is_some() {
                 tr("Cleanup blocked: fix the errors in config.toml.")
             } else {
                 tr("Saved cleanup scope is unavailable.")
@@ -95,7 +100,7 @@ pub(crate) fn cleanup_search_state(
                 "Effective scope: Archive to Trash only. No search keywords or collections configured in config.toml.",
             )
         } else {
-            tr("Cleanup blocked: add search keywords or collections in config.toml.")
+            tr("To enable cleanup, add keywords or collections in Trash rules.")
         };
         (text.to_owned(), true)
     } else if scope.active_search_sources == 0 {
@@ -423,6 +428,23 @@ impl SettingsPane {
                     .flex_wrap()
                     .justify_between()
                     .child(self.toggle_control(id, label, toggle, window, cx))
+                    .when(cleanup.is_some(), |row| {
+                        row.child(
+                            button(
+                                "edit-trash-rules",
+                                tr("Edit Trash rules"),
+                                !modal_open(window, cx),
+                                cx.listener(|pane, _, window, cx| {
+                                    pane.open_section(
+                                        Section::Library(ConfigGroup::Search),
+                                        window,
+                                        cx,
+                                    )
+                                }),
+                            )
+                            .debug_selector(|| "edit-trash-rules".into()),
+                        )
+                    })
                     .children(next.map(|s| note(message("Next {}", &[&display_stamp(s)]), cx))),
             )
             .child(
@@ -477,6 +499,15 @@ impl SettingsPane {
                     cx,
                 ))
             };
+            let unsaved = self
+                .library
+                .iter()
+                .any(|d| d.group == ConfigGroup::Search && d.dirty);
+            if unsaved {
+                let text =
+                    tr("This schedule uses saved rules. You have unsaved changes in Trash rules.");
+                rule = rule.child(warning(gpui::text!(text), cx));
+            }
             if view.archive_warning {
                 rule = rule.child(
                     warning(gpui::text!(tr(ARCHIVE_WARNING)), cx)

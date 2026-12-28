@@ -85,6 +85,20 @@ impl std::fmt::Debug for DesktopRuntime {
 }
 
 impl DesktopRuntime {
+    /// Save one library settings page without applying another page's draft.
+    pub fn update_library_settings_sync(
+        &self,
+        group: crate::config_service::ConfigGroup,
+        expected: &w2g_core::config_profiles::ConfigDocument,
+        draft: &w2g_core::config_profiles::ConfigDocument,
+    ) -> Result<(), BackendError> {
+        self.inner
+            .config
+            .save_library_settings(group, expected, draft)?;
+        (self.inner.notify_ui)();
+        Ok(())
+    }
+
     /// Return a cloned handle to the shared cover [`PickerState`] database path.
     #[must_use]
     pub fn picker(&self) -> PickerState {

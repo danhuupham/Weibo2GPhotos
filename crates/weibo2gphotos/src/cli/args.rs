@@ -542,11 +542,6 @@ pub struct PhotoSetCoverArgs {
         help = "Weibo account UID (needed only if PID exists under multiple UIDs)"
     )]
     pub uid: Option<String>,
-    #[arg(
-        long,
-        help = "Preview the resolved album and media key without writing the pick"
-    )]
-    pub dry_run: bool,
     #[command(flatten)]
     pub output: OutputArgs,
 }

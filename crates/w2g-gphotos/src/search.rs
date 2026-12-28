@@ -1,4 +1,4 @@
-//! Google Photos `PhotosSearchItems` search client, utility `/documents/...` codec, and rolling RPC budget.
+//! Google Photos `PhotosSearchItems` search client, utility collection codec, and rolling RPC budget.
 
 mod budget;
 mod collection_codec;
@@ -18,10 +18,8 @@ pub use crate::rpc::search_proto::{
 };
 pub use budget::{ClockFn, RpcBudget};
 pub use collection_codec::{
-    MAX_COLLECTION_TITLE_LEN, collection_label_from_url, collection_title_from_url,
-    collection_url_hint, decode_jspb_items_and_token, decode_proto_search_page,
-    encode_collection_search_request_from_filter, extract_collection_filter_from_url,
-    extract_jspb_dedup_keys,
+    decode_jspb_items_and_token, decode_proto_search_page,
+    encode_collection_search_request_from_filter, extract_jspb_dedup_keys,
 };
 pub use walker::{
     collect_collection_dedup_keys, collect_keyword_dedup_keys, collect_search_dedup_keys,

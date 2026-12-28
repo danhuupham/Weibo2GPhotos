@@ -12,9 +12,9 @@ worker resolves its own plan under the run lock against current state.
 
 ### What an inspection can tell you
 
-Use [`sync --plan` or the Studio inspector](../cli-and-automation.md#preview-one-album)
+Use [`sync --plan` or the Studio inspector](../cli-and-automation.md#inspect-one-album)
 to read saved configuration and local SQLite state. Inspection does not open a
-writer, upgrade the schema, resolve credentials, acquire a job slot, contact a
+writer, resolve credentials, acquire a job slot, contact a
 provider or advance discovery. Pending counts describe rows already present;
 they are not forecasts of matches, successful uploads or future discoveries.
 The requested image-wall page ceiling per UID is stated separately, including
@@ -30,7 +30,7 @@ can only be established when the worker checks that destination.
 
 A CLI `--dry-run` is different: it may contact Weibo, screen items, and update
 local discovery checkpoints or pending work, but cannot write to Google Photos.
-Studio's separate **Preview sync** reads the first Weibo wall page per saved
+Studio's separate **Check Weibo photos** reads the first Weibo wall page per saved
 source. Neither is required to inspect a run plan.
 
 ### How execution stays inside the plan

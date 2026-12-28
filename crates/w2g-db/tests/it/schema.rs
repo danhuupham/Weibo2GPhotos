@@ -10,7 +10,6 @@ use w2g_core::config_profiles::AlbumEntry;
 use w2g_core::constants::SCHEMA_VERSION;
 use w2g_core::models::{CaptionStatus, PhotoStatus};
 use w2g_db::queries::{PhotoFilterParams, PhotoSortOrder};
-use w2g_db::runs::FinishSyncRunParams;
 use w2g_db::{
     DbError, PendingPhoto, PhotoRecord, PostRecord, ReadOnlyDb, ReadOnlyPool, SyncDatabase,
     db_version_token, read_user_version, require_current_schema,
@@ -42,7 +41,7 @@ fn assert_incompatible_schema_gates(dir: &Path) {
     let v16 = dir.join("v16.sqlite3");
     create_custom_sqlite(&v16, Some(16), &ALL_TABLES).unwrap();
     assert!(
-        matches!(SyncDatabase::open(&v16), Err(DbError::SchemaVersion(msg)) if msg.contains("supported backup"))
+        matches!(SyncDatabase::open(&v16), Err(DbError::SchemaVersion(msg)) if msg.contains("compatible older build"))
     );
     assert!(matches!(
         ReadOnlyDb::open(&v16),
@@ -103,55 +102,37 @@ fn assert_missing_and_corrupt_schema_gates(dir: &Path) {
 }
 
 #[test]
-fn test_previous_schema_version_migrates_in_place() {
+fn previous_schema_is_refused_without_changes() {
     let dir = TempDir::new().unwrap();
-    let db_path = dir.path().join("state.sqlite3");
-    let db = SyncDatabase::open(&db_path).unwrap();
-    let run_id = db.runs.start_sync_run(Some("sync")).unwrap();
-    db.runs
-        .finish_sync_run(&FinishSyncRunParams::completed(run_id))
-        .unwrap();
-    db.close();
-
-    // Rewind to exactly the previous schema: drop the new table, restore the
-    // old stamp. Existing rows must survive the migration.
-    let conn = SqliteConnection::open(&db_path).unwrap();
+    let path = dir.path().join("previous.sqlite3");
+    let conn = SqliteConnection::open(&path).unwrap();
     conn.execute_batch(&format!(
-        "DROP TABLE job_runs; DROP INDEX idx_users_album; PRAGMA user_version = {};",
+        "CREATE TABLE albums (id INTEGER); INSERT INTO albums VALUES (7); PRAGMA user_version = {};",
         SCHEMA_VERSION - 1
     ))
     .unwrap();
     drop(conn);
-    assert_eq!(read_user_version(&db_path), Some(SCHEMA_VERSION - 1));
-
-    // Read-only opens never migrate; they explain how to upgrade.
-    match ReadOnlyDb::open(&db_path) {
-        Err(DbError::SchemaVersion(msg)) => {
-            assert!(msg.contains("Desktop Studio"), "unexpected message: {msg}");
-        }
-        other => panic!("expected schema error, got {other:?}"),
+    let before = fs::read(&path).unwrap();
+    for err in [
+        ReadOnlyDb::open(&path).unwrap_err(),
+        SyncDatabase::open(&path).unwrap_err(),
+        SyncDatabase::open_existing(&path).unwrap_err(),
+        SyncDatabase::rebuild_photos_indexes_at(&path).unwrap_err(),
+    ] {
+        assert!(matches!(err, DbError::SchemaVersion(_)), "{err:?}");
     }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(read_user_version(&path), Some(SCHEMA_VERSION - 1));
+}
 
-    // A plain writer open of an existing file must not migrate either: only
-    // the explicitly locked upgrade path may change the schema.
-    assert!(matches!(
-        SyncDatabase::open_existing(&db_path),
-        Err(DbError::SchemaVersion(_))
-    ));
-    assert_eq!(read_user_version(&db_path), Some(SCHEMA_VERSION - 1));
-
-    // The upgrade path migrates in place and repairs missing indexes.
-    let db = SyncDatabase::open_existing_for_upgrade(&db_path).unwrap();
-    assert_eq!(read_user_version(&db_path), Some(SCHEMA_VERSION));
-    assert!(sqlite_index_exists(
-        &raw_sqlite(&db_path),
-        "idx_users_album"
-    ));
-    assert_eq!(db.runs.get_recent_runs(10).unwrap().len(), 1);
+#[test]
+fn fresh_job_history_is_readable_after_reopening() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("state.sqlite3");
+    let db = SyncDatabase::open(&db_path).unwrap();
     db.job_runs.insert(&sample_job_run("first")).unwrap();
     db.close();
 
-    // The migrated table is complete enough to read through both facades.
     let ro = ReadOnlyDb::open(&db_path).unwrap();
     let rows = ro.get_recent_job_runs(10).unwrap();
     assert_eq!(rows.len(), 1);
@@ -160,26 +141,8 @@ fn test_previous_schema_version_migrates_in_place() {
     assert_eq!(rows[0].skipped, None);
     drop(ro);
 
-    // Reopening an already-current database is a no-op.
     let db = SyncDatabase::open(&db_path).unwrap();
     assert_eq!(db.job_runs.recent(10).unwrap().len(), 1);
-}
-
-#[test]
-fn failed_schema_verification_rolls_back_the_entire_upgrade() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("state.sqlite3");
-    SyncDatabase::open(&path).unwrap().close();
-    let conn = SqliteConnection::open(&path).unwrap();
-    conn.execute_batch("DROP TABLE job_runs; DROP TABLE users; PRAGMA user_version = 20;")
-        .unwrap();
-
-    assert!(matches!(
-        SyncDatabase::open_existing_for_upgrade(&path),
-        Err(DbError::SchemaVersion(msg)) if msg.contains("users")
-    ));
-    assert_eq!(read_user_version(&path), Some(20));
-    assert!(!conn.table_exists(None, "job_runs").unwrap());
 }
 
 #[test]
@@ -339,10 +302,6 @@ fn exact_memory_path_opens_fresh_and_existing_only_refuses() {
             SyncDatabase::open_existing(path),
             Err(DbError::NotFound(_))
         ));
-        assert!(matches!(
-            SyncDatabase::open_existing_for_upgrade(path),
-            Err(DbError::NotFound(_))
-        ));
         db.close();
         let fresh = SyncDatabase::open(path).unwrap();
         assert_eq!(fresh.albums.get_album_id("Synthetic").unwrap(), None);
@@ -406,9 +365,6 @@ fn non_sqlite_existing_files_are_refused_without_initializing() {
         assert!(
             matches!(SyncDatabase::open_existing(&path), Err(DbError::SchemaVersion(msg)) if msg.contains("not a SQLite database"))
         );
-        assert!(
-            matches!(SyncDatabase::open_existing_for_upgrade(&path), Err(DbError::SchemaVersion(msg)) if msg.contains("not a SQLite database"))
-        );
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert!(!dir.path().join("not-sqlite-wal").exists());
         assert!(!dir.path().join("not-sqlite-shm").exists());
@@ -425,9 +381,6 @@ fn existing_database_path_must_be_regular_file() {
     );
     assert!(
         matches!(SyncDatabase::open_existing(&path), Err(DbError::SchemaVersion(msg)) if msg.contains("not a SQLite database"))
-    );
-    assert!(
-        matches!(SyncDatabase::open_existing_for_upgrade(&path), Err(DbError::SchemaVersion(msg)) if msg.contains("not a SQLite database"))
     );
     assert!(path.is_dir());
     assert_eq!(fs::read_dir(&path).unwrap().count(), 0);

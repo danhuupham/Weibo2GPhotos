@@ -3,11 +3,11 @@ fn collection_follows_fresh_cursors_to_a_match_then_reads_the_next_collection() 
     use w2g_gphotos::rpc::protocol::encode_special_category_filter;
 
     let expected_screens_filter = encode_special_category_filter(14).unwrap();
-    let url_books = build_documents_url("Books & magazines", 1_795_000_000);
-    let expected_books_filter = extract_collection_filter_from_url(&url_books).unwrap();
+    let books = "Books & magazines".to_owned();
+    let expected_books_filter = vec![8, 1];
 
     // A match on the fourth page still fits in the five-page window.
-    let transport_ok = MockFeTransport::new(move |_m, url, _h, body| {
+    let transport_ok = MockFeTransport::with_collections(move |_m, url, _h, body| {
         assert_eq!(url, PHOTOS_FE_SEARCH_ITEMS_URL);
         let mut r = ProtoReader::new(body);
         let mut f8 = None;
@@ -47,7 +47,7 @@ fn collection_follows_fresh_cursors_to_a_match_then_reads_the_next_collection() 
     let mut results = HashMap::new();
     let report = collect_collection_dedup_keys(
         &client_ok,
-        &["Screenshots & recordings".to_owned(), url_books],
+        &["Screenshots & recordings".to_owned(), books],
         SearchOptions {
             max_pages: 1,
             keyword_max_pages: None,
@@ -66,7 +66,7 @@ fn collection_follows_fresh_cursors_to_a_match_then_reads_the_next_collection() 
     assert_eq!(report.unavailable_collections, Vec::<String>::new());
     assert_eq!(results["Screenshots & recordings"], vec!["scr-1"]);
     assert_eq!(results["Books & magazines"], vec!["book-1"]);
-    assert_eq!(transport_ok.calls().len(), 5);
+    assert_eq!(transport_ok.calls().len(), 6);
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn collection_walk_is_bounded_even_when_the_rolling_quota_refills() {
 
 #[test]
 fn collection_empty_page_continuation_respects_budget_and_stop() {
-    let url_books = build_documents_url("Books & magazines", 1_795_000_000);
+    let books = "Books & magazines".to_owned();
 
     // 1. Running out of RPC budget before the bounded continuation blocks as `Budget`.
     let transport_budget = MockFeTransport::new(|_m, url, _h, _body| {
@@ -184,7 +184,7 @@ fn collection_empty_page_continuation_respects_budget_and_stop() {
     let mut one_slot_budget = RpcBudget::new(1, 2700.0, None, Some(clock));
     let blocked_budget = collect_collection_dedup_keys(
         &client_budget,
-        &["Screenshots & recordings".to_owned(), url_books.clone()],
+        &["Screenshots & recordings".to_owned(), books.clone()],
         SearchOptions {
             max_pages: 1,
             keyword_max_pages: None,
@@ -215,7 +215,7 @@ fn collection_empty_page_continuation_respects_budget_and_stop() {
     let client_stop = mock_client(Arc::clone(&transport_stop));
     let blocked_stop = collect_collection_dedup_keys(
         &client_stop,
-        &["Screenshots & recordings".to_owned(), url_books],
+        &["Screenshots & recordings".to_owned(), books],
         SearchOptions {
             max_pages: 1,
             keyword_max_pages: None,
@@ -349,11 +349,11 @@ fn decode_proto_search_page_distinguishes_empty_wire_page_from_unusable_rows() {
 
 #[test]
 fn collection_repeated_token_before_cap_still_blocks_as_stalled() {
-    let url_first = build_documents_url("Books & magazines", 1_795_000_000);
-    let url_second = build_documents_url("Receipts", 1_795_000_000);
+    let first = "Books & magazines".to_owned();
+    let second = "Receipts".to_owned();
 
     // Direct repeat on an empty page before `max_pages` must still report `Stalled`.
-    let transport_repeat = MockFeTransport::new(|_m, url, _h, body| {
+    let transport_repeat = MockFeTransport::with_collections(|_m, url, _h, body| {
         assert_eq!(url, PHOTOS_FE_SEARCH_ITEMS_URL);
         let mut r = ProtoReader::new(body);
         let mut tok = None;
@@ -380,7 +380,7 @@ fn collection_repeated_token_before_cap_still_blocks_as_stalled() {
     let mut results = HashMap::new();
     let report = collect_collection_dedup_keys(
         &client_repeat,
-        &[url_first.clone(), url_second.clone()],
+        &[first.clone(), second.clone()],
         SearchOptions {
             max_pages: 2,
             keyword_max_pages: None,
@@ -398,10 +398,10 @@ fn collection_repeated_token_before_cap_still_blocks_as_stalled() {
     assert_eq!(report.pages_read, 2);
     assert_eq!(results["Books & magazines"], vec!["col-1"]);
     assert!(!results.contains_key("Receipts"));
-    assert_eq!(transport_repeat.calls().len(), 2);
+    assert_eq!(transport_repeat.calls().len(), 3);
 
     // Multi-step cursor cycle (tok-1 -> tok-2 -> tok-1) before `max_pages` also reports `Stalled`.
-    let transport_cycle = MockFeTransport::new(|_m, url, _h, body| {
+    let transport_cycle = MockFeTransport::with_collections(|_m, url, _h, body| {
         assert_eq!(url, PHOTOS_FE_SEARCH_ITEMS_URL);
         let mut r = ProtoReader::new(body);
         let mut tok = None;
@@ -428,7 +428,7 @@ fn collection_repeated_token_before_cap_still_blocks_as_stalled() {
     let client_cycle = mock_client(Arc::clone(&transport_cycle));
     let cycle_report = collect_collection_dedup_keys(
         &client_cycle,
-        &[url_first, url_second],
+        &[first, second],
         SearchOptions {
             max_pages: 3,
             keyword_max_pages: None,
@@ -442,7 +442,7 @@ fn collection_repeated_token_before_cap_still_blocks_as_stalled() {
     .unwrap();
     assert_eq!(cycle_report.blocked, Some(SearchWalkBlock::Stalled));
     assert_eq!(cycle_report.pages_read, 3);
-    assert_eq!(transport_cycle.calls().len(), 3);
+    assert_eq!(transport_cycle.calls().len(), 4);
 }
 
 #[test]
@@ -450,12 +450,12 @@ fn keyword_deepen_retry_stops_at_reserve_floor_and_preserves_collection_slots() 
     use w2g_gphotos::rpc::protocol::encode_special_category_filter;
 
     let screens_filter = encode_special_category_filter(14).unwrap();
-    let url_books = build_documents_url("Books & magazines", 1_795_000_000);
-    let books_filter = extract_collection_filter_from_url(&url_books).unwrap();
+    let books = "Books & magazines".to_owned();
+    let books_filter = vec![8, 1];
     let screens_filter_h = screens_filter;
     let books_filter_h = books_filter;
 
-    let transport = MockFeTransport::new(move |_m, url, headers, body| {
+    let transport = MockFeTransport::with_collections(move |_m, url, headers, body| {
         assert_eq!(url, PHOTOS_FE_SEARCH_ITEMS_URL);
         let ct = headers
             .iter()
@@ -547,7 +547,7 @@ fn keyword_deepen_retry_stops_at_reserve_floor_and_preserves_collection_slots() 
     let mut col_results = HashMap::new();
     let col_report = collect_collection_dedup_keys(
         &client,
-        &["Screenshots & recordings".to_owned(), url_books],
+        &["Screenshots & recordings".to_owned(), books],
         SearchOptions {
             max_pages: 1,
             keyword_max_pages: None,
@@ -565,6 +565,6 @@ fn keyword_deepen_retry_stops_at_reserve_floor_and_preserves_collection_slots() 
     assert_eq!(col_report.pages_read, 4);
     assert_eq!(col_results["Screenshots & recordings"], vec!["scr-1"]);
     assert_eq!(col_results["Books & magazines"], vec!["book-1"]);
-    assert_eq!(transport.calls().len(), 7);
+    assert_eq!(transport.calls().len(), 8);
     assert_eq!(budget.remaining(), 0);
 }

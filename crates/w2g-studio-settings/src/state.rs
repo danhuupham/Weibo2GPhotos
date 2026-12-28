@@ -380,6 +380,7 @@ impl SettingsPane {
             }));
         }
         let mut pane = Self {
+            library: Vec::new(),
             settings,
             pickers,
             visible_page: Rc::default(),
@@ -436,9 +437,9 @@ impl SettingsPane {
         self.refresh_again = false;
         let save_generation = self.save_generation;
         let runtime = self.runtime.clone();
-        let task = cx.background_spawn(async move { runtime.app_state_sync() });
+        let task = cx.background_spawn(async move { runtime.settings_snapshot_sync() });
         cx.spawn_in(window, async move |view, cx| {
-            let app = task.await;
+            let (app, doc) = task.await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.refreshing = false;
                 // Progress notifications request another read, not a dropped snapshot.
@@ -448,6 +449,12 @@ impl SettingsPane {
                     && !this.credentials.as_ref().is_some_and(|c| c.saving)
                 {
                     this.reconcile_schedule(&app.schedule, app.config_error.is_none(), window, cx);
+                    if app.config_error.is_none()
+                        || app.config_error.as_deref()
+                            == Some(w2g_core::config_profiles::UNSUPPORTED_COLLECTION)
+                    {
+                        this.bind_library(&doc, window, cx);
+                    }
                     this.app = Some(app);
                     this.refresh_dirty(cx);
                     cx.notify();
@@ -605,6 +612,7 @@ impl SettingsPane {
         self.previewing()
             || self.general_dirty()
             || self.schedule_dirty
+            || self.library.iter().any(|draft| draft.dirty)
             || self.credentials.as_ref().is_some_and(|c| c.dirty)
     }
 
@@ -624,6 +632,7 @@ impl SettingsPane {
         self.cancel_style(cx);
         self.revert_schedule(window, cx);
         self.revert_general(cx);
+        self.revert_library(None, window, cx);
         if let Some(form) = self.credentials.as_mut()
             && !form.saving
         {

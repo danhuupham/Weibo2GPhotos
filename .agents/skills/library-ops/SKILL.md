@@ -28,7 +28,7 @@ own agent instructions or a private note they explicitly point to. Do not
 open unrelated files for rules or put cookies and credentials in instructions.
 Do not infer a personal name, change the title's spelling or language, or
 add related accounts without a request. Find and verify UIDs, save the local
-album, bind the remote destination, then preview the sync.
+album and bind the remote destination.
 
 Before live sync, check the destination with
 [`album bind --name "<name>" --json`](../../../docs/cli-and-automation.md#bind-a-google-photos-destination).
@@ -113,7 +113,6 @@ Launch Desktop Studio (`./target/release/weibo2gphotos.exe` or
   [Weibo calendar year](../../../docs/design/uploading-and-albums.md#year-sharded-overflow-albums)
   and starts applying covers for that album.
 - On the CLI, `photo set-cover --pid <PID> [--uid <UID>]` saves a local pick.
-  Add `--dry-run` to resolve the target without saving.
 
 ### Preview and apply covers via CLI
 

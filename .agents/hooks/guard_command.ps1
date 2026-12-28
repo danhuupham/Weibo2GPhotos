@@ -31,11 +31,12 @@ function Write-GuardDecision {
 }
 
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$binaryName = if ($IsWindows -or $PSVersionTable.PSEdition -eq 'Desktop') { 'w2g-guard-hook.exe' } else { 'w2g-guard-hook' }
 $exe = $null
 $newest = [datetime]::MinValue
 foreach ($candidate in @(
-        (Join-Path $repoRoot 'target/release/w2g-guard-hook.exe'),
-        (Join-Path $repoRoot 'target/debug/w2g-guard-hook.exe'))) {
+        (Join-Path $repoRoot "target/release/$binaryName"),
+        (Join-Path $repoRoot "target/debug/$binaryName"))) {
     if (Test-Path -LiteralPath $candidate -PathType Leaf) {
         $item = Get-Item -LiteralPath $candidate
         if ($null -eq $exe -or $item.LastWriteTimeUtc -gt $newest) {
@@ -66,6 +67,8 @@ $lower = $raw.ToLowerInvariant()
 
 foreach ($pattern in @(
         'state\.sqlite3',
+        '\.weibo_visitor_cache\.json|\.weibo2gphotos\.app\.lock',
+        '\bconfig\.toml\b',
         'gp_auth_data',
         'weibo_cookie',
         'git\s+push[^\r\n]*(?:--force|\s-f(?=\s|["''}\]]|$)|\+)')) {

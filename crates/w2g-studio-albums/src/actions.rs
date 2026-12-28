@@ -164,16 +164,6 @@ impl AlbumsPane {
         };
         if accepted && !self.writing {
             match confirmation {
-                Some(Confirmation::Preview { name, sources, .. }) => {
-                    if self.selected.as_ref() == Some(&name)
-                        && self
-                            .albums
-                            .iter()
-                            .any(|a| a.name == name && a.uids == sources)
-                    {
-                        self.preview_saved_album(name, sources, cx);
-                    }
-                }
                 Some(Confirmation::Bind {
                     name,
                     album_num,
@@ -227,10 +217,6 @@ impl AlbumsPane {
                 .is_some_and(|name| self.albums.iter().any(|album| album.name == name))
     }
 
-    pub(super) fn can_review_preview(&self) -> bool {
-        self.can_start_selected_sync() && self.confirmation.is_none()
-    }
-
     fn bind_destination(
         &mut self,
         name: String,
@@ -255,11 +241,7 @@ impl AlbumsPane {
                 }
                 pane.notice = Some(
                     result
-                        .map(|()| {
-                            AlbumReceipt::Label(
-                                "Primary destination saved. Preview before uploading.",
-                            )
-                        })
+                        .map(|()| AlbumReceipt::Label("Primary destination saved."))
                         .map_err(AlbumProblem::Verbatim),
                 );
                 cx.notify();
@@ -268,44 +250,28 @@ impl AlbumsPane {
         .detach();
     }
 
-    pub(super) fn review_preview(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.can_review_preview() {
-            return;
-        }
-        let Some(name) = self.selected.as_ref() else {
-            return;
-        };
-        let Some(album) = self.albums.iter().find(|a| a.name == *name) else {
-            return;
-        };
-        if let Err(error) = scoped_sync_request(name) {
-            self.notice = Some(Err(AlbumProblem::Label(error)));
-        } else {
-            self.review_id = self.review_id.wrapping_add(1);
-            self.confirmation = Some(Confirmation::Preview {
-                id: self.review_id,
-                name: name.clone(),
-                sources: album.uids.clone(),
-            });
-        }
-        cx.notify();
-    }
-
     pub(super) fn cancel_preview(&mut self) {
         if let Some(stop) = self.preview_cancel.take() {
             stop.set();
         }
     }
 
-    fn preview_saved_album(
-        &mut self,
-        name: String,
-        sources: Vec<String>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if !self.can_start_selected_sync() {
+    pub(super) fn check_weibo_photos(&mut self, cx: &mut Context<'_, Self>) {
+        if self.confirmation.is_some() || !self.can_start_selected_sync() {
             return;
         }
+        let Some(name) = self.selected.clone() else {
+            return;
+        };
+        let Some(album) = self.albums.iter().find(|a| a.name == name) else {
+            return;
+        };
+        if let Err(error) = scoped_sync_request(&name) {
+            self.notice = Some(Err(AlbumProblem::Label(error)));
+            cx.notify();
+            return;
+        }
+        let sources = album.uids.clone();
         let stop = StopEvent::new();
         self.preview_cancel = Some(stop.clone());
         self.notice = None;

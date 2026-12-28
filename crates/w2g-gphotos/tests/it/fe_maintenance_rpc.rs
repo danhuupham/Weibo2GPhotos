@@ -4,8 +4,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use w2g_core::pacing::RETRY_SEARCH;
@@ -30,9 +28,8 @@ use w2g_gphotos::rpc::transport::{
 };
 use w2g_gphotos::search::{
     RpcBudget, SearchOptions, SearchWalkBlock, collect_collection_dedup_keys,
-    collect_keyword_dedup_keys, collect_search_dedup_keys, collection_label_from_url,
-    collection_title_from_url, collection_url_hint, encode_collection_search_request_from_filter,
-    extract_collection_filter_from_url,
+    collect_keyword_dedup_keys, collect_search_dedup_keys,
+    encode_collection_search_request_from_filter,
 };
 use w2g_gphotos::trash::{RESTORE_BATCH_SIZE, list_trash_dedup_keys, restore_trash_batch};
 
@@ -61,6 +58,40 @@ impl MockFeTransport {
         Arc::new(Self {
             calls: Mutex::new(Vec::new()),
             handler: Mutex::new(Box::new(handler)),
+        })
+    }
+
+    fn with_collections(
+        mut handler: impl FnMut(
+            HttpMethod,
+            &str,
+            &[(&str, &str)],
+            &[u8],
+        ) -> Result<HttpResponse, RpcError>
+        + Send
+        + 'static,
+    ) -> Arc<Self> {
+        Self::new(move |method, url, headers, body| {
+            if url != w2g_gphotos::rpc::transport::GET_LIBRARY_STATE_URL {
+                return handler(method, url, headers, body);
+            }
+            let mut writer = ProtoWriter::new();
+            writer.write_message(1, |root| {
+                for title in ["Books & magazines", "Receipts"] {
+                    root.write_message(10, |entry| {
+                        entry.write_message(1, |id| id.write_str(1, "AF1QipMock"))?;
+                        entry.write_message(2, |name| name.write_str(6, title))?;
+                        entry.write_message(11, |filter| filter.write_bytes(1, &[8, 1]))
+                    })?;
+                }
+                Ok(())
+            })?;
+            Ok(HttpResponse {
+                status: 200,
+                url: url.to_owned(),
+                headers: Vec::new(),
+                body: writer.into_bytes(),
+            })
         })
     }
 
@@ -126,15 +157,6 @@ fn json_ok(url: &str, val: &Value) -> HttpResponse {
     }
 }
 
-fn build_documents_url(title: &str, ts_varint: i64) -> String {
-    let mut w = ProtoWriter::new();
-    w.write_str(1, title).unwrap();
-    w.write_message(4, |m| m.write_int(1, 1)).unwrap();
-    w.write_int(5, ts_varint).unwrap();
-    let b64 = URL_SAFE_NO_PAD.encode(w.into_bytes());
-    format!("https://photos.google.com/documents/{b64}")
-}
-
 fn encode_proto_search_response(dedup_keys: &[&str], next_token: Option<&str>) -> Vec<u8> {
     let mut w = ProtoWriter::new();
     for dk in dedup_keys {
@@ -151,16 +173,8 @@ fn encode_proto_search_response(dedup_keys: &[&str], next_token: Option<&str>) -
 }
 
 #[test]
-fn collection_url_labels_and_proto_rewriting_extract_f4_into_f8_and_inject_token() {
-    let url = build_documents_url("Books & magazines", 1_795_000_000);
-    assert_eq!(
-        collection_title_from_url(&url).as_deref(),
-        Some("Books & magazines")
-    );
-    assert_eq!(collection_label_from_url(&url), "Books & magazines");
-    assert_eq!(collection_url_hint(&url), "'Books & magazines'");
-
-    let f4 = extract_collection_filter_from_url(&url).unwrap();
+fn collection_search_embeds_filter_and_resume_token() {
+    let f4 = [8, 1];
     let page1 = encode_collection_search_request_from_filter(&f4, None).unwrap();
     let page2 = encode_collection_search_request_from_filter(&f4, Some("tok-p2")).unwrap();
 
@@ -191,16 +205,6 @@ fn collection_url_labels_and_proto_rewriting_extract_f4_into_f8_and_inject_token
     assert_eq!(f2, vec![8, 3]);
     assert_eq!(f8_2, f8_1);
     assert_eq!(t2.as_deref(), Some("tok-p2"));
-
-    // Title-only /documents/ tokens missing field 4 filter descriptor must be rejected.
-    let mut title_only = ProtoWriter::new();
-    title_only.write_str(1, "Identity").unwrap();
-    title_only.write_int(5, 1_795_000_000).unwrap();
-    let bad_url = format!(
-        "https://photos.google.com/documents/{}",
-        URL_SAFE_NO_PAD.encode(title_only.into_bytes())
-    );
-    assert!(extract_collection_filter_from_url(&bad_url).is_err());
 }
 
 fn mock_collection_proto_response(url: &str, body: &[u8]) -> HttpResponse {

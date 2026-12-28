@@ -27,8 +27,8 @@ use crate::repair_jobs::RepairJobsStore;
 use crate::rows::{get_album_by_num, get_photo, get_user};
 use crate::runs::RunsStore;
 use crate::schema::{
-    META_NEXT_ALBUM_NUM, META_NEXT_RUN_ID, create_fresh, ensure_indexes, migrate_to_current,
-    not_sqlite_database, open_reader, open_writer, open_writer_existing, verify_sqlite_schema,
+    META_NEXT_ALBUM_NUM, META_NEXT_RUN_ID, create_fresh, ensure_indexes, not_sqlite_database,
+    open_reader, open_writer, open_writer_existing, verify_sqlite_schema,
 };
 use crate::tx_mutations::set_meta_i64;
 
@@ -324,27 +324,17 @@ pub struct SyncDatabase {
 }
 
 impl SyncDatabase {
-    /// Open or create the SQLite state database at `db_path`. Hold the run
-    /// lock for shared files, as this may upgrade the previous schema.
+    /// Open a current library or create a new one under the run lock.
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self, DbError> {
-        Self::open_mode(db_path.as_ref(), true, true)
+        Self::open_mode(db_path.as_ref(), true)
     }
 
-    /// Open an existing state database at the current schema, never creating
-    /// or migrating the file.
+    /// Open an existing current-schema database without creating a file.
     pub fn open_existing(db_path: impl AsRef<Path>) -> Result<Self, DbError> {
-        Self::open_mode(db_path.as_ref(), false, false)
+        Self::open_mode(db_path.as_ref(), false)
     }
 
-    /// Open an existing database and upgrade it when it is one version behind.
-    ///
-    /// Only call this while holding the database run lock: callers that merely
-    /// read or finish a job must use [`Self::open_existing`].
-    pub fn open_existing_for_upgrade(db_path: impl AsRef<Path>) -> Result<Self, DbError> {
-        Self::open_mode(db_path.as_ref(), false, true)
-    }
-
-    fn open_mode(path: &Path, allow_create: bool, upgrade: bool) -> Result<Self, DbError> {
+    fn open_mode(path: &Path, allow_create: bool) -> Result<Self, DbError> {
         let path = path.to_path_buf();
         if allow_create
             && let Some(parent) = path.parent()
@@ -379,27 +369,19 @@ impl SyncDatabase {
         }
         // Existing databases are validated by SQLite without CREATE, so a file
         // removed after the check above is not recreated in any open mode.
-        let mut conn = if existed_non_empty {
-            open_writer_existing(&path)?
+        let conn = if existed_non_empty {
+            let conn = open_writer_existing(&path)?;
+            ensure_indexes(&conn)?;
+            conn
         } else {
-            open_writer(&path)?
-        };
-        if existed_non_empty {
-            if upgrade {
-                migrate_to_current(&mut conn, &path)?;
-            } else {
-                verify_sqlite_schema(&conn, &path, "build")?;
-                ensure_indexes(&conn)?;
-            }
-        } else {
-            // One transaction: a crash before COMMIT leaves no stamped,
-            // half-built database; the next open simply retries creation.
+            let mut conn = open_writer(&path)?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             create_fresh(&tx)?;
             set_meta_i64(&tx, META_NEXT_RUN_ID, 1)?;
             set_meta_i64(&tx, META_NEXT_ALBUM_NUM, 1)?;
             tx.commit()?;
-        }
+            conn
+        };
         Ok(Self::from_connection(path, conn))
     }
 

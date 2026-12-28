@@ -74,19 +74,34 @@ cargo build --release --locked
 ```
 
 This builds `target/release/weibo2gphotos-studio.exe` and
-`target/release/weibo2gphotos.exe`. For a brand-new library (without an existing
-`config.toml` or `state.sqlite3`), copy the example config once:
+`target/release/weibo2gphotos.exe`.
+
+For a **new Windows library**, keep the database, settings, logs and models in
+`%LOCALAPPDATA%\Weibo2GPhotos` so they survive replacing the checkout. Run this
+once from the repository root. It respects a custom `W2G_HOME`.
 
 ```powershell
-if (-not (Test-Path config.toml) -and -not (Test-Path state.sqlite3)) {
-  Copy-Item config.example.toml config.toml
+$appHome = Join-Path $env:LOCALAPPDATA 'Weibo2GPhotos'
+if ($env:W2G_HOME -match '\S') { $appHome = $env:W2G_HOME.Trim() }
+if (-not (Test-Path config.toml) -and -not (Test-Path state.sqlite3) -and
+    -not (Test-Path -LiteralPath "$appHome\config.toml") -and
+    -not (Test-Path -LiteralPath "$appHome\state.sqlite3")) {
+  New-Item -ItemType Directory -Path $appHome -Force -ErrorAction Stop | Out-Null
+  Copy-Item config.example.toml -Destination "$appHome\config.toml"
 }
 ```
+
+For an **existing library**, skip this step and keep its current app home.
+Without `--home` or `W2G_HOME`, Studio and the CLI look for `config.toml` or
+`state.sqlite3` in the working directory and
+[near the executable](docs/design/operations.md#window-tray-and-job-lanes)
+before falling back to Local AppData. Check both paths in **Settings** →
+**Storage & diagnostics** before syncing.
 
 ### Set up in Desktop Studio
 
 > [!NOTE]
-> Upgrading an existing library? Back up `state.sqlite3` first (see
+> Reusing an existing library? Back up `state.sqlite3` first (see
 > [State database](#state-database)) and review
 > [keeping your existing curation setup](docs/cli-and-automation.md#keep-your-existing-curation-setup).
 
@@ -110,9 +125,9 @@ Launch Studio from the repository root:
    and save it. To discover candidates, create a new remote album, or replace a
    saved ID, use
    [`album bind`](docs/cli-and-automation.md#bind-a-google-photos-destination).
-4. **Preview before uploading** — Select **Preview sync…** in **Albums** (or run
-   a [CLI dry run](docs/cli-and-automation.md#preview-one-album)) before your
-   first live sync.
+4. **Sync the selected album** — Check its saved sources and destination in
+   **Albums**, then choose **Sync Album** to start uploading. **Check Weibo
+   photos** is optional.
 
 - Want portrait filtering or Weibo captions? See
   [screening](docs/cli-and-automation.md#choose-a-photo-screening-mode) and
@@ -121,7 +136,7 @@ Launch Studio from the repository root:
 ## Run
 
 > [!IMPORTANT]
-> A live sync is not a byte-for-byte backup. Preview one album before uploading.
+> A live sync is not a byte-for-byte backup.
 > Sync moves displaced copies to Trash only when
 > `[safety].trash_displaced_duplicates` is enabled. Review
 > [scheduled cleanup rules](docs/design/operations.md#scheduled-jobs) before
@@ -154,7 +169,7 @@ Use PowerShell from the repository root
 | Inspect Studio, locks and runs | `& $w2g status --json` |
 | Request a graceful stop / quit Studio | `& $w2g stop` / `& $w2g quit` |
 
-See the [CLI & automation guide](docs/cli-and-automation.md) for `album bind`,
+See the [CLI & automation guide](docs/cli-and-automation.md) for `config`, `album bind`,
 dry runs, `watch`, `schedule`, `dashboard`, `issues`, and Windows `startup`. See
 the [User guide](docs/user-guide.md) for album management, photo recovery, and
 troubleshooting.
@@ -162,16 +177,16 @@ troubleshooting.
 <details>
 <summary>All CLI subcommands</summary>
 
-The executable `target/release/weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
+The executable `target/release/weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `config`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
 
 </details>
 
 ## State database
 
 > [!WARNING]
-> Back up `state.sqlite3` before opening Studio or running any sync (including a
-> dry run) with a new release. Schema upgrades are one-way; older builds cannot
-> open upgraded files. Deleting `state.sqlite3` loses local upload history and
+> Studio and the CLI require schema v21. If the version differs, keep the file
+> and use a compatible build or restore a compatible backup.
+> Deleting `state.sqlite3` loses local upload history and
 > album IDs, which can cause duplicates on a fresh sync.
 
 Studio and the CLI share `state.sqlite3`. Read

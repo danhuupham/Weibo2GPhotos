@@ -24,8 +24,8 @@ journey = sibling("first_sync_journey")
 probe, require = studio.probe, studio.require
 
 BUTTON, EDIT, WINDOW = 50000, 50004, 50032
-BUTTONS = {"New", "Save profile", "Review destination…", "Preview sync…", "Sync Album"}
-DIALOG_BUTTONS = {journey.BIND: {"Cancel", "Confirm"}, journey.PREVIEW: {"Confirm"}}
+BUTTONS = {"New", "Save profile", "Review destination…", "Check Weibo photos", "Sync Album"}
+DIALOG_BUTTONS = {journey.BIND: {"Cancel", "Confirm"}}
 DIALOGS = (*DIALOG_BUTTONS, "Activity")
 RECEIPTS = {"Quick launcher": None, journey.BOUND: None, journey.PREVIEW_RECEIPT: None,
             journey.SCOPE: "Activity", journey.RECEIPT: "Activity"}

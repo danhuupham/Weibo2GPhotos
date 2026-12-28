@@ -429,13 +429,6 @@ fn reopening_sqlite_preserves_other_connections_posix_lock() {
         !exclusive_sqlite_probe(&path).unwrap(),
         "open released a live reader's POSIX lock"
     );
-    SyncDatabase::open_existing_for_upgrade(&path)
-        .unwrap()
-        .close();
-    assert!(
-        !exclusive_sqlite_probe(&path).unwrap(),
-        "open_existing_for_upgrade released a live reader's POSIX lock"
-    );
     assert_eq!(reader.query_albums().unwrap(), initial);
     drop(reader);
     assert!(

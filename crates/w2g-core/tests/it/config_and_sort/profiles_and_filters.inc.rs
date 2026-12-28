@@ -1,84 +1,24 @@
 #[test]
 fn test_search_collections_and_excludes_normalization() {
     let dir = TempDir::new().unwrap();
-    let token = "c2FtcGxlMDE=";
-    let canonical = "https://photos.google.com/documents/c2FtcGxlMDE%3D";
-    for form in [
-        token,
-        canonical,
-        "/documents/c2FtcGxlMDE=",
-        "https://photos.google.com/u/0/documents/c2FtcGxlMDE%3D?hl=en",
-        "http://photos.google.com/documents/c2FtcGxlMDE=",
-        "photos.google.com/documents/c2FtcGxlMDE=",
+    let settings = load_with_overrides(
+        dir.path(),
+        "[search_trash]\ncollections = [\"Receipts\", \" receipts \", \"Books & magazines\"]\n",
+    )
+    .unwrap();
+    assert_eq!(
+        settings.search_trash.collections,
+        ["Receipts", "Books & magazines"]
+    );
+    for invalid in [
+        "",
+        "custom name",
+        "c2FtcGxlMDE=",
+        "https://photos.google.com/documents/c2FtcGxlMDE%3D",
     ] {
-        let cfg = format!("[search_trash]\ncollections = [\"{form}\"]\n");
-        let s = load_with_overrides(dir.path(), &cfg).unwrap();
-        assert_eq!(s.search_trash.collections, vec![canonical.to_owned()]);
+        let cfg = format!("[search_trash]\ncollections = [\"{invalid}\"]\n");
+        assert!(load_with_overrides(dir.path(), &cfg).is_err());
     }
-
-    let dedup = load_with_overrides(
-        dir.path(),
-        &format!("[search_trash]\ncollections = [\"{token}\", \"{canonical}\", \"{token}\"]\n"),
-    )
-    .unwrap();
-    assert_eq!(dedup.search_trash.collections, vec![canonical.to_owned()]);
-
-    // Base64url /documents/ tokens remain case-sensitive while plain names deduplicate case-insensitively.
-    let case_tokens = load_with_overrides(
-        dir.path(),
-        "[search_trash]\ncollections = [\"https://photos.google.com/documents/C3ludGhldGlj\", \"https://photos.google.com/documents/c3ludGhldGlj\", \"Screenshots & recordings\", \"screenshots & recordings\", \"Ảnh tài liệu\", \"ảnh tài liệu\"]\n",
-    )
-    .unwrap();
-    assert_eq!(
-        case_tokens.search_trash.collections,
-        vec![
-            "https://photos.google.com/documents/C3ludGhldGlj",
-            "https://photos.google.com/documents/c3ludGhldGlj",
-            "Screenshots & recordings",
-            "Ảnh tài liệu",
-        ]
-    );
-
-    assert!(
-        load_with_overrides(
-            dir.path(),
-            "[search_trash]\ncollections = [\"https://evil.com/documents/x\"]\n"
-        )
-        .is_err()
-    );
-    assert!(
-        load_with_overrides(
-            dir.path(),
-            "[search_trash]\ncollections = [\"https://photos.google.com/album/abc\"]\n"
-        )
-        .is_err()
-    );
-    assert!(
-        load_with_overrides(
-            dir.path(),
-            "[search_trash]\ncollections = [\"https://photos.google.com/documents\"]\n"
-        )
-        .is_err()
-    );
-    assert!(
-        load_with_overrides(
-            dir.path(),
-            "[search_trash]\ncollections = [\"https://photos.google.com/screenshots\"]\n"
-        )
-        .is_err()
-    );
-
-    // A long plain single-word name (no padding, no `-`/`_`) is a collection
-    // name, not a raw documents token.
-    let plain_long = load_with_overrides(
-        dir.path(),
-        "[search_trash]\ncollections = [\"FamilyVacationPhotos2026\"]\n",
-    )
-    .unwrap();
-    assert_eq!(
-        plain_long.search_trash.collections,
-        vec!["FamilyVacationPhotos2026".to_owned()]
-    );
 }
 
 #[test]

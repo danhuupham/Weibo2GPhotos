@@ -3,12 +3,9 @@
 
 import ast
 import importlib.util
-from contextlib import closing
 import json
-import sqlite3
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 from pathlib import Path
 import unittest
 
@@ -67,48 +64,6 @@ class ExtractedReportTests(unittest.TestCase):
         ]:
             result = self.invoke("check-linux-studio-report.py", "quit", report=report)
             self.assertEqual(result.returncode, code)
-
-    def test_rollback_reports_and_schema_require_exact_expected_results(self):
-        script = "check-schema-rollback.py"
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            db = root / "state.sqlite3"
-            with closing(sqlite3.connect(db)) as conn:
-                conn.execute("PRAGMA user_version = 21")
-            (root / "check.json").write_text(json.dumps({
-                "ok": True, "integrity_ok": True, "issues": [],
-            }))
-            albums = [
-                {"name": "Synthetic rollback Alpha", "uids": ["10001", "10002"]},
-                {"name": "Synthetic rollback Beta", "uids": ["10003"]},
-            ]
-            stats = {"albums_count": 2, "users_count": 3}
-            (root / "albums.json").write_text(json.dumps({
-                "ok": True, "total": 2, "count": 2, "albums": albums,
-            }))
-            (root / "stats.json").write_text(json.dumps(stats))
-            target = root / "snapshot.json"
-            args = ("snapshot", str(root), str(db), "21", str(target))
-            self.assertEqual(self.invoke(script, *args).returncode, 0)
-            self.assertEqual(json.loads(target.read_text()), {"albums": albums, "stats": stats})
-            self.assertNotEqual(self.invoke(script, *args[:3], "20", str(target)).returncode, 0)
-
-            seed_paths = [root / f"seed-{count}.json" for count in (1, 2)]
-            for count, path in enumerate(seed_paths, 1):
-                path.write_text(json.dumps({
-                    "ok": True, "count": count, "remote_rename": {"attempted": False},
-                }))
-            args = ("seed", *(str(path) for path in seed_paths))
-            self.assertEqual(self.invoke(script, *args).returncode, 0)
-            seed_paths[1].write_text(json.dumps({
-                "ok": True, "count": 2, "remote_rename": {"attempted": True},
-            }))
-            self.assertNotEqual(self.invoke(script, *args).returncode, 0)
-
-        report = {"ok": False, "error": "Database uses schema v21; this build requires v20"}
-        self.assertEqual(self.invoke(script, "refusal", report=report).returncode, 0)
-        report["ok"] = True
-        self.assertNotEqual(self.invoke(script, "refusal", report=report).returncode, 0)
 
 
 if __name__ == "__main__":

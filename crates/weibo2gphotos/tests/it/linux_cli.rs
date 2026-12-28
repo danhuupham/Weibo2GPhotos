@@ -178,26 +178,21 @@ fn schedule_requires_an_execution_time_only_when_enabled() {
         ("--trash", "Scheduled Cleanup", Some("archive-to-trash")),
         ("--trash", "Scheduled Cleanup", Some("both")),
     ] {
-        for preview in [false, true] {
-            let mut args = vec!["schedule", "set", flag, "on", "--json"];
-            if let Some(mode) = cleanup_mode {
-                args.extend(["--cleanup-mode", mode]);
-            }
-            if preview {
-                args.push("--dry-run");
-            }
-            let result = cli(home.path(), &args);
-            let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-            assert!(!result.status.success(), "{args:?}: {result:?}");
-            assert_eq!(
-                report["error"].as_str().unwrap(),
-                format!(
-                    "Configuration error: {label} needs at least one fixed time or a nonzero interval when enabled. Add a time or turn it off."
-                ),
-                "{args:?}: {report}"
-            );
-            assert_eq!(fs::read_to_string(&config).unwrap(), original);
+        let mut args = vec!["schedule", "set", flag, "on", "--json"];
+        if let Some(mode) = cleanup_mode {
+            args.extend(["--cleanup-mode", mode]);
         }
+        let result = cli(home.path(), &args);
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert!(!result.status.success(), "{args:?}: {result:?}");
+        assert_eq!(
+            report["error"].as_str().unwrap(),
+            format!(
+                "Configuration error: {label} needs at least one fixed time or a nonzero interval when enabled. Add a time or turn it off."
+            ),
+            "{args:?}: {report}"
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), original);
     }
 
     // A legacy file may contain either or both dormant enabled schedules.
@@ -235,14 +230,7 @@ fn schedule_requires_an_execution_time_only_when_enabled() {
     let saved_bytes = fs::read(&config).unwrap();
     for args in [
         &["schedule", "set", "--sync-at", "", "--json"][..],
-        &[
-            "schedule",
-            "set",
-            "--trash-every-hours",
-            "0",
-            "--dry-run",
-            "--json",
-        ][..],
+        &["schedule", "set", "--trash-every-hours", "0", "--json"][..],
     ] {
         let result = cli(home.path(), args);
         assert!(!result.status.success(), "{result:?}");
@@ -435,28 +423,14 @@ fn studio_schedule_save_uses_the_same_validation_and_toml_editor() {
 }
 
 #[test]
-fn linux_schedule_can_preview_save_and_clear_without_launching_jobs() {
+fn linux_schedule_can_show_save_and_clear_without_launching_jobs() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config.toml");
     fs::write(&config, "[runtime]\ndownload_ceiling = 8\n").unwrap();
     let before = fs::read(&config).unwrap();
-    for extra in [
-        &["schedule", "show", "--json"][..],
-        &[
-            "schedule",
-            "set",
-            "--sync",
-            "on",
-            "--sync-at",
-            "08:00,18:30,08:00",
-            "--dry-run",
-            "--json",
-        ][..],
-    ] {
-        let output = cli(home.path(), extra);
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(fs::read(&config).unwrap(), before);
-    }
+    let output = cli(home.path(), &["schedule", "show", "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read(&config).unwrap(), before);
     let invalid = cli(
         home.path(),
         &["schedule", "set", "--sync-at", "28:00", "--json"],

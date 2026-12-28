@@ -16,6 +16,43 @@ use w2g_studio_core::route::SettingsSection as Section;
 use w2g_studio_core::theme::paint_scope;
 
 impl SettingsPane {
+    pub(crate) fn custom_item(
+        &self,
+        section: Section,
+        id: impl Into<gpui::ElementId>,
+        render: impl Fn(&Self, &mut Window, &mut Context<'_, Self>) -> Div + 'static,
+        cx: &Context<'_, Self>,
+    ) -> SettingItem {
+        let id = id.into();
+        let reveal = id.clone();
+        let owner = cx.entity();
+        let settings = self.settings.clone();
+        SettingItem::render(move |_, window, cx| {
+            let _palette = paint_scope(cx);
+            let settings = settings.clone();
+            let id = reveal.clone();
+            owner
+                .update(cx, |this, cx| render(this, window, cx))
+                .on_children_prepainted(move |_, window, cx| {
+                    // GPUI 0.3's List retries autoscroll in the same frame,
+                    // duplicating accessibility nodes. Let Kit reveal the field.
+                    let Some(target) = window.take_autoscroll() else {
+                        return;
+                    };
+                    let viewport = window.content_mask().bounds;
+                    if target.top() < viewport.top() || target.bottom() > viewport.bottom() {
+                        let settings = settings.clone();
+                        let id = id.clone();
+                        window.defer(cx, move |_, cx| {
+                            settings.update(cx, |state, cx| state.reveal_item(id, cx));
+                        });
+                    }
+                })
+        })
+        .id(id)
+        .keywords(section.keywords())
+    }
+
     pub(super) fn page(
         &self,
         section: Section,
@@ -31,6 +68,7 @@ impl SettingsPane {
                 .as_ref()
                 .is_some_and(|original| section.style_changes(original, style).is_some()),
             Section::Schedule => self.schedule_dirty,
+            Section::Library(group) => self.library.iter().any(|d| d.group == group && d.dirty),
             Section::Storage => false,
         };
         let label = section.label();
@@ -49,31 +87,7 @@ impl SettingsPane {
         let preview = tr("Preview changes throughout Studio. Apply to keep them on this computer.");
         let custom =
             |id: &'static str, render: fn(&Self, &mut Window, &mut Context<'_, Self>) -> Div| {
-                let owner = cx.entity();
-                let settings = self.settings.clone();
-                SettingItem::render(move |_, window, cx| {
-                    let _palette = paint_scope(cx);
-                    let settings = settings.clone();
-                    owner
-                        .update(cx, |this, cx| render(this, window, cx))
-                        .on_children_prepainted(move |_, window, cx| {
-                            // GPUI 0.3's List retries autoscroll in the same frame,
-                            // duplicating accessibility nodes. Let Kit reveal the field.
-                            let Some(target) = window.take_autoscroll() else {
-                                return;
-                            };
-                            let viewport = window.content_mask().bounds;
-                            if target.top() < viewport.top() || target.bottom() > viewport.bottom()
-                            {
-                                let settings = settings.clone();
-                                window.defer(cx, move |_, cx| {
-                                    settings.update(cx, |state, cx| state.reveal_item(id, cx));
-                                });
-                            }
-                        })
-                })
-                .id(id)
-                .keywords(section.keywords())
+                self.custom_item(section, id, render, cx)
             };
         match section {
             Section::General => page
@@ -123,6 +137,7 @@ impl SettingsPane {
                 .icon(IconName::Palette)
                 .description(preview)
                 .group(self.appearance(modal_inert, cx)),
+            Section::Library(group) => self.library_page(page, group, cx),
             Section::Storage => page
                 .icon(IconName::HardDrive)
                 .description(tr("Local database, configuration file and diagnostics."))

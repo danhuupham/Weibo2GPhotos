@@ -195,11 +195,10 @@ async fn check_sync_album_action(
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(cx.debug_bounds("sync-plan-content").is_none());
-    exercise_preview_review_cancel(window, &mut cx)?;
     assert!(w2g_core::lock_mutex(&received).is_empty());
     assert!(w2g_core::lock_mutex(&previews).is_empty());
     click_album_action(&mut cx, "preview-selected-album")?;
-    click_album_action(&mut cx, "album-confirm")?;
+    assert!(window.read_with(&cx, |pane, _| pane.confirmation.is_none())?);
     assert_eq!(
         w2g_core::lock_mutex(&previews).as_slice(),
         &[("Ảnh".to_owned(), vec!["123456".to_owned()])]
@@ -241,96 +240,38 @@ fn press_keyboard_key(
     Ok(())
 }
 
-fn exercise_preview_review_cancel(
-    window: TestAlbumWindow,
-    cx: &mut VisualTestContext,
-) -> Result<(), Box<dyn std::error::Error>> {
-    cx.run_until_parked();
-    window.update(cx, |pane, window, cx| {
-        window.activate_window();
-        pane.preview_focus.focus(window, cx);
-    })?;
-    cx.run_until_parked();
-    for dismissal in ["escape", "enter"] {
-        // The second Enter reopens the review using only the restored focus.
-        press_keyboard_key(cx, "enter")?;
-        let reviewing = window.update(cx, |pane, window, _| {
-            matches!(pane.confirmation, Some(Confirmation::Preview { .. }))
-                && pane.cancel_focus.is_focused(window)
-        })?;
-        if !reviewing {
-            return Err("Preview review did not open with Cancel focused".into());
-        }
-        if dismissal == "escape" {
-            cx.simulate_keystrokes(dismissal);
-            cx.run_until_parked();
-        } else {
-            press_keyboard_key(cx, dismissal)?;
-        }
-        let restored = window.update(cx, |pane, window, _| {
-            pane.confirmation.is_none() && pane.preview_focus.is_focused(window)
-        })?;
-        if !restored {
-            return Err(format!("{dismissal} did not restore focus to Preview sync").into());
-        }
-    }
-
-    // A configuration error can arrive while the review is open. The old
-    // opener then becomes disabled and must not get focus.
-    press_keyboard_key(cx, "enter")?;
-    let reviewing = window.update(cx, |pane, window, cx| {
-        let reviewing = matches!(pane.confirmation, Some(Confirmation::Preview { .. }))
-            && pane.cancel_focus.is_focused(window);
-        pane.config_error = Some("Offline fixture configuration error".to_owned());
-        cx.notify();
-        reviewing
-    })?;
-    if !reviewing {
-        return Err("Preview review did not open before the configuration changed".into());
-    }
-    cx.run_until_parked();
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    let fell_back = window.update(cx, |pane, window, cx| {
-        let fell_back = pane.confirmation.is_none()
-            && pane.pane_focus.is_focused(window)
-            && !pane.preview_focus.is_focused(window);
-        pane.config_error = None;
-        cx.notify();
-        fell_back
-    })?;
-    if fell_back {
-        Ok(())
-    } else {
-        Err("Cancel did not fall back to the Albums pane with disabled Preview sync".into())
-    }
-}
-
 #[cfg(debug_assertions)]
 #[gpui::test]
-async fn long_preview_scope_scrolls_without_hiding_confirmation(cx: &mut TestAppContext) {
+async fn long_binding_scope_scrolls_without_hiding_confirmation(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);
-    // Valid, disposable numeric UID list long enough to exceed even the
-    // wide dialog. Never confirm this read-only provider review.
-    let sources = (100_000..100_500)
-        .map(|uid| uid.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let destination = "long synthetic destination ".repeat(160);
     let (_home, runtime) =
-        preview_test_runtime(&[("Synthetic profile", &sources)]).expect("fixture profile");
+        preview_test_runtime(&[("Synthetic profile", "123456")]).expect("fixture profile");
     let (window, mut cx, _) = focus_remove_profile(runtime, cx).await.expect("mount");
     cx.simulate_accessibility_activation();
     for (width, height) in [(960., 560.), (1400., 900.)] {
         cx.simulate_resize(gpui::size(px(width), px(height)));
         cx.run_until_parked();
-        assert!(click_album_action(&mut cx, "preview-selected-album").is_ok());
+        window
+            .update(&mut cx, |pane, window, cx| {
+                pane.review_id += 1;
+                pane.confirmation = Some(Confirmation::Bind {
+                    id: pane.review_id,
+                    name: "Synthetic profile".into(),
+                    album_num: 1,
+                    destination: destination.clone(),
+                });
+                pane.present_confirmation(window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
         let expected = window
             .read_with(&cx, |pane, app| {
                 let _palette = paint_scope(app);
-                pane.review_detail(pane.confirmation.as_ref().expect("preview"))
+                pane.review_detail(pane.confirmation.as_ref().expect("binding"))
             })
             .expect("read review");
-        assert!(expected.contains(&sources));
+        assert!(expected.contains(&destination));
         let actual = profile_dialog_label(&mut cx).expect("exact scoped review detail");
         assert!(
             actual == expected,
@@ -423,25 +364,17 @@ async fn check_remove_profile_review(
         assert_eq!(observed.get_config_sync(), before);
     }
 
-    // An open preview review must not be replaced by the disabled Remove control.
-    window.update(&mut cx, |pane, window, cx| {
-        pane.preview_focus.focus(window, cx);
-    })?;
-    cx.run_until_parked();
+    // A read action behind a removal dialog must never start a network request.
     press_keyboard_key(&mut cx, "enter")?;
-    assert!(window.update(&mut cx, |pane, window, _| {
-        matches!(pane.confirmation, Some(Confirmation::Preview { .. }))
-            && pane.cancel_focus.is_focused(window)
-            && !opener.is_rendered(window)
-    })?);
-    click_album_action(&mut cx, "remove-profile")?;
-    assert!(window.read_with(&cx, |pane, _| {
-        matches!(pane.confirmation, Some(Confirmation::Preview { .. }))
-    })?);
+    window.update(&mut cx, |pane, _, cx| {
+        assert!(matches!(
+            pane.confirmation,
+            Some(Confirmation::Remove { .. })
+        ));
+        pane.check_weibo_photos(cx);
+        assert!(pane.preview_cancel.is_none());
+    })?;
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert!(window.read_with(&cx, |pane, _| pane.confirmation.is_none())?);
-    cx.update(|window, cx| opener.focus(window, cx));
     cx.run_until_parked();
 
     // An abandoned rendered confirmation must not resolve a replacement review.

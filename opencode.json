@@ -1,13 +1,5 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "permissions": [
-    { "action": "read", "resource": "*.weibo_visitor_cache.json", "effect": "deny" },
-    { "action": "read", "resource": "*.weibo2gphotos.app.lock", "effect": "deny" },
-    { "action": "edit", "resource": "state.sqlite3", "effect": "deny" },
-    { "action": "edit", "resource": "*/state.sqlite3", "effect": "deny" },
-    { "action": "edit", "resource": "state.sqlite3-*", "effect": "deny" },
-    { "action": "edit", "resource": "*/state.sqlite3-*", "effect": "deny" }
-  ],
   "mcp": {
     "servers": {
       "rust-dev_analyzer": {

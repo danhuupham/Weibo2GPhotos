@@ -5,6 +5,7 @@ pub(crate) mod album_shards;
 mod args;
 pub(crate) mod auth;
 pub(crate) mod commands;
+mod config;
 pub(crate) mod covers;
 pub(crate) mod dispatch;
 pub(crate) mod foreground;
@@ -78,6 +79,8 @@ pub enum Commands {
     Watch(headless::WatchArgs),
     /// Inspect, configure, or run the built-in sync schedules.
     Schedule(schedule::ScheduleArgs),
+    /// Inspect or edit local config.toml without starting a job.
+    Config(config::ConfigArgs),
     /// Inspect or manage Windows run-at-login registration.
     Startup(schedule::StartupArgs),
     /// Read dashboard totals and upload activity without opening Studio.
@@ -130,6 +133,7 @@ impl Commands {
             Self::Stop(args) => &args.output,
             Self::Watch(args) => args.output(),
             Self::Schedule(args) => args.output(),
+            Self::Config(args) => args.output(),
             Self::Startup(args) => args.output(),
             Self::Dashboard(args) => &args.output,
             Self::Quit(args)
