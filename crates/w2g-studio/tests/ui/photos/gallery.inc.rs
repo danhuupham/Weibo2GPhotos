@@ -209,6 +209,7 @@ fn photos_gallery_fills_viewport_height_without_bottom_void(cx: &mut TestAppCont
     });
     cx.run_until_parked();
     let pane = studio.read_with(cx, |studio, _| studio.photos.as_ref().unwrap().clone());
+    check_compact_selection_first_overflow(cx, &pane, &fixture);
     for (width, height) in [
         (960., 560.),
         (1024., 768.),
@@ -318,6 +319,48 @@ fn photos_gallery_fills_viewport_height_without_bottom_void(cx: &mut TestAppCont
         check_mixed_notice_scrolling(cx, &studio, &pane, &fixture).is_some(),
         "both notices and the compact viewport must be rendered"
     );
+}
+
+#[cfg(debug_assertions)]
+fn check_compact_selection_first_overflow(
+    cx: &mut VisualTestContext,
+    pane: &Entity<PhotosPane>,
+    fixture: &PhotoItem,
+) {
+    use gpui::{px, size};
+
+    // Four columns and a partial second row fit until the selection bar appears.
+    cx.simulate_resize(size(px(960.), px(730.)));
+    cx.run_until_parked();
+    let scroll = pane.update(cx, |pane, cx| {
+        populate_grid(pane, fixture).expect("valid fixture page size");
+        let page = pane.page.as_mut().unwrap();
+        page.items.truncate(5);
+        page.total = 5;
+        page.pages = 1;
+        cx.notify();
+        pane.body_scroll.clone()
+    });
+    settle_gallery_layout(cx);
+    for selector in ["photos-select-0", "photos-select-4"] {
+        assert_eq!(scroll.offset().y, px(0.));
+        assert_eq!(scroll.max_offset().y, px(0.));
+        click_cleanup_control(cx, selector).expect("select a visible photo");
+        settle_gallery_layout(cx);
+        assert!(scroll.max_offset().y > px(0.));
+        if selector == "photos-select-0" {
+            assert_eq!(scroll.offset().y, px(0.), "keep the first row in place");
+        } else {
+            let last = cx.debug_bounds("photos-tile-last").unwrap();
+            let body = cx.debug_bounds("photos-body").unwrap();
+            assert!(
+                last.bottom() <= body.bottom(),
+                "{last:?} clipped in {body:?}"
+            );
+        }
+        click_cleanup_control(cx, "photos-clear").expect("clear selection");
+        settle_gallery_layout(cx);
+    }
 }
 
 #[cfg(debug_assertions)]

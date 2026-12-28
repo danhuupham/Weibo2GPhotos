@@ -274,7 +274,8 @@ impl PhotosPane {
         let last_index = items.len().saturating_sub(1);
         let grid = photo_grid(columns, card_width, compact).children(items.iter().enumerate().map(
             |(index, photo)| {
-                self.tile(index, card_width, photo, window, cx)
+                let last_compact_row = compact && index / columns == last_index / columns;
+                self.tile(index, card_width, photo, last_compact_row, window, cx)
                     .when(index == last_index, |tile| {
                         tile.debug_selector(|| "photos-tile-last".to_owned())
                     })
@@ -317,6 +318,7 @@ impl PhotosPane {
         index: usize,
         size: f32,
         photo: &PhotoItem,
+        last_compact_row: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
@@ -352,8 +354,15 @@ impl PhotosPane {
         };
         let identify = photo.filename.as_deref().unwrap_or(&photo.pid);
         let album = photo.album_name.as_deref().unwrap_or_default();
-        let select_button =
-            Self::tile_select_button(index, key.clone(), identify, selected, enabled, cx);
+        let select_button = Self::tile_select_button(
+            index,
+            key.clone(),
+            identify,
+            selected,
+            enabled,
+            last_compact_row,
+            cx,
+        );
         let open = div()
             .id(tile_id)
             .debug_selector(|| format!("photos-media-{index}"))
@@ -395,7 +404,7 @@ impl PhotosPane {
                     }
                     let modifiers = event.modifiers();
                     if modifiers.shift || modifiers.control || modifiers.platform {
-                        this.select_tile(&key, modifiers.shift, cx);
+                        this.select_tile(&key, modifiers.shift, last_compact_row, cx);
                         this.focus.focus(window, cx);
                     } else {
                         this.open_photo_from_tile(key.clone(), opener.clone(), window, cx);
@@ -430,6 +439,7 @@ impl PhotosPane {
         identify: &str,
         selected: bool,
         enabled: bool,
+        last_compact_row: bool,
         cx: &mut Context<'_, Self>,
     ) -> Button {
         let select_label = if selected {
@@ -451,7 +461,7 @@ impl PhotosPane {
             .debug_selector(|| format!("photos-select-{index}"))
             .when(enabled, |el| {
                 el.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                    this.select_tile(&select_key, event.modifiers().shift, cx);
+                    this.select_tile(&select_key, event.modifiers().shift, last_compact_row, cx);
                 }))
             })
     }
@@ -537,7 +547,13 @@ impl PhotosPane {
             )
     }
 
-    fn select_tile(&mut self, key: &PhotoKey, range: bool, cx: &mut Context<'_, Self>) {
+    fn select_tile(
+        &mut self,
+        key: &PhotoKey,
+        range: bool,
+        last_compact_row: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.loading || self.busy {
             return;
         }
@@ -552,9 +568,8 @@ impl PhotosPane {
                 self.selection.toggle(photo);
             }
         }
-        // Keep the last compact row visible when the selection bar grows.
-        let bottom = self.body_scroll.max_offset().y;
-        if bottom > px(0.) && self.body_scroll.offset().y <= -bottom {
+        // A page that fits is also at the bottom until the selection bar appears.
+        if last_compact_row && self.body_scroll.offset().y <= -self.body_scroll.max_offset().y {
             self.body_scroll.scroll_to_bottom();
         }
         cx.notify();
