@@ -3,45 +3,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use tempfile::tempdir;
 
-use super::collection_codec::{decode_collection_proto_bytes, percent_decode_collection_token};
+use super::RpcBudget;
 use super::walker::consume_budget;
-use super::{RpcBudget, extract_collection_filter_from_url};
-use crate::proto::ProtoWriter;
-
-#[test]
-fn collection_token_percent_decode_preserves_plus_without_corrupting_to_space() {
-    assert_eq!(percent_decode_collection_token("abc+def%3D"), "abc+def=");
-    assert_eq!(percent_decode_collection_token("abc%2Bdef"), "abc+def");
-
-    // In base64url decode, '+' (byte 43) must be reported as invalid byte 43, not space (32).
-    let err = decode_collection_proto_bytes("https://photos.google.com/documents/abc+def")
-        .unwrap_err()
-        .to_string();
-    assert!(
-        err.contains("43"),
-        "expected invalid byte 43 ('+'), got: {err}"
-    );
-    assert!(
-        !err.contains("32"),
-        "token '+' was corrupted into space (byte 32): {err}"
-    );
-
-    // Percent-encoded base64url padding (%3D) and URL-safe chars (%2D / %5F) decode cleanly.
-    let mut w = ProtoWriter::new();
-    w.write_str(1, "Receipts").unwrap();
-    w.write_message(4, |m| m.write_bytes(1, &[0xFB, 0xFF, 0xFE]))
-        .unwrap();
-    let b64 = URL_SAFE_NO_PAD.encode(w.into_bytes());
-    assert!(b64.contains('-') || b64.contains('_'));
-    let pct_encoded = b64.replace('-', "%2D").replace('_', "%5F");
-    let url = format!("https://photos.google.com/documents/{pct_encoded}%3D%3D");
-    let filter = extract_collection_filter_from_url(&url).unwrap();
-    assert_eq!(filter, [0x0A, 0x03, 0xFB, 0xFF, 0xFE]);
-}
 
 #[test]
 fn budget_file_lock_recovers_stale_lockfile_immediately_and_waits_for_active_lock() {

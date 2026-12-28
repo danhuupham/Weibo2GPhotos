@@ -3,7 +3,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::Verdict;
-use super::path_rules::{is_db_target, mentions_db, mentions_secret, normalize_parts};
+use super::library::Library;
+use super::path_rules::mentions_secret;
 
 macro_rules! lazy_re {
     ($pat:literal) => {
@@ -12,7 +13,7 @@ macro_rules! lazy_re {
 }
 
 static PYTHON_DESTRUCTIVE_RE: LazyLock<Regex> = lazy_re!(
-    r#"(?i)(?:\.(?:unlink|rmtree|rename|truncate|write_bytes|write_text)\s*\(|\bos\.(?:remove|unlink|rename|replace|truncate|system|popen)\b|\bsubprocess\.\w+|\bshutil\.(?:rmtree|move)\b|\bPath\([^)]*state\.sqlite3[^)]*\)\.replace\s*\(|\bPath\([^)]*state\.sqlite3[^)]*\)\.open\s*\(\s*(?:[^)]*,\s*mode\s*=\s*|mode\s*=\s*)?['"][rwxabt+u]*[wax+][rwxabt+u]*['"]|\bopen\s*\([^)]*state\.sqlite3[^),]*,\s*(?:[^)]*,\s*mode\s*=\s*|mode\s*=\s*)?['"][rwxabt+u]*[wax+][rwxabt+u]*['"]|\bopen\s*\([^)]*mode\s*=\s*['"][rwxabt+u]*[wax+][rwxabt+u]*['"][^)]*state\.sqlite3)"#
+    r#"(?i)(?:\.(?:unlink|rmtree|rename|truncate|write_bytes|write_text)\s*\(|\bos\.(?:remove|unlink|rename|replace|truncate|system|popen)\b|\bsubprocess\.\w+|\bshutil\.(?:rmtree|move)\b|\bPath\([^)]*\)\.replace\s*\(|\bPath\([^)]*\)\.open\s*\(\s*(?:[^)]*,\s*mode\s*=\s*|mode\s*=\s*)?['"][rwxabt+u]*[wax+][rwxabt+u]*['"]|\bopen\s*\([^),]*,\s*(?:[^)]*,\s*mode\s*=\s*|mode\s*=\s*)?['"][rwxabt+u]*[wax+][rwxabt+u]*['"]|\bopen\s*\([^)]*mode\s*=\s*['"][rwxabt+u]*[wax+][rwxabt+u]*['"][^)]*)"#
 );
 
 static INLINE_DESTRUCTIVE_RE: LazyLock<Regex> = lazy_re!(
@@ -48,7 +49,9 @@ static REDIRECTION_RE: LazyLock<Regex> =
 static PS_ASSIGN_RE: LazyLock<Regex> =
     lazy_re!(r"^(?:\$(?:[A-Za-z_][A-Za-z0-9_]*:)?[A-Za-z_][A-Za-z0-9_]*)\s*=\s*");
 
-pub(super) const DESTRUCTIVE: &str = "rm rmdir del erase ri remove-item mv move mi move-item ren rename rename-item rni add-content ac clear-content clc clear-item ci set-content sc set-item si out-file rd tee tee-object new-item ni tar truncate unlink shred";
+pub(super) const REMOVE_OR_MOVE: &str =
+    "rm rmdir del erase ri remove-item mv move mi move-item ren rename rename-item rni rd unlink";
+pub(super) const WRITE_VERBS: &str = "add-content ac clear-content clc clear-item ci set-content sc set-item si out-file tee tee-object new-item ni tar truncate shred";
 pub(super) const COPY_VERBS: &str = "cp copy copy-item cpi xcopy robocopy";
 pub(super) const READ_VERBS: &str = "cat gc get-content type more less head tail bat clip sed awk get-item gi get-childitem gci dir ls";
 pub(super) const SEARCH_VERBS: &str = "rg grep findstr select-string sls";
@@ -79,7 +82,13 @@ pub(super) fn verb_in(list: &str, verb: &str) -> bool {
 }
 
 pub(super) fn verb_name(token: &str) -> String {
-    let (name, _) = normalize_parts(token);
+    let name = token
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(token)
+        .trim_matches(['"', '\''])
+        .replace('`', "")
+        .to_ascii_lowercase();
     name.strip_suffix(".exe").unwrap_or(&name).to_owned()
 }
 
@@ -185,7 +194,7 @@ pub(super) fn normalize_continuations(command: &str) -> String {
     out
 }
 
-pub(super) fn split_segments(command: &str) -> Vec<String> {
+pub(super) fn split_segments(command: &str) -> Vec<(String, bool)> {
     let mut segments = Vec::new();
     let mut current = String::new();
     let bytes = command.as_bytes();
@@ -205,18 +214,19 @@ pub(super) fn split_segments(command: &str) -> Vec<String> {
                 }
                 let trimmed = current.trim();
                 if !trimmed.is_empty() {
-                    segments.push(trimmed.to_owned());
+                    segments.push((trimmed.to_owned(), false));
                 }
                 current.clear();
                 index += 1;
             }
             b'|' => {
-                if bytes.get(index + 1) == Some(&b'|') {
+                let pipe = bytes.get(index + 1) != Some(&b'|');
+                if !pipe {
                     index += 1;
                 }
                 let trimmed = current.trim();
                 if !trimmed.is_empty() {
-                    segments.push(trimmed.to_owned());
+                    segments.push((trimmed.to_owned(), pipe));
                 }
                 current.clear();
                 index += 1;
@@ -232,7 +242,7 @@ pub(super) fn split_segments(command: &str) -> Vec<String> {
     }
     let trimmed = current.trim();
     if !trimmed.is_empty() {
-        segments.push(trimmed.to_owned());
+        segments.push((trimmed.to_owned(), false));
     }
     segments
 }
@@ -366,11 +376,16 @@ pub(super) fn unwrap_ps_prefix(mut segment: &str) -> &str {
     }
 }
 
-pub(super) fn evaluate_git(args: &[String]) -> Verdict {
+pub(super) fn evaluate_git(lib: &Library, args: &[String]) -> Verdict {
+    let mut git = lib.clone();
     let mut iter = args.iter();
     let mut subcommand = String::new();
     while let Some(arg) = iter.next() {
-        if matches!(arg.as_str(), "-C" | "-c" | "--git-dir" | "--work-tree") {
+        if matches!(arg.as_str(), "-C" | "--work-tree") {
+            if let Some(dir) = iter.next() {
+                git.cwd = git.path(dir);
+            }
+        } else if matches!(arg.as_str(), "-c" | "--git-dir") {
             iter.next();
         } else if !arg.starts_with('-') {
             subcommand = arg.to_ascii_lowercase();
@@ -395,13 +410,23 @@ pub(super) fn evaluate_git(args: &[String]) -> Verdict {
         return Verdict::deny("Destructive 'git reset --hard' is blocked.");
     }
     if subcommand == "clean" && rest.iter().any(|a| *a == "--force" || short_f(a)) {
-        return Verdict::deny("Destructive 'git clean -f' is blocked.");
+        let targets = rest
+            .iter()
+            .filter(|a| !a.starts_with('-'))
+            .collect::<Vec<_>>();
+        if targets.is_empty() || targets.iter().any(|p| git.contains_data(p)) {
+            return Verdict::deny(
+                "Unscoped git clean or removal of live library files is blocked.",
+            );
+        }
     }
     if matches!(subcommand.as_str(), "rm" | "checkout" | "restore" | "mv")
-        && rest.iter().any(|a| !a.starts_with('-') && is_db_target(a))
+        && rest
+            .iter()
+            .any(|a| !a.starts_with('-') && git.contains_data(a))
     {
         return Verdict::deny(format!(
-            "'git {subcommand}' overwriting or removing state.sqlite3 is blocked."
+            "'git {subcommand}' overwriting or removing live library files is blocked."
         ));
     }
     Verdict::allow()
@@ -454,13 +479,13 @@ fn presence_only(code: &str) -> bool {
         .all(|m| spans.iter().any(|&(s, e)| s <= m.start() && m.end() <= e))
 }
 
-pub(super) fn evaluate_inline(verb: &str, code: &str) -> Option<Verdict> {
+pub(super) fn evaluate_inline(lib: &Library, verb: &str, code: &str) -> Option<Verdict> {
     let destructive = if is_python(verb) {
         PYTHON_DESTRUCTIVE_RE.is_match(code)
     } else {
         INLINE_DESTRUCTIVE_RE.is_match(code)
     };
-    if mentions_db(code) && destructive {
+    if destructive && lib.mentions(code, false) {
         return Some(Verdict::deny(
             "Inline script mutating or deleting state.sqlite3 is blocked; use CLI maintenance commands.",
         ));
@@ -473,7 +498,7 @@ pub(super) fn evaluate_inline(verb: &str, code: &str) -> Option<Verdict> {
     // A bare mention (string literal, presence-only check) is not a read;
     // deny only when the code actually reads the secret value or executes.
     let reads_secret = destructive || SECRET_FILE_READ_RE.is_match(code);
-    if mentions_secret(code) && (reads_secret || !presence_only(code)) {
+    if mentions_secret(lib, code) && (reads_secret || !presence_only(code)) {
         return Some(Verdict::deny(
             "Inline script reading live credentials (GP_AUTH_DATA / WEIBO_COOKIE) is blocked.",
         ));

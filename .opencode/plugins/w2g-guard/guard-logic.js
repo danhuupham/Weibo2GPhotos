@@ -2,10 +2,9 @@ import { spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 
-// Shell and file-write tools mapped by tool_kind in
-// crates/w2g-guard-hook/src/guard_hook/evaluate.rs (lowercased). Read/search tools are
-// governed natively by opencode.json permissions to avoid per-read spawns.
+// Keep file operations on the same path policy as the shell and patch tools.
 export const FORWARDED_TOOLS = new Set([
+  "read", "read_file", "view_file", "grep", "glob",
   "run_command", "shell", "bash", "powershell", "pwsh", "execute",
   "write_file", "edit_file", "write", "edit", "multiedit", "multi_edit", "apply_patch",
   "write_to_file", "replace_file_content", "multi_replace_file_content",
@@ -23,11 +22,12 @@ export function normalizeHookCall(first, second) {
 }
 
 function newestGuardExe(cwd) {
+  const binary = process.platform === "win32" ? "w2g-guard-hook.exe" : "w2g-guard-hook";
   let bestPath = null;
   let bestMtime = -1;
   for (const rel of [
-    join("target", "release", "w2g-guard-hook.exe"),
-    join("target", "debug", "w2g-guard-hook.exe"),
+    join("target", "release", binary),
+    join("target", "debug", binary),
   ]) {
     const candidate = join(cwd, rel);
     try {
@@ -55,7 +55,7 @@ function parseDecision(result) {
 }
 
 export function runGuard(cwd, tool, input) {
-  const payload = JSON.stringify({ tool_name: tool, tool_input: input });
+  const payload = JSON.stringify({ cwd, tool_name: tool, tool_input: input });
   const opts = { input: payload, encoding: "utf8", timeout: 10000, cwd, windowsHide: true };
 
   const exe = newestGuardExe(cwd);

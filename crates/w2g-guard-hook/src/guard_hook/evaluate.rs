@@ -1,39 +1,28 @@
+use super::library::Library;
 use super::path_rules::{
-    check_fs_verbs, evaluate_patch, evaluate_read_tool, evaluate_write_path, is_db_target,
-    is_secret_target, mentions_db, mentions_secret,
+    check_fs_verbs, evaluate_patch, evaluate_read_tool, evaluate_write_path, mentions_secret,
 };
 use super::shell_rules::{
-    COPY_VERBS, DESTRUCTIVE, HEREDOC_RE, Nested, PRINT_VERBS, evaluate_git, evaluate_inline,
-    evaluate_weibo2gphotos, extract_nested, inline_codes, is_python, normalize_continuations,
-    scan_quoted, split_segments, strip_redirections, tokenize, unwrap_cargo_run, unwrap_ps_prefix,
-    verb_in, verb_name, wipe_verdict,
+    COPY_VERBS, HEREDOC_RE, Nested, PRINT_VERBS, REMOVE_OR_MOVE, WRITE_VERBS, evaluate_git,
+    evaluate_inline, evaluate_weibo2gphotos, extract_nested, inline_codes, is_python,
+    normalize_continuations, split_segments, strip_redirections, tokenize, unwrap_cargo_run,
+    unwrap_ps_prefix, verb_in, verb_name, wipe_verdict,
 };
 use super::{Decision, HookPayload, Verdict};
 
-fn evaluate_segment(segment: &str) -> Verdict {
+fn evaluate_segment(lib: &mut Library, segment: &str) -> Verdict {
     let (cleaned, output_redirs, input_redirs) = strip_redirections(segment);
-    for target in &output_redirs {
-        if is_db_target(target) {
-            return Verdict::deny("Redirecting output over state.sqlite3 or sidecars is blocked.");
-        }
-        if is_secret_target(target) {
-            return Verdict::deny("Redirecting output over live credential files is blocked.");
-        }
-    }
-    if input_redirs.iter().any(|t| is_secret_target(t)) {
-        return Verdict::deny("Redirecting input from live credential files is blocked.");
-    }
     let unwrapped = unwrap_ps_prefix(&cleaned);
     // Generic .NET static-call guard: `[Type]::Member(...)` touching
     // protected targets or dumping the environment.
     if unwrapped.contains("::") {
         let lowered = unwrapped.to_ascii_lowercase();
-        if mentions_db(unwrapped)
-            || mentions_secret(unwrapped)
+        if lib.mentions(unwrapped, false)
+            || mentions_secret(lib, unwrapped)
             || lowered.contains("getenvironmentvariables")
         {
             return Verdict::deny(
-                "Invoking .NET APIs on state.sqlite3 or live credentials is blocked.",
+                "Invoking .NET APIs on live library files or credentials is blocked.",
             );
         }
     }
@@ -56,49 +45,66 @@ fn evaluate_segment(segment: &str) -> Verdict {
         start += 1;
     }
     let tokens = &raw_tokens[start..];
-    if tokens.is_empty() {
-        return Verdict::allow();
-    }
-    let mut verb = verb_name(&tokens[0].0);
-    let mut args: Vec<String> = tokens[1..].iter().map(|(tok, _)| tok.clone()).collect();
-    if verb == "uv" {
-        // shortcut: uv retired, deny protected targets only (over-blocks benign
-        // `uv run ... stats --db`), restore unwrapping if uv returns.
-        let joined = args.join(" ").to_ascii_lowercase();
-        if joined.contains("state.sqlite3") || mentions_secret(&joined) {
-            return Verdict::deny(
-                "Running protected state or live credential targets via 'uv' is blocked.",
-            );
-        }
-        if let Some(v) = wipe_verdict(&args).filter(|_| joined.contains("reset-account")) {
-            return v;
-        }
-    } else if verb == "cargo"
+    let mut verb = tokens
+        .first()
+        .map_or_else(String::new, |(v, _)| verb_name(v));
+    let mut args: Vec<String> = tokens.iter().skip(1).map(|(tok, _)| tok.clone()).collect();
+    if verb == "cargo"
         && let Some(inner) = unwrap_cargo_run(&args)
     {
         "weibo2gphotos".clone_into(&mut verb);
         args = inner;
     }
+    let is_app = matches!(verb.as_str(), "weibo2gphotos" | "weibo2gphotos-studio");
+    if is_app {
+        lib.add_cli_paths(&args);
+    }
+    if output_redirs.iter().any(|target| lib.protected(target)) {
+        return Verdict::deny("Redirecting output over live library files is blocked.");
+    }
+    if input_redirs.iter().any(|t| lib.secret(t)) {
+        return Verdict::deny("Redirecting input from live credential files is blocked.");
+    }
+    if verb == "uv" {
+        // shortcut: uv retired, deny protected targets only (over-blocks benign
+        // `uv run ... stats --db`), restore unwrapping if uv returns.
+        let joined = args.join(" ");
+        if lib.mentions(&joined, false) || mentions_secret(lib, &joined) {
+            return Verdict::deny(
+                "Running protected state or live credential targets via 'uv' is blocked.",
+            );
+        }
+        if let Some(v) =
+            wipe_verdict(&args).filter(|_| joined.to_ascii_lowercase().contains("reset-account"))
+        {
+            return v;
+        }
+    }
     if verb == "git" {
-        return evaluate_git(&args);
+        return evaluate_git(lib, &args);
     }
     if let Some(nested) = extract_nested(&verb, &args) {
         return match nested {
-            Nested::Command(inner) => evaluate_command_line(&inner),
+            Nested::Command(inner) => evaluate_shell(&mut lib.clone(), &inner),
             Nested::Encoded => Verdict::deny(
                 "Encoded PowerShell commands are blocked by safety hook; pass plain commands.",
             ),
         };
     }
-    if let Some(v) = check_fs_verbs(&verb, &args) {
+    if let Some(v) = check_fs_verbs(lib, &verb, &args) {
         return v;
     }
-    if verb == "weibo2gphotos" {
+    if matches!(verb.as_str(), "cd" | "chdir" | "set-location")
+        && let Some(dir) = args.iter().find(|a| !a.starts_with('-'))
+    {
+        lib.cwd = lib.path(dir);
+    }
+    if is_app {
         return evaluate_weibo2gphotos(&args);
     }
     if is_python(&verb) || matches!(verb.as_str(), "node" | "nodejs" | "perl" | "ruby") {
         for code in inline_codes(&verb, &args) {
-            if let Some(v) = evaluate_inline(&verb, code) {
+            if let Some(v) = evaluate_inline(lib, &verb, code) {
                 return v;
             }
         }
@@ -106,7 +112,7 @@ fn evaluate_segment(segment: &str) -> Verdict {
     Verdict::allow()
 }
 
-fn check_heredoc(command: &str) -> Option<Verdict> {
+fn check_heredoc(lib: &Library, command: &str) -> Option<Verdict> {
     let heredoc = HEREDOC_RE.find(command)?;
     let before = command.get(..heredoc.start())?;
     let line_start = before.rfind('\n').map_or(0, |i| i + 1);
@@ -122,12 +128,12 @@ fn check_heredoc(command: &str) -> Option<Verdict> {
         return None;
     }
     let body = command.get(heredoc.end()..)?;
-    if mentions_db(body) {
+    if lib.mentions(body, false) {
         return Some(Verdict::deny(
-            "Heredoc scripts passed to an interpreter that touch state.sqlite3 are blocked; use CLI maintenance commands.",
+            "Heredoc scripts passed to an interpreter that touch live library files are blocked; use CLI maintenance commands.",
         ));
     }
-    if mentions_secret(body) {
+    if mentions_secret(lib, body) {
         return Some(Verdict::deny(
             "Heredoc scripts passed to an interpreter that read live credentials are blocked.",
         ));
@@ -138,51 +144,37 @@ fn check_heredoc(command: &str) -> Option<Verdict> {
 /// Evaluate a full shell command line, preferring `deny` over `force_ask` over `allow`.
 #[must_use]
 pub fn evaluate_command_line(command: &str) -> Verdict {
+    evaluate_shell(&mut Library::new(None), command)
+}
+
+fn evaluate_shell(lib: &mut Library, command: &str) -> Verdict {
     let normalized = normalize_continuations(command);
-    if let Some(v) = check_heredoc(&normalized) {
+    if let Some(v) = check_heredoc(lib, &normalized) {
         return v;
     }
     let mut force_ask: Option<Verdict> = None;
-    let mut destructive_sink = false;
-    for segment in split_segments(&normalized) {
-        let verdict = evaluate_segment(&segment);
+    let mut protected_input = false;
+    for (segment, pipe) in split_segments(&normalized) {
+        let verdict = evaluate_segment(lib, &segment);
         match verdict.decision {
             Decision::Deny => return verdict,
             Decision::ForceAsk if force_ask.is_none() => force_ask = Some(verdict),
             _ => {}
         }
-        if !destructive_sink {
-            let toks = tokenize(unwrap_ps_prefix(&segment));
-            if let Some((first, _)) = toks.first() {
-                let verb = verb_name(first);
-                destructive_sink = verb_in(DESTRUCTIVE, &verb)
-                    || verb_in(COPY_VERBS, &verb)
-                    || verb_in(PRINT_VERBS, &verb);
+        if protected_input && let Some((first, _)) = tokenize(unwrap_ps_prefix(&segment)).first() {
+            let verb = verb_name(first);
+            if verb_in(REMOVE_OR_MOVE, &verb)
+                || verb_in(WRITE_VERBS, &verb)
+                || verb_in(COPY_VERBS, &verb)
+                || verb_in(PRINT_VERBS, &verb)
+            {
+                return Verdict::deny(
+                    "Piping live library files into a modifying or printing command is blocked.",
+                );
             }
         }
-    }
-    // Piping protected material into a destructive/copy/print sink can
-    // overwrite or exfiltrate it even when each segment reads benign.
-    let mut piped = false;
-    let mut idx = 0usize;
-    while idx < normalized.len() {
-        if let Some((next, _)) = scan_quoted(&normalized, idx) {
-            idx = next;
-            continue;
-        }
-        if normalized.as_bytes()[idx] == b'|' {
-            piped = true;
-            break;
-        }
-        idx += normalized
-            .get(idx..)
-            .and_then(|s| s.chars().next())
-            .map_or(1, char::len_utf8);
-    }
-    if piped && destructive_sink && (mentions_db(&normalized) || mentions_secret(&normalized)) {
-        return Verdict::deny(
-            "Piping state.sqlite3 or live credential files into another command is blocked.",
-        );
+        protected_input = pipe
+            && (protected_input || lib.mentions(&segment, false) || mentions_secret(lib, &segment));
     }
     force_ask.unwrap_or_else(Verdict::allow)
 }
@@ -237,6 +229,7 @@ pub fn evaluate_hook_payload(payload: &HookPayload) -> Verdict {
             "Tool '{name}' payload is missing arguments; confirm before proceeding."
         ));
     };
+    let mut lib = Library::new(args.cwd.as_deref().or(payload.cwd.as_deref()));
     match kind {
         ToolKind::Command => {
             let command = args.command_line.as_deref().unwrap_or("");
@@ -245,11 +238,11 @@ pub fn evaluate_hook_payload(payload: &HookPayload) -> Verdict {
                     "Shell tool '{name}' payload is missing a command; confirm before proceeding."
                 ))
             } else {
-                evaluate_command_line(command)
+                evaluate_shell(&mut lib, command)
             }
         }
-        ToolKind::Patch => evaluate_patch(args.command_line.as_deref().unwrap_or_default()),
-        ToolKind::FileWrite => evaluate_write_path(args.path.as_deref().unwrap_or_default()),
-        ToolKind::FileRead => evaluate_read_tool(args),
+        ToolKind::Patch => evaluate_patch(&lib, args.command_line.as_deref().unwrap_or_default()),
+        ToolKind::FileWrite => evaluate_write_path(&lib, args.path.as_deref().unwrap_or_default()),
+        ToolKind::FileRead => evaluate_read_tool(&lib, args),
     }
 }

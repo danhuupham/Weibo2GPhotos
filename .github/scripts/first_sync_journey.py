@@ -19,11 +19,8 @@ TEXT_FIELDS = {
 }
 BIND = (f"Check access to Google Photos album “{DESTINATION}” and save it as the primary "
         f"destination for “{FIRST}”? This will not upload photos.")
-PREVIEW = (f"Preview “{FIRST}” · Weibo UID {SOURCE} · Saved primary destination (unverified) · "
-           f"{DESTINATION}. Read the first wall page for each saved source. "
-           "No library changes, uploads or Google Photos access checks.")
-REVIEW_TITLES = {BIND: "Review destination…", PREVIEW: "Preview sync…"}
-BOUND = "Primary destination saved. Preview before uploading."
+REVIEW_TITLES = {BIND: "Review destination…"}
+BOUND = "Primary destination saved."
 PREVIEW_RECEIPT = (f"“{FIRST}” · Untracked: 1 · Tracked for this source: 0 · Tracked for another "
                    "source: 0 · Entries without a photo ID: 0. Counts are per source, before screening.")
 SCOPE = f"Scope: {FIRST}"
@@ -50,9 +47,7 @@ def run_journey(ui, check, *, after_refusal=None):
     ui.press_button("Confirm", BIND)
     ui.show(BOUND)
     check("bound")
-    ui.press_button("Preview sync…")
-    ui.default_cancel(PREVIEW)
-    ui.press_button("Confirm", PREVIEW)
+    ui.press_button("Check Weibo photos")
     ui.show(PREVIEW_RECEIPT)
     check("preview")  # takes the same OS lock that the real worker needs
     ui.press_button("Sync Album")

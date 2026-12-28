@@ -49,6 +49,7 @@ impl Verdict {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct HookPayload {
+    pub cwd: Option<std::path::PathBuf>,
     #[serde(rename = "toolCall")]
     pub tool_call: Option<HookToolCall>,
     #[serde(rename = "tool_name")]
@@ -69,6 +70,8 @@ pub struct HookToolCall {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct HookToolArgs {
+    #[serde(alias = "workdir")]
+    pub cwd: Option<std::path::PathBuf>,
     #[serde(
         rename = "Path",
         alias = "path",
@@ -84,6 +87,7 @@ pub struct HookToolArgs {
         rename = "CommandLine",
         alias = "commandLine",
         alias = "command",
+        alias = "cmd",
         alias = "patchText",
         alias = "code"
     )]

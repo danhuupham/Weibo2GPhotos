@@ -127,7 +127,7 @@ web photo id of that photo.
 
 ### Applying a cover
 
-- In GPUI Studio, **Selected album only** previews or applies picks for the
+- In GPUI Studio, **Selected album only** applies picks for the
   exact saved logical album and its own persisted shards. A different album's
   shard with the same title is never selected by the typed planner. Missing or
   shared saved bindings block the scoped pass before remote requests. **All
@@ -268,10 +268,10 @@ sticker, so the owner picks the cover visually in Desktop Studio.
   check, the already-approved request can still reach the original destination;
   it never switches to a different photo or destination. The job does not record
   a stale result against the new pick or binding.
-- `weibo2gphotos photo set-cover --pid <PID> [--uid <UID>] [--dry-run] [--json | --toon]`
+- `weibo2gphotos photo set-cover --pid <PID> [--uid <UID>] [--json | --toon]`
   is the CLI form of the same pick: it resolves the photo in `state.sqlite3`
   (the UID is required only when the PID exists under several accounts), prints
-  the album title and media key, and writes the pick; `--dry-run` only resolves.
+  the album title and media key, and saves the local pick.
   Apply it with `set-covers --album <TITLE>`.
 - A pick returns the resolved title and updated roster without re-ranking the
   source album. Studio keeps cells for unchanged targets and requests the next

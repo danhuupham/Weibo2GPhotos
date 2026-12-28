@@ -2,7 +2,6 @@
 use super::ipc_control::handle_sync_background;
 use super::locks::{with_job_logging_and_signals, with_lock};
 use super::{CliIo, CliPaths, SyncRunner, build_load_args};
-#[cfg(windows)]
 use crate::cli::commands::load_configured_albums_for_settings;
 use crate::cli::{Cli, SyncArgs};
 use crate::error::AppError;
@@ -30,7 +29,7 @@ pub(super) fn handle_sync(
     run_sync: SyncRunner,
 ) -> Result<i32, AppError> {
     let load_args = build_load_args(cli, &paths.config_path, &paths.db_path, false);
-    // Deliberately before any job, lock, schema upgrade, desktop IPC or credential lookup.
+    // Deliberately before any job, lock, desktop IPC or credential lookup.
     if sync.plan {
         let plan = w2g_sync::run_plan::inspect_sync_plan(
             &load_args,
@@ -53,7 +52,6 @@ pub(super) fn handle_sync(
 
     #[cfg(windows)]
     if sync.background {
-        w2g_desktop::app_ops::upgrade_state_for_startup(&paths.db_path, &paths.app_home)?;
         let configured_albums = load_configured_albums_for_settings(&paths.db_path)?;
         let _settings = load_settings_with_albums(&load_args, &paths.app_home, &configured_albums)?;
         return handle_sync_background(paths, sync, io);
@@ -62,7 +60,7 @@ pub(super) fn handle_sync(
     with_job_logging_and_signals(&paths.app_home, "sync", |shutdown| {
         let lock_path = resolve_lock_path_with_root(&paths.db_path, &paths.app_home);
         with_lock(ProcessLock::new(&lock_path), io, |io| {
-            let configured_albums = w2g_desktop::app_ops::load_sync_albums(&paths.db_path)?;
+            let configured_albums = load_configured_albums_for_settings(&paths.db_path)?;
             let settings =
                 load_settings_with_albums(&load_args, &paths.app_home, &configured_albums)?;
             let db = Arc::new(SyncDatabase::open(&settings.db_path)?);

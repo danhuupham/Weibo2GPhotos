@@ -98,7 +98,7 @@ where
 {
     let check = || {
         if cancelled() {
-            Err(BackendError::conflict("Preview cancelled."))
+            Err(BackendError::conflict("Check cancelled."))
         } else {
             Ok(())
         }
@@ -144,11 +144,11 @@ fn read_error(error: &DbError) -> BackendError {
 
 fn provider_error(error: &WeiboError) -> BackendError {
     let message = match error {
-        WeiboError::Aborted { .. } => "Preview cancelled.",
+        WeiboError::Aborted { .. } => "Check cancelled.",
         WeiboError::LoginRequired { .. } | WeiboError::VisitorRestricted { .. } => {
-            "Check your Weibo connection and try the preview again."
+            "Check your Weibo connection and try again."
         }
-        _ => "Could not read the Weibo wall. No preview results are available.",
+        _ => "Could not read the Weibo wall.",
     };
     BackendError::unavailable(message)
 }
@@ -354,7 +354,7 @@ mod tests {
             },
         )
         .expect_err("abort without reading the next source");
-        assert_eq!(err.message, "Preview cancelled.");
+        assert_eq!(err.message, "Check cancelled.");
         assert_eq!(calls.into_inner(), ["101"]);
         assert_eq!(db_version_token(&path), before);
     }
@@ -437,10 +437,7 @@ mod tests {
             },
         )
         .expect_err("do not return counts after authentication fails");
-        assert_eq!(
-            err.message,
-            "Check your Weibo connection and try the preview again."
-        );
+        assert_eq!(err.message, "Check your Weibo connection and try again.");
         assert_eq!(db_version_token(&path), before);
     }
 }

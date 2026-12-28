@@ -3,7 +3,7 @@ use gpui::prelude::*;
 use gpui::{ClipboardItem, Context, Div, Role, Stateful, Window, div, px};
 use gpui_component::{ActiveTheme as _, IconName};
 use w2g_studio_core::input::studio_input;
-use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::locale::tr;
 use w2g_studio_core::theme::eyebrow;
 
 impl AlbumsPane {
@@ -224,19 +224,6 @@ impl AlbumsPane {
             .child(tr(
                 "Editing this profile never changes Google Photos destinations. Run weibo2gphotos album bind in the CLI to create or replace a binding.",
             ))
-    }
-
-    pub(crate) fn preview_destination(&self) -> String {
-        if self.covers.loading {
-            return tr("Checking saved destination…").to_owned();
-        }
-        if self.covers.focus_name == self.selected
-            && self.covers.focus_error.is_none()
-            && let Some(id) = &self.covers.focused.primary_id
-        {
-            return message("Saved primary destination (unverified) · {}", &[id]);
-        }
-        self.cover_binding_label().to_owned()
     }
 
     pub(super) fn reading_first_binding(&self) -> bool {

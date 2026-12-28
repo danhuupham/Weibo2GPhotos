@@ -281,7 +281,7 @@ impl AlbumsPane {
             .on_change(cx.listener(|pane, checked, window, cx| {
                 pane.change_cover_force(*checked, cx);
                 // Kit Checkbox intentionally does not take focus on pointer down;
-                // move focus off Preview/Apply so a subsequent Enter/Space cannot fire them.
+                // Move focus off Apply so Enter or Space cannot trigger it again.
                 if !window.last_input_was_keyboard() {
                     pane.pane_focus.focus(window, cx);
                 }

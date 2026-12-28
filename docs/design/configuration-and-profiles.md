@@ -126,7 +126,7 @@ remain saved and take effect again when the mode returns to `portrait`.
 
 Removing the last name from an include list leaves an explicit empty list, so
 scheduled cleanup never expands to other albums. To broaden the scope,
-edit it intentionally and preview with `search-and-trash --dry-run` first.
+change the include list in **Trash rules**.
 
 ### Album identity
 
@@ -207,7 +207,11 @@ matching (`uploaded_notes_for_dedup_keys`) and album filtering
 ### Keyword and collection search
 
 Keywords and utility collections share the same Google Photos search quota.
-Collections can be entered by name or as a `/documents/` URL. See the
+Choose a collection in Studio under **Trash rules** or use
+[`config set --collection`](../cli-and-automation.md#edit-global-settings).
+Only the titles listed by `config collections` are accepted. The client resolves
+each selected title against the account at search time, except for
+`Screenshots & recordings`, which uses the built-in category. See the
 [search protocol reference](../reference/gphotos-rpc.md#search-query-schema-and-server-behavior)
 and [collection codec](../../crates/w2g-gphotos/src/search/collection_codec.rs)
 for wire formats.
@@ -416,7 +420,7 @@ A hard Search error or a stop request prevents that sweep.
 
 | Key | Default | Effect |
 | :--- | :--- | :--- |
-| `search_trash.collections` | `[]` | Utility collection names (e.g. `"Identity"`, `"Screenshots & recordings"`) or `/documents/` URLs to search for matching uploads. |
+| `search_trash.collections` | `[]` | Selected titles from `config collections`, in search order. |
 | `search_trash.keywords` | `{}` | Each [query and its album scope](#trash-targets-and-scoping) in search order. |
 | `search_trash.include_albums` | Omitted | Explicit empty lists match nothing. Without an effective include list, manual Search covers all tracked albums subject to exclusions; scheduled Search requires separate consent. |
 | `search_trash.scheduled_search_allow_all_albums` | `false` | Lets scheduled Search run sources without an effective include list. Existing include and exclude filters still apply. |

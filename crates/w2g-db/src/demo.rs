@@ -62,7 +62,7 @@ pub fn create(path: &Path, scenario: Scenario, anchor: Timestamp) -> Result<(), 
     create_library(path, scenario, anchor, false)
 }
 
-/// Create an isolated pre-History library for host upgrade and lock tests.
+/// Create an incompatible pre-History library for rejection tests.
 pub fn create_v20(path: &Path) -> Result<(), DbError> {
     create_library(path, Scenario::Normal, Timestamp::now(), true)
 }

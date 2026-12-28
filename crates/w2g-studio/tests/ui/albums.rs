@@ -398,14 +398,6 @@ fn first_saved_profile_reviews_binding_and_preview_without_starting_sync(cx: &mu
         .map(|(name, uid)| w2g_core::config_profiles::AlbumEntry::new(name, vec![uid.to_owned()]));
     assert_eq!(db.albums.list_configured_albums().unwrap(), profiles);
     assert!(db.albums.get_album_id(FIRST).unwrap().is_none());
-    review_and_cancel_profile_preview(
-        &pane,
-        cx,
-        FIRST,
-        SOURCE,
-        "No main binding saved · year slots are separate",
-    )
-    .expect("review the unbound saved profile");
     review_first_binding(&pane, cx, FIRST, first_num, DESTINATION)
         .expect("review the exact first binding");
     click_album_action(cx, "album-confirm-cancel").expect("cancel first binding");
@@ -424,23 +416,11 @@ fn first_saved_profile_reviews_binding_and_preview_without_starting_sync(cx: &mu
         .expect("accepted binding checks");
     assert!(!sync_started.load(Ordering::Relaxed));
     assert!(profile_journey_has_no_photo_work(&db, &observed).unwrap());
-    let first_destination = format!("Saved primary destination (unverified) · {DESTINATION}");
-    review_and_cancel_profile_preview(&pane, cx, FIRST, SOURCE, &first_destination)
-        .expect("review the newly bound destination");
     select_profile_roster_row(&pane, cx, PEER).expect("select distinct peer");
-    review_and_cancel_profile_preview(
-        &pane,
-        cx,
-        PEER,
-        PEER_SOURCE,
-        "Saved primary destination (unverified) · peer-fixture-destination",
-    )
-    .expect("review the peer destination");
     select_profile_roster_row(&pane, cx, FIRST).expect("reselect first profile");
     remote.assert_preview_reads(&[]);
-    review_profile_preview(cx, FIRST, SOURCE, &first_destination)
-        .expect("review the exact first destination again after switching profiles");
-    click_album_action(cx, "album-confirm").expect("start only the read-only preview");
+    click_album_action(cx, "preview-selected-album").expect("check only the selected saved source");
+    assert!(pane.read_with(cx, |pane, _| pane.confirmation.is_none()));
     remote.assert_preview_reads(&[SOURCE]);
     assert!(pane.read_with(cx, |pane, _| matches!(&pane.notice, Some(Ok(AlbumReceipt::Preview { name, report })) if name == FIRST && report.new_ids == 2 && report.unknown == 1 && report.tracked_here == 0 && report.tracked_elsewhere == 0)));
     check_album_receipt(
@@ -635,16 +615,8 @@ fn assert_accepted_first_binding(
         &db.albums.get_album_id(PEER)?.as_deref(),
         &Some(PEER_DESTINATION),
     )?;
-    check_album_receipt(
-        cx,
-        Language::Vi,
-        "Đã lưu đích chính. Xem trước khi tải lên.",
-    );
-    check_album_receipt(
-        cx,
-        Language::En,
-        "Primary destination saved. Preview before uploading.",
-    );
+    check_album_receipt(cx, Language::Vi, "Đã lưu đích chính.");
+    check_album_receipt(cx, Language::En, "Primary destination saved.");
     let bound = w2g_db::db_version_token(&db.db_path);
     require(bound != saved, "Confirm must persist a real local binding")?;
     Ok(bound)
@@ -811,42 +783,6 @@ fn profile_dialog_label(cx: &mut VisualTestContext) -> Result<String, String> {
     detail(nodes, dialog)
         .map(str::to_owned)
         .ok_or_else(|| "exact scoped profile review detail missing".to_owned())
-}
-
-#[cfg(debug_assertions)]
-fn review_and_cancel_profile_preview(
-    pane: &Entity<AlbumsPane>,
-    cx: &mut VisualTestContext,
-    name: &str,
-    source: &str,
-    destination: &str,
-) -> Result<(), String> {
-    review_profile_preview(cx, name, source, destination)?;
-    click_album_action(cx, "album-confirm-cancel")?;
-    if pane.read_with(cx, |pane, _| {
-        pane.confirmation.is_some() || pane.preview_cancel.is_some() || pane.writing
-    }) {
-        return Err("Cancel did not close the read-only review".to_owned());
-    }
-    Ok(())
-}
-
-#[cfg(debug_assertions)]
-fn review_profile_preview(
-    cx: &mut VisualTestContext,
-    name: &str,
-    source: &str,
-    destination: &str,
-) -> Result<(), String> {
-    click_album_action(cx, "preview-selected-album")?;
-    let label = profile_dialog_label(cx)?;
-    let expected = format!(
-        "Preview “{name}” · Weibo UID {source} · {destination}. Read the first wall page for each saved source. No library changes, uploads or Google Photos access checks."
-    );
-    if label != expected {
-        return Err(format!("expected {expected}, observed {label}"));
-    }
-    Ok(())
 }
 
 #[cfg(debug_assertions)]

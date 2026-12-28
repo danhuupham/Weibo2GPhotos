@@ -223,9 +223,9 @@ fn scheduled_search_summary_normalizes_source_identity_and_counts_actual_filters
     );
     doc.search_trash.scheduled_search_allow_all_albums = true;
     doc.search_trash.collections = vec![
-        "https://photos.google.com/documents/AbCdEf".to_owned(),
-        "documents/AbCdEf".to_owned(),
-        "documents/ABCDEF".to_owned(),
+        "Receipts".to_owned(),
+        "receipts".to_owned(),
+        "Social".to_owned(),
     ];
     doc.search_trash
         .keywords
@@ -235,7 +235,7 @@ fn scheduled_search_summary_normalizes_source_identity_and_counts_actual_filters
     assert_eq!(
         doc.search_trash.search_scope_summary(),
         SearchScopeSummary {
-            configured_sources: 3, // Two distinct document tokens and one keyword.
+            configured_sources: 3, // Two distinct collections and one keyword.
             active_sources: 3,
             skipped_sources: 0,
             unrestricted_search_sources: 3,
@@ -255,4 +255,24 @@ fn scheduled_search_summary_normalizes_source_identity_and_counts_actual_filters
             .unrestricted_search_sources,
         2
     );
+}
+
+#[test]
+fn manual_and_scheduled_previews_respect_empty_includes_and_scheduled_permissions() {
+    let mut search = ConfigDocument::default().search_trash;
+    search.collections.push("Receipts".to_owned());
+    search.keywords.insert(
+        "poster".to_owned(),
+        KeywordScope::Filtered {
+            only: Some(vec!["Example".to_owned()]),
+            except: vec![],
+        },
+    );
+    assert_eq!(search.manual_search_scope_summary().active_sources, 2);
+    assert_eq!(search.search_scope_summary().active_sources, 1);
+    search.scheduled_search_allow_all_albums = true;
+    assert_eq!(search.search_scope_summary().active_sources, 2);
+    search.include_albums = Some(vec![]);
+    assert_eq!(search.manual_search_scope_summary().active_sources, 0);
+    assert_eq!(search.search_scope_summary().active_sources, 0);
 }

@@ -407,8 +407,8 @@ fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) ->
                 .child(library_setup_step(
                     "3",
                     false,
-                    tr("Link & preview"),
-                    tr("Link a Google Photos album in Profile, then run Preview sync.").to_owned(),
+                    tr("Link album"),
+                    tr("Link a Google Photos album in Profile.").to_owned(),
                     cx,
                 )),
         )

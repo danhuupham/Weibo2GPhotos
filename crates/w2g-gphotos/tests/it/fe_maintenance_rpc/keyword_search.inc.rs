@@ -1,9 +1,9 @@
 #[test]
 fn keyword_and_collection_search_paginate_and_enforce_budget() {
-    let url_books = build_documents_url("Books & magazines", 1_795_000_000);
-    let url_screens = build_documents_url("Screenshots", 1_795_000_000);
+    let books = "Books & magazines".to_owned();
+    let screens = "Screenshots & recordings".to_owned();
 
-    let transport = MockFeTransport::new(|_m, url, headers, body| {
+    let transport = MockFeTransport::with_collections(|_m, url, headers, body| {
         let ct = headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("Content-Type"))
@@ -60,7 +60,7 @@ fn keyword_and_collection_search_paginate_and_enforce_budget() {
     let mut col_results = HashMap::new();
     collect_collection_dedup_keys(
         &client,
-        &[url_books, url_screens],
+        &[books, screens],
         SearchOptions {
             max_pages: 2,
             keyword_max_pages: None,
@@ -79,7 +79,7 @@ fn keyword_and_collection_search_paginate_and_enforce_budget() {
         vec!["col-dk1", "col-dk2", "col-dk3"]
     );
     assert_eq!(
-        col_results["Screenshots"],
+        col_results["Screenshots & recordings"],
         vec!["col-dk1", "col-dk2", "col-dk3"]
     );
     assert_eq!(budget.used(), 7);
@@ -108,7 +108,7 @@ fn keyword_and_collection_search_paginate_and_enforce_budget() {
 #[test]
 fn truncated_keyword_json_keeps_independently_completed_cleanup_sources() {
     for depth in [1, 2] {
-        let transport = MockFeTransport::new(|_, url, headers, body| {
+        let transport = MockFeTransport::with_collections(|_, url, headers, body| {
             assert_eq!(url, PHOTOS_FE_SEARCH_ITEMS_URL);
             if headers.iter().any(|(name, value)| {
                 name.eq_ignore_ascii_case("content-type")
@@ -140,7 +140,7 @@ fn truncated_keyword_json_keeps_independently_completed_cleanup_sources() {
         let report = collect_search_dedup_keys(
             &client,
             &["poster".into()],
-            &[build_documents_url("Books", 1)],
+            &["Books & magazines".to_owned()],
             SearchOptions {
                 max_pages: depth,
                 keyword_max_pages: None,
@@ -154,7 +154,10 @@ fn truncated_keyword_json_keeps_independently_completed_cleanup_sources() {
             },
         )
         .unwrap();
-        assert_eq!(sources.remove("Books").unwrap(), ["col-dk1", "col-dk2"]);
+        assert_eq!(
+            sources.remove("Books & magazines").unwrap(),
+            ["col-dk1", "col-dk2"]
+        );
         if depth == 1 {
             assert_eq!(report.blocked, None);
             assert_eq!(report.completed_sources, 2);
@@ -165,7 +168,14 @@ fn truncated_keyword_json_keeps_independently_completed_cleanup_sources() {
             assert_eq!(report.completed_sources, 1);
             assert_eq!(budget.used(), 2 + RETRY_SEARCH.attempts);
         }
-        assert_eq!(budget.used(), transport.calls().len());
+        assert_eq!(
+            budget.used(),
+            transport
+                .calls()
+                .iter()
+                .filter(|call| call.url == PHOTOS_FE_SEARCH_ITEMS_URL)
+                .count()
+        );
         assert!(sources.is_empty());
     }
 }

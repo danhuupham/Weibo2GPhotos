@@ -162,22 +162,16 @@ fn sync_history_preserves_scoped_preflight_failures_and_never_duplicates_audited
 }
 
 #[test]
-fn busy_library_defers_upgrade_until_the_next_locked_sync() {
+fn incompatible_schema_stops_sync_and_history_writes() {
     let dir = TempDir::new().unwrap();
     let runner = make_test_runner(dir.path());
     w2g_db::demo::create_v20(&runner.db_path).unwrap();
-    let lock = runner.config.acquire_run_lock().unwrap();
-    assert!(matches!(
-        crate::app_ops::upgrade_state_for_startup(&runner.db_path, dir.path()),
-        Err(crate::app_ops::StartupUpgradeError::Lock(_))
-    ));
     assert!(!runner.has_due_repairs());
     runner
         .start_job(crate::types::JobStartReq::CheckDb)
         .unwrap();
     runner.drain_worker_blocking();
     assert_eq!(w2g_db::read_user_version(&runner.db_path), Some(20));
-    drop(lock);
 
     let request = SyncStartReq {
         album: Some("Alpine light".into()),
@@ -185,13 +179,9 @@ fn busy_library_defers_upgrade_until_the_next_locked_sync() {
         wall_pages: Some(1),
         uids: None,
     };
-    // Force a source mismatch after loading albums so no worker starts.
     let err = runner.start_sync_checked(&request, Some(&[])).unwrap_err();
-    assert!(err.message.contains("saved sources changed"), "{err:?}");
-    assert_eq!(
-        w2g_db::read_user_version(&runner.db_path),
-        Some(w2g_core::constants::SCHEMA_VERSION)
-    );
+    assert!(err.message.contains("schema v20"), "{err:?}");
+    assert_eq!(w2g_db::read_user_version(&runner.db_path), Some(20));
 }
 
 #[test]

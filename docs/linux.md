@@ -98,7 +98,6 @@ before starting a live sync:
 ```bash
 "$w2g" album set --name "Event Archive" --uids 123456
 "$w2g" album bind --name "Event Archive" --json
-"$w2g" sync --dry-run --wall-pages 1 --album "Event Archive"
 ```
 
 Run live sync in the foreground or under a service manager. Stop it with Ctrl+C

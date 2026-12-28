@@ -225,6 +225,73 @@ pub fn load_config_doc(path: &Path) -> Result<ConfigDocument, ConfigError> {
     parse_config_doc_with_context(&raw, &path.display().to_string())
 }
 
+/// Apply explicit section.key=TOML assignments to a typed snapshot.
+pub fn apply_config_fields(
+    doc: &ConfigDocument,
+    assignments: &[String],
+    unset: &[String],
+) -> Result<ConfigDocument, ConfigError> {
+    let mut table =
+        toml::Table::try_from(doc).map_err(|e| ConfigError::Validation(e.to_string()))?;
+    let mut seen = HashSet::new();
+    let invalid = || {
+        ConfigError::Validation(
+            "Use section.key=value with a TOML value or --unset section.key.".into(),
+        )
+    };
+    for (arg, clear) in assignments
+        .iter()
+        .map(|arg| (arg, false))
+        .chain(unset.iter().map(|arg| (arg, true)))
+    {
+        let (path, raw) = if clear {
+            (arg.as_str(), "")
+        } else {
+            arg.split_once('=').ok_or_else(invalid)?
+        };
+        let path = path.trim();
+        if !seen.insert(path) {
+            return Err(ConfigError::Validation(format!(
+                "Duplicate setting {path}."
+            )));
+        }
+        let (section, key) = path.split_once('.').ok_or_else(invalid)?;
+        let fields = table
+            .get_mut(section)
+            .and_then(toml::Value::as_table_mut)
+            .ok_or_else(invalid)?;
+        if !fields.contains_key(key)
+            && !matches!(
+                path,
+                "search_trash.include_albums" | "search_trash.exclude_albums"
+            )
+        {
+            return Err(ConfigError::Validation(format!("Unknown setting {path}.")));
+        }
+        if path == "search_trash.collections" && !clear {
+            return Err(ConfigError::Validation(
+                "Select collections with --collection, or use --unset search_trash.collections."
+                    .into(),
+            ));
+        }
+        if clear {
+            fields.remove(key);
+        } else {
+            let mut parsed =
+                toml::from_str::<toml::Table>(&format!("value = {raw}")).map_err(|err| {
+                    ConfigError::Validation(format!("Invalid {path} value. {}", err.message()))
+                })?;
+            if parsed.len() != 1 {
+                return Err(invalid());
+            }
+            fields.insert(key.to_owned(), parsed.remove("value").ok_or_else(invalid)?);
+        }
+    }
+    table
+        .try_into()
+        .map_err(|e: toml::de::Error| ConfigError::Validation(e.to_string()))
+}
+
 /// Serialize a [`ConfigDocument`] to a formatted TOML string with header documentation.
 pub fn render_config_toml(doc: &ConfigDocument) -> Result<String, ConfigError> {
     let mut body = toml_edit::ser::to_document(doc)?;

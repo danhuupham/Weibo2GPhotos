@@ -20,6 +20,7 @@ impl SettingsPane {
         match section {
             Section::Schedule => self.save_schedule(window, cx),
             Section::General => self.save_general(window, cx),
+            Section::Library(group) => self.save_library(group, window, cx),
             Section::Appearance => {
                 if let Some(saved) = self
                     .original
@@ -76,6 +77,7 @@ impl SettingsPane {
             }
         };
         self.schedule_error = None;
+        let mode = req.cleanup_change.as_ref().and_then(|edit| edit.mode);
         self.begin_settings_save(Section::Schedule, cx);
         let runtime = self.runtime.clone();
         let task = cx.background_spawn(async move { runtime.update_schedule_sync(&req) });
@@ -85,6 +87,9 @@ impl SettingsPane {
                 this.finish_settings_save(cx);
                 match result {
                     Ok(dto) => {
+                        if let Some(mode) = mode {
+                            this.adopt_cleanup_mode(mode, cx);
+                        }
                         this.reconcile_general(&dto, true);
                         this.bind_schedule(&dto, window, cx);
                         if let Some(app) = this.app.as_mut() {

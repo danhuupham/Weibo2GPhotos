@@ -43,6 +43,8 @@ include!("maintenance_cli/paired_locks.inc.rs");
 
 include!("maintenance_cli/command_contracts.inc.rs");
 
+include!("maintenance_cli/config.inc.rs");
+
 fn run_cli_with_paths(
     home: &std::path::Path,
     cfg_path: &std::path::Path,

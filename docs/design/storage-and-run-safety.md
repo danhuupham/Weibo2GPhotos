@@ -26,8 +26,7 @@ indexed scans.
 ### Schema
 
 - This build opens and creates the current schema (`SCHEMA_VERSION` stamped as
-  `PRAGMA user_version`). Only the immediately preceding version can be
-  upgraded. See [the schema gate](#the-schema-gate).
+  `PRAGMA user_version`). Other versions are rejected. See [the schema gate](#the-schema-gate).
 - Table definitions, keys, and indexes live in
   [`schema.rs`](../../crates/w2g-db/src/schema.rs). All tables are `STRICT`;
   natural-key tables (`meta`, `albums`, `album_shards`, `album_covers`, `users`,
@@ -51,7 +50,7 @@ indexed scans.
 - Archive timestamps keep their original fixed offset, fractional precision,
   and previously accepted leap seconds; derived epoch milliseconds floor
   negative fractions. The Jiff-based calendar and wall-clock scheduler do
-  not require a schema migration. When an extreme stored date cannot be
+  not require a schema change. When an extreme stored date cannot be
   projected into the system time zone, Studio shows the original value
   rather than substituting another instant.
   The scheduler refreshes the Unix system-zone cache at its existing poll.
@@ -165,7 +164,7 @@ indexed scans.
 | Key | Default | Effect |
 | :--- | :--- | :--- |
 | `DEFAULT_DB_FILENAME` | `"state.sqlite3"` | Active SQLite database file name. |
-| `SCHEMA_VERSION` | `21` | Active schema version (stamped as `PRAGMA user_version`); upgrades one version behind, rejects newer. |
+| `SCHEMA_VERSION` | `21` | Required value of `PRAGMA user_version` for reads and writes. |
 | `BUSY_TIMEOUT` | `30s` | Writer-contention budget per connection; short writers wait out the sync batch. |
 
 ### Integrity checks and maintenance
@@ -230,7 +229,7 @@ accounts without an album or missing albums.
 
 ## Run safety
 
-**Decision.** Take the OS run lock before a pipeline run or schema upgrade.
+**Decision.** Take the OS run lock before a pipeline run or database maintenance.
 Read-only handles and `SyncDatabase::open_existing` require the current schema.
 
 **Context.** Two overlapping runs would duplicate uploads and interleave writes
@@ -306,17 +305,11 @@ maintenance follows `classify_and_lock_maint_job` in
 
 - Database opens on both writable and read-only handles verify
   `PRAGMA user_version` and the required tables before serving reads or writes.
-- Back up `state.sqlite3` before upgrading. The upgrade is one-way. A previous
-  binary will refuse the migrated file.
-- Under the run lock, `SyncDatabase::open` and `open_existing_for_upgrade`
-  can upgrade the previous schema. The migration, required-table checks,
-  missing-index repair and version stamp share one transaction. A failure rolls
-  back the whole step. Other non-current versions are rejected. Only `open`
-  can create a file.
-- Start Desktop Studio or run `weibo2gphotos rebuild-indexes` to upgrade.
-  If another process holds the lock at startup, Studio can retry on the next
-  sync. Sync (including `--dry-run`) upgrades before loading configured albums.
-  Discovery resets, scheduler probes and History writes never upgrade the file.
+- Writers check compatibility before enabling WAL or repairing indexes.
+  Only `SyncDatabase::open` can create a missing library. An empty file or
+  a database with a different version is never initialized in place.
+- If the version differs, keep the file and use a compatible build or restore
+  a compatible backup. Studio, sync and `rebuild-indexes` cannot convert it.
 - A current-schema database with missing indexes can be repaired in place with
   `weibo2gphotos rebuild-indexes`, which recreates missing indexes, then runs
   `REINDEX` and `ANALYZE`; data rows are never rewritten by it.
@@ -328,47 +321,25 @@ maintenance follows `classify_and_lock_maint_job` in
 
 #### Rollback to a previous build
 
-1. Before upgrading, keep the previous executable and a private backup. Stop
-   active jobs, quit Studio and stop scheduled or service-managed starts.
+1. Keep the previous executable and a private backup before changing builds.
+   Stop active jobs, quit Studio and stop scheduled or service-managed starts.
    Verify no Studio, CLI sync, watcher or maintenance process uses the actual
    database or config paths. Copy the stopped app home, including
    `config.toml`, Studio preferences, `state.sqlite3` and any SQLite WAL/SHM
    sidecars. If `--db` or `--config` selects files elsewhere, or the files are
    symlinks, also back up their resolved physical files and database sidecars,
    not just the links. Keep credential stores and backups private.
-2. Verify the backup before upgrading: make a separate copy, point the previous
-   executable at that copy and run `check-db`, `album list` and `stats` to
-   confirm integrity and expected counts. If using `--db` or `--config`,
-   explicitly point them to the copied files. Upgrade the original home with
-   the new build only after verification; keep the backup and previous
-   executable until the new build passes its release checks.
-3. To roll back, stop the new build and keep its upgraded files intact. Copy
-   the pre-upgrade backup to a separate restored home and use the previous
-   executable with `--home`. Point any explicit `--db` or `--config` paths
-   at the restored physical copies, never the upgraded files or a symlink
-   back to them. Repeat the integrity and count checks before opening Studio
-   or running sync. The previous executable must not open or alter the upgraded
-   database.
+2. Verify a separate copy of the backup with the previous executable.
+   Point `--home` and any explicit `--db` or `--config` paths at the copies.
+   Run `check-db`, `album list` and `stats` to confirm integrity and counts.
+3. To roll back, stop the new build and keep its files intact. Restore the
+   compatible backup to a separate home and repeat the checks with the
+   previous executable before opening Studio or running sync.
 4. A database rollback does not reverse Google Photos operations. Keep
    automatic sync, Watch and scheduled Archive/Trash stopped until you account
    for uploads, bindings and cleanup actions after the backup. Reconcile any
    differences before resuming live work; old local history can otherwise
    cause duplicate uploads or outdated cleanup scope.
-
-For the v20 → v21 transition, the offline
-[`check-schema-rollback.sh`](../../.github/scripts/check-schema-rollback.sh)
-fixture runs on Linux with Bash and Python 3:
-
-```sh
-bash .github/scripts/check-schema-rollback.sh /path/to/v20/weibo2gphotos /path/to/v21/weibo2gphotos
-```
-
-It creates a temporary home with two synthetic albums and three UIDs using the
-old build, verifies a copy of the stopped-home backup, upgrades only the live
-fixture with `rebuild-indexes`, checks that the old build refuses both read
-and write access to v21, and verifies integrity, album configuration, statistics
-and settings after restoring the backup to another temporary home. This does
-not exercise a native window, photo uploads or remote mutations.
 
 **Consequences.**
 

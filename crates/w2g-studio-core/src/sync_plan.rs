@@ -160,17 +160,11 @@ pub fn album_command_error_key(error: &BackendError) -> Option<&'static str> {
             Conflict,
             "The saved sources changed. Refresh the album and review it again.",
         ),
-        (Conflict, "Preview cancelled."),
-        (Unavailable, "Preview cancelled."),
+        (Conflict, "Check cancelled."),
+        (Unavailable, "Check cancelled."),
         (Unavailable, "Unavailable in the offline Studio demo."),
-        (
-            Unavailable,
-            "Check your Weibo connection and try the preview again.",
-        ),
-        (
-            Unavailable,
-            "Could not read the Weibo wall. No preview results are available.",
-        ),
+        (Unavailable, "Check your Weibo connection and try again."),
+        (Unavailable, "Could not read the Weibo wall."),
     ];
     LABELS
         .iter()

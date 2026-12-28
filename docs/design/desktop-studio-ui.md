@@ -161,7 +161,7 @@ Photos is configured and Weibo is configured or in Visitor mode.
 opens the local profiles without starting a job. Before uploading, use
 **Albums** or the CLI to
 [bind a destination](../cli-and-automation.md#bind-a-google-photos-destination)
-and [preview one album](../cli-and-automation.md#preview-one-album).
+and [inspect one album](../cli-and-automation.md#inspect-one-album).
 
 #### Issues
 
@@ -261,7 +261,7 @@ under a disclosure button (auto-expanded when custom overrides are saved), and
 **Save profile** and **Revert** stay visible while the fields scroll. Name and
 UID lookups (`find-uid` and `sino-vietnamese`) remain available from the CLI.
 
-The removal, discard, binding, sync preview, and cover-apply reviews are Kit
+The removal, discard, binding and cover-apply reviews are Kit
 modal dialogs with **Cancel** focused first. Tab and Shift+Tab stay inside the
 review until it closes. Escape and Cancel make no changes and return focus to
 the opener when it is available, otherwise to the Albums pane. The review
@@ -281,12 +281,12 @@ background actions; cancel it before making another local pick or editing
 scope. A scope or force change from a refreshed state, or
 leaving Cover, invalidates an open review. Select **Apply covers…** again to
 review the current choice. **Sync Album** uses the saved
-selected album, not the current draft name. **Preview sync…** reads up to one
+selected album, not the current draft name. **Check Weibo photos** reads up to one
 Weibo wall page per saved source. It compares the photo IDs shown on those pages
 with the local library, without queuing pending items, advancing discovery, or
 opening Google Photos. Entries without a photo ID are reported separately. No
 readable entries does not prove that a source has no photos, and the totals are
-not an upload estimate. Preview uses the usual Weibo session, including normal
+not an upload estimate. The check uses the usual Weibo session, including normal
 session refresh. The CLI dry run still performs discovery and can save pending
 items. **Profile** can verify and link an existing Google Photos ID to an
 unbound primary slot after confirmation. Refresh keeps the destination field,
@@ -329,9 +329,12 @@ refresh), and completes the OS keyring write without dismissing mid-save while
 keeping manual `GP_AUTH_DATA` entry as a compatibility path. Linux
 shows [read-only mounted credentials](../linux.md#set-up-linux-sync). **Sync
 & schedules** offers recurring jobs. **General** contains startup and window
-preferences on Windows; on Linux it is informational. **Sync & schedules**
-is editable on both platforms. On Windows, the two editable groups have
-separate drafts, Save and Revert controls, and scoped Ctrl/Cmd+S.
+preferences on Windows; on Linux it is informational. **Sync & schedules**,
+**Photo defaults**, **Duplicates**, **Trash rules** and **Performance** are
+editable on both platforms. Each page has its own draft, Save and Revert
+controls, and scoped Ctrl/Cmd+S. **Edit schedule** and **Edit Trash rules**
+link the two cleanup pages. Saving a mode also updates the shared archive
+permission while keeping other draft edits.
 **Storage & diagnostics** shows the local database path, the read-only
 configuration file path (quit Studio before editing it), and the same sanitized
 diagnostics report as Activity.
@@ -574,7 +577,7 @@ IDs and generated JPEGs. No account or existing library is needed.
   reviews, invalid IDs, refused or malformed reads and a peer-owned destination
   cannot change the saved binding. The accepted exact read saves only the chosen
   profile, clears the input and shows its localized receipt. They also check
-  the exact source and destination in Preview with a distinct peer, using the
+  the exact source and destination in **Check Weibo photos** with a distinct peer, using the
   production read-only inventory with a scripted first-page source. They then
   seed known post-sync photo rows in that same temporary library and window
   (the separate core test below exercises actual sync orchestration). A hidden
@@ -592,7 +595,7 @@ IDs and generated JPEGs. No account or existing library is needed.
   accounts or photos.
 - The [keyboard first-sync integration tests](../../crates/w2g-studio/tests/ui/keyboard_sync.rs)
   use Alt+5, Tab, Enter, typed input and Ctrl+S (in a separate journey)
-  to create a new profile, verify its binding, review a read-only Preview,
+  to create a new profile, verify its binding, check its Weibo source,
   and start its scoped Sync Album. The first pending frame after Enter on
   Save or Sync Album and Ctrl+S from a profile field retains mounted pane
   focus when the initiating control becomes disabled. Ctrl+S from roster
@@ -612,7 +615,7 @@ IDs and generated JPEGs. No account or existing library is needed.
 - The [native first-sync host](../../crates/w2g-studio/tests/ui/keyboard_sync/native.rs)
   is available only in the debug Studio test binary. The
   [desktop journey](../../.github/scripts/first_sync_journey.py) types the
-  profile, cancels and confirms the exact binding, previews its source and
+  profile, cancels and confirms the exact binding, checks its saved Weibo source and
   starts Sync Album with native keys. The worker stays pending until the
   driver reads its scope in Activity; the same dialog must then show the
   completed receipt. This uses X11/AT-SPI on a private X server or Windows

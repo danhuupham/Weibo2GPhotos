@@ -16,7 +16,7 @@ pub use crate::sina_cdn::is_safe_path_segment;
 pub use album_profile::{AlbumConfig, AlbumEntry, AlbumOverrides};
 pub use cleanup::{
     KeywordScope, ScheduledCleanup, SearchScopeSummary, SearchTrashConfig,
-    has_unquoted_minus_token, normalize_collection_entry, normalize_documents_url,
+    has_unquoted_minus_token, selected_collections,
 };
 pub use schema::{
     DesktopSettings, DiscoveryConfig, FavoritesConfig, MetadataConfig, MetadataMode, PhashConfig,
@@ -31,6 +31,28 @@ pub use validation::{
 
 /// Upper bound on repeating schedule intervals in hours (30 days). `0` disables interval runs.
 pub const MAX_INTERVAL_HOURS: u32 = 720;
+
+/// Provider titles shared by configuration validation and both pickers.
+pub const COLLECTION_CHOICES: [&str; 9] = [
+    "Screenshots & recordings",
+    "Books & magazines",
+    "Event information",
+    "Identity",
+    "Notes",
+    "Payment methods",
+    "Receipts",
+    "Recipes & menus",
+    "Social",
+];
+
+pub const UNSUPPORTED_COLLECTION: &str = "Unsupported collection. Choose from Trash rules in Studio or run 'config collections' and 'config set --collection'.";
+
+#[must_use]
+pub fn collection_choice(name: &str) -> Option<&'static str> {
+    COLLECTION_CHOICES
+        .into_iter()
+        .find(|choice| choice.eq_ignore_ascii_case(name.trim()))
+}
 
 /// Lower bound on live feed watch polling interval in minutes.
 pub const MIN_WATCH_INTERVAL_MINUTES: u32 = 2;

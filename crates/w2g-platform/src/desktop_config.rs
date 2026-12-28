@@ -1,5 +1,8 @@
 //! Desktop app persistent preference helpers.
 
+mod library;
+pub use library::edit_library_settings;
+
 use std::{fs, io, path::Path};
 
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
@@ -43,36 +46,23 @@ pub fn save_desktop_settings(
     config_path: &Path,
     desktop: &DesktopSettings,
 ) -> Result<(), ConfigError> {
-    edit_desktop_settings(config_path, false, |_| Ok(desktop.clone())).map(|_| ())
+    edit_schedule_settings(config_path, |_, cleanup| Ok((desktop.clone(), cleanup))).map(|_| ())
 }
 
-/// Validate a desktop edit against the entire document, then optionally save it.
-pub(crate) fn edit_desktop_settings(
-    path: &Path,
-    dry_run: bool,
-    edit: impl FnOnce(&DesktopSettings) -> Result<DesktopSettings, ConfigError>,
-) -> Result<(DesktopSettings, bool), ConfigError> {
-    let (desktop, _, changed) =
-        edit_schedule_settings(path, dry_run, |old, cleanup| Ok((edit(old)?, cleanup)))?;
-    Ok((desktop, changed))
-}
-
-/// Validate a schedule and cleanup-mode edit against the entire document, then optionally save it.
+/// Validate a schedule and cleanup-mode edit against the entire document before saving.
 pub fn edit_schedule_settings(
     path: &Path,
-    dry_run: bool,
     edit: impl FnOnce(
         &DesktopSettings,
         CleanupModeSettings,
     ) -> Result<(DesktopSettings, CleanupModeSettings), ConfigError>,
 ) -> Result<(DesktopSettings, SearchTrashConfig, bool), ConfigError> {
-    edit_schedule_before_commit(path, dry_run, edit, || Ok(()))
+    edit_schedule_before_commit(path, edit, || Ok(()))
 }
 
 /// Run a separately validated startup change immediately before committing the schedule.
 pub fn edit_schedule_before_commit(
     path: &Path,
-    dry_run: bool,
     edit: impl FnOnce(
         &DesktopSettings,
         CleanupModeSettings,
@@ -97,7 +87,7 @@ pub fn edit_schedule_before_commit(
     doc.search_trash.scheduled_archive_allow_all_albums = next_cleanup.archive_allowed;
     validate_config_doc(&doc)?;
     let changed = old_desktop != doc.desktop || old_cleanup != next_cleanup;
-    if changed && !dry_run {
+    if changed {
         let rendered =
             render_schedule_edit(&raw, &old_desktop, &doc.desktop, old_cleanup, next_cleanup)?;
         if parse_config_doc_str(&rendered)? != doc {
@@ -107,7 +97,7 @@ pub fn edit_schedule_before_commit(
         }
         before_commit()?;
         write_bytes_atomic(path, rendered.as_bytes()).map_err(io_error)?;
-    } else if !dry_run {
+    } else {
         before_commit()?;
     }
     Ok((doc.desktop, doc.search_trash, changed))
@@ -169,7 +159,7 @@ fn render_schedule_edit(
             ),
         ] {
             if before != after {
-                replace_times(table, name, after);
+                replace_strings(table, name, after);
             }
         }
     }
@@ -197,11 +187,15 @@ fn render_schedule_edit(
         }
     }
 
+    Ok(with_line_endings(bom, body, &editable))
+}
+
+fn with_line_endings(bom: &str, body: &str, editable: &DocumentMut) -> String {
     let mut body_out = editable.to_string();
     if body.contains("\r\n") && body.matches("\r\n").count() == body.matches('\n').count() {
         body_out = body_out.replace('\n', "\r\n");
     }
-    Ok(format!("{bom}{body_out}"))
+    format!("{bom}{body_out}")
 }
 
 fn replace_value(table: &mut dyn TableLike, key: &str, mut value: Value) {
@@ -213,9 +207,9 @@ fn replace_value(table: &mut dyn TableLike, key: &str, mut value: Value) {
     }
 }
 
-fn replace_times(table: &mut dyn TableLike, key: &str, times: &[String]) {
+fn replace_strings(table: &mut dyn TableLike, key: &str, strings: &[String]) {
     let Some(array) = table.get_mut(key).and_then(Item::as_array_mut) else {
-        let array = times
+        let array = strings
             .iter()
             .map(String::as_str)
             .collect::<toml_edit::Array>();
@@ -224,7 +218,7 @@ fn replace_times(table: &mut dyn TableLike, key: &str, times: &[String]) {
     };
 
     // TOML stores a same-line comment after the comma in the next item's prefix
-    // (or in the array's trailing whitespace). Carry it with the preceding time.
+    // (or in the array's trailing whitespace). Carry it with the preceding item.
     let mut entries = Vec::<(Value, String)>::with_capacity(array.len());
     let mut insertion_prefix = None;
     for mut value in array.iter().cloned() {
@@ -237,7 +231,7 @@ fn replace_times(table: &mut dyn TableLike, key: &str, times: &[String]) {
             insertion_prefix.get_or_insert_with(|| format!("\n{indent}"));
         }
         if let Some((_, comment)) = entries.last_mut()
-            && let Some((line, rest)) = take_inline_time_comment(prefix)
+            && let Some((line, rest)) = take_inline_comment(prefix)
         {
             line.clone_into(comment);
             let rest = rest.to_owned();
@@ -248,31 +242,31 @@ fn replace_times(table: &mut dyn TableLike, key: &str, times: &[String]) {
     let mut trailing = array.trailing().as_str().unwrap_or_default();
     if array.trailing_comma()
         && let Some((_, comment)) = entries.last_mut()
-        && let Some((line, rest)) = take_inline_time_comment(trailing)
+        && let Some((line, rest)) = take_inline_comment(trailing)
     {
         line.clone_into(comment);
         trailing = rest;
     }
 
     let mut trailing = trailing.to_owned();
-    let same_len = entries.len() == times.len();
-    let retained: Vec<_> = times
+    let same_len = entries.len() == strings.len();
+    let retained: Vec<_> = strings
         .iter()
-        .map(|time| {
+        .map(|item| {
             entries
                 .iter()
-                .position(|(value, _)| value.as_str().is_some_and(|old| old.trim() == time))
+                .position(|(value, _)| value.as_str().is_some_and(|old| old.trim() == item))
                 .map(|index| entries.remove(index))
         })
         .collect();
     let mut removed = entries.into_iter();
     let mut after_comma = String::new();
     array.clear();
-    for (time, retained) in times.iter().zip(retained) {
+    for (item, retained) in strings.iter().zip(retained) {
         let (mut value, next_comment) = if let Some(pair) = retained {
             pair
         } else {
-            let mut value = Value::from(time.as_str());
+            let mut value = Value::from(item.as_str());
             if let Some((old, comment)) = same_len.then(|| removed.next()).flatten() {
                 *value.decor_mut() = old.decor().clone();
                 (value, comment)
@@ -283,8 +277,8 @@ fn replace_times(table: &mut dyn TableLike, key: &str, times: &[String]) {
                 (value, String::new())
             }
         };
-        if value.as_str() != Some(time) {
-            let mut normalized = Value::from(time.as_str());
+        if value.as_str() != Some(item) {
+            let mut normalized = Value::from(item.as_str());
             normalized.decor_mut().clone_from(value.decor());
             value = normalized;
         }
@@ -294,7 +288,7 @@ fn replace_times(table: &mut dyn TableLike, key: &str, times: &[String]) {
                 .prefix()
                 .and_then(toml_edit::RawString::as_str)
                 .unwrap_or(" ");
-            let prefix = attach_inline_time_comment(&after_comma, prefix);
+            let prefix = attach_inline_comment(&after_comma, prefix);
             value.decor_mut().set_prefix(prefix);
         }
         array.push_formatted(value);
@@ -302,12 +296,12 @@ fn replace_times(table: &mut dyn TableLike, key: &str, times: &[String]) {
     }
     if !after_comma.is_empty() {
         array.set_trailing_comma(true);
-        trailing = attach_inline_time_comment(&after_comma, &trailing);
+        trailing = attach_inline_comment(&after_comma, &trailing);
     }
     array.set_trailing(trailing);
 }
 
-fn take_inline_time_comment(text: &str) -> Option<(&str, &str)> {
+fn take_inline_comment(text: &str) -> Option<(&str, &str)> {
     let newline = text.find('\n')?;
     let (line, rest) = text.split_at_checked(newline)?;
     line.trim_start()
@@ -315,7 +309,7 @@ fn take_inline_time_comment(text: &str) -> Option<(&str, &str)> {
         .then_some((line.trim_end_matches('\r'), rest))
 }
 
-fn attach_inline_time_comment(comment: &str, whitespace: &str) -> String {
+fn attach_inline_comment(comment: &str, whitespace: &str) -> String {
     let separator = if whitespace.starts_with(['\r', '\n']) {
         ""
     } else {
@@ -335,7 +329,7 @@ mod tests {
         // Missing [search_trash] with unchanged [desktop] inserts only [search_trash].
         let only_cleanup = dir.path().join("only_cleanup.toml");
         fs::write(&only_cleanup, "[runtime]\ndownload_ceiling = 4\n").unwrap();
-        let (_, search_trash, changed) = edit_schedule_settings(&only_cleanup, false, |d, _| {
+        let (_, search_trash, changed) = edit_schedule_settings(&only_cleanup, |d, _| {
             Ok((
                 d.clone(),
                 CleanupModeSettings::selected(ScheduledCleanup::Both),
@@ -353,7 +347,7 @@ mod tests {
         // Changed [desktop] with unchanged scheduled_cleanup does not insert [search_trash].
         let only_desktop = dir.path().join("only_desktop.toml");
         fs::write(&only_desktop, "[runtime]\ndownload_ceiling = 4\n").unwrap();
-        let (_, _, changed) = edit_schedule_settings(&only_desktop, false, |d, mode| {
+        let (_, _, changed) = edit_schedule_settings(&only_desktop, |d, mode| {
             let mut next = d.clone();
             next.close_to_tray = false;
             Ok((next, mode))
@@ -371,7 +365,7 @@ mod tests {
             "search_trash = { keywords = { poster = \"all\" } }\n",
         )
         .unwrap();
-        edit_schedule_settings(&inline, false, |d, _| {
+        edit_schedule_settings(&inline, |d, _| {
             Ok((
                 d.clone(),
                 CleanupModeSettings::selected(ScheduledCleanup::ArchiveToTrash),
@@ -395,7 +389,7 @@ mod tests {
             "[search_trash.keywords]\nposter = { except = [\"Album A\"] }\n",
         )
         .unwrap();
-        edit_schedule_settings(&implicit, false, |d, _| {
+        edit_schedule_settings(&implicit, |d, _| {
             Ok((
                 d.clone(),
                 CleanupModeSettings::selected(ScheduledCleanup::Both),
@@ -412,7 +406,7 @@ mod tests {
         let bom_crlf = dir.path().join("bom_crlf.toml");
         let original = "\u{feff}[search_trash]\r\nkeywords = { poster = \"all\" }\r\nscheduled_cleanup = \"search_and_trash\" # keep comment\r\n";
         fs::write(&bom_crlf, original).unwrap();
-        edit_schedule_settings(&bom_crlf, false, |d, _| {
+        edit_schedule_settings(&bom_crlf, |d, _| {
             Ok((
                 d.clone(),
                 CleanupModeSettings::selected(ScheduledCleanup::Both),

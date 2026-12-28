@@ -8,7 +8,6 @@ description = "Google Photos mobile protobuf and first-party RPC client for Weib
 
 [dependencies]
 base64.workspace = true
-percent-encoding.workspace = true
 prost.workspace = true
 rand.workspace = true
 reqwest = { workspace = true, features = ["blocking", "gzip", "json", "cookies", "native-tls", "charset", "http2", "system-proxy"] }

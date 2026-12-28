@@ -100,7 +100,7 @@ class FocusConfirmationTests(unittest.TestCase):
 
     def test_inconsistent_or_wrong_focus_never_dispatches(self):
         a, b = self.snapshot(), self.snapshot((2,))
-        other = self.snapshot(target=(None, 1, "Preview sync…"))
+        other = self.snapshot(target=(None, 1, "Check Weibo photos"))
         for bad in (None, self.snapshot(focus=False), self.snapshot(controls=[]),
                     self.snapshot(controls=[self.target, self.target]), other,
                     self.snapshot(labels=[self.target, self.target]),

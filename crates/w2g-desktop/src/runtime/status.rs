@@ -43,10 +43,13 @@ impl DesktopRuntime {
     /// Snapshot live [`AppStateDto`] synchronously without spawning a Tokio blocking task.
     #[must_use]
     pub fn app_state_sync(&self) -> AppStateDto {
-        self.build_app_state()
+        self.settings_snapshot_sync().0
     }
 
-    fn build_app_state(&self) -> AppStateDto {
+    /// Keep the full configuration local to the settings editor, outside the IPC payload.
+    pub fn settings_snapshot_sync(
+        &self,
+    ) -> (AppStateDto, w2g_core::config_profiles::ConfigDocument) {
         let rev = self.inner.state_rev.load(Ordering::Relaxed);
         let (doc, config_error) = self.inner.config.load_cached();
         let lock_path = self.inner.config.lock_path_default();
@@ -96,7 +99,7 @@ impl DesktopRuntime {
         };
 
         let live_watch = self.effective_watch_status();
-        AppStateDto {
+        let app = AppStateDto {
             active_job: job_snap.active_job,
             maintenance_job: job_snap.maintenance_job,
             active_jobs: job_snap.active_jobs,
@@ -112,6 +115,7 @@ impl DesktopRuntime {
             album_count: self.inner.config.album_count_for_version(&db_version),
             rev,
             db_version,
-        }
+        };
+        (app, doc)
     }
 }

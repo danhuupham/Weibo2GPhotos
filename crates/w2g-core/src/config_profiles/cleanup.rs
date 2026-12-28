@@ -1,24 +1,8 @@
-use std::collections::HashSet;
-use std::sync::LazyLock;
-
 use indexmap::IndexMap;
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 use super::ConfigError;
-
-const DOCUMENTS_PREFIX: &str = "https://photos.google.com/documents/";
-const COLLECTION_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'~');
-
-static COLLECTION_KEY_RE: LazyLock<Regex> =
-    LazyLock::new(|| crate::compile_regex("^[A-Za-z0-9_-]+={0,2}$"));
-
-static U_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| crate::compile_regex(r"^u/\d+/"));
 
 /// Which explicitly authorized jobs the existing cleanup clock runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,10 +144,25 @@ impl SearchTrashConfig {
     /// Summarize configured Search sources using the same gate as the scheduled pass.
     #[must_use]
     pub fn search_scope_summary(&self) -> SearchScopeSummary {
+        self.summarize_search(true)
+    }
+
+    /// Manual previews use the same album filters without scheduled permissions.
+    #[must_use]
+    pub fn manual_search_scope_summary(&self) -> SearchScopeSummary {
+        self.summarize_search(false)
+    }
+
+    fn summarize_search(&self, scheduled: bool) -> SearchScopeSummary {
         let mut summary = SearchScopeSummary::default();
         let mut count_source = |included: Option<&[String]>, excluded: &[String]| {
             summary.configured_sources += 1;
-            if self.permits_scheduled_scope(included, excluded) {
+            let eligible = if scheduled {
+                self.permits_scheduled_scope(included, excluded)
+            } else {
+                Self::scope_has_eligible_albums(included, excluded)
+            };
+            if eligible {
                 summary.active_sources += 1;
                 if included.is_none() && excluded.iter().all(|album| album.trim().is_empty()) {
                     summary.unrestricted_search_sources += 1;
@@ -173,19 +172,12 @@ impl SearchTrashConfig {
 
         let (col_inc, col_exc) = self.effective_collection_albums();
         let mut seen_cols = HashSet::new();
-        for raw_col in &self.collections {
-            let trimmed = raw_col.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let normalized =
-                normalize_collection_entry(trimmed).unwrap_or_else(|_| trimmed.to_owned());
-            let dedup_key = if normalized.starts_with(DOCUMENTS_PREFIX) {
-                normalized
-            } else {
-                normalized.to_lowercase()
-            };
-            if seen_cols.insert(dedup_key) {
+        for name in self
+            .collections
+            .iter()
+            .filter_map(|s| super::collection_choice(s))
+        {
+            if seen_cols.insert(name) {
                 count_source(col_inc.as_deref(), &col_exc);
             }
         }
@@ -224,81 +216,6 @@ impl SearchTrashConfig {
             (false, false) => None,
         }
     }
-}
-
-/// Normalize one `search_trash.collections` entry: a Google Photos `/documents/...` URL/token or a plain collection name.
-pub fn normalize_collection_entry(entry: &str) -> Result<String, ConfigError> {
-    let trimmed = entry.trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-        return Err(ConfigError::Validation(format!(
-            "'search_trash.collections' entry '{entry}' must be a non-empty collection name or photos.google.com documents URL."
-        )));
-    }
-    let looks_like_url_or_path = trimmed.contains("://")
-        || trimmed.starts_with('/')
-        || trimmed.starts_with("documents/")
-        || trimmed.starts_with("photos.google.com/")
-        || trimmed.contains("/documents/")
-        || U_PREFIX_RE.is_match(trimmed);
-    // Raw tokens need `=` padding or a base64url-only `-`/`_` signal; a long
-    // plain single-word name (letters/digits only) stays a collection name.
-    let looks_like_raw_b64_token = COLLECTION_KEY_RE.is_match(trimmed)
-        && (trimmed.ends_with('=') || (trimmed.len() >= 24 && trimmed.contains(['-', '_'])));
-    if looks_like_url_or_path || looks_like_raw_b64_token {
-        return normalize_documents_url(trimmed);
-    }
-    if trimmed.chars().count() > 80 {
-        return Err(ConfigError::Validation(format!(
-            "'search_trash.collections' name '{trimmed}' exceeds 80 characters."
-        )));
-    }
-    Ok(trimmed.to_owned())
-}
-
-/// Normalize one `search_trash.collections` entry to its canonical Google Photos documents URL.
-pub fn normalize_documents_url(entry: &str) -> Result<String, ConfigError> {
-    let before_query = entry.trim().split('?').next().unwrap_or("");
-    let before_hash = before_query.split('#').next().unwrap_or("");
-    let is_url_or_path = before_hash.contains("://")
-        || before_hash.starts_with('/')
-        || before_hash.starts_with("photos.google.com/")
-        || before_hash.starts_with("documents/")
-        || U_PREFIX_RE.is_match(before_hash);
-    let mut key = before_hash;
-    if let Some(rest) = key.strip_prefix("https://photos.google.com/") {
-        key = rest;
-    } else if let Some(rest) = key.strip_prefix("http://photos.google.com/") {
-        key = rest;
-    } else if let Some(rest) = key.strip_prefix("photos.google.com/") {
-        key = rest;
-    } else if key.contains("://") {
-        return Err(ConfigError::Validation(format!(
-            "'search_trash.collections' entry '{entry}' is not a photos.google.com documents URL or token."
-        )));
-    }
-    key = key.trim_start_matches('/');
-    let without_u = U_PREFIX_RE.replace(key, "");
-    let stripped = if is_url_or_path {
-        without_u
-            .strip_prefix("documents/")
-            .ok_or_else(|| {
-                ConfigError::Validation(format!(
-                    "'search_trash.collections' entry '{entry}' is not a photos.google.com documents URL or token."
-                ))
-            })?
-            .trim_matches('/')
-    } else {
-        without_u.trim_matches('/')
-    };
-
-    let decoded = percent_decode_str(stripped).decode_utf8_lossy();
-    if !COLLECTION_KEY_RE.is_match(&decoded) {
-        return Err(ConfigError::Validation(format!(
-            "'search_trash.collections' entry '{entry}' is not a photos.google.com documents URL or token."
-        )));
-    }
-    let encoded = utf8_percent_encode(&decoded, COLLECTION_ENCODE_SET);
-    Ok(format!("{DOCUMENTS_PREFIX}{encoded}"))
 }
 
 /// Return `true` when `query` contains an unquoted leading `-term` negation token (which triggers `HTTP 500` on `PhotosSearchItems`).
@@ -341,6 +258,20 @@ fn dedup_trimmed_strings(raw_items: &[String]) -> Vec<String> {
     out
 }
 
+/// Return canonical titles once, in selection order.
+pub fn selected_collections(entries: &[String]) -> Result<Vec<String>, ConfigError> {
+    let mut selected = Vec::new();
+    for raw in entries {
+        let choice = super::collection_choice(raw)
+            .ok_or_else(|| ConfigError::Validation(super::UNSUPPORTED_COLLECTION.into()))?;
+        if !selected.iter().any(|s| s == choice) {
+            selected.push(choice.to_owned());
+        }
+    }
+
+    Ok(selected)
+}
+
 pub(super) fn validate_search_trash_section(
     search: &SearchTrashConfig,
 ) -> Result<SearchTrashConfig, ConfigError> {
@@ -377,29 +308,13 @@ pub(super) fn validate_search_trash_section(
         }
     }
 
-    let mut search_collections = Vec::new();
-    let mut col_seen = HashSet::new();
-    for raw_col in &search.collections {
-        if !raw_col.trim().is_empty() {
-            let normalized = normalize_collection_entry(raw_col)?;
-            let dedup_key = if normalized.starts_with(DOCUMENTS_PREFIX) {
-                normalized.clone()
-            } else {
-                normalized.to_lowercase()
-            };
-            if col_seen.insert(dedup_key) {
-                search_collections.push(normalized);
-            }
-        }
-    }
-
     Ok(SearchTrashConfig {
         scheduled_cleanup: search.scheduled_cleanup,
         scheduled_search_allow_all_albums: search.scheduled_search_allow_all_albums,
         scheduled_archive_allow_all_albums: search.scheduled_archive_allow_all_albums,
         include_albums: search.include_albums.as_deref().map(dedup_trimmed_strings),
         exclude_albums: dedup_trimmed_strings(&search.exclude_albums),
-        collections: search_collections,
+        collections: selected_collections(&search.collections)?,
         keywords,
     })
 }

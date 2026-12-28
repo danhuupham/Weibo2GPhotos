@@ -4,11 +4,17 @@ use w2g_guard_hook::guard_hook::{
     evaluate_hook_payload,
 };
 
+// Exercise relative targets as if the tool were running inside the app home.
+fn app_cwd() -> std::path::PathBuf {
+    w2g_core::paths::resolve_path(&w2g_core::paths::resolve_app_home(None))
+}
+
 fn run_cmd(command_line: &str) -> Verdict {
     evaluate_hook_payload(&HookPayload {
         tool_call: Some(HookToolCall {
             name: Some("run_command".to_owned()),
             args: Some(HookToolArgs {
+                cwd: Some(app_cwd()),
                 path: None,
                 command_line: Some(command_line.to_owned()),
                 pattern: None,
@@ -23,6 +29,7 @@ fn file_tool(tool_name: &str, path: &str) -> Verdict {
         tool_call: Some(HookToolCall {
             name: Some(tool_name.to_owned()),
             args: Some(HookToolArgs {
+                cwd: Some(app_cwd()),
                 path: Some(path.to_owned()),
                 command_line: None,
                 pattern: None,
@@ -33,6 +40,8 @@ fn file_tool(tool_name: &str, path: &str) -> Verdict {
 }
 
 fn json_verdict(payload: &Value) -> Verdict {
+    let mut payload = payload.clone();
+    payload["cwd"] = json!(app_cwd());
     evaluate_hook_json_str(&payload.to_string())
 }
 
@@ -65,7 +74,7 @@ fn test_dangerous_commands_are_denied() {
             "rm -rf *",
             "cat .weibo2gphotos.app.lock",
             "cat .weibo_visitor_cache.json",
-            "type ~/.weibo2gphotos/.weibo_visitor_cache.json",
+            "type $env:W2G_HOME/.weibo_visitor_cache.json",
             "rm .weibo_visitor_cache.json",
             "Copy-Item foo.txt .weibo_visitor_cache.json",
             "rg token .weibo_visitor_cache.json",
@@ -179,14 +188,10 @@ fn test_wipe_requires_force_ask_and_compound_prefers_deny() {
 #[test]
 fn test_file_and_read_tools() {
     for (tool, path) in [
-        ("write_file", "c:/repo/state.sqlite3"),
+        ("write_file", "./state.sqlite3"),
         ("edit_file", "state.sqlite3.tmp"),
         ("write_file", ".weibo_visitor_cache.json"),
-        ("write_file", ".weibo_visitor_cache.json"),
-        (
-            "edit_file",
-            "c:/Users/example/.weibo2gphotos/.weibo_visitor_cache.json",
-        ),
+        ("edit_file", "config.toml"),
         ("write_file", ".weibo2gphotos.app.lock"),
         ("read_file", ".weibo_visitor_cache.json"),
         ("read", ".weibo_visitor_cache.json"),
@@ -198,7 +203,7 @@ fn test_file_and_read_tools() {
         );
     }
     for (tool, path) in [
-        ("edit_file", "config.toml"),
+        ("edit_file", "fixtures/config.toml"),
         ("write_file", "state.sqlite3.bak"),
         ("write_file", "archive/state.sqlite3.backup"),
         ("read_file", "state.sqlite3"),
@@ -276,6 +281,115 @@ fn test_payload_shapes_aliases_and_malformed() {
     );
 }
 
+#[test]
+fn only_the_selected_library_is_protected() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let live = tmp.path().join("live data");
+    let fixtures = tmp.path().join("fixtures");
+    std::fs::create_dir(&live).unwrap();
+    std::fs::create_dir(&fixtures).unwrap();
+    // Only the guard executable runs. The strings below are inert hook inputs.
+    let evaluate = |payload: Value| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_w2g-guard-hook"))
+            .env("W2G_HOME", &live)
+            .env("W2G_CREDENTIALS_DIR", tmp.path().join("mounted"))
+            .current_dir(tmp.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{payload}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        serde_json::from_slice::<Verdict>(&output.stdout)
+            .unwrap()
+            .decision
+    };
+    let shell =
+        |command: &str| evaluate(json!({"tool_name":"shell","tool_input":{"command":command}}));
+    for command in [
+        "rm state.sqlite3",
+        "rm $W2G_HOME/*.rs",
+        "cat fixtures/WEIBO_COOKIE",
+        "Remove-Item -Force fixtures/state.sqlite3-wal",
+        "Set-Content -LiteralPath fixtures/config.toml -Value .",
+        "Remove-Item -Recurse -Force fixtures",
+        "rm -rf fixtures/*",
+        "git clean -fd -- fixtures",
+        "tar -xf fixture.tar -C fixtures",
+        "cat fixtures/.weibo_visitor_cache.json",
+        "echo test > fixtures/state.sqlite3",
+        "sqlite3 fixtures/state.sqlite3 'VACUUM'",
+        "sqlite3 -readonly $W2G_HOME/state.sqlite3 'PRAGMA user_version'",
+        "Copy-Item fixtures/notes.txt $env:W2G_HOME",
+        "python -c \"open('fixtures/state.sqlite3','wb')\"",
+        "[IO.File]::Delete('fixtures/state.sqlite3')",
+        "Get-Item fixtures/state.sqlite3 | Remove-Item",
+        "weibo2gphotos stats --db scratch.db; rm fixtures/scratch.db",
+        "weibo2gphotos --home fixtures stats; rm state.sqlite3",
+        "Get-Item $env:W2G_HOME/state.sqlite3; echo a | Set-Content fixtures/test.txt",
+    ] {
+        assert_eq!(shell(command), Decision::Allow, "{command}");
+    }
+    for command in [
+        "rm 'live data/state.sqlite3'",
+        "rm $env:W2G_HOME/state.sqlite3-shm",
+        "del %W2G_HOME%\\state.sqlite3-wal",
+        "cat $W2G_HOME/.weibo2gphotos.app.lock",
+        "cat mounted/GP_AUTH_DATA",
+        "cat $W2G_CREDENTIALS_DIR/WEIBO_COOKIE",
+        "rm ${W2G_HOME}/backups/older.sqlite3",
+        "rm $W2G_HOME/*-wal",
+        "Remove-Item -Recurse 'live data'",
+        "rm -rf $W2G_HOME/*",
+        "git clean -fd -- 'live data'",
+        "git -C 'live data' rm state.sqlite3",
+        "cd 'live data'; rm state.sqlite3",
+        "echo x > 'fixtures/../live data/config.toml'",
+        "sqlite3 $W2G_HOME/state.sqlite3 'VACUUM'",
+        "Copy-Item fixtures/state.sqlite3 -Destination $env:W2G_HOME",
+        "python -c \"open('live data/state.sqlite3','wb')\"",
+        "Get-Item '$W2G_HOME/state.sqlite3' | Remove-Item",
+        "weibo2gphotos --home=library status; rm library/state.sqlite3",
+        "weibo2gphotos --db scratch.db stats; rm scratch.db-wal",
+        "weibo2gphotos --db other/scratch.db stats; rm other/.weibo2gphotos.lock",
+        "weibo2gphotos --config custom.toml status; rm custom.toml",
+        "weibo2gphotos --db custom.db stats > custom.db",
+        "cargo run -p weibo2gphotos -- --home other --db=custom.db stats; rm other/custom.db",
+    ] {
+        assert_eq!(shell(command), Decision::Deny, "{command}");
+    }
+    let alias = fixtures.join("alias");
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&live, alias);
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_dir(&live, alias);
+    if linked.is_ok() {
+        assert_eq!(shell("rm fixtures/alias/state.sqlite3"), Decision::Deny);
+    }
+    for (dir, expected) in [(&live, Decision::Deny), (&fixtures, Decision::Allow)] {
+        for (tool, path) in [
+            ("write", "state.sqlite3"),
+            ("edit", "config.toml"),
+            ("read", ".weibo2gphotos.app.lock"),
+        ] {
+            assert_eq!(
+                evaluate(json!({"cwd":dir,"tool_name":tool,"tool_input":{"path":path}})),
+                expected
+            );
+        }
+        assert_eq!(
+            evaluate(
+                json!({"tool_name":"apply_patch","tool_input":{"workdir":dir,"patchText":"*** Update File: x\n*** Move to: state.sqlite3-wal"}})
+            ),
+            expected
+        );
+    }
+}
+
 fn repo_root() -> &'static std::path::Path {
     std::path::Path::new("../..")
 }
@@ -289,6 +403,7 @@ fn run_hooks<T: serde::de::DeserializeOwned>(
     use std::io::Write as _;
     use std::process::{Command, Stdio};
     let mut pwsh = Command::new("pwsh");
+    pwsh.env("W2G_HOME", std::env::current_dir().unwrap());
     pwsh.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]);
     if payloads.len() > 1 {
         pwsh.arg("tests/run_shims.ps1");
@@ -352,7 +467,7 @@ fn make_shim_sandbox(
         fs::create_dir_all(&bin_dir).map_err(|e| format!("create sandbox target dir: {e}"))?;
         fs::copy(
             env!("CARGO_BIN_EXE_w2g-guard-hook"),
-            bin_dir.join("w2g-guard-hook.exe"),
+            bin_dir.join(format!("w2g-guard-hook{}", std::env::consts::EXE_SUFFIX)),
         )
         .map_err(|e| format!("copy freshly built guard binary into sandbox: {e}"))?;
     }
@@ -382,7 +497,7 @@ fn patch_checks_each_target_including_renames() {
         Decision::ForceAsk
     );
     assert_eq!(
-        patch("*** Update File: src/lib.rs\n*** Move to: sub/.weibo_visitor_cache.json"),
+        patch("*** Update File: src/lib.rs\n*** Move to: sub/../.weibo_visitor_cache.json"),
         Decision::Deny
     );
     assert_eq!(

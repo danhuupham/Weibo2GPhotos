@@ -254,7 +254,7 @@ to `.../PhotosFeService/`.
 - Every endpoint authenticates under one Google account (`GP_AUTH_DATA`), while
   Google's frontend enforces separate rate-limit buckets by RPC method.
 - `PhotosSearchItems` shares a single server quota bucket across JSPB keyword
-  queries (`application/json+protobuf`) and binary Protobuf `/documents/`
+  queries (`application/json+protobuf`) and binary Protobuf utility
   collection queries (`application/x-protobuf`).
 - Exhausting `PhotosSearchItems` returns `HTTP 429` with gRPC code `8`
   (`RESOURCE_EXHAUSTED`, `"Resource has been exhausted (e.g. check quota)."`)
@@ -348,7 +348,7 @@ lists the tags this client uses.
 | `13` | `people_group_predicate` | `1` `include_cluster_id` (`int32`, singular) for co-occurring face groups |
 | `16` | `collection_predicate` | `1` `collection_id` (single media-key string) |
 | `19` | `text_predicate` | `1` `query` (`string`) matching OCR text, filenames, captions, and visual labels |
-| `22` | `functional_category_predicate` | `2` `functional_cluster_id`, `3` `functional_cluster_category` (`1..=14`, used by utility `/documents/` collections) |
+| `22` | `functional_category_predicate` | `2` `functional_cluster_id`, `3` `functional_cluster_category` (`1..=14`, used by utility collections) |
 | `24` | `raw_predicate` | `BoolTag1Wire` placeholder `true` (`[true]` in JSPB) matching RAW camera files |
 
 ### Server query rules

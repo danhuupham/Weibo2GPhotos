@@ -1,0 +1,125 @@
+#[test]
+fn config_editor_round_trip() {
+    let dir = TempDir::new().unwrap();
+    let cfg = dir.path().join("custom.toml");
+    let db = dir.path().join("unused.sqlite3");
+    let run = |args: &[&str]| run_json_cli_with_paths(dir.path(), &cfg, &db, args);
+    let (_, choices) = run(&["config", "collections", "--json"]);
+    assert!(choices.as_array().unwrap().contains(&json!("Identity")));
+    for invalid in [
+        "custom",
+        "c2FtcGxlMDE=",
+        "https://photos.google.com/documents/abc",
+    ] {
+        assert!(Cli::try_parse_from(["w2g", "config", "set", "--collection", invalid]).is_err());
+    }
+    let mut compact = Vec::new();
+    assert_eq!(
+        run_with_args_io(
+            [
+                "w2g",
+                "--home",
+                dir.path().to_str().unwrap(),
+                "config",
+                "collections",
+                "--toon"
+            ],
+            &mut compact,
+            &mut Vec::new()
+        ),
+        0
+    );
+    assert_eq!(
+        toon_format::decode_strict::<Value>(std::str::from_utf8(&compact).unwrap()).unwrap(),
+        choices
+    );
+    let args = [
+        "config",
+        "set",
+        "--json",
+        "runtime.cpu_threads=7",
+        "discovery.feed_group_id=\"42\"",
+        "screening.mode=\"all_photos\"",
+        "metadata.mode=\"preserve\"",
+        "favorites.min_score=65.0",
+        "safety.check_remote_duplicates=true",
+        "desktop.live_watch_interval_minutes=10",
+        "phash.same_uid_overrides={ 2 = [\"111\"] }",
+        "search_trash.include_albums=[]",
+        "search_trash.keywords={ z = \"all\", a = { except = [\"Keep, Me\"] } }",
+        "--collection",
+        "Identity",
+        "--collection",
+        "Books & magazines",
+        "--collection",
+        "identity",
+    ];
+    let (code, saved) = run(&args);
+    assert_eq!(code, 0, "{saved}");
+    let (code, actual) = run(&["config", "show", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        actual["search_trash"]["collections"],
+        json!(["Identity", "Books & magazines"])
+    );
+    assert_eq!(actual["runtime"]["cpu_threads"], 7);
+    assert!(
+        w2g_core::config::load_config_doc(&cfg)
+            .unwrap()
+            .search_trash
+            .keywords
+            .keys()
+            .map(String::as_str)
+            .eq(["z", "a"])
+    );
+    let before = std::fs::read(&cfg).unwrap();
+    for invalid in [
+        "runtime.cpu_threads=500",
+        "discovery.bad=true",
+        "desktop.auto_sync_enabled=true",
+        "search_trash.collections=[\"unknown\"]",
+        "safety.check_remote_duplicates=42",
+        "runtime.cpu_threads=5\nupload_ceiling=8",
+    ] {
+        assert_ne!(run(&["config", "set", "--json", invalid]).0, 0, "{invalid}");
+        assert_eq!(std::fs::read(&cfg).unwrap(), before);
+    }
+    let lock = acquire_config_lock(&cfg).unwrap();
+    assert_ne!(
+        run(&["config", "set", "--json", "runtime.cpu_threads=8"]).0,
+        0
+    );
+    drop(lock);
+    assert_eq!(
+        run(&[
+            "config",
+            "set",
+            "--json",
+            "--unset",
+            "search_trash.include_albums",
+            "--unset",
+            "search_trash.collections"
+        ])
+        .0,
+        0
+    );
+    let (_, after) = run(&["config", "show", "--json"]);
+    assert!(after["search_trash"].get("include_albums").is_none());
+    assert_eq!(after["search_trash"]["collections"], json!([]));
+    let legacy = "[search_trash]\ncollections = ['old token'] # keep\n[search_trash.keywords]\nz = 'all' # first\na = 'all'\n";
+    std::fs::write(&cfg, legacy).unwrap();
+    assert_ne!(
+        run(&["config", "set", "--json", "runtime.cpu_threads=7"]).0,
+        0
+    );
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), legacy);
+    assert_eq!(
+        run(&["config", "set", "--json", "--collection", "receipts"]).0,
+        0
+    );
+    assert_eq!(
+        std::fs::read_to_string(&cfg).unwrap(),
+        legacy.replace("'old token'", "\"Receipts\"")
+    );
+    assert!(!db.exists());
+}

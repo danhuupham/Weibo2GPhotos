@@ -95,10 +95,9 @@ For existing contracts, trace callers and tests; update affected guidance.
    [`crates/w2g-db/src/lib.rs`](../../../crates/w2g-db/src/lib.rs) and add
    offline `TempDir` tests in
    [`it/main.rs`](../../../crates/w2g-db/tests/it/main.rs).
-4. Hold the DB run lock for `SyncDatabase::open` and
-   `open_existing_for_upgrade` on shared libraries. Use `open_existing` for
-   writes that must never create or upgrade the file. Test migration and
-   lock contention with a temporary library from `w2g_db::demo::create_v20`.
+4. Hold the DB run lock for `SyncDatabase::open` on shared libraries. Use
+   `open_existing` for writes that must never create a file. Test that both
+   reject incompatible databases without changing them.
 
 ### 4. Change the native GPUI Desktop Studio UI or IPC
 

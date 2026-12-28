@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui::{App, AppContext, Entity, QuitMode, TitlebarOptions, Window, WindowOptions};
 use gpui_component::Root;
 use rand::Rng;
-use w2g_core::logging::{log_error, log_info, log_warn};
+use w2g_core::logging::{log_error, log_info};
 
 use crate::root::StudioRoot;
 use w2g_desktop::ipc::{
@@ -431,13 +431,16 @@ pub fn run_desktop_app(
         #[cfg(windows)]
         work_area_changed: Arc::new(AtomicBool::new(false)),
     };
-    if let Err(err) = w2g_desktop::app_ops::upgrade_state_for_startup(db_path, app_home) {
-        log_warn(
+    if db_path.is_file()
+        && let Err(err) = w2g_db::require_current_schema(db_path, "Desktop Studio")
+    {
+        log_error(
             "desktop.window",
-            Some("state_db_migrate_failed"),
+            Some("state_db_incompatible"),
             &[],
             &err.to_string(),
         );
+        return 1;
     }
     let runtime = DesktopRuntime::new(
         app_home.to_path_buf(),

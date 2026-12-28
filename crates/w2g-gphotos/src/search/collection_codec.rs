@@ -1,25 +1,11 @@
-use base64::Engine;
 use std::collections::HashSet;
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use percent_encoding::percent_decode_str;
 use prost::Message;
 use serde_json::Value;
-use url::Url;
 
 use super::DEDUP_KEY_FIELD;
 use crate::error::RpcError;
-use crate::proto::{ProtoReader, ProtoWriter, WireKind, decode_lossy_utf8, map_decode};
-
-const MIN_COLLECTION_PROTO_LEN: usize = 3;
-const NEXT_PROTO_TAGS: [u8; 3] = [0x12, 0x18, 0x22];
-pub const MAX_COLLECTION_TITLE_LEN: usize = 80;
-
-#[derive(Clone, PartialEq, Message)]
-struct CollectionUrlTokenWire {
-    #[prost(bytes = "vec", repeated, tag = "4")]
-    filters: Vec<Vec<u8>>,
-}
+use crate::proto::{ProtoWriter, decode_lossy_utf8, map_decode};
 
 #[derive(Clone, PartialEq, Message)]
 struct ProtoSearchItemWire {
@@ -33,96 +19,6 @@ struct ProtoSearchPageWire {
     items: Vec<ProtoSearchItemWire>,
     #[prost(bytes = "vec", repeated, tag = "2")]
     next_tokens: Vec<Vec<u8>>,
-}
-
-pub(super) fn percent_decode_collection_token(raw_tok: &str) -> String {
-    percent_decode_str(raw_tok).decode_utf8_lossy().into_owned()
-}
-
-pub(super) fn decode_collection_proto_bytes(url_str: &str) -> Result<Vec<u8>, RpcError> {
-    let parsed = Url::parse(url_str)
-        .map_err(|err| RpcError::Other(format!("Invalid collection URL {url_str:?}: {err}")))?;
-    let Some((_, tail)) = parsed.path().split_once("/documents/") else {
-        return Err(RpcError::Other(format!(
-            "Collection URL is missing '/documents/': {url_str}"
-        )));
-    };
-    let raw_tok = tail.split('/').next().unwrap_or("");
-    let token = percent_decode_collection_token(raw_tok);
-    let unpadded = token.trim_end_matches('=');
-    if unpadded.is_empty() {
-        return Err(RpcError::Other(format!(
-            "Collection URL has an empty '/documents/' token: {url_str}"
-        )));
-    }
-    URL_SAFE_NO_PAD
-        .decode(unpadded.as_bytes())
-        .map_err(|err| RpcError::Other(format!("Invalid base64url in collection URL: {err}")))
-}
-
-/// Extract the human-readable title embedded in a `/documents/...` utility collection URL, if present.
-#[must_use]
-pub fn collection_title_from_url(url_str: &str) -> Option<String> {
-    let raw = decode_collection_proto_bytes(url_str).ok()?;
-    if raw.len() < MIN_COLLECTION_PROTO_LEN {
-        return None;
-    }
-    let mut reader = ProtoReader::new(&raw);
-    let start = reader.remaining();
-    let (field, wire) = reader.read_tag().ok()??;
-    if field != 1 || wire != WireKind::Bytes {
-        return None;
-    }
-    let title_bytes = reader.read_bytes().ok()?;
-    // Canonical encoding only: single-byte tag + single-byte length.
-    if start - reader.remaining() != 2 + title_bytes.len()
-        || title_bytes.is_empty()
-        || title_bytes.len() > MAX_COLLECTION_TITLE_LEN
-    {
-        return None;
-    }
-    let end = raw.len() - reader.remaining();
-    if end < raw.len() && !NEXT_PROTO_TAGS.contains(&raw[end]) {
-        return None;
-    }
-    let title = std::str::from_utf8(title_bytes).ok()?;
-    if !title.chars().all(|c| !c.is_control()) {
-        return None;
-    }
-    Some(title.to_owned())
-}
-
-/// Return the unquoted audit label for a `/documents/...` URL or plain collection name.
-#[must_use]
-pub fn collection_label_from_url(url_str: &str) -> String {
-    collection_title_from_url(url_str).unwrap_or_else(|| url_str.trim().to_owned())
-}
-
-/// Return a quoted human-readable hint (`'<title>'`) for a `/documents/...` URL or plain collection name.
-#[must_use]
-pub fn collection_url_hint(url_str: &str) -> String {
-    let label = collection_label_from_url(url_str);
-    if label.is_empty() {
-        url_str.to_owned()
-    } else {
-        format!("'{label}'")
-    }
-}
-
-/// Extract the `field 4` filter descriptor bytes from a `/documents/...` URL token.
-pub fn extract_collection_filter_from_url(url_str: &str) -> Result<Vec<u8>, RpcError> {
-    let raw = decode_collection_proto_bytes(url_str)?;
-    let parsed = map_decode(CollectionUrlTokenWire::decode(raw.as_slice()))?;
-    parsed
-        .filters
-        .into_iter()
-        .rev()
-        .find(|bytes| !bytes.is_empty())
-        .ok_or_else(|| {
-            RpcError::Other(format!(
-                "Collection URL is missing filter descriptor: {url_str}"
-            ))
-        })
 }
 
 /// Encode a binary-Protobuf `PhotosSearchItems` request from a utility-collection filter descriptor and optional resume token.

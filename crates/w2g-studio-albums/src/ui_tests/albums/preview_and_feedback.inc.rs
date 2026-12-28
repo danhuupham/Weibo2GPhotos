@@ -63,8 +63,8 @@ async fn check_cancel_pending_preview(
         pane.notice = Some(Ok(AlbumReceipt::Label("Saved local album profile.")));
     })?;
     click_album_action(&mut cx, "preview-selected-album")?;
-    click_album_action(&mut cx, "album-confirm")?;
-    assert!(window.read_with(&cx, |pane, _| pane.notice.is_none())?);
+    assert!(window.read_with(&cx, |pane, _| pane.notice.is_none()
+        && pane.confirmation.is_none())?);
     assert!(completion.is_empty());
     click_album_action(&mut cx, "cancel-album-preview")?;
     release.try_send(())?;
@@ -73,7 +73,7 @@ async fn check_cancel_pending_preview(
     assert!(cx.debug_bounds("cancel-album-preview").is_none());
     assert_eq!(
         window.read_with(&cx, |pane, _| pane.notice.clone())?,
-        Some(Ok(AlbumReceipt::Label("Preview cancelled."))),
+        Some(Ok(AlbumReceipt::Label("Check cancelled."))),
     );
     assert!(cx.debug_bounds("preview-selected-album").is_some());
     assert!(
@@ -195,7 +195,6 @@ fn saved_album_and_raw_command_failures_survive_language_changes(cx: &mut TestAp
         });
     });
     click_album_action(cx, "preview-selected-album").expect("review the saved profile");
-    click_album_action(cx, "album-confirm").expect("inventory once");
     check_album_receipt(
         cx,
         Language::En,
@@ -210,15 +209,14 @@ fn saved_album_and_raw_command_failures_survive_language_changes(cx: &mut TestAp
     albums.update(cx, |pane, _| {
         // A raw diagnostic could have exactly the same bytes as an app-owned receipt.
         pane.preview = Arc::new(|_, _, _, cx| {
-            cx.background_spawn(async { Err(BackendError::internal("Preview cancelled.")) })
+            cx.background_spawn(async { Err(BackendError::internal("Check cancelled.")) })
         });
         pane.start_sync =
             Arc::new(|_, _| Err(BackendError::unavailable("Saved local album profile.")));
     });
     click_album_action(cx, "preview-selected-album").expect("review saved profile");
-    click_album_action(cx, "album-confirm").expect("preview starts once");
-    check_album_receipt(cx, Language::Vi, "Preview cancelled.");
-    check_album_receipt(cx, Language::En, "Preview cancelled.");
+    check_album_receipt(cx, Language::Vi, "Check cancelled.");
+    check_album_receipt(cx, Language::En, "Check cancelled.");
     click_album_action(cx, "sync-selected-album").expect("request scoped sync once");
     check_album_receipt(cx, Language::Vi, "Saved local album profile.");
     check_album_receipt(cx, Language::En, "Saved local album profile.");

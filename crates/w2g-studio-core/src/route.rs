@@ -2,6 +2,7 @@
 
 use gpui::actions;
 use gpui_component::IconName;
+use w2g_desktop::config_service::ConfigGroup;
 
 use crate::locale::tr;
 
@@ -112,16 +113,21 @@ pub enum SettingsSection {
     Appearance,
     Connections,
     Schedule,
+    Library(ConfigGroup),
     Storage,
 }
 
 impl SettingsSection {
     /// All settings sections in display order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 9] = [
         Self::General,
         Self::Appearance,
         Self::Connections,
         Self::Schedule,
+        Self::Library(ConfigGroup::Photos),
+        Self::Library(ConfigGroup::Duplicates),
+        Self::Library(ConfigGroup::Search),
+        Self::Library(ConfigGroup::Performance),
         Self::Storage,
     ];
 
@@ -133,6 +139,10 @@ impl SettingsSection {
             Self::Connections => "Accounts",
             Self::Appearance => "Appearance & accessibility",
             Self::Schedule => "Sync & schedules",
+            Self::Library(ConfigGroup::Photos) => "Photo defaults",
+            Self::Library(ConfigGroup::Duplicates) => "Duplicates",
+            Self::Library(ConfigGroup::Search) => "Trash rules",
+            Self::Library(ConfigGroup::Performance) => "Performance",
             Self::Storage => "Storage & diagnostics",
         }
     }

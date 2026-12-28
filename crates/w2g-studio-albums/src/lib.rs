@@ -242,7 +242,6 @@ impl std::fmt::Debug for AlbumsPane {
 #[derive(Clone, Copy)]
 enum ReviewReturnFocus {
     Pane,
-    PreviewSync,
     BindDestination,
     RemoveProfile,
     ApplyCovers,

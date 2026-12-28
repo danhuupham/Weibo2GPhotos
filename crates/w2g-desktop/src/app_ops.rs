@@ -5,60 +5,16 @@ use std::path::Path;
 use std::time::Duration;
 
 use w2g_core::config::{sync_search_trash_album_remove, sync_search_trash_album_rename};
-use w2g_core::config_profiles::{AlbumEntry, ConfigError};
+use w2g_core::config_profiles::ConfigError;
 use w2g_core::credentials::{
     CredentialKey, CredentialStore, default_credential_store, resolve_credential_with,
 };
 use w2g_core::logging::{LogFieldValue, log_error};
-use w2g_db::{DbError, ReadOnlyDb, SyncDatabase};
-use w2g_platform::lock::LockError;
 use w2g_sync::sync_run::FaceFilterError;
-
-/// Error returned when checking or applying a startup schema upgrade.
-#[derive(Debug, thiserror::Error)]
-pub enum StartupUpgradeError {
-    #[error("Lock error: {0}")]
-    Lock(#[from] LockError),
-    #[error("Database error: {0}")]
-    Db(#[from] DbError),
-}
 
 /// Register the OS thread-priority hook for sync worker threads.
 pub fn install_sync_thread_priority_hook() {
     w2g_sync::cpu::install_thread_priority_hook(w2g_platform::cpu::lower_current_thread_priority);
-}
-
-fn needs_upgrade(db_path: &Path) -> bool {
-    w2g_db::read_user_version(db_path) == Some(w2g_core::constants::SCHEMA_VERSION - 1)
-}
-
-/// Upgrade before a resident host opens its first read-only handle.
-pub fn upgrade_state_for_startup(
-    db_path: &Path,
-    app_home: &Path,
-) -> Result<(), StartupUpgradeError> {
-    if needs_upgrade(db_path) {
-        let _run_lock = w2g_platform::lock::acquire_run_lock_for_db(db_path, app_home)?;
-        SyncDatabase::open_existing_for_upgrade(db_path)?;
-    }
-    Ok(())
-}
-
-/// Sync holds the run lock here, so it can retry an upgrade deferred at startup.
-/// Leave a missing database absent until settings have passed validation.
-pub fn load_sync_albums(db_path: &Path) -> Result<Vec<AlbumEntry>, DbError> {
-    if !db_path.is_file() {
-        return Ok(Vec::new());
-    }
-    match ReadOnlyDb::open(db_path) {
-        Ok(db) => db.list_configured_albums(),
-        Err(DbError::SchemaVersion(_)) if needs_upgrade(db_path) => {
-            SyncDatabase::open_existing_for_upgrade(db_path)?
-                .albums
-                .list_configured_albums()
-        }
-        Err(err) => Err(err),
-    }
 }
 
 /// Load `GP_AUTH_DATA` from an explicit [`CredentialStore`].

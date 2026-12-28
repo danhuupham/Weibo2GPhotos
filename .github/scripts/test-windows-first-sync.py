@@ -29,13 +29,13 @@ class GuardTests(unittest.TestCase):
         for state in (
             {**self.state, "inside": []}, {**self.state, "inside": [impostor, self.detail]},
             {**self.state, "all": [self.dialog, self.confirm, self.detail, impostor]},
-            {**self.state, "all": [{**self.dialog, "name": driver.journey.REVIEW_TITLES[driver.journey.PREVIEW]}, self.confirm, self.detail]},
+            {**self.state, "all": [{**self.dialog, "name": "Other dialog"}, self.confirm, self.detail]},
             {**self.state, "all": [{**self.dialog, "visible": False}, self.confirm, self.detail]},
             {**self.state, "all": [self.dialog, {**self.confirm, "enabled": False}, self.detail]},
             {**self.state, "all": [self.dialog, {**self.confirm, "focused": False}, self.detail]},
             {**self.state, "inside": [self.confirm]},
             {**self.state, "inside": [self.confirm, {**self.detail, "id": "outside"}]},
-            {**self.state, "all": [self.dialog, self.confirm, {**self.detail, "name": driver.journey.PREVIEW}]},
+            {**self.state, "all": [self.dialog, self.confirm, {**self.detail, "name": "Wrong album"}]},
             {**self.state, "all": [*self.state["all"], {**self.detail, "id": "duplicate"}]},
             {**self.state, "inside": [self.confirm, {**self.detail, "visible": False}]},
         ):
@@ -47,7 +47,7 @@ class GuardTests(unittest.TestCase):
     def test_default_cancel_requires_exact_owned_modal_and_no_tab_navigation(self):
         cancel = node(driver.BUTTON, "Cancel", "cancel", focused=True)
         confirm = {**self.confirm, "focused": False}
-        for dialog in (driver.journey.BIND, driver.journey.PREVIEW):
+        for dialog in driver.journey.REVIEW_TITLES:
             actual = {**self.dialog, "name": driver.journey.REVIEW_TITLES[dialog]}
             detail = {**self.detail, "name": dialog}
             state = {"all": [actual, cancel, confirm, detail], "inside": [cancel, confirm, detail]}

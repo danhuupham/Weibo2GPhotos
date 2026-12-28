@@ -4,7 +4,7 @@ use clap::Parser;
 use w2g_sync::maint::search_trash::{SearchArchiveSummary, SearchTrashSummary};
 
 #[test]
-fn sync_upgrades_before_loading_albums_and_discovery_cannot_upgrade_under_contention() {
+fn sync_and_discovery_reject_previous_schema_without_writing() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("state.sqlite3");
     w2g_db::demo::create_v20(&path).unwrap();
@@ -17,16 +17,12 @@ fn sync_upgrades_before_loading_albums_and_discovery_cannot_upgrade_under_conten
                 .chain(args.iter().copied()),
             &mut out,
             &mut err,
-            |settings, db, _, _, _| {
-                assert_eq!(settings.albums[0].0, "Alpine light");
-                assert_eq!(db.job_runs.recent(1).unwrap(), []);
-                Ok(SyncStats::default())
-            },
+            |_, _, _, _, _| panic!("sync must not start on a previous schema"),
         );
         (code, String::from_utf8(out).unwrap())
     };
     let lock = w2g_platform::lock::acquire_run_lock_for_db(&path, home.path()).unwrap();
-    let sync = ["sync", "--dry-run", "--album", "Alpine light", "--json"];
+    let sync = ["sync", "--album", "Alpine light", "--json"];
     assert_eq!(run(&sync).0, 2);
     let (code, message) = run(&[
         "reset-account",
@@ -41,11 +37,9 @@ fn sync_upgrades_before_loading_albums_and_discovery_cannot_upgrade_under_conten
     assert_eq!(w2g_db::read_user_version(&path), Some(20));
     drop(lock);
     let (code, message) = run(&sync);
-    assert_eq!(code, 0, "{message}");
-    assert_eq!(
-        w2g_db::read_user_version(&path),
-        Some(w2g_core::constants::SCHEMA_VERSION)
-    );
+    assert_eq!(code, 1, "{message}");
+    assert!(message.contains("schema v20"), "{message}");
+    assert_eq!(w2g_db::read_user_version(&path), Some(20));
 }
 
 #[test]

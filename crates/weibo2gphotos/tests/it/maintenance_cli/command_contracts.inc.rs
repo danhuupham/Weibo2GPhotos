@@ -1,4 +1,20 @@
 const CLI_PARSE_SAMPLES: &[&[&str]] = &[
+    &[
+        "weibo2gphotos",
+        "config",
+        "set",
+        "--collection",
+        "Receipts",
+        "--json",
+    ],
+    &[
+        "weibo2gphotos",
+        "photo",
+        "set-cover",
+        "--pid",
+        "pid1",
+        "--json",
+    ],
     &["weibo2gphotos", "schedule", "show", "--json"],
     &[
         "weibo2gphotos",
@@ -8,7 +24,6 @@ const CLI_PARSE_SAMPLES: &[&[&str]] = &[
         "on",
         "--sync-at",
         "08:00",
-        "--dry-run",
         "--json",
     ],
     &[
@@ -194,6 +209,18 @@ const CLI_PARSE_SAMPLES: &[&[&str]] = &[
 fn assert_cli_subcommand_parsing() {
     for argv in CLI_PARSE_SAMPLES {
         let _ = Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("failed {argv:?}: {e}"));
+        // Old automation must fail at argument parsing, before it can save an edit.
+        if matches!(
+            *argv,
+            [_, "config" | "schedule", "set", ..] | [_, "photo", "set-cover", ..]
+        ) {
+            let err = Cli::try_parse_from(argv.iter().copied().chain(["--dry-run"])).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{argv:?}"
+            );
+        }
         if let Some(args) = argv.strip_suffix(&["--json"]) {
             assert!(
                 Cli::try_parse_from(args.iter().copied().chain(["--toon"])).is_ok(),

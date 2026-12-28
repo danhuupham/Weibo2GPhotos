@@ -169,26 +169,6 @@ fn cli_photo_set_cover_resolves_album_and_writes_db() {
     let _log_guard = w2g_core::lock_mutex(LOG_TEST_LOCK);
     let (dir, cfg_path, db_path) = seed_operational_json_workspace();
 
-    let (dry_code, dry_json) = run_json_cli_with_paths(
-        dir.path(),
-        &cfg_path,
-        &db_path,
-        &["photo", "set-cover", "--pid", "pid1", "--dry-run", "--json"],
-    );
-    assert_eq!(dry_code, 0);
-    assert_eq!(dry_json["ok"], true);
-    assert_eq!(dry_json["dry_run"], true);
-    assert_eq!(dry_json["album_name"], "AlbHigh");
-    assert_eq!(dry_json["media_key"], "mk1");
-    assert!(
-        ReadOnlyDb::open(&db_path)
-            .unwrap()
-            .query_album_covers(None)
-            .unwrap()
-            .is_empty(),
-        "dry-run must not write a cover pick"
-    );
-
     let (code, json) = run_json_cli_with_paths(
         dir.path(),
         &cfg_path,
@@ -198,6 +178,7 @@ fn cli_photo_set_cover_resolves_album_and_writes_db() {
     assert_eq!(code, 0);
     assert_eq!(json["ok"], true);
     assert_eq!(json["album_name"], "AlbHigh");
+    assert_eq!(json["media_key"], "mk1");
     let covers = ReadOnlyDb::open(&db_path)
         .unwrap()
         .query_album_covers(None)

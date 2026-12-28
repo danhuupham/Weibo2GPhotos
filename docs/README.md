@@ -11,7 +11,7 @@
 | I want to… | Start here |
 | :--- | :--- |
 | Set up the app | [Windows x64 Studio and CLI](../README.md#build) · [Linux x86_64 CLI](linux.md#headless-linux-x86_64) · [Linux Studio](linux.md#build-linux-studio) · [Check credentials](user-guide.md#check-your-settings) |
-| Run a sync | [Preview on Windows](cli-and-automation.md#preview-one-album) · [Preview on Linux](linux.md#set-up-linux-sync) · [Schedules](cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli) |
+| Run a sync | [Inspect the sync plan](cli-and-automation.md#inspect-one-album) · [Set up Linux sync](linux.md#set-up-linux-sync) · [Schedules](cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli) |
 | Fix a problem | [Check settings](user-guide.md#check-your-settings) · [Troubleshooting](user-guide.md#troubleshooting) |
 | Manage a library | [Album commands](user-guide.md#inspect-albums-and-photos) · [Preview changes](user-guide.md#preview-album-and-photo-changes) · [State database](design/storage-and-run-safety.md#the-state-database) |
 | Change the code | [Find the owning module](CODEBASE_MAP.md#task-map) · [Choose offline tests](CODEBASE_MAP.md#offline-tests) · [Run checks](../README.md#run-checks) |
@@ -94,11 +94,18 @@ cargo install --locked rust-analyzer-mcp docsrs-mcp
 cargo build --release -p w2g-guard-hook
 ```
 
+The guard resolves the active library from `W2G_HOME` or the app's default
+home. CLI overrides (`--home`, `--db`, `--config`) also protect the selected
+paths for that shell request. A fixture elsewhere can use the same filenames.
+Credential and environment protections still apply. Use explicit paths when
+working near real data, since the guard cannot evaluate arbitrary shell code.
+Without a built guard, the PowerShell fallback applies stricter filename rules.
+
 | Client | Project files | Verify in a new session |
 | :--- | :--- | :--- |
 | Antigravity | [MCP](../.agents/mcp_config.json) and [hooks](../.agents/hooks.json) | Open `/mcp` for workspace connections and `/hooks` for the guard. The [docs.rs launcher](../.agents/docsrs.ps1) answers the initial discovery probe before forwarding the initialization handshake. |
 | Codex | [MCP](../.codex/config.toml) and [hooks](../.codex/hooks.json) | In a trusted project, inspect `/mcp` and review the guard in `/hooks`. Codex skips untrusted hooks. Review again after a hook definition changes. |
-| OpenCode V2 | [MCP and permissions](../opencode.json) and [guard plugin](../.opencode/plugins/w2g-guard/guard-logic.js) | Run `opencode reload` then `opencode mcp list` from the project. |
+| OpenCode V2 | [MCP](../opencode.json) and [guard plugin](../.opencode/plugins/w2g-guard/guard-logic.js) | Run `opencode reload` then `opencode mcp list` from the project. |
 
 Check that `rust-dev_analyzer` resolves Rust references after indexing and that
 `rust-dev_docsrs` returns the version from `Cargo.lock`. Use public crate names
