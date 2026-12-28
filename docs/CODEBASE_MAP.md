@@ -4,14 +4,16 @@
 [Task map](#task-map) · [Focused routes](#focused-routes) ·
 [Offline tests](#offline-tests) · [Skills](#skills)
 
-Use [`AGENTS.md`](../AGENTS.md) for repository rules. Each task links to its
-design decisions and source modules. See the
-[agent workflow](README.md#for-agents) and [offline tests](#offline-tests) for
-verification.
+Start with [`AGENTS.md`](../AGENTS.md), then select one task below. Read the
+linked owner and relevant design section, not every crate or document. For long
+files, locate headings or symbols first (`rg -n '^#{2,4} ' docs/design/desktop-studio-ui.md`
+or `rg -n 'symbol' crates/w2g-studio/src`) and read the matching range. Use
+[focused tests](#focused-routes), and [compact CLI reports](cli-and-automation.md#inspect-local-state-with-small-reports)
+when investigating behavior without Studio.
 
 ## Source of truth
 
-- **CLI flags** — [`cli.rs`](../crates/weibo2gphotos/src/cli.rs)
+- **CLI flags** — [`cli.rs`](../crates/weibo2gphotos/src/cli.rs) · [`cli/args.rs`](../crates/weibo2gphotos/src/cli/args.rs)
 - **`config.toml`** — [`config.rs`](../crates/w2g-core/src/config.rs),
   [`config_profiles.rs`](../crates/w2g-core/src/config_profiles.rs) and
   [`desktop_config.rs`](../crates/w2g-platform/src/desktop_config.rs)
@@ -50,8 +52,16 @@ verification.
 
 | Task and design | Crates and entry points |
 | :--- | :--- |
-| **Build the UI or inspect progress**<br>[Studio architecture](design/desktop-studio-ui.md#studio-architecture) · [Runtime and verification](design/desktop-studio-ui.md#runtime-and-verification) · [Window/tray safety](design/desktop-studio-ui.md#window-tray-and-loopback-ipc-safety) · [Reports](design/operations.md#the-periodic-progress-report) · [Logs](design/operations.md#logging-and-encoding) | `w2g-studio` › [`root.rs`](../crates/w2g-studio/src/root.rs) · [navigation](../crates/w2g-studio/src/root/navigation.rs) · [chrome](../crates/w2g-studio/src/root/chrome.rs)<br>`w2g-studio-monitor` › [Dashboard controls](../crates/w2g-studio-monitor/src/dashboard/controls.rs) · [metrics](../crates/w2g-studio-monitor/src/dashboard/metrics.rs)<br>`w2g-studio-core` › [`lib.rs`](../crates/w2g-studio-core/src/lib.rs)<br>`w2g-desktop` › [`dashboard_cache.rs`](../crates/w2g-desktop/src/dashboard_cache.rs)<br>`w2g-sync` › [`progress/report.rs`](../crates/w2g-sync/src/progress/report.rs) |
-| **Edit settings and review photos**<br>[Workspaces](design/desktop-studio-ui.md#workspaces-and-modals) · [Cover review](design/metadata-and-covers.md#the-cover-review) | `w2g-studio-settings` › [drafts](../crates/w2g-studio-settings/src/state.rs) · [actions](../crates/w2g-studio-settings/src/actions.rs) · [pages](../crates/w2g-studio-settings/src/view.rs)<br>`w2g-studio-photos` › [gallery](../crates/w2g-studio-photos/src/view/gallery.rs) · [Loupe](../crates/w2g-studio-photos/src/loupe.rs) · [cleanup](../crates/w2g-studio-photos/src/cleanup.rs)<br>`w2g-studio-albums` › [cover actions](../crates/w2g-studio-albums/src/cover/actions.rs) · [binding](../crates/w2g-studio-albums/src/cover/binding.rs) |
+| **Shell, toolbar and navigation** · [Shortcuts and layout](design/desktop-studio-ui.md#shell-layout-and-shortcuts) | `w2g-studio` › [root](../crates/w2g-studio/src/root.rs) · [navigation](../crates/w2g-studio/src/root/navigation.rs) · [chrome](../crates/w2g-studio/src/root/chrome.rs) |
+| **Window size and tray** · [Native window](design/desktop-studio-ui.md#window-tray-and-loopback-ipc-safety) | `w2g-studio` › [window host](../crates/w2g-studio/src/shell/window.rs) · `w2g-studio-core` › [preferences](../crates/w2g-studio-core/src/preferences.rs) |
+| **Dashboard and charts** · [Dashboard](design/desktop-studio-ui.md#dashboard) | `w2g-studio-monitor` › [view](../crates/w2g-studio-monitor/src/dashboard/view.rs) · [metrics](../crates/w2g-studio-monitor/src/dashboard/metrics.rs) · [controls](../crates/w2g-studio-monitor/src/dashboard/controls.rs) · `w2g-desktop` › [overview cache](../crates/w2g-desktop/src/dashboard_cache.rs) |
+| **Activity, History and Issues** · [Active jobs](design/desktop-studio-ui.md#active-jobs) | `w2g-studio` › [activity sheet](../crates/w2g-studio/src/activity_sheet.rs) · `w2g-studio-monitor` › [activity](../crates/w2g-studio-monitor/src/activity.rs) · [history](../crates/w2g-studio-monitor/src/history.rs) · [issues](../crates/w2g-studio-monitor/src/issues.rs) |
+| **Console progress and logs** · [Reports](design/operations.md#the-periodic-progress-report) · [Logs](design/operations.md#logging-and-encoding) | `w2g-sync` › [progress report](../crates/w2g-sync/src/progress/report.rs) |
+| **Edit global library settings**<br>[Studio settings](user-guide.md#which-settings-can-i-edit-in-studio) · [CLI settings](cli-and-automation.md#edit-global-settings) | `w2g-studio-settings` › [page drafts](../crates/w2g-studio-settings/src/library.rs) · [controls](../crates/w2g-studio-settings/src/library/view.rs)<br>`w2g-desktop` › [group saves and conflict checks](../crates/w2g-desktop/src/config_service/library.rs)<br>`weibo2gphotos` › [CLI commands](../crates/weibo2gphotos/src/cli/config.rs) |
+| **General, schedule and appearance settings** · [Settings](design/desktop-studio-ui.md#settings) | `w2g-studio-settings` › [state](../crates/w2g-studio-settings/src/state.rs) · [actions](../crates/w2g-studio-settings/src/actions.rs) · [view](../crates/w2g-studio-settings/src/view.rs) · `w2g-studio-core` › [theme](../crates/w2g-studio-core/src/theme.rs) · [locale](../crates/w2g-studio-core/src/locale.rs) |
+| **Photo grid, Loupe and cleanup** · [Photos](design/desktop-studio-ui.md#photos) | `w2g-studio-photos` › [gallery](../crates/w2g-studio-photos/src/view/gallery.rs) · [Loupe](../crates/w2g-studio-photos/src/loupe.rs) · [cleanup](../crates/w2g-studio-photos/src/cleanup.rs) |
+| **Album roster, binding and covers** · [Albums](design/desktop-studio-ui.md#albums) · [Cover review](design/metadata-and-covers.md#the-cover-review) | `w2g-studio-albums` › [roster](../crates/w2g-studio-albums/src/roster.rs) · [cover actions](../crates/w2g-studio-albums/src/cover/actions.rs) · [binding](../crates/w2g-studio-albums/src/cover/binding.rs) · `w2g-studio-monitor` › [album status](../crates/w2g-studio-monitor/src/album_status.rs) |
+| **Sync run plan** (`sync --plan`) · [Run policy](design/sync-policy-boundaries.md#run-policy) | `w2g-sync` › [planner](../crates/w2g-sync/src/run_plan.rs) · `w2g-studio-core` › [plan dialog](../crates/w2g-studio-core/src/sync_plan.rs) · [planner tests](../crates/w2g-sync/tests/it/sync_run_plan.rs) |
 | **Use Studio data and Live Feed Watch from the CLI**<br>[Commands](cli-and-automation.md#use-studio-workflows-from-the-cli) | `weibo2gphotos` › [`cli/headless.rs`](../crates/weibo2gphotos/src/cli/headless.rs)<br>`w2g-desktop` › [`watcher.rs`](../crates/w2g-desktop/src/watcher.rs) · [polling](../crates/w2g-desktop/src/watcher/poll.rs) · [dispatch](../crates/w2g-desktop/src/watcher/dispatch.rs) |
 | **Control Studio sync** (`sync --background`, `stop`)<br>[Shutdown](design/operations.md#graceful-shutdown) · [IPC](design/operations.md#desktop-studio-lifecycle-and-ipc-control) · [Prefetch](design/discovery-and-queue.md#the-prefetched-batch-pipeline) | `w2g-sync` › [`scheduler/run.rs`](../crates/w2g-sync/src/scheduler/run.rs)<br>`w2g-desktop` › [`runtime.rs`](../crates/w2g-desktop/src/runtime.rs) · [`ipc.rs`](../crates/w2g-desktop/src/ipc.rs)<br>`weibo2gphotos` › [sync handlers](../crates/weibo2gphotos/src/cli/dispatch/sync_handlers.rs) · [IPC control](../crates/weibo2gphotos/src/cli/dispatch/ipc_control.rs) |
 | **Schedule jobs and maintenance**<br>[Trash](design/configuration-and-profiles.md#search-based-trash) · [Startup](design/operations.md#built-in-scheduler-and-windows-startup) · [RPCs](reference/gphotos-rpc.md) | `w2g-sync` › [`search_trash.rs`](../crates/w2g-sync/src/maint/search_trash.rs)<br>`w2g-gphotos` › [`search.rs`](../crates/w2g-gphotos/src/search.rs)<br>`weibo2gphotos` › [`cli/maintenance.rs`](../crates/weibo2gphotos/src/cli/maintenance.rs)<br>`w2g-desktop` › [`scheduler.rs`](../crates/w2g-desktop/src/scheduler.rs) · [schedule updates](../crates/w2g-desktop/src/runtime/schedule.rs) · [maintenance lanes](../crates/w2g-desktop/src/jobs/maintenance_lane.rs)<br>`w2g-platform` › [`startup.rs`](../crates/w2g-platform/src/startup.rs) |
@@ -139,8 +149,13 @@ cargo test -p w2g-db --test it repair_jobs
 
 ## Offline tests
 
-Run `cargo test -p <crate>` or `cargo nextest run -p <crate>` from the
-repository root. Most integration tests live under `crates/<crate>/tests/`.
+Run `cargo test --locked -p <crate>` or `cargo nextest run -p <crate>` from
+the repository root. Most integration tests live under `crates/<crate>/tests/`.
+For Studio, start with the matching cross-workspace test file in
+[`crates/w2g-studio/tests/ui/`](../crates/w2g-studio/tests/ui); e.g.,
+filter Dashboard tests with `python -B .github/scripts/dev-check.py studio dashboard::`.
+The [development tools](../CONTRIBUTING.md#development-tools) table covers
+other scoped checks and the full gate.
 
 | Area | Selected test suites |
 | :--- | :--- |

@@ -144,6 +144,8 @@ Launch Studio from the repository root:
 
 ### Desktop Studio
 
+- Use the [Dashboard](docs/user-guide.md#read-the-dashboard) to check upload
+  activity or open photos by status without starting a sync.
 - Click **Sync all albums** in the toolbar, or **Sync Album** inside **Albums**
   for a single saved profile.
 - Press <kbd>Ctrl</kbd> + <kbd>K</kbd> for **Quick launcher**, <kbd>Ctrl</kbd> +
