@@ -383,7 +383,7 @@ pub(super) fn evaluate_git(lib: &Library, args: &[String]) -> Verdict {
     while let Some(arg) = iter.next() {
         if matches!(arg.as_str(), "-C" | "--work-tree") {
             if let Some(dir) = iter.next() {
-                git.cwd = git.path(dir);
+                git.change_dir(dir);
             }
         } else if matches!(arg.as_str(), "-c" | "--git-dir") {
             iter.next();

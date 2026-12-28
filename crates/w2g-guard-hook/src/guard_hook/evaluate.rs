@@ -97,7 +97,7 @@ fn evaluate_segment(lib: &mut Library, segment: &str) -> Verdict {
     if matches!(verb.as_str(), "cd" | "chdir" | "set-location")
         && let Some(dir) = args.iter().find(|a| !a.starts_with('-'))
     {
-        lib.cwd = lib.path(dir);
+        lib.change_dir(dir);
     }
     if is_app {
         return evaluate_weibo2gphotos(&args);
@@ -244,5 +244,55 @@ pub fn evaluate_hook_payload(payload: &HookPayload) -> Verdict {
         ToolKind::Patch => evaluate_patch(&lib, args.command_line.as_deref().unwrap_or_default()),
         ToolKind::FileWrite => evaluate_write_path(&lib, args.path.as_deref().unwrap_or_default()),
         ToolKind::FileRead => evaluate_read_tool(&lib, args),
+    }
+}
+
+#[cfg(test)]
+mod location_tests {
+    use super::*;
+    use crate::guard_hook::library::LocationEnv;
+
+    #[test]
+    fn changes_of_directory_keep_both_selected_library_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        for dir in [&first, &second] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("config.toml"), "").unwrap();
+        }
+        let mut lib = Library::with_env(&first, LocationEnv::default());
+        assert_eq!(
+            evaluate_segment(&mut lib, "cd ../second").decision,
+            Decision::Allow
+        );
+        assert!(lib.protected("state.sqlite3"));
+        assert!(lib.protected("../first/state.sqlite3"));
+        assert!(!lib.protected("../unselected/state.sqlite3"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn default_config_symlink_registers_its_resolved_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let target = temp.path().join("settings.toml");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::write(&target, "").unwrap();
+        std::os::unix::fs::symlink(&target, home.join("config.toml")).unwrap();
+        let lib = Library::with_env(&home, LocationEnv::default());
+        assert!(lib.protected("../settings.toml"));
+        assert!(lib.protected("../.settings.toml.lock"));
+        assert!(!lib.protected("unrelated/.settings.toml.lock"));
+    }
+
+    #[test]
+    fn custom_config_registers_its_own_sibling_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut lib = Library::with_env(temp.path(), LocationEnv::default());
+        lib.add_cli_paths(&["--config".into(), "nested/.custom.toml".into()]);
+        assert!(lib.protected("nested/.custom.toml"));
+        assert!(lib.protected("nested/.custom.toml.lock"));
+        assert!(!lib.protected("elsewhere/.custom.toml.lock"));
     }
 }

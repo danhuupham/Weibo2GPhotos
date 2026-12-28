@@ -96,8 +96,11 @@ count estimates uploads without writing to Google Photos.
 
 ## Edit global settings
 
-`config show` displays effective settings and can include private album names,
-UIDs and search terms. `config collections` lists all accepted choices.
+`config show` displays saved settings with defaults for omitted fields. It
+can include private album names, UIDs and search terms. It does not show the
+normalized runtime configuration: for example, a repeated collection is
+listed as saved but selected only once at runtime. `config collections`
+lists all accepted choices.
 
 ```powershell
 & $w2g config show

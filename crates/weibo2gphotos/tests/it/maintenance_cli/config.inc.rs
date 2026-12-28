@@ -123,3 +123,30 @@ fn config_editor_round_trip() {
     );
     assert!(!db.exists());
 }
+
+#[test]
+fn config_show_describes_saved_values_with_defaults() {
+    let dir = TempDir::new().unwrap();
+    let cfg = dir.path().join("custom.toml");
+    let db = dir.path().join("unused.sqlite3");
+    let saved = "[search_trash]\ncollections = ['receipts', 'Receipts']\n";
+    std::fs::write(&cfg, saved).unwrap();
+    let (code, values) =
+        run_json_cli_with_paths(dir.path(), &cfg, &db, &["config", "show", "--json"]);
+    assert_eq!(code, 0, "{values}");
+    assert_eq!(
+        values["search_trash"]["collections"],
+        json!(["receipts", "Receipts"])
+    );
+    assert!(values["runtime"].is_object());
+    assert_eq!(std::fs::read_to_string(cfg).unwrap(), saved);
+    assert!(!db.exists());
+
+    let mut cli = Cli::command();
+    let help = cli
+        .find_subcommand_mut("config")
+        .unwrap()
+        .render_long_help()
+        .to_string();
+    assert!(help.contains("saved settings with defaults"), "{help}");
+}

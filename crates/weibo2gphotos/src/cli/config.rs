@@ -18,7 +18,7 @@ pub struct ConfigArgs {
 
 #[derive(Debug, Subcommand)]
 enum Action {
-    /// Show effective settings, including private search rules and album names.
+    /// Show saved settings with defaults, including private search rules and album names.
     Show(OutputArgs),
     /// List the accepted --collection titles.
     Collections(OutputArgs),
