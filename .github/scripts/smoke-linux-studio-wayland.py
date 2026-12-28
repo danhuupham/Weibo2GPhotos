@@ -10,6 +10,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import closing
 from pathlib import Path
@@ -38,6 +39,33 @@ def command(*args, env=None):
         args, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         check=True, timeout=5,
     ).stdout
+
+
+def exit_category(stderr):
+    # Diagnostic codes only, never raw process messages, paths or IPC output.
+    # The caller supplies a private fixture stderr file, not a user's logs.
+    stderr.seek(0, os.SEEK_END)
+    stderr.seek(max(0, stderr.tell() - 65536), os.SEEK_SET)
+    suffix = stderr.read(65536).lower()
+    if b"protocol error" in suffix or b"protocolerror" in suffix:
+        return "protocol-error"
+    if b"panicked at" in suffix:
+        return "rust-panic"
+    return "unclassified"
+
+
+def report_unexpected_exit(name, process, stderr=None):
+    if process is None:
+        return
+    code = process.poll()
+    if code is not None:
+        category = "unclassified"
+        if stderr is not None:
+            try:
+                category = exit_category(stderr)
+            except OSError:
+                pass  # A diagnostic must not replace the actual fixture failure.
+        print(f"Wayland fixture exit: {name}, status={code}, category={category}", flush=True)
 
 
 def wait_for(description, probe, children, seconds):
@@ -594,7 +622,17 @@ def exercise(binary, keyboard=False, dirty_language=None, fractional_percent=Non
             f"output * pos 0 0\noutput * scale {scale}\n"
             "default_border none\n", encoding="utf-8")
 
-    # Do not expose app logs or IPC reports, even on failure.
+    # Do not expose app logs or IPC reports, even on failure. Retain stderr
+    # only in anonymous private fixture files and report fixed categories
+    # when a process has already exited unexpectedly.
+    with (tempfile.TemporaryFile(dir=fixture) as app_stderr,
+          tempfile.TemporaryFile(dir=fixture) as compositor_stderr):
+        return run_fixture(binary, keyboard, dirty_language, fractional_percent, runtime, sway_config,
+                           fixture, config, preferences, app_stderr, compositor_stderr)
+
+
+def run_fixture(binary, keyboard, dirty_language, fractional_percent, runtime, sway_config,
+                fixture, config, preferences, app_stderr, compositor_stderr):
     compositor = app = keyboard_holder = None
     try:
         print("Wayland experiment: starting private headless compositor", flush=True)
@@ -602,7 +640,7 @@ def exercise(binary, keyboard=False, dirty_language=None, fractional_percent=Non
             ["sway", "-c", str(sway_config)],
             env={**os.environ, "WLR_BACKENDS": "headless", "WLR_HEADLESS_OUTPUTS": "1",
                  "WLR_RENDERER": "pixman", "WLR_LIBINPUT_NO_DEVICES": "1"},
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=compositor_stderr,
         )
         ipc_socket = runtime / f"sway-ipc.{os.getuid()}.{compositor.pid}.sock"
 
@@ -666,7 +704,7 @@ def exercise(binary, keyboard=False, dirty_language=None, fractional_percent=Non
 
         print("Wayland experiment: waiting for the native view", flush=True)
         app = subprocess.Popen([*cli, "app"], env=env,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               stdout=subprocess.DEVNULL, stderr=app_stderr)
         children = (app, compositor, keyboard_holder) if keyboard else (app, compositor)
         view = wait_for("native Wayland view",
                         lambda: studio_view(sway("-t", "get_tree"), app.pid), children, 45)
@@ -703,6 +741,11 @@ def exercise(binary, keyboard=False, dirty_language=None, fractional_percent=Non
             raise FixtureError("the private compositor exited before verification")
         if (lock.exists() and lock.stat().st_size != 0) or before != snapshot():
             raise FixtureError("fixture lock, config, preferences or database changed after Close")
+    except Exception:
+        report_unexpected_exit("Studio", app, app_stderr)
+        report_unexpected_exit("compositor", compositor, compositor_stderr)
+        report_unexpected_exit("keyboard holder", keyboard_holder)
+        raise
     finally:
         try:
             stop(app)

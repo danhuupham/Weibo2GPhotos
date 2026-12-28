@@ -26,12 +26,16 @@ the native frame is additional. A preset changes the window, not text size
 or display scaling. On Windows the native frame cannot be freely resized or
 maximized; the window can still be moved, minimized or reopened from the tray.
 On Linux the current GPUI X11/Wayland backends leave manual resizing and
-tiling to the window manager or compositor.
+tiling to the window manager or compositor. On Wayland, Studio requests its
+preset on launch and when the user changes or cancels a size preview. It
+does not attempt to override the compositor's configured size when the
+window is tiled, moved between outputs, or remapped at the same preference.
 
 Studio uses a smaller preset when the preferred one would not fit the
 monitor's work area. If none fits it requests a temporarily smaller window
 rather than insisting on 960 × 560. A temporary fallback does not change the
-preference: the preferred size can be used again on a larger display. The
+preference: the preferred size can be used again on a larger display.
+Wayland may require a different size selection or reopening Studio to request a new fitted client size. The
 preset is stored alongside appearance in the local Studio preferences, not
 derived from the last window bounds. The obsolete `studio-window-size.json`
 does not override it. Position, maximized/fullscreen state and selections
@@ -62,9 +66,10 @@ also uses the real Settings selector to preview Small, measures both
 clients at the same DPI and HWND with 18px text, confirms all six visible
 navigation rows in the compact Settings preview, cancels the preview, and
 confirms Standard and Dashboard navigation return. A disposable hosted Windows runner may
-temporarily use a supported larger display mode (restored on exit). If the
-available monitor still cannot fit Standard, the transition is reported as
-unsupported, not as a native transition pass. This does not test global Snap
+temporarily use an enumerated supported mode selected against DPI, work area
+and an estimated frame, restored on exit. The actual HWND verifies the fit
+with its measured frame and DPI. If the available monitor still cannot fit
+Standard, the transition is reported as unsupported, not as a native transition pass. This does not test global Snap
 shortcuts or desktop drag gestures.
 The X11 smoke compares a Large client on a 1920 × 1080 display with its
 fallback to Standard on a 1600 × 900 display. It checks that obsolete

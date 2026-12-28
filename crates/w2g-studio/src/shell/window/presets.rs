@@ -143,8 +143,18 @@ impl Layout {
     }
 }
 
+/// On Wayland, the compositor supplies configure sizes (including tiling).
+/// Do not overwrite those constraints just because a new frame or scale was
+/// reported. Still make a request on an explicit preference change.
+#[derive(Clone, Copy, PartialEq)]
+enum Reflow {
+    MonitorAware,
+    CompositorManaged,
+}
+
 struct Controller {
     last: Cell<Option<Layout>>,
+    reflow: Reflow,
 }
 
 impl Controller {
@@ -153,9 +163,13 @@ impl Controller {
             return;
         }
         let layout = Layout::read(window, cx);
-        if self.last.replace(Some(layout)) == Some(layout) {
-            // In particular don't fight the Linux WM on ConfigureNotify, and
-            // never treat the compositor's chosen size as a preference edit.
+        let previous = self.last.replace(Some(layout));
+        if previous == Some(layout)
+            || (self.reflow == Reflow::CompositorManaged
+                && previous.is_some_and(|old| old.preferred == layout.preferred))
+        {
+            // In particular, do not override a Wayland tile on configure,
+            // scale changes, or a remap with the same preference.
             return;
         }
         let target = fitted(layout.preferred, layout.budget);
@@ -203,13 +217,29 @@ pub(crate) fn observe_presets(
     cx: &mut Context<'_, Root>,
     apply_initial: bool,
 ) {
+    let reflow = if cx.compositor_name() == "Wayland" {
+        Reflow::CompositorManaged
+    } else {
+        Reflow::MonitorAware
+    };
+    observe_with_reflow(window, cx, apply_initial, reflow);
+}
+
+fn observe_with_reflow(
+    window: &mut Window,
+    cx: &mut Context<'_, Root>,
+    apply_initial: bool,
+    reflow: Reflow,
+) {
     let controller = Rc::new(Controller {
         last: Cell::new(None),
+        reflow,
     });
-    if apply_initial {
+    if apply_initial && reflow == Reflow::MonitorAware {
         controller.apply(window, cx);
     } else {
-        // Explicit demo viewport is input to native accessibility/render probes.
+        // Startup already requested its fitted bounds; if Wayland configured
+        // a different tile, accept it. Also honor explicit demo viewports.
         controller.last.set(Some(Layout::read(window, cx)));
     }
     #[cfg(any(windows, all(test, feature = "gpui-ui-test")))]
@@ -234,7 +264,7 @@ pub(crate) fn observe_presets(
     cx.observe_window_visibility(window, move |_, visibility, window, cx| {
         if visibility.is_visible() {
             controller.apply(window, cx);
-        } else {
+        } else if controller.reflow == Reflow::MonitorAware {
             controller.last.set(None);
         }
     })

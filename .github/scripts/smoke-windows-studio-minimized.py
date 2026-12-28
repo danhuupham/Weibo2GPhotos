@@ -256,6 +256,23 @@ def pack_screen_point(x, y):
 
 def self_test():
     presets = load_preset_journey()
+    def display_mode(width, height, bits=32, frequency=60):
+        mode = presets.DisplayMode()
+        mode.width, mode.height, mode.bits, mode.frequency = width, height, bits, frequency
+        return mode
+
+    original = display_mode(1024, 768)
+    modes = [display_mode(1366, 768), display_mode(1600, 900),
+             display_mode(1440, 900), display_mode(1920, 1080),
+             display_mode(1920, 1080, bits=16)]
+    fits, candidates = presets.display_mode_candidates(modes, original, (1024, 728), 96)
+    require(not fits and [(mode.width, mode.height) for mode in candidates] ==
+            [(1440, 900), (1600, 900), (1920, 1080)], "did not include supported intermediate display sizes")
+    fits, candidates = presets.display_mode_candidates(modes, original, (1024, 728), 120)
+    require(not fits and [(mode.width, mode.height) for mode in candidates] == [(1920, 1080)],
+            "display selection failed to reserve frame, DPI and work area")
+    fits, candidates = presets.display_mode_candidates(modes, display_mode(1600, 900), (1600, 860), 96)
+    require(fits and not candidates, "current fitting display must remain unchanged")
     require(presets.fits_client((1536, 832), (16, 48), 96, (1280, 720))
             and not presets.fits_client((1280, 693), (16, 48), 96, (1280, 720))
             and not presets.fits_client((1536, 832), (16, 48), 120, (1280, 720))

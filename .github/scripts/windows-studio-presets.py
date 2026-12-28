@@ -194,6 +194,25 @@ class DisplayMode(c.Structure):
     )
 
 
+def display_mode_candidates(modes, original, work_extent, dpi):
+    # Select only driver-enumerated modes with room for the desired client,
+    # the observed work-area reduction, and a conservative frame allowance.
+    # The actual HWND still supplies authoritative frame and DPI after launch.
+    reserve = (max(0, original.width - work_extent[0]),
+               max(0, original.height - work_extent[1]))
+    required = tuple((logical * dpi + 95) // 96 + margin for logical, margin
+                     in zip((1280 + 16, 720 + 48), reserve, strict=True))
+    def fitting(mode):
+        return mode.bits >= 32 and mode.width >= required[0] and mode.height >= required[1]
+
+    if fitting(original):
+        return True, []
+    candidates = sorted((mode for mode in modes if fitting(mode)),
+                        key=lambda value: (value.width * value.height, value.width,
+                                           value.frequency != original.frequency))
+    return False, candidates
+
+
 @contextmanager
 def roomy_hosted_desktop():
     # Never change display modes on a developer machine or a self-hosted runner.
@@ -205,40 +224,60 @@ def roomy_hosted_desktop():
     api.EnumDisplaySettingsW.restype = w.BOOL
     api.ChangeDisplaySettingsW.argtypes = (c.POINTER(DisplayMode), w.DWORD)
     api.ChangeDisplaySettingsW.restype = w.LONG
+    api.SetThreadDpiAwarenessContext.argtypes = (w.HANDLE,)
+    api.SetThreadDpiAwarenessContext.restype = w.HANDLE
+    api.GetDpiForSystem.argtypes = ()
+    api.GetDpiForSystem.restype = w.UINT
+    api.SystemParametersInfoW.argtypes = (w.UINT, w.UINT, w.LPVOID, w.UINT)
+    api.SystemParametersInfoW.restype = w.BOOL
     require(c.sizeof(DisplayMode) == 220, "unexpected Windows DEVMODEW layout")
 
     def mode(index):
         value = DisplayMode()
         value.size = c.sizeof(value)
         if not api.EnumDisplaySettingsW(None, index, c.byref(value)):
-            return None
-        # Don't pass a truncated driver-private extension to ChangeDisplaySettings.
-        return value if value.size == c.sizeof(value) and value.extra == 0 else None
+            return False, None
+        # Do not pass a truncated driver-private extension to ChangeDisplaySettings.
+        return True, value if value.size == c.sizeof(value) and value.extra == 0 else None
 
-    original = mode(0xffffffff)  # ENUM_CURRENT_SETTINGS
+    _, original = mode(0xffffffff)  # ENUM_CURRENT_SETTINGS
     changed = False
+    previous_dpi_context = api.SetThreadDpiAwarenessContext(w.HANDLE(-4))
     try:
-        if original is not None and (original.width < 1920 or original.height < 1080):
-            # Pick an actually enumerated 1920x1080 (or 2560x1440 for higher
-            # scaling) 32-bit mode. CDS_TEST precedes a dynamic, non-registry
-            # ChangeDisplaySettings. Never apply unsupported modes.
+        work = w.RECT()
+        dpi = api.GetDpiForSystem() if previous_dpi_context else 0
+        work_ok = previous_dpi_context and api.SystemParametersInfoW(0x0030, 0, c.byref(work), 0)
+        if original is None or not work_ok or not dpi:
+            print("Hosted current display mode or work area could not be safely queried; actual preset fit will be checked.", flush=True)
+        else:
+            extent = work.right - work.left, work.bottom - work.top
+            print(f"Hosted current display {original.width}x{original.height}, work area {extent[0]}x{extent[1]}, system DPI={dpi}.", flush=True)
             modes = []
+            enumerated = 0
             for index in range(512):
-                candidate = mode(index)
-                if candidate is None:
+                exists, candidate = mode(index)
+                if not exists:
                     break
-                if candidate.bits >= 32 and (candidate.width, candidate.height) in ((1920, 1080), (2560, 1440)):
+                enumerated += 1
+                if candidate is not None:
                     modes.append(candidate)
-            for candidate in sorted(modes, key=lambda value: (
-                    value.width != 1920, value.frequency != original.frequency)):
-                if api.ChangeDisplaySettingsW(c.byref(candidate), 2) == 0 and api.ChangeDisplaySettingsW(
-                        c.byref(candidate), 0) == 0:
-                    changed = True
-                    print("Hosted display mode temporarily enlarged using a supported native mode.", flush=True)
-                    break
-            if not changed:
-                print("Hosted display mode could not be enlarged; actual preset fit will be checked.", flush=True)
+            current_fits, candidates = display_mode_candidates(modes, original, extent, dpi)
+            print(f"Hosted display modes enumerated={enumerated}, usable={len(modes)}, fitting-alternatives={len(candidates)}.", flush=True)
+            if not current_fits:
+                for candidate in candidates:
+                    # Use CDS_TEST first and never write the registry.
+                    if api.ChangeDisplaySettingsW(c.byref(candidate), 2) == 0 and api.ChangeDisplaySettingsW(
+                            c.byref(candidate), 0) == 0:
+                        changed = True
+                        print(f"Hosted display temporarily enlarged using supported mode {candidate.width}x{candidate.height}.", flush=True)
+                        break
+                if not changed:
+                    print("Hosted display mode could not be enlarged; actual preset fit will be checked.", flush=True)
         yield
     finally:
-        if changed:
-            require(api.ChangeDisplaySettingsW(c.byref(original), 0) == 0, "could not restore hosted display mode")
+        try:
+            if changed:
+                require(api.ChangeDisplaySettingsW(c.byref(original), 0) == 0, "could not restore hosted display mode")
+        finally:
+            if previous_dpi_context:
+                require(api.SetThreadDpiAwarenessContext(previous_dpi_context), "could not restore probe DPI context")

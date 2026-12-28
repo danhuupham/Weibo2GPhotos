@@ -161,3 +161,65 @@ fn active_previews_and_tray_restore_reapply_the_preference_without_claiming_free
         "preview does not save"
     );
 }
+
+#[cfg(feature = "gpui-ui-test")]
+#[gpui::test]
+fn compositor_geometry_is_authoritative_until_the_user_changes_the_preset(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::root::StudioRoot;
+    use gpui::WindowVisibility;
+    use std::sync::Arc;
+    use w2g_core::credentials::MemoryCredentialStore;
+    use w2g_desktop::runtime::DesktopRuntime;
+
+    let home = tempfile::tempdir().unwrap();
+    let runtime = DesktopRuntime::with_credential_store(
+        home.path().to_path_buf(),
+        home.path().join("config.toml"),
+        home.path().join("state.sqlite3"),
+        Arc::new(MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    cx.update(StudioRoot::init_kit);
+    let (_, visual) = cx.add_window_view(|window, cx| {
+        observe_with_reflow(window, cx, true, Reflow::CompositorManaged);
+        StudioRoot::in_kit(runtime, true, window, cx)
+    });
+
+    let compositor_size = size(px(1024.), px(640.));
+    visual.simulate_resize(compositor_size);
+    visual.run_until_parked();
+    let actual = |v: &mut gpui::VisualTestContext| v.update(|w, _| w.bounds().size);
+    assert_eq!(actual(visual), compositor_size);
+
+    // The same preference must not override a compositor's geometry when the
+    // usable display area changes, focus remaps, or another style is previewed.
+    visual.update(|_, app| {
+        app.set_global(TestWorkArea(bounds(1920., 1040.)));
+        notify_work_area_changed(app);
+        let mut style = Style::current(app);
+        style.size = 18;
+        app.set_global(style);
+    });
+    visual.simulate_visibility_change(WindowVisibility::Hidden);
+    visual.simulate_visibility_change(WindowVisibility::Visible);
+    visual.run_until_parked();
+    assert_eq!(actual(visual), compositor_size);
+    assert_eq!(
+        visual.update(|_, app| Style::current(app).window_size),
+        Standard
+    );
+
+    for preference in [Compact, Standard] {
+        visual.update(|_, app| {
+            let mut style = Style::current(app);
+            style.window_size = preference;
+            app.set_global(style);
+        });
+        visual.run_until_parked();
+        assert_eq!(actual(visual), logical(preference));
+    }
+    assert!(!home.path().join("studio-preferences.json").exists());
+}
