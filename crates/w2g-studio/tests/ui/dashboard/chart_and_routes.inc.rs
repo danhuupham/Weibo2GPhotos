@@ -1,0 +1,339 @@
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+fn populated_chart_fixture(path: &std::path::Path) -> Arc<OverviewPayload> {
+    let mut data = empty_dashboard_overview(path).expect("synthetic overview");
+    let buckets = &mut Arc::make_mut(&mut data).series.uploads_per_day;
+    *buckets = (1..=24)
+        .map(|day| UploadBucket {
+            day: format!("2026-01-{day:02}"),
+            count: match day {
+                23 => 8,
+                24 => 3,
+                _ => 0,
+            },
+            processed: if day >= 23 { 11 } else { 0 },
+        })
+        .collect();
+    data
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+fn painted_upload_bars(
+    cx: &mut gpui::VisualTestContext,
+    plot: gpui::Bounds<gpui::Pixels>,
+) -> Vec<gpui::Bounds<gpui::ScaledPixels>> {
+    cx.update(|window, app| {
+        window.refresh();
+        window.draw(app).clear(app);
+        let scale = window.scale_factor();
+        let plot = plot.scale(scale);
+        let color = app.theme().success;
+        let mut bars = window
+            .painted_quads()
+            .iter()
+            .filter(|quad| {
+                quad.background.as_solid() == Some(color)
+                    && quad.bounds.size.width > px(2.).scale(scale)
+                    && quad.bounds.size.height > px(2.).scale(scale)
+                    && quad.bounds.left() >= plot.left()
+                    && quad.bounds.right() <= plot.right()
+                    && quad.bounds.top() >= plot.top()
+                    && quad.bounds.bottom() <= plot.bottom()
+                    && quad.content_mask.bounds.contains(&quad.bounds.center())
+            })
+            .map(|quad| quad.bounds)
+            .collect::<Vec<_>>();
+        bars.sort_by(|a, b| a.origin.x.0.total_cmp(&b.origin.x.0));
+        bars
+    })
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+fn painted_upload_tick_positions(
+    cx: &mut gpui::VisualTestContext,
+    plot: gpui::Bounds<gpui::Pixels>,
+) -> ([f32; 5], f32) {
+    cx.update(|window, app| {
+        window.refresh();
+        window.draw(app).clear(app);
+        let scale = window.scale_factor();
+        let plot = plot.scale(scale);
+        let tolerance = px(2.).scale(scale).0;
+        let mut rows = window
+            .painted_quads()
+            .iter()
+            .filter(|quad| {
+                quad.background.as_solid() == Some(app.theme().chart_grid)
+                    && quad.bounds.size.height <= px(2.).scale(scale)
+                    && quad.bounds.size.width >= px(3.).scale(scale)
+                    && quad.bounds.left() >= plot.left()
+                    && quad.bounds.right() <= plot.right()
+                    && quad.bounds.center().y.0 >= plot.top().0 - tolerance
+                    && quad.bounds.center().y <= plot.bottom()
+                    && quad.content_mask.bounds.contains(&quad.bounds.center())
+            })
+            .map(|quad| quad.bounds.center().y.0)
+            .collect::<Vec<_>>();
+        rows.sort_by(f32::total_cmp);
+        rows.dedup();
+        let [top, three, two, one]: [f32; 4] = rows
+            .try_into()
+            .expect("four painted grid rows above the x-axis baseline");
+        let step = (one - top) / 3.;
+        assert!((three - top - step).abs() <= tolerance);
+        assert!((two - three - step).abs() <= tolerance);
+        assert!((one - two - step).abs() <= tolerance);
+        ([one + step, one, two, three, top], tolerance)
+    })
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+#[gpui::test]
+fn hydrated_dashboard_exposes_exact_status_counts_as_buttons(cx: &mut gpui::TestAppContext) {
+    let (home, _studio, pane, cx) =
+        studio_loader_fixture(cx, gpui::size(px(1440.), px(900.))).unwrap();
+    let mut overview = empty_dashboard_overview(&home.path().join("fixture.sqlite3")).unwrap();
+    let summary = &mut Arc::make_mut(&mut overview).summary;
+    summary.photos_total = 2_000_000;
+    summary.photos_by_status = [
+        ("uploaded".to_owned(), 1_199_999),
+        ("pending".to_owned(), 800_000),
+        ("failed".to_owned(), 1),
+    ]
+    .into();
+    pane.update(cx, |pane, cx| {
+        pane.app = Some(hydrated_loader_app());
+        pane.overview = Some(overview);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let tree = studio_loader_labels(cx).expect("hydrated Dashboard accessibility tree");
+    let tree: serde_json::Value = serde_json::from_str(&tree).expect("parse rendered tree");
+    let nodes = tree["nodes"].as_object().expect("Dashboard nodes");
+    for expected in [
+        "Uploaded: 1,199,999 (60.0%)",
+        "Pending: 800,000 (40.0%)",
+        "Failed: 1 (<0.1%)",
+    ] {
+        assert!(
+            nodes.values().any(|node| {
+                node["aria"]["role"] == "Button" && node["aria"]["label"] == expected
+            }),
+            "missing rendered status route: {expected}"
+        );
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+#[gpui::test]
+fn dashboard_upload_bar_chart_aligns_painted_bars_with_ticks(cx: &mut gpui::TestAppContext) {
+    let (home, _studio, pane, cx) =
+        studio_loader_fixture(cx, gpui::size(px(1440.), px(900.))).unwrap();
+    let mut overview = empty_dashboard_overview(&home.path().join("fixture.sqlite3")).unwrap();
+    Arc::make_mut(&mut overview).series.uploads_per_day = (0..=4)
+        .map(|count| UploadBucket {
+            day: format!("2026-01-{:02}", count + 1),
+            count,
+            processed: count,
+        })
+        .collect();
+    let mut app = hydrated_loader_app();
+    app.album_count = 1;
+    pane.update(cx, |pane, cx| {
+        pane.app = Some(app);
+        pane.overview = Some(overview);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let plot = cx
+        .debug_bounds("dashboard-upload-plot")
+        .expect("native Kit bar chart for counts 0 through 4");
+    let (ticks, tolerance) = painted_upload_tick_positions(cx, plot);
+    let labels = studio_loader_labels(cx).expect("read the chart without hover");
+    for value in 0..=4 {
+        assert!(labels.contains(&format!("2026-01-{:02} · Uploaded: {value}", value + 1)));
+    }
+    let bars = painted_upload_bars(cx, plot);
+    assert_eq!(
+        bars.len(),
+        4,
+        "zero bucket has no bar, 1..=4 paint four bars"
+    );
+    for (ix, bar) in bars.iter().enumerate() {
+        let value = ix + 1;
+        assert!(
+            (bar.top().0 - ticks[value]).abs() <= tolerance,
+            "bar for {value} must align with its value-axis grid line: top {:?}, tick {}",
+            bar.top(),
+            ticks[value]
+        );
+    }
+    assert!(!home.path().join("state.sqlite3").exists());
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+#[gpui::test]
+fn kit_dashboard_bar_chart_shows_uploaded_counts_and_retains_plot(cx: &mut gpui::TestAppContext) {
+    let (home, _studio, pane, cx) =
+        studio_loader_fixture(cx, gpui::size(px(1440.), px(900.))).unwrap();
+    let overview = populated_chart_fixture(&home.path().join("fixture.sqlite3"));
+    let mut app = hydrated_loader_app();
+    app.album_count = 1;
+    pane.update(cx, |pane, cx| {
+        pane.app = Some(app);
+        pane.overview = Some(Arc::clone(&overview));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let read_plot_label = |cx: &mut gpui::VisualTestContext| {
+        studio_loader_labels(cx).expect("render Dashboard accessibility tree")
+    };
+    let plot = cx
+        .debug_bounds("dashboard-upload-plot")
+        .expect("native Kit bar chart");
+    assert_eq!(plot.size.height, CHART_PLOT_HEIGHT);
+    let labels = read_plot_label(cx);
+    assert!(labels.contains("2026-01-22 · Uploaded: 0"));
+    assert!(labels.contains("2026-01-23 · Uploaded: 8"));
+    assert!(labels.contains("2026-01-24 · Uploaded: 3"));
+    assert!(!labels.contains("Filtered:"));
+    let bars = painted_upload_bars(cx, plot);
+    assert_eq!(bars.len(), 2, "only non-zero upload slots paint bars");
+    assert!(
+        bars[0].size.height > bars[1].size.height,
+        "8 uploaded bar must be taller than 3 uploaded bar"
+    );
+
+    // Queue a background read without polling it. The plot and cached
+    // values must remain mounted throughout refresh.
+    pane.update(cx, |pane, cx| pane.load_overview_for_test(true, cx));
+    let labels = read_plot_label(cx);
+    assert!(labels.contains("2026-01-23 · Uploaded: 8"));
+    assert!(cx.debug_bounds("chart-loading").is_none());
+    assert!(cx.debug_bounds("dashboard-refresh-loading").is_some());
+    assert_eq!(cx.debug_bounds("dashboard-upload-plot"), Some(plot));
+    pane.read_with(cx, |pane, _| {
+        assert!(Arc::ptr_eq(pane.overview.as_ref().unwrap(), &overview));
+        assert!(pane.overview_task.is_some());
+        assert_eq!(pane.range, DEFAULT_RANGE);
+    });
+    // An empty upload window renders the settled empty state.
+    let empty = empty_dashboard_overview(&home.path().join("fixture.sqlite3")).unwrap();
+    pane.update(cx, |pane, cx| {
+        pane.overview_task = None;
+        pane.overview = Some(empty);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let labels = read_plot_label(cx);
+    assert!(labels.contains("No activity in this range."));
+    assert!(cx.debug_bounds("dashboard-upload-plot").is_none());
+    assert_eq!(
+        cx.debug_bounds("chart-settled-empty").unwrap().size.height,
+        CHART_PLOT_HEIGHT
+    );
+    assert!(!home.path().join("config.toml").exists());
+    assert!(!home.path().join("state.sqlite3").exists());
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+#[gpui::test]
+fn dashboard_group_box_kpis_are_keyboard_routes(cx: &mut gpui::TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let runtime = DesktopRuntime::with_credential_store(
+        home.path().to_path_buf(),
+        home.path().join("config.toml"),
+        home.path().join("state.sqlite3"),
+        Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    cx.update(gpui_component::init);
+    let (pane, cx) = cx.add_window_view(|_, cx| DashboardPane::new(runtime, cx));
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.simulate_accessibility_activation();
+    let routes = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let recorded = Rc::clone(&routes);
+    let _subscription = cx.update(|_, app| {
+        app.subscribe(&pane, move |_, route: &StudioRoute, _| {
+            recorded.borrow_mut().push(route.clone());
+        })
+    });
+    let mut app = hydrated_loader_app();
+    app.album_count = 1;
+    pane.update(cx, |pane, cx| {
+        pane.overview = Some(populated_chart_fixture(
+            &home.path().join("fixture.sqlite3"),
+        ));
+        pane.app = Some(app);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let expected = [
+        StudioRoute::PhotosStatus("uploaded".into()),
+        StudioRoute::PhotosStatus("pending".into()),
+        StudioRoute::Workspace(Workspace::Issues),
+        StudioRoute::Workspace(Workspace::Albums),
+    ];
+    cx.update(Window::blur);
+    for (ix, route) in expected.into_iter().enumerate() {
+        let selector = [
+            "dashboard-metric-0",
+            "dashboard-metric-1",
+            "dashboard-metric-2",
+            "dashboard-metric-3",
+        ][ix];
+        assert!(cx.debug_bounds(selector).is_some());
+        cx.update(Window::focus_next);
+        press_force_dialog_key(cx, "ctrl-enter").unwrap();
+        assert!(
+            routes.borrow().is_empty(),
+            "modified activation must not route"
+        );
+        press_force_dialog_key(cx, if ix % 2 == 0 { "enter" } else { "space" }).unwrap();
+        assert_eq!(routes.borrow_mut().pop(), Some(route));
+        assert!(
+            routes.borrow().is_empty(),
+            "each keyboard activation routes exactly once"
+        );
+    }
+    assert!(!home.path().join("config.toml").exists());
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+#[gpui::test]
+fn kit_dashboard_chart_controls_keep_exact_range(cx: &mut gpui::TestAppContext) {
+    use gpui::Modifiers;
+
+    let home = tempfile::tempdir().expect("create an offline Studio home");
+    let runtime = DesktopRuntime::with_credential_store(
+        home.path().to_path_buf(),
+        home.path().join("config.toml"),
+        home.path().join("state.sqlite3"),
+        Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    cx.update(gpui_component::init);
+    let (pane, cx) = cx.add_window_view(|_, cx| DashboardPane::new(runtime, cx));
+    cx.simulate_resize(gpui::size(px(960.), px(560.)));
+    cx.run_until_parked();
+    let toggle = |cx: &mut gpui::VisualTestContext, selector| {
+        let bounds = cx.debug_bounds(selector).expect("render the chart control");
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    };
+    assert_eq!(pane.read_with(cx, |pane, _| pane.range), DEFAULT_RANGE);
+    toggle(cx, "dashboard-chart-6D");
+    assert_eq!(pane.read_with(cx, |pane, _| pane.range), ("6D", 6, None),);
+    // Begin from known focus: four KPI routes followed by the five
+    // ranged buttons ending at 12D.
+    cx.update(|window, app| {
+        window.blur(app);
+        for _ in 0..9 {
+            window.focus_next(app);
+        }
+    });
+    press_force_dialog_key(cx, "enter").unwrap();
+    assert_eq!(pane.read_with(cx, |pane, _| pane.range), ("12D", 12, None),);
+    assert!(!home.path().join("config.toml").exists());
+}

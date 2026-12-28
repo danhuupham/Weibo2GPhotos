@@ -1,0 +1,287 @@
+#[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
+#[gpui::test]
+fn external_lock_keeps_the_toolbar_and_workspace_fixed(cx: &mut gpui::TestAppContext) {
+    for viewport in [
+        gpui::size(px(960.), px(560.)),
+        gpui::size(px(1440.), px(900.)),
+    ] {
+        assert!(
+            check_external_lock_layout(cx, viewport).is_some(),
+            "mount Studio at {viewport:?}, toggle the lock status, and inspect Activity"
+        );
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
+fn check_external_lock_layout(
+    cx: &mut gpui::TestAppContext,
+    viewport: gpui::Size<gpui::Pixels>,
+) -> Option<()> {
+    use w2g_db::demo::Scenario;
+    use w2g_studio_core::preferences::{Language, Style};
+
+    const REASON_VI: &str = "Thư viện đang bị tiến trình khác khóa";
+    const PRIVATE: &str = "fixture-lock-holder";
+    let home = tempfile::tempdir().ok()?;
+    let runtime = DesktopRuntime::demo(home.path(), Scenario::Normal);
+    cx.update(|app| {
+        let mut style = Style::current(app);
+        style.language = Language::Vi;
+        style.size = 18;
+        style.reduce_motion = true;
+        app.set_global(style);
+    });
+    let (root, cx) =
+        cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, false, window, cx));
+    cx.simulate_resize(viewport);
+    cx.simulate_accessibility_activation();
+    let studio = root.read_with(cx, |root, _| StudioRoot::entity(root))?;
+    let pane = studio.read_with(cx, |studio, _| studio.dashboard.clone());
+    pane.update(cx, |pane, cx| {
+        pane.app = Some(hydrated_loader_app());
+        // Activity refresh is synthetic; even an unexpected Sync click
+        // can only reach Demo's offline start boundary.
+        pane.state_task = Some(cx.spawn(async |_, _| std::future::pending().await));
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let focus = pane.read_with(cx, |pane, _| pane.refresh_focus.clone());
+    cx.update(|window, cx| {
+        assert_eq!(window.rem_size(), px(18.));
+        assert!(focus.is_rendered(window));
+        focus.focus(window, cx);
+    });
+    let before = locked_toolbar_bounds(cx);
+    assert!(before.iter().all(Option::is_some));
+    for locked in [true, false, true] {
+        pane.update(cx, |pane, cx| {
+            let app = pane.app.as_mut().expect("synthetic Dashboard state");
+            app.external_lock_holder = locked.then(|| PRIVATE.to_owned());
+            assert_eq!(can_start(app), !locked);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(locked_toolbar_bounds(cx), before);
+        cx.update(|window, _| assert!(focus.is_focused(window)));
+        let tree = studio_loader_labels(cx)?;
+        assert_eq!(tree.contains(REASON_VI), locked);
+        assert!(!tree.contains(PRIVATE));
+        if locked {
+            assert_locked_sync_does_not_start(cx, &pane)?;
+            cx.update(|window, _| assert!(focus.is_focused(window)));
+        }
+    }
+
+    cx.simulate_keystrokes("ctrl-j");
+    cx.run_until_parked();
+    let activity = studio_loader_labels(cx)?;
+    assert!(activity.contains(REASON_VI) && !activity.contains(PRIVATE));
+    assert!(cx.debug_bounds("activity-job-status").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("activity-job-status").is_none());
+    assert_eq!(locked_toolbar_bounds(cx), before);
+    cx.update(|window, _| assert!(focus.is_focused(window)));
+    assert!(!home.path().join("config.toml").exists());
+    assert!(!home.path().join("state.sqlite3").exists());
+    Some(())
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
+fn locked_toolbar_bounds(
+    cx: &mut gpui::VisualTestContext,
+) -> [Option<gpui::Bounds<gpui::Pixels>>; 5] {
+    [
+        "studio-toolbar",
+        "workspace-heading",
+        "dashboard-workspace",
+        ALL_ALBUMS_SYNC_LABEL,
+        "open-activity",
+    ]
+    .map(|selector| cx.debug_bounds(selector))
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
+fn assert_locked_sync_does_not_start(
+    cx: &mut gpui::VisualTestContext,
+    pane: &Entity<DashboardPane>,
+) -> Option<()> {
+    let button = cx.debug_bounds(ALL_ALBUMS_SYNC_LABEL)?;
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("studio-notice-sync").is_none());
+    pane.update(cx, |pane, cx| {
+        assert!(pane.action_task.is_none());
+        pane.handle_start_sync_for_test(cx);
+        assert!(
+            pane.action_task.is_none(),
+            "the action boundary also rejects the lock"
+        );
+    });
+    Some(())
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
+#[gpui::test]
+fn demo_sync_button_reports_the_offline_boundary(cx: &mut gpui::TestAppContext) {
+    use w2g_db::demo::{Scenario, create};
+    use w2g_studio::StudioRoot;
+
+    let home = tempfile::tempdir().unwrap();
+    let runtime = DesktopRuntime::demo(home.path(), Scenario::Normal);
+    create(runtime.db_path(), Scenario::Normal, jiff::Timestamp::now()).unwrap();
+    let (root, cx) =
+        cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime.clone(), true, window, cx));
+    cx.simulate_resize(gpui::size(px(960.), px(560.)));
+    cx.run_until_parked();
+    cx.simulate_accessibility_activation();
+    let bounds = |cx: &mut gpui::VisualTestContext| {
+        ["studio-toolbar", "dashboard-workspace"].map(|name| cx.debug_bounds(name))
+    };
+    let before = bounds(cx);
+    assert!(before.iter().all(Option::is_some));
+    let sync = cx.debug_bounds(ALL_ALBUMS_SYNC_LABEL).unwrap();
+    cx.simulate_click(sync.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        bounds(cx),
+        before,
+        "notice must not reflow the toolbar or page"
+    );
+    assert!(cx.debug_bounds("studio-notice-sync").is_some());
+    assert!(studio_loader_labels(cx).is_some_and(|tree| tree.contains("offline Studio demo")));
+
+    let studio = root
+        .read_with(cx, |root, _| StudioRoot::entity(root))
+        .unwrap();
+    studio.read_with(cx, |studio, cx| {
+        let pane = studio.dashboard.read(cx);
+        assert_eq!(pane.overview.as_ref().unwrap().summary.photos_total, 500);
+    });
+    // A toast cannot intercept the Activity toolbar control or its modal.
+    click_notice_test_control(cx, "open-activity");
+    assert!(studio.read_with(cx, |studio, _| studio.activity_open));
+    assert!(cx.debug_bounds("studio-notice-sync").is_none());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(bounds(cx), before);
+    assert!(cx.debug_bounds("studio-notice-sync").is_some());
+
+    click_notice_test_control(cx, "dismiss-studio-notice-sync");
+    assert!(cx.debug_bounds("studio-notice-sync").is_none());
+    assert_eq!(
+        bounds(cx),
+        before,
+        "dismissal must not reflow the toolbar or page"
+    );
+    assert!(runtime.app_state_sync().active_job.is_none());
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
+fn click_notice_test_control(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+    let bounds = cx.debug_bounds(selector);
+    assert!(bounds.is_some(), "missing control {selector}");
+    if let Some(bounds) = bounds {
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+#[gpui::test]
+fn wide_dashboard_keeps_schedules_visible_with_large_counts(cx: &mut gpui::TestAppContext) {
+    use w2g_desktop::types::{LastJobOutcomeDto, LiveWatchState};
+    use w2g_studio::StudioRoot;
+
+    let home = tempfile::tempdir().expect("isolated Studio");
+    let runtime = DesktopRuntime::with_credential_store(
+        home.path().to_path_buf(),
+        home.path().join("config.toml"),
+        home.path().join("state.sqlite3"),
+        Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    let mut data = DashboardState::new(
+        runtime.db_path().to_path_buf(),
+        Arc::new(CdnClient::try_new().expect("construct offline client")),
+    )
+    .overview_blocking(3, None, false)
+    .expect("empty library");
+    let summary = &mut Arc::make_mut(&mut data).summary;
+    summary.uploaded_bytes = 6_120_000_000_000;
+    summary.photos_by_status = [
+        ("uploaded", 1_624_105),
+        ("no_face", 410_028),
+        ("trashed", 344_204),
+        ("duplicate", 201_154),
+        ("gif", 104_003),
+    ]
+    .into_iter()
+    .map(|(key, n)| (key.to_owned(), n))
+    .collect();
+    summary.photos_total = summary.photos_by_status.values().sum();
+    let mut app = fixture_app();
+    app.db_exists = true;
+    app.live_watch.enabled = true;
+    app.live_watch.state = LiveWatchState::Watching;
+    app.live_watch.next_check_at = Some("2026-01-01 12:30:00".into());
+    app.schedule.auto_sync_enabled = true;
+    app.schedule.next_sync_at = Some("2026-01-01 13:00".into());
+    app.schedule.auto_trash_enabled = true;
+    app.schedule.next_trash_at = Some("2026-01-01 14:00".into());
+    app.schedule.cleanup_scope = Some(w2g_desktop::types::CleanupScopeDto {
+        configured_mode: w2g_desktop::types::ScheduledCleanup::SearchAndTrash,
+        allowed_mode: Some(w2g_desktop::types::ScheduledCleanup::SearchAndTrash),
+        ..w2g_desktop::types::CleanupScopeDto::default()
+    });
+    app.last_outcome = Some(LastJobOutcomeDto {
+        id: 1,
+        kind: JobKind::Sync,
+        ok: true,
+        interrupted: false,
+        details: None,
+        scope: None,
+        started_at: String::new(),
+        finished_at: String::new(),
+        local_summary: None,
+        summary: "12 uploaded, 0 failed".into(),
+        error: None,
+    });
+
+    let (root, cx) =
+        cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, false, window, cx));
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    cx.simulate_accessibility_activation();
+    let dashboard = root.read_with(cx, |root, cx| {
+        StudioRoot::entity(root)
+            .expect("mounted Studio")
+            .read(cx)
+            .dashboard
+            .clone()
+    });
+    dashboard.update(cx, |pane, cx| {
+        pane.overview = Some(data);
+        pane.app = Some(app.clone());
+        cx.notify();
+    });
+    let tree = activity_tree(cx).expect("dashboard tree");
+    assert!(tree.contains("1,624,105") && tree.contains("6.12 TB"));
+    assert!(
+        cx.debug_bounds("dashboard-schedules").is_none(),
+        "schedules live in the Activity sheet rather than the Dashboard footer"
+    );
+    // Opening Activity reveals the live schedules without leaving Dashboard.
+    cx.simulate_keystrokes("ctrl-j");
+    cx.run_until_parked();
+    dashboard.update(cx, |pane, cx| {
+        pane.app = Some(app);
+        cx.notify();
+    });
+    let tree = activity_tree(cx).expect("activity sheet tree");
+    assert!(tree.contains("2026-01-01 13:00") && tree.contains("2026-01-01 14:00"));
+    assert!(cx.debug_bounds("dashboard-watch-next").is_some());
+    assert!(cx.debug_bounds("dashboard-sync-status").is_some());
+    assert!(cx.debug_bounds("dashboard-cleanup-status").is_some());
+}

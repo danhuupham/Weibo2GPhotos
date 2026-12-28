@@ -5,6 +5,7 @@
 mod check_docs;
 mod check_docs_guards;
 mod check_fixtures;
+mod format;
 mod hooks;
 mod json;
 #[cfg(test)]
@@ -67,6 +68,7 @@ Usage: cargo xtask <command> [options]
 Commands:
   gate [--fast | --checks-only | --tests-only | --docs-only] [--json]
                           Run the workspace quality gate or one CI job
+  fmt [--check]           Format Rust modules and included test groups (or just check)
   pre-commit              Guard staged paths and run fast staged checks
   check-docs [--json]     Validate Markdown links, anchors and source paths
   check-fixtures          Flag private album labels/UIDs/media IDs in tests, docs, and skills
@@ -122,6 +124,25 @@ fn main() -> ExitCode {
             }
         }
         "gate" => run_gate(&root, &args[1..]),
+        "fmt" => {
+            let check = match &args[1..] {
+                [] => false,
+                [flag] if flag == "--check" => true,
+                _ => {
+                    write_stderr_line("Usage: cargo xtask fmt [--check]");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let result = format::run(&root, check, false);
+            if result.ok {
+                ExitCode::SUCCESS
+            } else {
+                if let Some(msg) = result.detail {
+                    write_stderr_line(&msg);
+                }
+                ExitCode::FAILURE
+            }
+        }
         "pre-commit" => run_pre_commit(&root),
         "check-docs" => run_check_cmd(&root, cmd, &args[1..], check_docs::run),
         "check-fixtures" => run_check_cmd(&root, cmd, &args[1..], check_fixtures::run),
@@ -140,6 +161,7 @@ struct GateStep {
 }
 
 enum GateStepKind {
+    Format,
     Cargo {
         args: Vec<&'static str>,
         extra_env: Vec<(&'static str, &'static str)>,
@@ -175,7 +197,10 @@ impl GateStep {
     }
 
     fn fmt() -> Self {
-        Self::cargo("fmt", vec!["fmt", "--all", "--", "--check"])
+        Self {
+            name: "fmt",
+            kind: GateStepKind::Format,
+        }
     }
 
     fn clippy() -> Self {
@@ -325,6 +350,7 @@ fn build_gate_steps_with(mode: GateMode, has_nextest: bool, offline: bool) -> Ve
 
 fn execute_gate_step(root: &Path, step: &GateStep, capture: bool) -> StepRecord {
     let outcome = match &step.kind {
+        GateStepKind::Format => format::run(root, true, capture),
         GateStepKind::Cargo { args, extra_env } => {
             run_step_command(root, &cargo_bin(), args, extra_env, capture)
         }

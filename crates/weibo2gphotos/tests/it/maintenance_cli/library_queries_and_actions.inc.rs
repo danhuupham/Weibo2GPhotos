@@ -1,0 +1,577 @@
+fn seed_photo_cli_workspace() -> (TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let (dir, cfg_path, db_path) = seed_operational_json_workspace();
+    let db = SyncDatabase::open(&db_path).unwrap();
+
+    let mut trashed = PhotoRecord::new("pid_trashed", "p_tr", PhotoStatus::Trashed);
+    trashed.dedup_key = Some("dk_tr".to_owned());
+    trashed.last_error = Some("manual".to_owned());
+    let mut dup_pid_u1 = PhotoRecord::new("pid_shared", "p1", PhotoStatus::Uploaded);
+    dup_pid_u1.dedup_key = Some("dk_sh_1".to_owned());
+    let noface = PhotoRecord::new("pid_nf", "p_tr", PhotoStatus::NoFace);
+    db.photos
+        .record_batch_sync(
+            "200",
+            2,
+            &["p_tr", "p1"],
+            &[trashed, dup_pid_u1, noface],
+            Some("AlbHigh"),
+            &[PostRecord::new("p_tr")],
+        )
+        .unwrap();
+
+    let mut dup_pid_u2 = PhotoRecord::new("pid_shared", "p_low", PhotoStatus::Uploaded);
+    dup_pid_u2.dedup_key = Some("dk_sh_2".to_owned());
+    db.photos
+        .record_batch_sync(
+            "100",
+            1,
+            &["p_low"],
+            &[dup_pid_u2],
+            Some("AlbLow"),
+            &[PostRecord::new("p_low")],
+        )
+        .unwrap();
+    drop(db);
+    (dir, cfg_path, db_path)
+}
+
+#[test]
+fn output_flags_conflict_on_operational_commands_and_are_unknown_on_app() {
+    use clap::error::ErrorKind;
+
+    fn check(command: &clap::Command, path: &[&str]) {
+        for child in command.get_subcommands() {
+            let mut args = path.to_vec();
+            args.push(child.get_name());
+            if child.has_subcommands() {
+                check(child, &args);
+            } else if args == ["weibo2gphotos", "app"] {
+                for flag in ["--json", "--toon"] {
+                    let err = Cli::try_parse_from(args.iter().copied().chain([flag])).unwrap_err();
+                    assert_eq!(err.kind(), ErrorKind::UnknownArgument, "app {flag}");
+                }
+            } else {
+                args.extend(["--json", "--toon"]);
+                let err = Cli::try_parse_from(&args).unwrap_err();
+                assert_eq!(err.kind(), ErrorKind::ArgumentConflict, "{args:?}");
+            }
+        }
+    }
+
+    check(&Cli::command(), &["weibo2gphotos"]);
+}
+
+#[test]
+fn toon_reports_match_json_and_keep_exit_codes() {
+    use w2g_platform::lock::ProcessLock;
+
+    let _log_guard = w2g_core::lock_mutex(LOG_TEST_LOCK);
+    let (dir, _, _) = seed_photo_cli_workspace();
+    let home = dir.path().to_str().unwrap();
+    let mut lock = ProcessLock::new(dir.path().join(".weibo2gphotos.lock"));
+    lock.acquire().unwrap();
+    for (args, expected_code) in [
+        (vec!["photo", "list", "--post-id", "p1"], 0),
+        (vec!["album", "list", "--limit", "1"], 0),
+        (vec!["stats"], 0),
+        (vec!["status"], 0),
+        (vec!["auth", "status"], 0),
+        (vec!["photo", "show", "--pid", "pid_shared"], 1),
+        (vec!["find-uid"], 1),
+        (vec!["stop"], 1),
+        (vec!["sync", "--dry-run"], 2),
+    ] {
+        let argv = ["weibo2gphotos", "--home", home]
+            .into_iter()
+            .chain(args.iter().copied());
+        let (json_code, json, stderr) = run_json_cli(argv.clone().chain(["--json"]));
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_with_args_io(argv.chain(["--toon"]), &mut out, &mut err);
+        assert_eq!(code, expected_code, "{args:?}");
+        assert_eq!(code, json_code);
+        assert_eq!(String::from_utf8(err).unwrap(), stderr, "{args:?}");
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.ends_with('\n'));
+        let decoded: Value = toon_format::decode_strict(&text).unwrap();
+        if args.starts_with(&["photo", "list"]) {
+            assert!(text.contains("items[2]{uid,pid,post_id,"));
+            assert_eq!(decoded["items"][0]["uid"], "200");
+            // TOON writes whole-valued floats as integers.
+            assert_eq!(text.trim_end(), toon_format::encode_default(&json).unwrap());
+        } else {
+            assert_eq!(decoded, json, "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn cli_photo_list_and_show_emit_agent_friendly_json() {
+    let _log_guard = w2g_core::lock_mutex(LOG_TEST_LOCK);
+    let (dir, cfg_path, db_path) = seed_photo_cli_workspace();
+
+    let (list_code, list_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &["photo", "list", "--post-id", "p1", "--json"],
+    );
+    assert_eq!(list_code, 0);
+    assert_eq!(list_json["ok"], true);
+    assert_eq!(list_json["total"], 2);
+
+    let (show_code, show_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &["photo", "show", "--pid", "pid1", "--json"],
+    );
+    assert_eq!(show_code, 0);
+    assert_eq!(show_json["ok"], true);
+    assert_eq!(show_json["photo"]["pid"], "pid1");
+    assert_eq!(show_json["weibo_url"], "https://m.weibo.cn/detail/p1");
+
+    let (amb_code, amb_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &["photo", "show", "--pid", "pid_shared", "--json"],
+    );
+    assert_eq!(amb_code, 1);
+    assert_eq!(amb_json["ok"], false);
+    assert!(
+        amb_json["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("multiple UIDs")
+    );
+
+    let (disamb_code, disamb_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &[
+            "photo",
+            "show",
+            "--pid",
+            "pid_shared",
+            "--uid",
+            "100",
+            "--json",
+        ],
+    );
+    assert_eq!(disamb_code, 0);
+    assert_eq!(disamb_json["photo"]["uid"], "100");
+}
+
+#[test]
+fn cli_photo_set_cover_resolves_album_and_writes_db() {
+    let _log_guard = w2g_core::lock_mutex(LOG_TEST_LOCK);
+    let (dir, cfg_path, db_path) = seed_operational_json_workspace();
+
+    let (dry_code, dry_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &["photo", "set-cover", "--pid", "pid1", "--dry-run", "--json"],
+    );
+    assert_eq!(dry_code, 0);
+    assert_eq!(dry_json["ok"], true);
+    assert_eq!(dry_json["dry_run"], true);
+    assert_eq!(dry_json["album_name"], "AlbHigh");
+    assert_eq!(dry_json["media_key"], "mk1");
+    assert!(
+        ReadOnlyDb::open(&db_path)
+            .unwrap()
+            .query_album_covers(None)
+            .unwrap()
+            .is_empty(),
+        "dry-run must not write a cover pick"
+    );
+
+    let (code, json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &["photo", "set-cover", "--pid", "pid1", "--json"],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["album_name"], "AlbHigh");
+    let covers = ReadOnlyDb::open(&db_path)
+        .unwrap()
+        .query_album_covers(None)
+        .unwrap();
+    assert_eq!(covers.len(), 1);
+    assert_eq!(covers[0].pid, "pid1");
+    assert_eq!(covers[0].media_key, "mk1");
+
+    let (missing_code, missing_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &["photo", "set-cover", "--pid", "no_such_pid", "--json"],
+    );
+    assert_eq!(missing_code, 1);
+    assert_eq!(missing_json["ok"], false);
+}
+
+#[test]
+fn cli_photo_actions_dry_run_previews_and_validation() {
+    let _log_guard = w2g_core::lock_mutex(LOG_TEST_LOCK);
+    let (dir, cfg_path, db_path) = seed_photo_cli_workspace();
+
+    let (trash_dry_code, trash_dry_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &[
+            "photo",
+            "trash",
+            "--pid",
+            "pid1,pid_trashed,pid_nf",
+            "--target",
+            "100:pid_shared",
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert_eq!(trash_dry_code, 0);
+    assert_eq!(trash_dry_json["ok"], true);
+    assert_eq!(trash_dry_json["dry_run"], true);
+    assert_eq!(trash_dry_json["eligible"], 2);
+    assert_eq!(trash_dry_json["skipped"], 2);
+    assert_eq!(trash_dry_json["failed"], 0);
+
+    let (nf_code, nf_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &[
+            "photo",
+            "archive",
+            "--pid",
+            "missing_pid",
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert_eq!(nf_code, 1);
+    assert_eq!(nf_json["ok"], false);
+    assert_eq!(nf_json["failed"], 1);
+
+    let (rest_code, rest_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &[
+            "photo",
+            "restore",
+            "--post-id",
+            "p_tr",
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert_eq!(rest_code, 0);
+    assert_eq!(rest_json["eligible"], 1);
+    assert_eq!(rest_json["skipped"], 1);
+
+    let (unarch_code, unarch_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &["photo", "unarchive", "--pid", "pid1", "--dry-run", "--json"],
+    );
+    assert_eq!(unarch_code, 0);
+    assert_eq!(unarch_json["ok"], true);
+    assert_eq!(unarch_json["eligible"], 1);
+
+    let (empty_code, empty_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &["photo", "trash", "--dry-run", "--json"],
+    );
+    assert_eq!(empty_code, 1);
+    assert_eq!(empty_json["ok"], false);
+}
+
+#[test]
+fn cli_rebuild_indexes_and_photo_list_oldest_score() {
+    let _log_guard = w2g_core::lock_mutex(LOG_TEST_LOCK);
+    let (dir, cfg_path, db_path) = seed_photo_cli_workspace();
+
+    let (rb_code, rb_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &["rebuild-indexes", "--json"],
+    );
+    assert_eq!(rb_code, 0);
+    assert_eq!(rb_json["ok"], true);
+    assert!(rb_json["photos_indexed"].as_u64().unwrap_or(0) >= 1);
+
+    let (old_code, old_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &["photo", "list", "--order", "oldest", "--json"],
+    );
+    assert_eq!(old_code, 0);
+    assert_eq!(old_json["ok"], true);
+
+    let (score_code, score_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &["photo", "list", "--order", "score", "--json"],
+    );
+    assert_eq!(score_code, 0);
+    assert_eq!(score_json["ok"], true);
+}
+
+#[test]
+fn cli_album_list_emit_agent_friendly_filter_and_limit() {
+    let (dir, cfg_path, db_path) = seed_operational_json_workspace();
+
+    for (filter, expected) in [("alb", 2), ("ALB", 2), ("00", 2), ("high", 1)] {
+        let (code, json) = run_json_cli_with_paths(
+            dir.path(),
+            &cfg_path,
+            &db_path,
+            &["album", "list", "--filter", filter, "--json"],
+        );
+        assert_eq!(code, 0);
+        assert_eq!(json["total"], expected);
+        assert_eq!(json["count"], expected);
+        assert!(
+            json["albums"]
+                .as_array()
+                .is_some_and(|albums| albums.len() == expected)
+        );
+    }
+
+    for (limit, expected) in [(1, 1), (0, 0)] {
+        let (code, json) = run_json_cli_with_paths(
+            dir.path(),
+            &cfg_path,
+            &db_path,
+            &["album", "list", "--limit", &limit.to_string(), "--json"],
+        );
+        assert_eq!(code, 0);
+        assert_eq!(json["total"], 2);
+        assert_eq!(json["count"], expected);
+        assert!(
+            json["albums"]
+                .as_array()
+                .is_some_and(|albums| albums.len() == expected)
+        );
+    }
+
+    let (code, json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &["album", "list", "--filter", "alb", "--limit", "1", "--json"],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(json["total"], 2);
+    assert_eq!(json["count"], 1);
+
+    let home = dir.path().to_string_lossy();
+    let cfg = cfg_path.to_string_lossy();
+    let db = db_path.to_string_lossy();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = run_with_args_io(
+        [
+            "weibo2gphotos",
+            "--home",
+            home.as_ref(),
+            "--config",
+            cfg.as_ref(),
+            "--db",
+            db.as_ref(),
+            "album",
+            "list",
+            "--limit",
+            "0",
+        ],
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(code, 0);
+    let text = String::from_utf8_lossy(&out);
+    assert!(!text.contains("No albums configured"), "{text}");
+    assert!(text.contains("Showing 0 of 2 albums"), "{text}");
+
+    let (code, set_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &[
+            "album", "set", "--name", "UidAlpha", "--uids", "ABC123", "--json",
+        ],
+    );
+    assert_eq!(code, 0);
+    // No GP_AUTH_DATA in the temp home: remote title reconcile is skipped, explicitly.
+    assert_eq!(set_json["remote_rename"]["attempted"], false);
+    assert_eq!(
+        set_json["remote_rename"]["skipped_reason"],
+        "gp_auth_unavailable"
+    );
+    for filter in ["ABC123", "abc123", "BC1"] {
+        let (code, json) = run_json_cli_with_paths(
+            dir.path(),
+            &cfg_path,
+            &db_path,
+            &["album", "list", "--filter", filter, "--json"],
+        );
+        assert_eq!(code, 0);
+        assert_eq!(json["total"], 1, "filter {filter}");
+        assert_eq!(json["count"], 1, "filter {filter}");
+    }
+}
+
+#[test]
+fn cli_album_list_folds_vietnamese_without_rewriting_saved_title() {
+    let (dir, cfg_path, db_path) = seed_operational_json_workspace();
+    let title = "Ảnh sự kiện";
+    let han = "活動照片";
+    let (code, saved) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &[
+            "album", "set", "--name", title, "--han", han, "--uids", "300", "--json",
+        ],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(saved["album"]["name"], title);
+    assert_eq!(saved["album"]["han"], han);
+
+    for filter in ["anh su kien", "ẢNH SỰ KIỆN", "活動"] {
+        let (code, listed) = run_json_cli_with_paths(
+            dir.path(),
+            &cfg_path,
+            &db_path,
+            &["album", "list", "--filter", filter, "--json"],
+        );
+        assert_eq!(code, 0);
+        assert_eq!(listed["count"], 1, "filter {filter}");
+        assert_eq!(listed["albums"][0]["name"], title);
+        assert_eq!(listed["albums"][0]["han"], han);
+    }
+}
+
+#[test]
+fn cli_photo_requeue_handles_dry_run_live_and_protected_statuses() {
+    let dir = TempDir::new().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+    let db_path = dir.path().join("state.sqlite3");
+    std::fs::write(&cfg_path, "").unwrap();
+
+    let db = SyncDatabase::open(&db_path).unwrap();
+    db.albums.set_album_id("AlbumA", "aid_a").unwrap();
+    db.discovery
+        .record_discovery_page(
+            "u1",
+            &["p1"],
+            &[
+                PendingPhoto::new("pid_nf", "p1", Some("2026-05-01T10:00:00".to_owned()), 1, 2),
+                PendingPhoto::new("pid_up", "p1", Some("2026-05-01T10:00:01".to_owned()), 2, 2),
+            ],
+            None,
+            false,
+            &[],
+        )
+        .unwrap();
+    let nf = PhotoRecord::new("pid_nf", "p1", PhotoStatus::NoFace);
+    let mut up = PhotoRecord::new("pid_up", "p1", PhotoStatus::Uploaded);
+    up.media_key = Some("mk1".to_owned());
+    db.photos
+        .record_batch_sync("u1", 1, &["p1"], &[nf, up], Some("AlbumA"), &[])
+        .unwrap();
+    drop(db);
+
+    let (bad_code, bad_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &["photo", "requeue", "--status", "uploaded", "--json"],
+    );
+    assert_eq!(bad_code, 1);
+    assert_eq!(bad_json["ok"], false);
+
+    let (dry_code, dry_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &[
+            "photo",
+            "requeue",
+            "--status",
+            "no_face",
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert_eq!(dry_code, 0);
+    assert_eq!(dry_json["ok"], true);
+    assert_eq!(dry_json["dry_run"], true);
+    assert_eq!(dry_json["matched"], 1);
+    assert_eq!(dry_json["requeued"], 0);
+
+    let (run_code, run_json) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &["photo", "requeue", "--status", "no_face", "--json"],
+    );
+    assert_eq!(run_code, 0);
+    assert_eq!(run_json["ok"], true);
+    assert_eq!(run_json["dry_run"], false);
+    assert_eq!(run_json["matched"], 1);
+    assert_eq!(run_json["requeued"], 1);
+    assert_eq!(run_json["affected_uids"], 1);
+    assert_eq!(run_json["affected_posts"], 1);
+}
+
+#[test]
+fn photo_requeue_missing_db_dry_run_is_rejected_without_creating_file() {
+    let dir = TempDir::new().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+    let missing_db = dir.path().join("missing-state.sqlite3");
+    std::fs::write(&cfg_path, "").unwrap();
+
+    let home_str = dir.path().to_string_lossy();
+    let cfg_str = cfg_path.to_string_lossy();
+    let db_str = missing_db.to_string_lossy();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = run_with_args_io(
+        [
+            "weibo2gphotos",
+            "--home",
+            home_str.as_ref(),
+            "--config",
+            cfg_str.as_ref(),
+            "--db",
+            db_str.as_ref(),
+            "photo",
+            "requeue",
+            "--status",
+            "failed",
+            "--dry-run",
+        ],
+        &mut out,
+        &mut err,
+    );
+
+    assert_ne!(code, 0, "missing --db must fail");
+    assert!(
+        !missing_db.exists(),
+        "photo requeue must not create an empty state.sqlite3"
+    );
+}

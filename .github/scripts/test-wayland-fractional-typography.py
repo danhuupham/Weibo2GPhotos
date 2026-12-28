@@ -67,6 +67,7 @@ class FractionalTests(unittest.TestCase):
                 "crates/w2g-studio/src/root.rs",
                 "crates/w2g-studio/src/root/chrome.rs",
                 "crates/w2g-studio/src/shell/window.rs",
+                "crates/w2g-studio/src/shell/window/tests.rs",
                 "crates/w2g-studio/Cargo.toml",
                 "crates/w2g-studio-core/Cargo.toml",
                 "crates/w2g-studio-core/src/theme.rs",

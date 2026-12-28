@@ -33,7 +33,7 @@ available, and distinguish simulated from native results.
 
 | When | Command |
 | :--- | :--- |
-| Format | `cargo fmt --all` |
+| Format (including test groups loaded with `include!`) | `cargo xtask fmt` (check only: `cargo xtask fmt --check`) |
 | Type-check one package | `cargo check --locked -p w2g-db` |
 | Focused regression | `cargo test --locked -p w2g-sync --test it blocked_binding_never_stages` |
 | Studio regression | `python -B .github/scripts/dev-check.py studio ui_tests::albums` |

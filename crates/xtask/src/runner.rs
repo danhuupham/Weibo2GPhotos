@@ -1,6 +1,7 @@
 //! Subprocess execution, PATH probing, timing, and concise failure tails for `xtask`.
 
 use std::env;
+use std::ffi::OsStr;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -106,7 +107,7 @@ pub(crate) fn strip_git_hook_env(cmd: &mut Command) -> &mut Command {
 pub(crate) fn run_step_command(
     root: &Path,
     program: &Path,
-    args: &[&str],
+    args: &[impl AsRef<OsStr>],
     extra_env: &[(&str, &str)],
     capture: bool,
 ) -> StepOutcome {

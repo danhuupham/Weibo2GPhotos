@@ -9,6 +9,7 @@ on:
       - 'crates/w2g-studio/src/root.rs'
       - 'crates/w2g-studio/src/root/**'
       - 'crates/w2g-studio/src/shell/window.rs'
+      - 'crates/w2g-studio/src/shell/window/tests.rs'
   workflow_dispatch:
 
 permissions:
