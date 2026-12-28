@@ -8,7 +8,7 @@ use gpui::{
 };
 use gpui_component::button::Button;
 use gpui_component::combobox::{Combobox, ComboboxEvent, ComboboxState};
-use gpui_component::group_box::{GroupBox, GroupBoxVariants};
+use gpui_component::group_box::GroupBox;
 use gpui_component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_component::skeleton::Skeleton;
@@ -405,7 +405,6 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> GroupBox {
-        let mut spacing = div().px_3().py_2().when(compact, Styled::p_2);
         let modal_inert = self.dialog_is_open() || modal_open(window, cx);
         let note_input = studio_input_with_inert(
             &self.note,
@@ -423,8 +422,7 @@ impl PhotosPane {
         let page_selected = !items.is_empty() && visible == items.len();
         GroupBox::new()
             .id("photos-filters")
-            .outline()
-            .content_style(spacing.style().clone())
+            .content_style(gpui::StyleRefinement::default().py_2())
             .flex_none()
             .child(
                 row()

@@ -421,13 +421,13 @@ impl PhotosPane {
             .bg(if selected {
                 cx.theme().list_active
             } else {
-                cx.theme().group_box
+                cx.theme().background
             })
             .border_1()
             .border_color(if selected {
-                cx.theme().primary
+                cx.theme().list_highlight_foreground
             } else {
-                cx.theme().border
+                gpui::transparent_black()
             })
             .child(open)
             .child(Self::tile_footer(photo, select_button, cx))
@@ -483,7 +483,7 @@ impl PhotosPane {
             key.1,
         ));
         let status_dot = match photo.status.as_str() {
-            "uploaded" => cx.theme().success,
+            "uploaded" => cx.theme().blue,
             "pending" => cx.theme().warning,
             "failed" => cx.theme().danger,
             _ => cx.theme().muted_foreground,

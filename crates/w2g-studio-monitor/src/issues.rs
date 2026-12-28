@@ -9,12 +9,11 @@ use gpui::{App, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelu
 use gpui_component::{
     ActiveTheme, Icon, IconName, Sizable,
     alert::Alert,
-    button::Button,
+    button::{Button, ButtonVariants},
     group_box::{GroupBox, GroupBoxVariants},
     h_flex,
     scroll::ScrollableElement,
     skeleton::Skeleton,
-    tag::Tag,
     v_flex,
 };
 use w2g_core::datetime::parse_stored_datetime;
@@ -147,8 +146,9 @@ impl IssuesPane {
 
     fn failure_groups(&self, entity: &Entity<Self>, cx: &App) -> GroupBox {
         let mut column = GroupBox::new()
-            .outline()
             .id("issues-failure-groups")
+            .content_style(gpui::StyleRefinement::default().gap_2())
+            .title_style(gpui::StyleRefinement::default().text_color(cx.theme().foreground))
             .min_w_0()
             .w_full()
             .title(section_heading(tr("Photos needing attention")));
@@ -187,24 +187,29 @@ impl IssuesPane {
                 cx,
             ));
         }
-        column = column
-            .child(note(tr(
-                "Open a group for source errors and photo examples.",
-            )))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    // Use Kit's neutral foreground in both themes; text names each state.
-                    .child(
-                        Tag::secondary().child(message("{} retrying", &[&failures.retrying_total])),
-                    )
-                    .child(Tag::secondary().child(message("{} failed", &[&failures.dead_total])))
-                    .when(failures.truncated, |row| {
-                        row.child(note(tr("Showing a sample")))
-                    }),
-            );
+        column = column.child(
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .pb_3()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(
+                    note(tr("Open a group for source errors and photo examples."))
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .child(div().flex_1())
+                .child(
+                    note(message(
+                        "{} retrying · {} failed",
+                        &[&failures.retrying_total, &failures.dead_total],
+                    ))
+                    .font_weight(gpui::FontWeight::SEMIBOLD),
+                )
+                .when(failures.truncated, |row| {
+                    row.child(note(tr("Showing a sample")))
+                }),
+        );
         column.children(
             failures
                 .classes
@@ -241,6 +246,7 @@ impl IssuesPane {
             .gap_1()
             .child(
                 Button::new(selector.clone())
+                    .ghost()
                     .aria_expanded(open)
                     .accessibility_label(label)
                     .w_full()

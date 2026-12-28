@@ -349,7 +349,7 @@ fn job_button(
     Button::new(id)
         .label(label)
         .when(matches!(action, JobAction::Start), |item| {
-            item.icon(IconName::RefreshCw)
+            item.icon(IconName::Play)
         })
         .disabled(disabled)
         .on_click(move |_, _, cx| {

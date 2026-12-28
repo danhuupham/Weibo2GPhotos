@@ -28,7 +28,12 @@ impl Text {
                 .into_any_element(),
             _ => unreachable!("library fields are plain inputs or text areas"),
         };
-        v_flex().gap_1().w_full().child(label).child(input)
+        v_flex()
+            .gap_1()
+            .w_full()
+            .text_sm()
+            .child(label)
+            .child(input)
     }
 }
 
@@ -235,16 +240,19 @@ impl Draft {
             };
         }
         let fields = |range: std::ops::Range<usize>, window: &mut Window, cx: &mut App| {
-            self.fields[range]
-                .iter()
-                .map(|field| {
+            h_flex()
+                .flex_wrap()
+                .items_end()
+                .gap_3()
+                .children(self.fields[range].iter().map(|field| {
                     let id = field.id;
                     field
                         .text
                         .render(disabled, window, cx)
+                        .flex_1()
+                        .min_w(gpui::rems(15.))
                         .debug_selector(move || id.into())
-                })
-                .collect::<Vec<_>>()
+                }))
         };
         match (group, part) {
             (ConfigGroup::Performance, Part::Main) => panel
@@ -253,14 +261,14 @@ impl Draft {
                     gpui::text!(tr("Use 0 for automatic limits or the default queue size.")),
                     cx,
                 ))
-                .children(fields(0..4, window, cx)),
+                .child(fields(0..4, window, cx)),
             (ConfigGroup::Performance, Part::More) => panel
                 .child(title(tr("Discovery")))
                 .child(toggle!(
                     discovery.feed_discovery,
                     tr("Check the feed for new posts")
                 ))
-                .children(fields(4..6, window, cx)),
+                .child(fields(4..6, window, cx)),
             (ConfigGroup::Photos, Part::Main) => panel
                 .child(title(tr("Screening")))
                 .child(
@@ -290,19 +298,19 @@ impl Draft {
                     cx,
                 ))
                 .child(toggle!(screening.solo_only, tr("Only one person")))
-                .children(fields(0..3, window, cx))
+                .child(fields(0..3, window, cx))
                 .child(toggle!(
                     screening.enable_aspect_ratio_filter,
                     tr("Filter by aspect ratio")
                 ))
-                .children(fields(3..4, window, cx)),
+                .child(fields(3..4, window, cx)),
             (ConfigGroup::Photos, Part::More) => panel
                 .child(title(tr("Favorites")))
                 .child(toggle!(
                     favorites.best_photos,
                     tr("Mark high-scoring photos as favorites")
                 ))
-                .children(fields(4..5, window, cx))
+                .child(fields(4..5, window, cx))
                 .child(title(tr("Metadata")))
                 .child(
                     RadioGroup::new("metadata-mode")
@@ -328,7 +336,7 @@ impl Draft {
                 ),
             (ConfigGroup::Duplicates, Part::Main) => panel
                 .child(title(tr("Duplicate detection")))
-                .children(fields(0..2, window, cx))
+                .child(fields(0..2, window, cx))
                 .child(toggle!(
                     safety.check_remote_duplicates,
                     tr("Check for duplicates in Google Photos")
