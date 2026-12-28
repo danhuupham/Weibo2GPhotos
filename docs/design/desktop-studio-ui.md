@@ -48,8 +48,8 @@ the workspace name (along with the **Library** / **Album Status** segmented
 switcher on **Albums**), Quick Launcher, appearance, refresh, Activity and sync
 controls. At compact widths, the Quick Launcher button keeps its label while
 its shortcut hint moves to its tooltip. Sync and save remain separate controls
-and commands. Studio uses the default GPUI Kit
-button for ordinary commands, including toolbar and dialog actions. Selection,
+and commands. The outlined Quick Launcher sits beside the borderless appearance,
+refresh and Activity controls. A play icon marks **Sync all albums**. Selection,
 disabled controls and destructive confirmations retain distinct states.
 The color-scheme control cycles through Dark, Light and System. System
 follows the window appearance reported by the operating system. You can also
@@ -135,15 +135,18 @@ See [job lanes](operations.md#window-tray-and-job-lanes).
 
 #### Dashboard
 
-Dashboard cards open the corresponding Photos filter, Issues, or Albums.
-Use **Upload activity** to change the chart range. The bar chart shows uploaded
-photos per time slot. Hover over a bar to inspect its count; assistive
-technology can read every plotted slot without hover.
+The four library totals share a summary strip. Select a total with the mouse
+or keyboard to open the corresponding Photos filter, Issues, or Albums.
+Use **Upload activity** to change the chart range. **Uploaded in this range**
+sums the uploads in the visible time slots. Hover over a bar to inspect its
+count. Assistive technology can read every plotted slot without hover.
 Refreshing an already loaded chart range keeps its previous counts and chart
 visible. A small indicator beside the chart title marks the refresh; an
 unchanged status poll does not show it. A range with no cached overview uses
 loading placeholders while its data is read.
-**Photo status** shows the whole library. Select a row to see those photos.
+**Photo status** shows the whole library across all chart ranges. Each row
+shows a count and its percentage of **Total photos**. Select a row to see
+those photos.
 Scheduled watch, sync and cleanup times appear in **Activity** (`Ctrl+J`).
 **Pending** estimates time from the recent processing rate. For a backlog
 under one day it shows hours or minutes, with a minimum of one minute.
@@ -177,8 +180,8 @@ The run history merges sync runs from the state database with finished Studio
 jobs, newest first. Each row shows the job kind, its outcome, the summary and
 known counts, the local start time and duration. Sync runs
 keep their uploaded, filtered and error counts; Studio jobs show the counts
-reported by the job, where a missing count is unknown rather than zero. Filter
-chips narrow the list to one job kind. Expand **Show error details** to read a
+reported by the job. A missing count is unknown. Use the job filters
+to narrow the list to one kind. Expand **Show error details** to read a
 stored error. Translatable job summaries follow the current UI language.
 The database retains the newest 500 Studio jobs, including previews and sync
 jobs that fail before creating a sync record. Once a sync record exists, it
@@ -306,8 +309,9 @@ the new read completes.
 [SettingsPane](../../crates/w2g-studio-settings/src/lib.rs)
 keeps [drafts](../../crates/w2g-studio-settings/src/state.rs) and passes a
 single `SettingsState` to the [settings view](../../crates/w2g-studio-settings/src/view.rs).
-Each `SettingPage` groups related controls in a `SettingGroup`. Items in one
-draft share English, Vietnamese and unaccented
+Each `SettingPage` groups related controls in a `SettingGroup`. Related library
+fields share a row when space allows and wrap as the window narrows or text
+size increases. Items in one draft share English, Vietnamese and unaccented
 [search terms](../../crates/w2g-studio-settings/src/search.rs) so a
 search for **dong bo** or **cleanup mode** keeps the schedule, its warnings
 and its actions together. Kit filters the sidebar, shows one matching page

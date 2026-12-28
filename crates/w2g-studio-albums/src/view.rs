@@ -10,7 +10,7 @@ use crate::{AlbumsPane, ROSTER_WIDTH};
 use gpui::prelude::*;
 use gpui::{Context, Render, Role, Window, div, px};
 use gpui_component::ActiveTheme as _;
-use gpui_component::group_box::{GroupBox, GroupBoxVariants as _};
+use gpui_component::group_box::GroupBox;
 use gpui_component::scroll::ScrollableElement as _;
 use w2g_studio_core::input::{COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport};
 use w2g_studio_core::theme::paint_scope;
@@ -38,7 +38,7 @@ impl Render for AlbumsPane {
                 .into_any_element(),
             Stage::Profile => GroupBox::new()
                 .id("album-profile-group")
-                .outline()
+                .content_style(gpui::StyleRefinement::default().py_3())
                 .child(self.render_profile(window, cx))
                 .into_any_element(),
         };

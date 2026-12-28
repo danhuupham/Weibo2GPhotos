@@ -2,7 +2,7 @@ use super::StudioRoot;
 use super::events::refresh_in;
 use gpui::prelude::*;
 use gpui::{AnyView, App, Context, Pixels, Render, Role, Window, div, px};
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::kbd::Kbd;
 use gpui_component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_component::tab::{Tab, TabBar};
@@ -43,20 +43,22 @@ impl StudioRoot {
         h_flex()
             .gap_2()
             .py_2()
-            .child(gpui::img(logo).size_8())
+            .child(gpui::img(logo).size_8().flex_none())
             .when(!compact, |row| {
                 row.child(
                     v_flex()
+                        .min_w_0()
                         .child(
                             div()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .whitespace_nowrap()
                                 .child("Weibo2GPhotos"),
                         )
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(cx.theme().primary)
-                                .child("STUDIO"),
+                                .text_sm()
+                                .text_color(theme::muted_on_tint(cx))
+                                .child("Studio"),
                         ),
                 )
             })
@@ -68,18 +70,33 @@ impl StudioRoot {
         compact: bool,
         cx: &Context<'_, Self>,
     ) -> Sidebar<SidebarMenu> {
+        let accent = cx.theme().list_highlight_foreground;
         let menu = Workspace::MAIN.into_iter().enumerate().map(|(ix, page)| {
+            let active = page == self.page.tab();
             SidebarMenuItem::new(tr(page.label()))
                 .id(page.label())
-                .icon(Icon::new(page.icon()).size_4())
-                .when(!compact, |item| item.min_h(px(40.)).text_base().px_3())
+                .icon(
+                    Icon::new(page.icon())
+                        .size_4()
+                        .when(active, |icon| icon.text_color(accent)),
+                )
+                .when(!compact, |item| item.min_h_10().text_sm().px_3().gap_x_3())
+                .when(active, |item| {
+                    item.label_style(
+                        gpui::StyleRefinement::default()
+                            .text_color(
+                                accent.blend(cx.theme().sidebar_accent_foreground.opacity(0.25)),
+                            )
+                            .font_weight(gpui::FontWeight::SEMIBOLD),
+                    )
+                })
                 .suffix(move |_, cx| {
                     div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_sm()
+                        .text_color(theme::muted_on_tint(cx))
                         .child((ix + 1).to_string())
                 })
-                .active(page == self.page.tab())
+                .active(active)
                 .on_click(cx.listener(move |root, _, window, cx| {
                     root.navigate(StudioRoute::Workspace(page), window, cx);
                 }))
@@ -92,6 +109,7 @@ impl StudioRoot {
             );
         });
         Sidebar::new("studio-navigation")
+            .bg(cx.theme().sidebar.blend(accent.opacity(0.06)))
             // Snap to the same width the gallery uses, without Kit's animated pixel wrapper.
             .when_else(
                 compact,
@@ -146,7 +164,7 @@ impl StudioRoot {
                     .debug_selector(|| "workspace-heading".into())
                     .role(Role::Heading)
                     .text_2xl()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(gpui::FontWeight::BOLD)
                     .child(tr(self.page.tab().label())),
             )
             .when(self.page.tab() == Workspace::Albums, |row| {
@@ -171,9 +189,9 @@ impl StudioRoot {
                             .min_w_0()
                             .flex_wrap()
                             .gap_1p5()
-                            // ToolbarGroup::child converts buttons to compact ghost controls.
                             .content(
                                 Button::new("open-studio-launcher")
+                                    .outline()
                                     .track_focus(&self.launcher_button_focus)
                                     .icon(IconName::Search)
                                     .label(tr("Quick launcher"))
@@ -188,6 +206,7 @@ impl StudioRoot {
                             )
                             .content(
                                 Button::new("studio-theme")
+                                    .ghost()
                                     .icon(appearance)
                                     .accessibility_label(self.color_scheme.label())
                                     .tooltip(self.color_scheme.label())
@@ -198,6 +217,7 @@ impl StudioRoot {
                             )
                             .content(
                                 Button::new("refresh-studio")
+                                    .ghost()
                                     .track_focus(&self.dashboard.read(cx).refresh_focus)
                                     .icon(IconName::RefreshCw)
                                     .accessibility_label(tr("Refresh Studio"))
@@ -224,6 +244,7 @@ impl StudioRoot {
         cx: &Context<'_, Self>,
     ) -> Button {
         Button::new("open-activity")
+            .ghost()
             .track_focus(&self.activity_button_focus)
             .icon(if library_locked {
                 IconName::TriangleAlert

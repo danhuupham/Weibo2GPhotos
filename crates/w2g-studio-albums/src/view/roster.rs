@@ -3,6 +3,7 @@ use crate::view::button;
 use crate::{AlbumsPane, ROSTER_WIDTH, album_read_status};
 use gpui::prelude::*;
 use gpui::{Context, Div, Stateful, Window, div, px};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::list::List;
 use gpui_component::skeleton::Skeleton;
 use gpui_component::{ActiveTheme as _, IconName};
@@ -73,8 +74,8 @@ impl AlbumsPane {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_2()
-                    .child(section_title(tr("Album library")))
+                    .gap_1()
+                    .child(section_title(tr("Album library")).text_sm().min_w_0())
                     .child(
                         button(
                             "add-album",
@@ -128,7 +129,7 @@ impl AlbumsPane {
             .pt_2()
             .border_t_1()
             .border_color(cx.theme().border)
-            .text_xs()
+            .text_sm()
             .text_color(cx.theme().muted_foreground);
         if initial_load {
             return footer.children([68., 96.].into_iter().map(|width| {
@@ -187,9 +188,8 @@ impl AlbumsPane {
                         cx.notify();
                     },
                 )
-                .text_xs()
+                .ghost()
                 .px_2()
-                .rounded_full()
                 .toggled(self.filter == filter)
             }),
         )
