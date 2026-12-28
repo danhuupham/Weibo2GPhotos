@@ -209,7 +209,7 @@ jobs:
       - name: Lint and test workspace
         if: env.DOCS_ONLY != 'true'
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then cargo fmt --all -- --check; fi
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then cargo xtask fmt --check; fi
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked --workspace
           cargo check-docs

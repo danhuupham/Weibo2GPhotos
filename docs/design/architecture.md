@@ -179,6 +179,13 @@ related tests into one binary to reduce linking work (for example
 [Studio UI suite](../../crates/w2g-studio/tests/ui/main.rs)). Cargo can filter
 their individual cases by module or test name.
 
+Large private unit-test modules live beside the module they test (for
+example, [scheduler tests](../../crates/w2g-desktop/src/scheduler/tests.rs)).
+Some older suites use named `.inc.rs` groups to keep their existing test
+names and filters within a single harness. For example, the
+[maintenance suite](../../crates/w2g-sync/tests/it/maintenance.rs) groups
+cover selection, search, restore, and shard repair separately.
+
 ### Cross-cutting invariants
 
 - Every crate builds on Rust edition 2024 with `cargo`; SQLite (`rusqlite`) is

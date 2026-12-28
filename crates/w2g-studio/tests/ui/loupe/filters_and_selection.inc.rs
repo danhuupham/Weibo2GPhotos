@@ -1,0 +1,267 @@
+// Navigate by the actual Kit controls instead of invoking application setters.
+fn focus_named_control(
+    cx: &mut VisualTestContext,
+    role: &str,
+    label: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for _ in 0..128 {
+        let tree = cx
+            .update(|window, app| {
+                window.draw(app).clear(app);
+                window.debug_a11y_tree_json()
+            })
+            .ok_or("active accessibility tree")?;
+        let tree: serde_json::Value = serde_json::from_str(&tree)?;
+        if let Some(id) = tree["gpui_focus"].as_str()
+            && tree["nodes"][id]["aria"]["role"] == role
+            && tree["nodes"][id]["aria"]["label"] == label
+        {
+            return Ok(());
+        }
+        cx.simulate_keystrokes("tab");
+    }
+    Err(format!("Kit {role} {label} not reachable from keyboard").into())
+}
+
+fn activate_focused_control(cx: &mut VisualTestContext) -> Result<(), Box<dyn std::error::Error>> {
+    let keystroke = gpui::Keystroke::parse("enter")?;
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    Ok(())
+}
+
+fn activate_pager_button(
+    cx: &mut VisualTestContext,
+    label: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    focus_named_control(cx, "Button", label)?;
+    activate_focused_control(cx)
+}
+
+#[gpui::test]
+fn kit_filters_and_pager_preserve_page_scoped_selection(cx: &mut TestAppContext) {
+    use w2g_db::queries::PhotoSortOrder;
+    use w2g_studio_core::{
+        locale,
+        preferences::{Language, Style},
+    };
+    let _locale = locale::lock_component_locale_for_test();
+    let (temp, studio, pane, cx) = fixture(cx, [1440., 900.]).unwrap();
+    cx.update(|window, app| {
+        studio.update(app, |studio, cx| {
+            let mut style = Style::current(cx);
+            style.language = Language::En;
+            style.reduce_motion = true;
+            studio.change_style(style, window, cx);
+        });
+    });
+    let db_path = temp.path().join("empty.sqlite3");
+    seed_cleanup_pages(&db_path, 64).unwrap();
+    let before = w2g_db::db_version_token(&db_path);
+    cx.update(|window, app| pane.update(app, |pane, cx| pane.refresh(window, cx)));
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    for (trigger, option, sort, status) in [
+        (
+            "photos-sort",
+            "photos-sort-option-oldest",
+            PhotoSortOrder::Oldest,
+            "",
+        ),
+        (
+            "photos-status",
+            "photos-status-option-uploaded",
+            PhotoSortOrder::Oldest,
+            "uploaded",
+        ),
+    ] {
+        let trigger_bounds = cx.debug_bounds(trigger).expect("mounted Kit select");
+        cx.simulate_click(trigger_bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, app| window.draw(app).clear(app));
+        let option_bounds = cx.debug_bounds(option).expect("opened Kit select option");
+        cx.simulate_click(option_bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.filters.order, sort);
+            assert_eq!(pane.filters.status, status);
+            assert_eq!(pane.filters.page, 1);
+        });
+    }
+    let sort_trigger = cx.debug_bounds("photos-sort").expect("sort select");
+    cx.simulate_click(sort_trigger.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    // Moving highlight inside the popup does not reset the query until confirmed.
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.filters.order, PhotoSortOrder::Oldest);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.filters.order, PhotoSortOrder::Newest);
+    });
+    let status_trigger = cx.debug_bounds("photos-status").expect("status select");
+    cx.simulate_click(status_trigger.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| assert_eq!(pane.filters.status, "uploaded"));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| assert_eq!(pane.filters.status, ""));
+    let status_trigger = cx.debug_bounds("photos-status").expect("status select");
+    cx.simulate_click(status_trigger.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| assert_eq!(pane.filters.status, "uploaded"));
+    check_page_selection(cx, &pane).unwrap();
+    assert_eq!(w2g_db::db_version_token(&db_path), before);
+}
+
+fn check_page_selection(
+    cx: &mut VisualTestContext,
+    pane: &Entity<PhotosPane>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let key = pane.update(cx, |pane, cx| {
+        let key = photo_key(&pane.page_items()[0]);
+        pane.selection
+            .selected
+            .insert(key.clone(), "uploaded".to_owned());
+        cx.notify();
+        key
+    });
+    cx.run_until_parked();
+    // Pressing Escape on an open Status or Sort popup closes it without clearing selection.
+    for (trigger, option) in [
+        ("photos-status", "photos-status-option-uploaded"),
+        ("photos-sort", "photos-sort-option-newest"),
+    ] {
+        let bounds = cx.debug_bounds(trigger).ok_or(trigger)?;
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, app| window.draw(app).clear(app));
+        require(cx.debug_bounds(option).is_some(), option)?;
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, app| window.draw(app).clear(app));
+        require(cx.debug_bounds(option).is_none(), "Escape closes the popup")?;
+        require(
+            pane.read_with(cx, |pane, _| pane.selection.selected.contains_key(&key)),
+            "Escape keeps the selection",
+        )?;
+    }
+    for viewport in [[1440., 900.], COMPACT_VIEWPORT] {
+        cx.simulate_resize(size(px(viewport[0]), px(viewport[1])));
+        cx.run_until_parked();
+        let previous_page = pane
+            .read_with(cx, |pane, _| {
+                pane.page
+                    .as_ref()
+                    .filter(|page| page.pages > pane.filters.page)
+                    .map(|_| pane.filters.page)
+            })
+            .ok_or("expected another page")?;
+        activate_pager_button(cx, "Next")?;
+        pane.read_with(cx, |pane, _| {
+            require_equal(&pane.filters.page, &(previous_page + 1))?;
+            require(
+                pane.selection.selected.contains_key(&key),
+                "Next keeps the selection",
+            )?;
+            require(
+                !pane.page_items().iter().any(|item| photo_key(item) == key),
+                "selection is off page",
+            )?;
+            require_equal(&pane.filters.status, "uploaded")
+        })?;
+        activate_pager_button(cx, "Previous")?;
+        require_equal(
+            &pane.read_with(cx, |pane, _| pane.filters.page),
+            &previous_page,
+        )?;
+    }
+    // Both buttons unmount on activation. Keyboard focus must stay on Photos.
+    for (selector, status) in [("photos-clear", "uploaded"), ("photos-reset-filters", "")] {
+        let button = cx.debug_bounds(selector).ok_or(selector)?;
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+        require(cx.debug_bounds(selector).is_none(), "button unmounted")?;
+        let focus = focused(cx);
+        pane.read_with(cx, |pane, _| {
+            require(pane.selection.selected.is_empty(), "selection cleared")?;
+            require_equal(&pane.filters.status, status)?;
+            require_equal(&focus.as_ref(), &Some(&pane.focus))
+        })?;
+    }
+    Ok(())
+}
+
+#[gpui::test]
+fn dashboard_unknown_status_route_never_selects_all_statuses(cx: &mut TestAppContext) {
+    use w2g_studio_core::{
+        locale,
+        preferences::{Language, Style},
+    };
+
+    let _locale = locale::lock_component_locale_for_test();
+    let (temp, studio, pane, cx) = fixture(cx, [1440., 900.]).unwrap();
+    let db_path = temp.path().join("empty.sqlite3");
+    seed_cleanup_pages(&db_path, 2).unwrap();
+    // The on-disk status is a string: Dashboard deliberately routes unfamiliar
+    // values returned by SQLite without discarding them.
+    assert_eq!(
+        rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .execute(
+                "UPDATE photos SET status = ?1 WHERE pid = ?2",
+                ["future_status", "fixture-0"]
+            )
+            .unwrap(),
+        1
+    );
+    let version = w2g_db::db_version_token(&db_path);
+    cx.update(|window, app| {
+        studio.update(app, |studio, cx| {
+            let mut style = Style::current(cx);
+            style.language = Language::En;
+            style.reduce_motion = true;
+            studio.change_style(style, window, cx);
+            studio.navigate(StudioRoute::Workspace(Workspace::Dashboard), window, cx);
+        });
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    focus_named_control(cx, "Button", "future_status: 1 (33.3%)").unwrap();
+    activate_focused_control(cx).unwrap();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.filters.status, "future_status");
+        assert!(
+            !pane.loading && pane.error.is_none(),
+            "unsupported filter settles normally"
+        );
+        assert!(
+            pane.page_items().is_empty(),
+            "unsupported scope must not fall back to all photos"
+        );
+    });
+    let tree = cx
+        .update(|window, app| {
+            window.draw(app).clear(app);
+            window.debug_a11y_tree_json()
+        })
+        .expect("Photos status controls are exposed");
+    assert!(
+        !tree.contains("All statuses"),
+        "unknown status must not be presented as All statuses"
+    );
+    assert!(
+        tree.contains("future status"),
+        "unknown status should keep its formatted label in the status selector"
+    );
+    assert_eq!(w2g_db::db_version_token(&db_path), version);
+}

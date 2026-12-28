@@ -1,0 +1,382 @@
+use super::*;
+use gpui::{Modifiers, MouseButton};
+use w2g_core::config_profiles::AlbumEntry;
+use w2g_core::credentials::MemoryCredentialStore;
+
+const HANOI: &str = "Mùa thu A Hà Nội";
+const HUE: &str = "Mùa thu B Huế";
+const THIRD: &str = "Mùa thu C Sài Gòn";
+const DALAT: &str = "Vườn Đà Lạt";
+
+type PickerFixture<'a> = (
+    tempfile::TempDir,
+    Entity<StudioRoot>,
+    Entity<PhotosPane>,
+    &'a mut VisualTestContext,
+);
+
+fn fixture(cx: &mut TestAppContext) -> PickerFixture<'_> {
+    let temp = tempfile::tempdir().expect("isolated Photos picker fixture");
+    let path = temp.path().join("state.sqlite3");
+    let db = w2g_db::SyncDatabase::open(&path).expect("create fixture db");
+    for (title, uid) in [(HANOI, "31001"), (HUE, "31002"), (DALAT, "31003")] {
+        db.albums
+            .upsert_album_entry(None, AlbumEntry::new(title, vec![uid.to_owned()]))
+            .expect("seed a configured album and account");
+    }
+    drop(db);
+    let runtime = offline_runtime(DesktopRuntime::with_credential_store(
+        temp.path().to_path_buf(),
+        temp.path().join("config.toml"),
+        path,
+        Arc::new(MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    ));
+    cx.update(StudioRoot::init_kit);
+    let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    let studio = root
+        .read_with(cx, |root, _| StudioRoot::entity(root))
+        .expect("mount Studio inside Kit");
+    cx.simulate_resize(size(px(1440.), px(800.)));
+    cx.simulate_accessibility_activation();
+    cx.update(|window, app| {
+        window.activate_window();
+        studio.update(app, |studio, cx| {
+            studio.navigate(StudioRoute::Workspace(Workspace::Photos), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let pane = studio.read_with(cx, |studio, _| {
+        studio.photos.clone().expect("mount Photos with test data")
+    });
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.picker_choices, PickerChoices::Ready);
+    });
+    (temp, studio, pane, cx)
+}
+
+fn open(cx: &mut VisualTestContext, picker: Picker) {
+    let trigger = cx.debug_bounds(picker.id()).expect("render stock picker");
+    cx.simulate_click(trigger.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, app| window.draw(app).clear(app));
+}
+
+fn type_query(cx: &mut VisualTestContext, query: &str) {
+    cx.simulate_input(query);
+    cx.run_until_parked();
+    cx.update(|window, app| window.draw(app).clear(app));
+}
+
+fn update_roster(
+    pane: &Entity<PhotosPane>,
+    cx: &mut VisualTestContext,
+    edit: impl FnOnce(&mut PhotosPane),
+) {
+    pane.update(cx, |pane, cx| {
+        edit(pane);
+        pane.picker_choices_revision = pane.picker_choices_revision.wrapping_add(1);
+        cx.notify();
+    });
+    cx.update(|window, app| window.draw(app).clear(app));
+    cx.run_until_parked();
+}
+
+fn query(pane: &Entity<PhotosPane>, cx: &mut VisualTestContext, picker: Picker) -> SharedString {
+    pane.read_with(cx, |pane, app| {
+        pane.pickers.states[picker.index()].read(app).query(app)
+    })
+}
+
+#[gpui::test]
+fn keyboard_keeps_the_highlighted_match_during_roster_refresh(cx: &mut TestAppContext) {
+    let (_temp, studio, pane, cx) = fixture(cx);
+    open(cx, Picker::Account);
+    type_query(cx, "31003");
+    assert_eq!(query(&pane, cx, Picker::Account).as_ref(), "31003");
+    studio.read_with(cx, |studio, _| {
+        assert_eq!(studio.page, Workspace::Photos);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| assert_eq!(pane.filters.uid, "31003"));
+    let trigger = pane.read_with(cx, |pane, _| pane.pickers.triggers[1].clone());
+    assert!(cx.update(|window, _| trigger.is_focused(window)));
+
+    open(cx, Picker::Album);
+    type_query(cx, "mua thu");
+    assert!(
+        cx.debug_bounds("photos-picker-choice-Mùa thu A Hà Nội")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("photos-picker-choice-Mùa thu B Huế")
+            .is_some()
+    );
+    cx.simulate_keystrokes("down");
+    update_roster(&pane, cx, |pane| {
+        let mut extra = pane.albums[0].clone();
+        THIRD.clone_into(&mut extra.album_name);
+        pane.albums.push(extra);
+    });
+    assert_eq!(query(&pane, cx, Picker::Album).as_ref(), "mua thu");
+    assert!(
+        cx.debug_bounds("photos-picker-choice-Mùa thu C Sài Gòn")
+            .is_none()
+    );
+
+    // Enter must use the highlighted second match, not reset to the first.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.filters.album, HUE);
+        assert!(
+            pane.filters.uid.is_empty(),
+            "clear accounts outside the chosen album"
+        );
+    });
+
+    open(cx, Picker::Album);
+    type_query(cx, "mua thu c");
+    assert!(
+        cx.debug_bounds("photos-picker-choice-Mùa thu C Sài Gòn")
+            .is_some()
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| assert_eq!(pane.filters.album, HUE));
+    let trigger = pane.read_with(cx, |pane, _| pane.pickers.triggers[0].clone());
+    assert!(cx.update(|window, _| trigger.is_focused(window)));
+
+    // The picker only excludes bare numbers while focused. The explicit
+    // Alt shortcut still navigates, and bare numbers still work outside it.
+    cx.simulate_keystrokes("alt-1");
+    studio.read_with(cx, |studio, _| {
+        assert_eq!(studio.page, Workspace::Dashboard);
+    });
+    cx.simulate_keystrokes("4");
+    studio.read_with(cx, |studio, _| {
+        assert_eq!(studio.page, Workspace::Photos);
+    });
+}
+
+#[gpui::test]
+fn pointer_release_does_not_pick_the_replacement_row(cx: &mut TestAppContext) {
+    let (_temp, _studio, pane, cx) = fixture(cx);
+    open(cx, Picker::Account);
+    type_query(cx, "3100");
+    assert_eq!(query(&pane, cx, Picker::Account).as_ref(), "3100");
+    let row = cx
+        .debug_bounds("photos-picker-choice-31001")
+        .expect("first match");
+    let target = row.center();
+    let modifiers = Modifiers::default();
+    cx.simulate_mouse_move(target, None, modifiers);
+    cx.simulate_mouse_down(target, MouseButton::Left, modifiers);
+    update_roster(&pane, cx, |pane| {
+        let mut extra = pane.users[0].clone();
+        "31000".clone_into(&mut extra.uid);
+        extra.screen_name = None;
+        pane.users.push(extra);
+    });
+    assert_eq!(cx.debug_bounds("photos-picker-choice-31001"), Some(row));
+    assert!(cx.debug_bounds("photos-picker-choice-31000").is_none());
+    cx.simulate_mouse_up(target, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| assert_eq!(pane.filters.uid, "31001"));
+
+    open(cx, Picker::Account);
+    type_query(cx, "3100");
+    assert!(cx.debug_bounds("photos-picker-choice-31000").is_some());
+    let removed = cx
+        .debug_bounds("photos-picker-choice-31002")
+        .expect("visible match");
+    let target = removed.center();
+    cx.simulate_mouse_move(target, None, modifiers);
+    cx.simulate_mouse_down(target, MouseButton::Left, modifiers);
+    update_roster(&pane, cx, |pane| {
+        pane.users.retain(|user| user.uid != "31002");
+    });
+    cx.simulate_mouse_up(target, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| assert_eq!(pane.filters.uid, "31001"));
+
+    open(cx, Picker::Account);
+    type_query(cx, "31002");
+    assert_eq!(query(&pane, cx, Picker::Account).as_ref(), "31002");
+    assert!(cx.debug_bounds("photos-picker-choice-31002").is_none());
+    assert!(cx.debug_bounds("photos-picker-all").is_none());
+}
+
+#[gpui::test]
+fn focus_leaving_the_picker_discards_uncommitted_search(cx: &mut TestAppContext) {
+    let (_temp, _studio, pane, cx) = fixture(cx);
+    open(cx, Picker::Album);
+    type_query(cx, "ha noi");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| assert_eq!(pane.filters.album, HANOI));
+
+    open(cx, Picker::Album);
+    type_query(cx, "vuon da lat");
+    assert_eq!(query(&pane, cx, Picker::Album).as_ref(), "vuon da lat");
+    assert!(
+        cx.debug_bounds("photos-picker-choice-Vườn Đà Lạt")
+            .is_some()
+    );
+    assert!(cx.debug_bounds("photos-picker-all").is_none());
+    let (note, scope) = pane.read_with(cx, |pane, app| {
+        (
+            gpui::Focusable::focus_handle(pane.note.read(app), app),
+            pane.pickers.scopes[0].clone(),
+        )
+    });
+    assert!(cx.update(|window, app| scope.contains_focused(window, app)));
+    cx.update(|window, app| {
+        pane.update(app, |pane, cx| pane.focus_search_for_test(window, cx));
+        // GPUI dispatches the stock control's blur on the next focused frame.
+        window.draw(app).clear(app);
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| note.is_focused(window)));
+    pane.read_with(cx, |pane, app| {
+        let state = pane.pickers.states[0].read(app);
+        assert_eq!(
+            gpui::Focusable::focus_handle(state, app),
+            pane.pickers.triggers[0]
+        );
+    });
+    assert!(query(&pane, cx, Picker::Album).is_empty());
+    pane.read_with(cx, |pane, _| assert_eq!(pane.filters.album, HANOI));
+
+    open(cx, Picker::Album);
+    assert!(query(&pane, cx, Picker::Album).is_empty());
+    assert!(cx.debug_bounds("photos-picker-all").is_some());
+    assert!(
+        cx.debug_bounds("photos-picker-choice-Mùa thu B Huế")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn retry_choices_uses_one_stable_control_for_keyboard_and_pointer(cx: &mut TestAppContext) {
+    let _locale = locale::lock_component_locale_for_test();
+    let (_temp, _studio, pane, cx) = fixture(cx);
+    cx.simulate_resize(size(px(960.), px(560.)));
+    cx.update(|window, app| {
+        let mut style = Style::current(app);
+        style.language = Language::Vi;
+        style.size = 18;
+        theme::update(app, style, window.appearance());
+        app.refresh_windows();
+    });
+    cx.run_until_parked();
+    let bounds = |cx: &mut VisualTestContext| {
+        ["photos-album", "photos-account", "photos-picker-retry-slot"]
+            .map(|id| cx.debug_bounds(id).expect("stable filter geometry"))
+    };
+    let settled = bounds(cx);
+    let (album, account, retry) = pane.read_with(cx, |pane, _| {
+        (
+            pane.pickers.triggers[0].clone(),
+            pane.pickers.triggers[1].clone(),
+            pane.pickers.retry_focus.clone(),
+        )
+    });
+
+    for input in ["enter", "f5", "click"] {
+        update_roster(&pane, cx, |pane| {
+            pane.picker_choices = PickerChoices::Unavailable;
+        });
+        assert_eq!(bounds(cx), settled);
+        let before = pane.read_with(cx, |pane, _| pane.query_id);
+        cx.update(|window, app| account.focus(window, app));
+        if input == "enter" {
+            open(cx, Picker::Account);
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(cx.update(|window, _| account.is_focused(window)));
+            // Reach Retry with ordinary traversal after leaving the failed popup.
+            for _ in 0..3 {
+                cx.simulate_keystrokes("tab");
+                if cx.update(|window, _| retry.is_focused(window)) {
+                    break;
+                }
+            }
+            assert!(cx.update(|window, _| retry.is_focused(window)));
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").expect("valid Enter event"),
+            });
+        } else if input == "f5" {
+            cx.simulate_keystrokes("f5");
+        } else {
+            let retry = cx
+                .debug_bounds("photos-picker-retry")
+                .expect("clickable Retry");
+            cx.simulate_click(retry.center(), Modifiers::none());
+        }
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.query_id, before.wrapping_add(1));
+            assert_eq!(pane.picker_choices, PickerChoices::Ready);
+        });
+        assert_eq!(bounds(cx), settled);
+        assert!(cx.debug_bounds("photos-picker-retry").is_none());
+        if input == "enter" {
+            assert!(cx.update(|window, _| album.is_focused(window)));
+        }
+    }
+}
+
+#[gpui::test]
+fn deferred_picker_feedback_uses_the_studio_language(cx: &mut TestAppContext) {
+    let _locale = locale::lock_component_locale_for_test();
+    let (_temp, _studio, pane, cx) = fixture(cx);
+    cx.update(|window, app| {
+        let mut style = Style::current(app);
+        style.language = Language::Vi;
+        theme::update(app, style.clone(), window.appearance());
+        style.language = Language::En;
+        theme::update(app, style.clone(), window.appearance());
+        // Leave English as the thread's fallback while this App paints in Vietnamese.
+        let _outside_photos = paint_scope(app);
+        style.language = Language::Vi;
+        theme::update(app, style, window.appearance());
+        app.refresh_windows();
+    });
+    let tree = |cx: &mut VisualTestContext| {
+        assert_eq!(language(), Language::En);
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            window.debug_a11y_tree_json().expect("read picker labels")
+        })
+    };
+
+    open(cx, Picker::Album);
+    type_query(cx, "no such album");
+    let empty = tree(cx);
+    assert!(empty.contains("Không có lựa chọn phù hợp."));
+    assert!(!empty.contains("No matching choices."));
+
+    cx.update(|window, app| {
+        pane.update(app, |pane, cx| pane.focus_search_for_test(window, cx));
+    });
+    pane.read_with(cx, |pane, _| {
+        let snapshot = pane.pickers.snapshots[0]
+            .as_ref()
+            .expect("closed picker snapshot");
+        assert_eq!(snapshot.language, Language::Vi);
+    });
+    update_roster(&pane, cx, |pane| {
+        pane.picker_choices = PickerChoices::Unavailable;
+    });
+    let toolbar = tree(cx);
+    assert!(toolbar.contains("Thử tải lại"));
+    assert!(!toolbar.contains("Retry choices"));
+    open(cx, Picker::Album);
+    let failed = tree(cx);
+    assert!(failed.contains("Không tải được lựa chọn."));
+    assert!(!failed.contains("Could not load local choices."));
+}
