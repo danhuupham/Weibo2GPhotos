@@ -497,6 +497,22 @@ fn assert_discard_layout(
     Some(frame)
 }
 
+#[cfg(all(windows, debug_assertions))]
+#[gpui::test]
+fn window_caption_buttons_advertise_invoke(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = fixture_runtime(temp.path());
+    let (_, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    cx.simulate_accessibility_activation();
+    for button in ["Minimize", "Close"] {
+        assert_eq!(
+            supports_a11y_action(cx, tr(button), "Click"),
+            Some(true),
+            "{button}"
+        );
+    }
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn window_close_defaults_to_keep_editing_and_discards_only_after_confirmation(

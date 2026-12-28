@@ -133,17 +133,33 @@ fn window_options_inner(cx: &App, minimized: bool) -> WindowOptions {
 }
 
 #[cfg(windows)]
-fn set_window_visible(window: &Window, visible: bool) -> bool {
+fn native_handle(window: &Window) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
+}
 
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+#[cfg(windows)]
+fn set_window_visible(window: &Window, visible: bool) -> bool {
+    let Some(hwnd) = native_handle(window) else {
         return false;
     };
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        return false;
-    };
-    w2g_platform::win32::set_window_visible(handle.hwnd.get(), visible);
+    w2g_platform::win32::set_window_visible(hwnd, visible);
     true
+}
+
+#[cfg(windows)]
+pub(crate) fn request_close(window: &Window) {
+    if !native_handle(window).is_some_and(w2g_platform::win32::request_window_close) {
+        log_error(
+            "desktop.window",
+            Some("close_request_failed"),
+            &[],
+            "Could not queue WM_CLOSE",
+        );
+    }
 }
 
 fn show_window(window: &Window) {

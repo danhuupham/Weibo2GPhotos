@@ -1,3 +1,77 @@
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+#[gpui::test]
+fn tiny_status_bar_fits_and_opens_accounts(cx: &mut gpui::TestAppContext) {
+    use w2g_studio_core::locale::lock_component_locale_for_test;
+    use w2g_studio_core::preferences::{FontCatalog, Language, Style};
+
+    const MONO: &str = "IBM Plex Mono";
+    let _locale = lock_component_locale_for_test();
+    cx.update(|app| {
+        // GPUI's headless shaper uses the same 0.6 em advance as Plex Mono.
+        FontCatalog::get_or_load(app, |_| vec![MONO.to_owned()]);
+    });
+    let (home, _studio, pane, cx) =
+        studio_loader_fixture(cx, gpui::size(px(640.), px(480.))).unwrap();
+    cx.update(|window, app| {
+        let mut style = Style::current(app);
+        style.language = Language::Vi;
+        style.size = 18;
+        style.font = FontCatalog::get(app)
+            .choices()
+            .find(|font| font.family() == MONO)
+            .unwrap();
+        theme::update(app, style, window.appearance());
+        app.refresh_windows();
+    });
+    let mut overview = empty_dashboard_overview(&home.path().join("fixture.sqlite3")).unwrap();
+    Arc::make_mut(&mut overview).db_size_bytes = Some(2_000_000);
+    for (weibo, google) in [
+        (ConnectionStatus::Configured, ConnectionStatus::Configured),
+        (
+            ConnectionStatus::InvalidCookie,
+            ConnectionStatus::LoginRequired,
+        ),
+    ] {
+        pane.update(cx, |pane, cx| {
+            let mut app = hydrated_loader_app();
+            app.auth.weibo_status = weibo;
+            app.auth.gp_auth_status = google;
+            pane.app = Some(app);
+            pane.overview = Some(overview.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            assert_eq!(window.rem_size(), px(18.));
+            assert_eq!(app.theme().font_family, MONO);
+        });
+        let tree = studio_loader_labels(cx).unwrap();
+        let accounts = Language::Vi.translate("Accounts");
+        let summary = format!(
+            "Weibo: {} · Google Photos: {}",
+            Language::Vi.translate(weibo.label()),
+            Language::Vi.translate(google.label()),
+        );
+        assert!(tree.contains(&format!("{accounts}: {summary}")));
+        // Kit exposes the tooltip as the named button's accessibility description.
+        assert!(tree.contains(&format!("{accounts}\\n{summary}")));
+        let bar = cx.debug_bounds("studio-status-bar").unwrap();
+        let details = cx.debug_bounds("studio-status-details").unwrap();
+        let button = cx.debug_bounds("studio-accounts").unwrap();
+        let services = cx.debug_bounds("studio-status-services").unwrap();
+        assert!(bar.right() <= px(640.) && bar.bottom() <= px(480.));
+        assert_eq!(bar.intersect(&details), details);
+        assert_eq!(bar.intersect(&button), button);
+        assert!(details.size.width > px(0.) && details.right() < button.left());
+        assert!(services.size.width > px(0.));
+        assert_eq!(button.intersect(&services), services);
+    }
+    let accounts = cx.debug_bounds("studio-accounts").unwrap();
+    cx.simulate_click(accounts.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-connections-content").is_some());
+}
+
 #[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
 #[gpui::test]
 fn external_lock_keeps_the_toolbar_and_workspace_fixed(cx: &mut gpui::TestAppContext) {

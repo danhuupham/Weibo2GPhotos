@@ -188,6 +188,7 @@ fn studio_photo_grid_renders_square_media_and_first_row_actions(cx: &mut TestApp
 #[gpui::test]
 fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppContext) {
     use w2g_db::queries::PhotoSortOrder;
+    use w2g_studio_core::preferences::{FontCatalog, Typeface};
 
     let _locale = locale::lock_component_locale_for_test();
     let temp = tempfile::tempdir().unwrap();
@@ -205,13 +206,28 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
         Arc::new(|| {}),
         Arc::new(|| {}),
     ));
-    for (text_size, language, scheme) in [
-        (14, Language::En, theme::Preference::Light),
-        (18, Language::Vi, theme::Preference::Dark),
+    let mono = cx.update(|app| {
+        app.text_system()
+            .add_fonts(vec![std::borrow::Cow::Borrowed(
+                w2g_studio_core::assets::MONO_FONT_TTF,
+            )])
+            .unwrap();
+        // The headless shaper uses the same 0.6 em advance but lists no families.
+        FontCatalog::get_or_load(app, |_| vec!["IBM Plex Mono".to_owned()])
+            .choices()
+            .find(|font| font.family() == "IBM Plex Mono")
+            .unwrap()
+    });
+    for (text_size, language, scheme, font) in [
+        (14, Language::En, theme::Preference::Light, Typeface::System),
+        (18, Language::Vi, theme::Preference::Dark, Typeface::System),
+        (18, Language::En, theme::Preference::Light, mono),
     ] {
+        let mono_fallback = font != Typeface::System;
         cx.update(|app| {
             let mut style = Style::default().with_language(language);
             style.size = text_size;
+            style.font = font;
             style.color_scheme = scheme;
             style.reduce_motion = true;
             app.set_global(style);
@@ -230,6 +246,13 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
         });
         visual.run_until_parked();
         let pane = studio.read_with(visual, |studio, _| studio.photos.as_ref().unwrap().clone());
+        let tree = |visual: &mut VisualTestContext| {
+            visual.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.debug_a11y_tree_json().unwrap()
+            })
+        };
         for (width, height) in [(960., 560.), (1600., 900.)] {
             visual.simulate_resize(size(px(width), px(height)));
             visual.run_until_parked();
@@ -253,13 +276,6 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
             assert!(close(toolbar.right() - body.right(), inset));
             assert!(close(heading.left(), body.left()));
             assert_eq!(media.size.width, media.size.height);
-            let tree = |visual: &mut VisualTestContext| {
-                visual.update(|window, cx| {
-                    window.refresh();
-                    window.draw(cx).clear(cx);
-                    window.debug_a11y_tree_json().unwrap()
-                })
-            };
             let labels = tree(visual);
             assert!(!labels.contains("100.0"));
             assert!(labels.contains(language.translate("Uploaded")));
@@ -284,13 +300,12 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
             });
             settle_gallery_layout(visual);
             let labels = tree(visual);
-            assert!(labels.contains(&format!("{} 100.0", language.translate("Score"))));
             assert!(labels.contains(language.translate("Uploaded")));
             assert!(labels.contains("★") && labels.contains("Live"));
             assert!(labels.contains("Mùa thu Hà Nội 微博精选"));
             assert!(!labels.contains("score-summary"));
             assert_eq!(footer_text_node_ids(&labels), before);
-            assert_score_footer_fit(visual, language);
+            assert_score_footer_fit(visual, language, &labels, false);
             for (selector, status) in [
                 ("photos-footer-heading-1", "No face found"),
                 ("photos-footer-heading-2", "Many faces"),
@@ -302,8 +317,7 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
                 1
             );
         }
-        // At the smallest supported fallback tile, the complete score
-        // label and value must still fit next to Select.
+        // The label can truncate at the smallest fallback, but not the value.
         visual.simulate_resize(size(px(640.), px(480.)));
         visual.run_until_parked();
         pane.update(visual, |pane, cx| {
@@ -317,8 +331,9 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
         });
         settle_gallery_layout(visual);
         let media = visual.debug_bounds("photos-media-0").unwrap();
-        assert!(media.size.width <= px(130.));
-        assert_score_footer_fit(visual, language);
+        assert_eq!(media.size.width, px(128.));
+        let labels = tree(visual);
+        assert_score_footer_fit(visual, language, &labels, mono_fallback);
         assert_score_status_fit(
             visual,
             "photos-footer-heading-1",
@@ -358,15 +373,50 @@ fn footer_text_node_ids(tree: &str) -> std::collections::BTreeSet<String> {
 }
 
 #[cfg(debug_assertions)]
-fn assert_score_footer_fit(cx: &mut VisualTestContext, language: Language) {
+fn assert_score_footer_fit(
+    cx: &mut VisualTestContext,
+    language: Language,
+    tree: &str,
+    expect_truncation: bool,
+) {
     let details = cx.debug_bounds("photos-footer-details-0").unwrap();
     let select = cx.debug_bounds("photos-select-0").unwrap();
     assert!(details.right() <= select.left());
-    assert_footer_text_fits(
-        cx,
-        details,
-        &format!("{} 100.0", language.translate("Score")),
+    // AccessKit keeps the full string, so apply GPUI's ellipsis to the actual text slot.
+    let tree: serde_json::Value = serde_json::from_str(tree).unwrap();
+    let id = format!("{:?}", gpui::ElementId::from("tile-details"));
+    let score = tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|node| node["element_id"] == id)
+        .and_then(|node| node["aria"]["value"].as_str())
+        .unwrap();
+    let label = language.translate("Score");
+    assert!(score == format!("{label} 100.0") || score == format!("100.0 {label}"));
+    let visible = cx.update(|window, app| {
+        let family = gpui_component::Theme::global(app).font_family.clone();
+        if expect_truncation {
+            assert_eq!(family, "IBM Plex Mono");
+        }
+        app.text_system()
+            .line_wrapper(gpui::font(family), window.rem_size() * 0.75)
+            .truncate_line(
+                score.to_owned().into(),
+                details.size.width,
+                "…",
+                &[],
+                gpui::TruncateFrom::End,
+            )
+            .0
+    });
+    assert_eq!(
+        visible != score,
+        expect_truncation,
+        "{score} in {details:?}"
     );
+    assert!(visible.contains("100.0"), "truncated score: {visible}");
+    assert_footer_text_fits(cx, details, &visible);
     assert_score_status_fit(
         cx,
         "photos-footer-heading-0",

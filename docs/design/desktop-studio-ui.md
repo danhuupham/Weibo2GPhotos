@@ -50,7 +50,9 @@ waits for valid native window bounds during hidden startup so its navigation
 rows are available when Studio is shown. On Windows, the logo, workspace toolbar
 and window controls form one title bar using the active theme. Drag the logo,
 workspace heading or a blank area to move the window. Minimize and Close use
-Windows caption actions, including the normal close-to-tray and review guards.
+Windows caption actions. Both expose **Invoke** to Windows UI Automation.
+Invoking Close posts the same `WM_CLOSE` as a caption click, preserving
+close-to-tray and unsaved-edit review.
 Other platforms retain their system title bars. The GPUI Kit toolbar groups
 the workspace name (along with the **Library** / **Album Status** segmented
 switcher on **Albums**), Quick Launcher, appearance, refresh, Activity and sync
@@ -71,8 +73,10 @@ Refresh reloads the current workspace just like the toolbar button.
 A status bar stays below the active workspace, outside its scroll region.
 It shows the Studio version, database size and, on wider windows, library
 photo count when the Dashboard snapshot is available. Select the Weibo and
-Google Photos connection indicators to open **Accounts**. The bar uses the
-existing local snapshot without a new database query or network check.
+Google Photos connection indicators to open **Accounts**. At the smallest
+widths, service icons replace the status text and secondary metrics are
+hidden. The tooltip and accessible name retain both full statuses. The bar
+uses the existing local snapshot without a new database query or network check.
 
 The hosted Windows minimized-start smoke checks the restored native client
 size at its observed DPI, native-frame containment within the current monitor's
@@ -80,8 +84,10 @@ work area, Minimize/Maximize button availability, and whether real non-client
 hit tests on the window edges advertise resizing. It verifies the Minimize,
 Close and drag targets with window-local mouse moves and native hit tests,
 then sends a title-bar double-click only to the verified Studio window and
-confirms it stays at the preset with the same navigation. On a monitor
-fitting Standard the smoke
+confirms it stays at the preset with the same navigation. It also invokes
+Minimize and Close via UI Automation, checks for a minimized or tray-hidden
+window respectively, and restores the same window after each action. On a
+monitor fitting Standard the smoke
 also uses the real Settings selector to preview Small, measures both
 clients at the same DPI and HWND with 18px text, confirms all six visible
 navigation rows in the compact Settings preview, cancels the preview, and
@@ -249,8 +255,10 @@ grid refits its tiles without changing the page or selection. Shift-click
 extends a selection across the page. **Clear** and **Reset filters** return
 keyboard focus to Photos. If you open Activity, open Quick Launcher, or leave
 Photos before releasing the mouse button, Studio cancels the click.
-Each tile shows the album name when available. Open the photo for
-its full frame, identifiers and filename when available. **Copy PID**,
+By default each tile shows the album name when available. When sorting by
+score, the footer prioritizes status and score. Narrow tiles show the number
+before the score label so that an ellipsis cannot hide a digit. Open the photo
+for its full frame, identifiers and filename when available. **Copy PID**,
 **Copy Post ID** and **Copy Media key** copy the complete value even if
 the preview is truncated.
 Grid thumbnails are 1:1 visual crops, centered on a known face when available.

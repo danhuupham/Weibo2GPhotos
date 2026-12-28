@@ -198,7 +198,7 @@ impl StudioRoot {
             .when(self.page.tab() == Workspace::Albums, |row| {
                 row.child(div().occlude().child(self.render_album_navigation(cx)))
             });
-        div()
+        let toolbar = div()
             .debug_selector(|| "studio-toolbar".into())
             .relative()
             .flex()
@@ -278,9 +278,10 @@ impl StudioRoot {
                                     ),
                             ),
                     ),
-            )
-            .when(cfg!(windows), |bar| bar.child(window_controls(cx)))
-            .child(self.navigation_cue.clone())
+            );
+        #[cfg(windows)]
+        let toolbar = toolbar.child(window_controls(cx));
+        toolbar.child(self.navigation_cue.clone())
     }
 
     fn render_activity_button(
@@ -370,13 +371,21 @@ impl Render for StudioRoot {
                 .is_some_and(|pane| pane.read(cx).dialog_is_open());
         let width = content_viewport(window).width;
         let compact = width < px(COMPACT_RAIL_BREAKPOINT);
+        let rail_width = if compact {
+            gpui_component::sidebar::COLLAPSED_WIDTH
+        } else {
+            px(STUDIO_RAIL_WIDTH)
+        };
+        let workspace_width = width - rail_width;
         // An expanded rail can still leave the Albums tabs short of space at 18px.
-        let compact_toolbar = compact || width - px(STUDIO_RAIL_WIDTH) < window.rem_size() * 61.;
+        let compact_toolbar = compact || workspace_width < window.rem_size() * 61.;
         let logo = self.scaled_logo(window, cx);
         let blocked = dialog_open || shell_overlay_open;
-        let rail = self.render_rail_shell(logo, compact, blocked, window, cx);
+        let rail = self
+            .render_rail_shell(logo, compact, blocked, window, cx)
+            .w(rail_width);
         let status = self.dashboard.read(cx).status_bar(
-            compact,
+            workspace_width,
             blocked,
             cx.listener(|root, _, window, cx| {
                 root.navigate(
@@ -493,7 +502,7 @@ impl StudioRoot {
         shield_input: bool,
         window: &Window,
         cx: &Context<'_, Self>,
-    ) -> gpui::AnyElement {
+    ) -> gpui::Div {
         let viewport = window.viewport_size();
         // Kit retains the Sidebar list's overdraw from its first viewport height.
         // A hidden window can be drawn before its native bounds are initialized.
@@ -513,18 +522,12 @@ impl StudioRoot {
             .flex()
             .flex_col()
             .flex_none()
-            .w(if compact {
-                gpui_component::sidebar::COLLAPSED_WIDTH
-            } else {
-                px(STUDIO_RAIL_WIDTH)
-            })
             .h_full()
             .child(Self::rail_brand(logo, compact, cx))
             .child(div().flex_1().min_h_0().child(rail))
             .when(shield_input, |shell| {
                 shell.child(loupe_input_shield("studio-loupe-rail-shield"))
             })
-            .into_any_element()
     }
 }
 
@@ -625,6 +628,7 @@ fn render_scaled_logo_inner(target_px: u32) -> Arc<gpui::RenderImage> {
 
 // The fixed-size host has no Maximize action. As in Kit's TitleBar, native
 // hit testing dispatches Minimize and WM_CLOSE through the window close guard.
+#[cfg(windows)]
 fn window_controls(cx: &App) -> impl IntoElement {
     use gpui::WindowControlArea::{Close, Min};
     let button = |id: &'static str, label, icon, area| {
@@ -634,6 +638,14 @@ fn window_controls(cx: &App) -> impl IntoElement {
             .role(Role::Button)
             .aria_label(label)
             .window_control_area(area)
+            // GPUI already handles native mouse clicks. Invoke must not dispatch them twice.
+            .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, _| {
+                if area == Min {
+                    window.minimize_window();
+                } else {
+                    crate::shell::window::request_close(window);
+                }
+            })
             .w_11()
             .h_full()
             .justify_center()

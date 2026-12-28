@@ -6,6 +6,9 @@ use gpui::{App, Bounds, Context, Pixels, Size, Window, WindowBounds, point, px, 
 use gpui_component::Root;
 use w2g_studio_core::preferences::{Style, WindowSizePreset};
 
+#[cfg(windows)]
+use super::native_handle;
+
 fn logical(preset: WindowSizePreset) -> Size<Pixels> {
     let (width, height) = preset.dimensions();
     size(px(f32::from(width)), px(f32::from(height)))
@@ -65,15 +68,6 @@ pub(super) fn startup_bounds(
         || Bounds::new(point(px(0.), px(0.)), requested),
         |work| Bounds::centered_at(work.center(), requested),
     ))
-}
-
-#[cfg(windows)]
-fn native_handle(window: &Window) -> Option<isize> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
-        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
-        _ => None,
-    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

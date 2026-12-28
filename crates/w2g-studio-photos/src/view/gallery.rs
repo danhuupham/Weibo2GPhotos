@@ -526,9 +526,16 @@ impl PhotosPane {
         let (heading, details, tooltip) = if scored {
             let heading = format!("{short_status}{flags} · {title}");
             let value = format!("{:.1}", photo.photo_score);
+            let label = tr("Score");
+            // On narrow tiles, let the ellipsis shorten the label instead of the number.
+            let details = if narrow {
+                format!("{value} {label}")
+            } else {
+                format!("{label} {value}")
+            };
             (
                 heading,
-                format!("{} {value}", tr("Score")),
+                details,
                 Some(format!(
                     "{title} · {status}{flags} · {}: {value}",
                     tr("Photo score"),

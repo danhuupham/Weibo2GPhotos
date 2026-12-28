@@ -617,7 +617,8 @@ def run(binary, presets):
                 and auth[service]["status"] != "read_error" for service in ("weibo", "google_photos")),
                 "hosted Credential Manager was not proven empty; refusing live Studio launch")
 
-        (home / "config.toml").write_text("[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = false\n", encoding="utf-8")
+        (home / "config.toml").write_text("[desktop]\nclose_to_tray = true\nauto_sync_enabled = false\n"
+                                          "auto_trash_enabled = false\nlive_watch_enabled = false\n", encoding="utf-8")
         (home / "studio-preferences.json").write_text(json.dumps(dict(
             version=7, color_scheme="dark", light_theme="default", dark_theme="default",
             language="en", font="sans", size=18, reduce_motion=True, window_size="standard")), encoding="utf-8")
@@ -733,7 +734,26 @@ def run(binary, presets):
                         "native preset cancellation did not restore Standard and Dashboard navigation")
                 print("Native Settings preset transition PASS: Standard → Compact → Cancel → Standard, "
                       "same HWND/DPI, all six navigation rows preserved at 18px.", flush=True)
-            print("Phase: native navigation and fixed caption verified; request authenticated Quit", flush=True)
+            print("Phase: invoke caption buttons through Windows UI Automation", flush=True)
+
+            def wait_for_window(visible, iconic):
+                deadline = time.monotonic() + 8
+                while True:
+                    require(child.poll() is None and owned_window(api, callback, child.pid) == hwnd,
+                            "caption action lost the owned window")
+                    if bool(api.IsWindowVisible(hwnd)) == visible and bool(api.IsIconic(hwnd)) == iconic:
+                        return
+                    require(time.monotonic() < deadline, "caption action did not reach expected window state")
+                    time.sleep(0.1)
+
+            # Minimize keeps a visible, iconic window. Guarded Close hides it to the tray.
+            for step, visible, iconic in (("minimize", True, True), ("close", False, False)):
+                assert_owned_normal()
+                presets.perform_action(step, sys.modules[__name__], home, uia_env, client_box(api, hwnd))
+                wait_for_window(visible, iconic)
+                cli("app", "--gui-host", timeout=20)
+                wait_for_window(True, False)
+            print("Phase: UIA Minimize, guarded Close and Show verified; request authenticated Quit", flush=True)
             quit_reply = json.loads(cli("quit", "--json", timeout=20))
             require(quit_reply["ok"] is True and quit_reply["exited"] is True, "authenticated Quit failed")
             require(child.wait(timeout=15) == 0, "Studio did not exit cleanly")

@@ -21,27 +21,34 @@ use w2g_studio_core::theme::{eyebrow, muted_on_tint, numeric_font_in, paint_scop
 impl DashboardPane {
     pub fn status_bar(
         &self,
-        compact: bool,
+        width: gpui::Pixels,
         blocked: bool,
         on_open_accounts: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> StatusBar {
-        let mut details = h_flex().gap_4().whitespace_nowrap().child(
-            div()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .px_1p5()
-                .child(concat!("v", env!("CARGO_PKG_VERSION"))),
-        );
+        // Budget the bar after the rail, allowing for long localized statuses at larger zoom.
+        let rem = cx.theme().font_size;
+        let tiny = width < rem * 48.;
+        let mut details = h_flex()
+            .debug_selector(|| "studio-status-details".into())
+            .gap_4()
+            .whitespace_nowrap()
+            .child(
+                div()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .px_1p5()
+                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+            );
         let metric = |label: &'static str, value: String| {
             h_flex().gap_1p5().child(label).child(numeric_font_in(
                 div().text_color(cx.theme().foreground).child(value),
                 cx,
             ))
         };
-        if let Some(data) = &self.overview {
-            if !compact {
+        if !tiny && let Some(data) = &self.overview {
+            if width >= rem * 60. {
                 details = details.child(metric(
                     tr("Total photos"),
                     number(data.summary.photos_total),
@@ -59,32 +66,45 @@ impl DashboardPane {
             .tooltip(tr("Accounts"))
             .on_click(on_open_accounts);
         if let Some(app) = &self.app {
-            let mut services = h_flex().gap_4().text_xs().whitespace_nowrap();
+            let mut services = h_flex()
+                .debug_selector(|| "studio-status-services".into())
+                .gap_4()
+                .text_xs()
+                .whitespace_nowrap();
             for (name, status) in [
                 ("Weibo", app.auth.weibo_status),
                 (tr("Google Photos"), app.auth.gp_auth_status),
             ] {
-                let color = match status {
-                    ConnectionStatus::Configured => cx.theme().success,
-                    ConnectionStatus::Checking | ConnectionStatus::Visitor => {
-                        cx.theme().muted_foreground
+                let (icon, color) = match status {
+                    ConnectionStatus::Configured => (IconName::CircleCheck, cx.theme().success),
+                    ConnectionStatus::Checking => (IconName::Ellipsis, cx.theme().muted_foreground),
+                    ConnectionStatus::Visitor => {
+                        (IconName::CircleUser, cx.theme().muted_foreground)
                     }
-                    _ => cx.theme().warning,
+                    _ => (IconName::TriangleAlert, cx.theme().warning),
                 };
-                services = services.child(
-                    h_flex()
-                        .gap_1p5()
+                let service = h_flex().gap_1p5();
+                services = services.child(if tiny {
+                    service
+                        .child(Icon::new(icon).size_3p5().text_color(color))
+                        .child(name)
+                } else {
+                    service
                         .child(div().size_1p5().rounded_full().bg(color))
                         .child(name)
                         .child(
                             div()
                                 .text_color(muted_on_tint(cx))
                                 .child(tr(status.label())),
-                        ),
-                );
+                        )
+                });
             }
+            let summary = connection_summary(app);
             accounts = accounts
-                .accessibility_label(format!("{}: {}", tr("Accounts"), connection_summary(app)))
+                .accessibility_label(format!("{}: {summary}", tr("Accounts")))
+                .when(tiny, |button| {
+                    button.tooltip(format!("{}\n{summary}", tr("Accounts")))
+                })
                 .child(services)
                 .child(Icon::new(IconName::ChevronRight).size_3());
         } else {
