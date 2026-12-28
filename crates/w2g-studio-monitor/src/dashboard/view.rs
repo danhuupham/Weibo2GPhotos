@@ -118,10 +118,10 @@ impl Render for DashboardPane {
         let placeholder = cx.theme().skeleton;
         let viewport = content_viewport(window);
         let wide = viewport.width >= px(900.);
-        // Keep the proven compact footprint at large text sizes; the new cap
-        // limits sparse charts on roomy desktops without obscuring their ticks.
+        // Reserve room for the summary, wrapped chart heading and window chrome.
+        // A tall status list may stretch the panel, but not the plot past the footer.
         let rem = window.rem_size();
-        let plot_height = (viewport.height - rem * 26.).clamp(rem * 7., CHART_PLOT_HEIGHT);
+        let plot_height = (viewport.height - rem * 24.).clamp(rem * 7., CHART_PLOT_HEIGHT);
         let is_new = self.app.as_ref().is_some_and(|app| !app.db_exists);
         let mut body = v_flex().gap_4().px_5().pt_4().pb_5();
         if let Some(app) = &self.app {
@@ -177,12 +177,11 @@ impl Render for DashboardPane {
                     div()
                         .flex()
                         .gap_4()
-                        .when_else(wide, Styled::items_start, Styled::flex_col)
+                        .items_stretch()
+                        .when(!wide, Styled::flex_col)
                         .child(
-                            v_flex()
-                                .when(wide, Styled::flex_1)
-                                .min_w_0()
-                                .child(self.chart(&entity, plot_height, cx)),
+                            self.chart(&entity, plot_height, cx)
+                                .when(wide, Styled::flex_1),
                         )
                         .child(
                             photo_status(overview, loading, placeholder, &entity, cx).when(

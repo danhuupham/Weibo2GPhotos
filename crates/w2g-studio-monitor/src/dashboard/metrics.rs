@@ -2,9 +2,8 @@ use super::view::route_control;
 use super::{DashboardPane, RANGES};
 use gpui::prelude::*;
 use gpui::{App, Div, Entity, ParentElement, Pixels, Role, Stateful, Styled, div, px, rems};
-use gpui_component::button::{Button, ButtonGroup};
+use gpui_component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_component::chart::{BarChart, PieChart};
-use gpui_component::group_box::{GroupBox, GroupBoxVariants};
 use gpui_component::skeleton::Skeleton;
 use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable, h_flex, v_flex};
@@ -16,12 +15,32 @@ use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::route::{PHOTO_STATUSES, StudioRoute, Workspace};
 use w2g_studio_core::theme::{muted_on_tint, numeric_font_in, section_title};
 
+// Put the outline on the flex item itself so both panels stretch with the row.
+fn dashboard_panel(id: &'static str, cx: &App) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .debug_selector(move || id.into())
+        .min_w_0()
+        .gap_2()
+        .p_3()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+        .text_color(cx.theme().group_box_foreground)
+}
+
 impl DashboardPane {
-    pub(super) fn chart(&self, entity: &Entity<Self>, height: Pixels, cx: &App) -> GroupBox {
+    pub(super) fn chart(&self, entity: &Entity<Self>, height: Pixels, cx: &App) -> Stateful<Div> {
         let range_pane = entity.clone();
+        let accent = cx.theme().list_highlight_foreground;
         let ranges = ButtonGroup::new("dashboard-chart-ranges")
             .small()
-            .compact()
+            .ghost()
+            .flex_none()
+            .p_0p5()
+            .gap_0p5()
+            .rounded_lg()
+            .bg(cx.theme().muted)
             .children(RANGES.into_iter().map(|range @ (label, days, hours)| {
                 let selected = range == self.range;
                 let step = upload_step_minutes(upload_window_minutes(days, hours));
@@ -30,14 +49,19 @@ impl DashboardPane {
                     None => message("{} days · {} h per bar", &[&days, &(step / 60)]),
                 };
                 Button::new(label)
+                    .w_10()
+                    .h_7()
+                    .px_1()
+                    .rounded_md()
                     .label(label)
                     .tooltip(hint)
                     .selected(selected)
                     .aria_selected(selected)
                     .when(selected, |button| {
                         button
-                            .bg(cx.theme().primary)
-                            .text_color(cx.theme().primary_foreground)
+                            .bg(cx.theme().muted.blend(accent.opacity(0.16)))
+                            .text_color(accent.blend(cx.theme().foreground.opacity(0.25)))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
                     .debug_selector(move || format!("dashboard-chart-{label}"))
             }))
@@ -59,10 +83,7 @@ impl DashboardPane {
                 .iter()
                 .fold(0_i64, |sum, bucket| sum.saturating_add(bucket.count.max(0)))
         });
-        let mut plot = GroupBox::new()
-            .outline()
-            .id("dashboard-upload-activity")
-            .content_style(gpui::StyleRefinement::default().gap_2().p_3())
+        let mut plot = dashboard_panel("dashboard-upload-activity", cx)
             .child(
                 div()
                     .flex()
@@ -398,24 +419,18 @@ pub(super) fn photo_status(
     placeholder: gpui::Hsla,
     entity: &Entity<DashboardPane>,
     cx: &App,
-) -> Div {
-    let wrapper = v_flex().debug_selector(|| "dashboard-photo-status".to_owned());
-    let widget = GroupBox::new()
-        .outline()
-        .id("dashboard-status-panel")
-        .content_style(gpui::StyleRefinement::default().gap_2().p_3())
-        .child(section_title(tr("Photo status")));
+) -> Stateful<Div> {
+    let widget =
+        dashboard_panel("dashboard-photo-status", cx).child(section_title(tr("Photo status")));
     let Some(summary) = summary else {
         if loading {
-            return wrapper.child(widget.child(photo_status_placeholder(placeholder)));
+            return widget.child(photo_status_placeholder(placeholder));
         }
-        return wrapper.child(
-            widget.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(tr("No status data yet.")),
-            ),
+        return widget.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(tr("No status data yet.")),
         );
     };
     let mut rows: Vec<_> = summary
@@ -435,96 +450,94 @@ pub(super) fn photo_status(
         .iter()
         .filter(|(_, n)| *n > 0)
         .map(|(key, n)| (*n as f32, status_color(key, cx)));
-    wrapper.child(
-        widget
-            .child(
-                h_flex()
-                    .justify_between()
-                    .flex_wrap()
-                    .child(total_line(
-                        "dashboard-library-total",
-                        total,
-                        tr("Total photos"),
+    widget
+        .child(
+            h_flex()
+                .justify_between()
+                .flex_wrap()
+                .child(total_line(
+                    "dashboard-library-total",
+                    total,
+                    tr("Total photos"),
+                    cx,
+                ))
+                .when(total > 0, |ring| {
+                    ring.child(
+                        div().size_20().child(
+                            PieChart::new(slices)
+                                .value(|(n, _)| *n)
+                                .color(|(_, color)| *color)
+                                .appear(false)
+                                .interactive(false)
+                                .inner_radius_ratio(0.72),
+                        ),
+                    )
+                }),
+        )
+        .child(
+            v_flex()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .pt_1()
+                .children(rows.into_iter().map(|(key, count)| {
+                    let percent = 100.0 * count as f64 / total.max(1) as f64;
+                    let share = if count > 0 && percent < 0.1 {
+                        "<0.1%".to_owned()
+                    } else {
+                        format!("{percent:.1}%")
+                    };
+                    let status = PHOTO_STATUSES
+                        .iter()
+                        .find(|(id, _)| *id == key)
+                        .map_or(key, |(_, label)| tr(label));
+                    let count = number(count);
+                    route_control(
+                        entity,
+                        format!("photo-status-{key}"),
+                        format!("{status}: {count} ({share})"),
+                        StudioRoute::PhotosStatus(key.into()),
+                        cx,
+                    )
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1p5()
+                    .min_h_7()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .text_sm()
+                    .child(
+                        div()
+                            .flex_none()
+                            .size_2()
+                            .rounded_full()
+                            .bg(status_color(key, cx)),
+                    )
+                    .child(div().flex_1().min_w_0().child(status.to_owned()))
+                    .child(
+                        numeric_font_in(div(), cx)
+                            .flex_none()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(count),
+                    )
+                    .child(numeric_font_in(
+                        div()
+                            .debug_selector(|| format!("photo-status-share-{key}"))
+                            .flex_none()
+                            .text_right()
+                            .w_16()
+                            .text_color(muted_on_tint(cx))
+                            .child(share),
                         cx,
                     ))
-                    .when(total > 0, |ring| {
-                        ring.child(
-                            div().size_20().child(
-                                PieChart::new(slices)
-                                    .value(|(n, _)| *n)
-                                    .color(|(_, color)| *color)
-                                    .appear(false)
-                                    .interactive(false)
-                                    .inner_radius_ratio(0.72),
-                            ),
-                        )
-                    }),
-            )
-            .child(
-                v_flex()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .pt_1()
-                    .children(rows.into_iter().map(|(key, count)| {
-                        let percent = 100.0 * count as f64 / total.max(1) as f64;
-                        let share = if count > 0 && percent < 0.1 {
-                            "<0.1%".to_owned()
-                        } else {
-                            format!("{percent:.1}%")
-                        };
-                        let status = PHOTO_STATUSES
-                            .iter()
-                            .find(|(id, _)| *id == key)
-                            .map_or(key, |(_, label)| tr(label));
-                        let count = number(count);
-                        route_control(
-                            entity,
-                            format!("photo-status-{key}"),
-                            format!("{status}: {count} ({share})"),
-                            StudioRoute::PhotosStatus(key.into()),
-                            cx,
-                        )
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_1p5()
-                        .min_h(rems(2.25))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(gpui::transparent_black())
-                        .text_sm()
-                        .child(
-                            div()
-                                .flex_none()
-                                .size_2()
-                                .rounded_full()
-                                .bg(status_color(key, cx)),
-                        )
-                        .child(div().flex_1().min_w_0().child(status.to_owned()))
-                        .child(
-                            numeric_font_in(div(), cx)
-                                .flex_none()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(count),
-                        )
-                        .child(numeric_font_in(
-                            div()
-                                .debug_selector(|| format!("photo-status-share-{key}"))
-                                .flex_none()
-                                .text_right()
-                                .w_16()
-                                .text_color(muted_on_tint(cx))
-                                .child(share),
-                            cx,
-                        ))
-                        .child(
-                            Icon::new(IconName::ChevronRight)
-                                .size_3()
-                                .text_color(cx.theme().muted_foreground),
-                        )
-                    })),
-            ),
-    )
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size_3()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                })),
+        )
 }
 
 fn photo_status_placeholder(fill: gpui::Hsla) -> Stateful<Div> {
@@ -544,7 +557,7 @@ fn photo_status_placeholder(fill: gpui::Hsla) -> Stateful<Div> {
         .child(v_flex().children((0..3).map(|_| {
             h_flex()
                 .w_full()
-                .h(rems(2.25))
+                .h_7()
                 .px_1()
                 .child(div().w_20().h_2().rounded_md().bg(fill))
         })))

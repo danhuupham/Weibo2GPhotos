@@ -162,8 +162,11 @@ The four library totals share the summary region. **Uploaded total** is the
 current library-wide uploaded count. **Failed photos** shows the count needing
 attention, with filtered photos counted separately. Select a total with the
 mouse or keyboard to open the corresponding Photos filter, Issues, or Albums.
-Use **Upload activity** to change the chart range. The selected button uses
-the theme's primary fill. Each button's tooltip and accessible description give
+**Upload activity** and **Photo status** share the same top and bottom edges
+when side by side. In narrow windows they stack at their natural heights.
+Use the equal-width range buttons in **Upload activity** to change the chart
+range. A tinted background and heavier label mark the selection. Each
+button's tooltip and accessible description give
 the full range and the time per bar, using the same interval as the query.
 **Uploaded in this range** sums the uploads in the visible time slots. Hover
 over a bar to inspect its count. Assistive technology can read every plotted

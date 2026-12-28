@@ -341,7 +341,13 @@ fn dashboard_plot_fits_beside_status_at_each_preset(cx: &mut gpui::TestAppContex
         pane.overview = Some(overview);
         cx.notify();
     });
-    for (width, height, size) in [(960., 560., 18), (1280., 720., 16), (1600., 900., 14)] {
+    for (width, height, size) in [
+        (960., 560., 14),
+        (960., 560., 16),
+        (960., 560., 18),
+        (1280., 720., 16),
+        (1600., 900., 14),
+    ] {
         for language in [Language::En, Language::Vi] {
             for scheme in [theme::Preference::Light, theme::Preference::Dark] {
                 cx.update(|window, app| {
@@ -356,6 +362,32 @@ fn dashboard_plot_fits_beside_status_at_each_preset(cx: &mut gpui::TestAppContex
                 cx.run_until_parked();
                 let plot = cx.debug_bounds("dashboard-upload-plot").unwrap();
                 let status = cx.debug_bounds("dashboard-photo-status").unwrap();
+                let activity = cx.debug_bounds("dashboard-upload-activity").unwrap();
+                assert_eq!(activity.top(), status.top());
+                assert_eq!(
+                    activity.bottom(),
+                    status.bottom(),
+                    "{width}x{height}, {language:?}, {size}px"
+                );
+                let ranges = [
+                    "dashboard-chart-12H",
+                    "dashboard-chart-24H",
+                    "dashboard-chart-3D",
+                    "dashboard-chart-6D",
+                    "dashboard-chart-12D",
+                    "dashboard-chart-24D",
+                    "dashboard-chart-72D",
+                ]
+                .map(|selector| cx.debug_bounds(selector).expect(selector));
+                assert!(
+                    ranges.windows(2).all(|pair| {
+                        pair[0].size == pair[1].size
+                            && pair[0].top() == pair[1].top()
+                            && pair[0].right() < pair[1].left()
+                    }),
+                    "{width}x{height}, {language:?}: {ranges:?}"
+                );
+                assert!(ranges[0].left() > activity.left() && ranges[6].right() < activity.right());
                 let summary = cx.debug_bounds("dashboard-metric-0").unwrap();
                 let annotation = cx.debug_bounds("dashboard-range-total").unwrap();
                 assert!(summary.bottom() < annotation.top() && summary.bottom() < status.top());
@@ -366,10 +398,11 @@ fn dashboard_plot_fits_beside_status_at_each_preset(cx: &mut gpui::TestAppContex
                 let short = cx.debug_bounds("photo-status-share-pending").unwrap();
                 assert_eq!(long.left(), short.left());
                 assert!(long.right() <= status.right());
+                let footer = cx.debug_bounds("studio-status-bar").unwrap();
                 assert!(
                     plot.size.height > px(0.)
                         && plot.size.height <= CHART_PLOT_HEIGHT
-                        && plot.bottom() <= px(height),
+                        && plot.bottom() <= footer.top(),
                     "{plot:?} at {width}x{height}, {language:?}, {scheme:?}, {size}px"
                 );
             }
@@ -469,9 +502,14 @@ fn kit_dashboard_chart_controls_keep_exact_range(cx: &mut gpui::TestAppContext) 
         cx.update(|window, app| {
             window.draw(app).clear(app);
             let bounds = bounds.scale(window.scale_factor());
-            window.painted_quads().iter().any(|quad| {
-                quad.bounds == bounds && quad.background.as_solid() == Some(app.theme().primary)
-            })
+            let tint = app
+                .theme()
+                .muted
+                .blend(app.theme().list_highlight_foreground.opacity(0.16));
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.bounds == bounds && quad.background.as_solid() == Some(tint))
         })
     };
     assert_eq!(pane.read_with(cx, |pane, _| pane.range), DEFAULT_RANGE);
