@@ -14,5 +14,6 @@
 - Use [scoped checks](CONTRIBUTING.md#development-tools), add regression tests,
   update affected docs, and run `cargo gate` before pushing (docs-only:
   `cargo gate --docs-only`). Require applicable CI before merging.
-- Follow [GitHub flow](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
-  Never force-push or publish private data.
+- Use [Conventional Commits for commits and PR titles](CONTRIBUTING.md#publish-a-pull-request).
+  Follow [GitHub flow](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md); never
+  force-push or publish private data.
