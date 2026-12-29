@@ -115,7 +115,7 @@ jobs:
           cache-on-failure: true
 
       - name: Install dependency check tools
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-machete, cargo-deny
 
@@ -134,7 +134,7 @@ jobs:
       - *rust
       - *cargo-cache
       - name: Install nextest
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: nextest
 
@@ -242,7 +242,7 @@ jobs:
       - *rust
       - *cargo-cache
       - name: Install cargo-deny
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-deny@0.22.3
       - name: Check Linux Studio dependency advisories and licenses
