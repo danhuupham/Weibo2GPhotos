@@ -201,6 +201,52 @@ fn assert_off_page_cover_visible(
 }
 
 #[gpui::test]
+fn profile_selection_and_refresh_defer_large_album_ranking_until_cover(cx: &mut TestAppContext) {
+    const LARGE: &str = "Large album";
+    let (_home, db_path, albums, cx) =
+        open_cover_fixture(cx, &[("Empty album", "500001"), (LARGE, "500002")])
+            .expect("open album fixture");
+    seed_album_photos(&db_path, LARGE, "500002", "large", 1_501).expect("seed large album");
+    let album_num = ReadOnlyDb::open(&db_path)
+        .expect("read fixture")
+        .album_num_for_name(LARGE)
+        .expect("read album number")
+        .expect("large album");
+    albums.update(cx, |pane, _| {
+        pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
+    });
+
+    let assert_profile = |pane: &AlbumsPane, _: &gpui::App| {
+        assert_eq!(pane.stage, Stage::Profile);
+        assert_eq!(pane.selected.as_deref(), Some(LARGE));
+        assert!(!pane.covers.loading && pane.covers.focus_error.is_none());
+        assert_eq!(pane.unbound_binding_target(), Some(album_num));
+        assert!(pane.covers.focused.picker.albums.is_empty());
+        assert!(pane.covers.thumbnail_queue.is_empty());
+        assert!(pane.covers.thumbnails.is_empty());
+    };
+    click_cover_control(cx, "album-stage-1");
+    click_cover_control(cx, "album-roster-row-1");
+    albums.read_with(cx, assert_profile);
+    albums.update_in(cx, AlbumsPane::refresh);
+    cx.run_until_parked();
+    albums.read_with(cx, assert_profile);
+
+    click_cover_control(cx, "album-stage-0");
+    let last_page = albums.read_with(cx, |pane, _| 1_501usize.div_ceil(pane.covers.page_size));
+    click_cover_page(cx, last_page);
+    assert!(cx.debug_bounds("cover-candidate-1501").is_some());
+
+    // Returning to the same album restores its page, even after a Profile refresh.
+    click_cover_control(cx, "album-stage-1");
+    albums.read_with(cx, assert_profile);
+    albums.update_in(cx, AlbumsPane::refresh);
+    cx.run_until_parked();
+    click_cover_control(cx, "album-stage-0");
+    assert!(cx.debug_bounds("cover-candidate-1501").is_some());
+}
+
+#[gpui::test]
 fn cover_pagination_reaches_every_candidate_resets_on_album_switch_and_keeps_saved_cover(
     cx: &mut TestAppContext,
 ) {

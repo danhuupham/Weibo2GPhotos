@@ -24,6 +24,22 @@ impl AlbumsPane {
         self.covers.notice = Some(result);
     }
 
+    pub(crate) fn cover_stage_changed(&mut self, cx: &mut Context<'_, Self>) {
+        if self.stage == Stage::Profile {
+            // Keep the binding and page position, not a whole album of ranked photos.
+            self.covers.focused.picker = Default::default();
+            self.queue_thumbnails(cx);
+            if !self.covers.loading && self.covers.focus_error.is_none() {
+                self.check_visible_destination(cx);
+                return;
+            }
+        } else {
+            // Profile's primary binding is not a loaded gallery or a year-slot binding.
+            self.covers.focused = FocusedCovers::default();
+        }
+        self.load_covers(cx);
+    }
+
     pub(crate) fn load_covers(&mut self, cx: &mut Context<'_, Self>) {
         self.covers.generation = self.covers.generation.wrapping_add(1);
         let generation = self.covers.generation;
@@ -40,9 +56,10 @@ impl AlbumsPane {
         self.covers.loading = name.is_some();
         let Some(name) = name else { return };
         let picker = self.runtime.picker();
+        let stage = self.stage;
         let task = cx.background_spawn(async move {
             let focused = if picker.db_path.is_file() {
-                read_focused(&picker, &name)
+                read_focused(&picker, &name, stage)
             } else {
                 Ok(FocusedCovers::default())
             };
@@ -71,6 +88,11 @@ impl AlbumsPane {
     }
 
     fn set_cover_focus(&mut self, focus: FocusedCovers, cx: &mut Context<'_, Self>) {
+        if self.stage == Stage::Profile {
+            self.covers.focused = focus;
+            self.check_visible_destination(cx);
+            return;
+        }
         let previous_target = self.covers.target;
         let target = focus
             .targets()
@@ -384,32 +406,36 @@ impl AlbumsPane {
 fn read_focused(
     picker: &w2g_sync::maint::cover_picker::PickerState,
     name: &str,
+    stage: Stage,
 ) -> Result<FocusedCovers, w2g_sync::maint::cover_picker::CoverError> {
     let db = ReadOnlyDb::open_for(&picker.db_path, "studio-cover-binding")?;
-    let album_num = db.album_num_for_name(name)?;
-    let primary_id = db.get_album_id(name)?.filter(|id| !id.trim().is_empty());
-    let shard_ids = db
-        .get_album_shards(name)?
-        .into_iter()
-        .filter(|s| !s.album_id.trim().is_empty())
-        .map(|s| (s.start_year, s.album_id))
-        .collect();
-    let applied_covers = album_num
-        .map(|num| db.query_album_covers(Some(num)))
-        .transpose()?
-        .unwrap_or_default()
+    let mut focus = FocusedCovers {
+        album_num: db.album_num_for_name(name)?,
+        primary_id: db.get_album_id(name)?.filter(|id| !id.trim().is_empty()),
+        ..Default::default()
+    };
+    let Some(num) = focus.album_num else {
+        return Ok(focus);
+    };
+    let covers = match stage {
+        Stage::Profile => db.query_album_cover(num, i32::MIN)?.into_iter().collect(),
+        Stage::Covers => {
+            focus.shard_ids = db
+                .get_album_shards(name)?
+                .into_iter()
+                .filter(|s| !s.album_id.trim().is_empty())
+                .map(|s| (s.start_year, s.album_id))
+                .collect();
+            focus.picker = albums_payload(&db, Some(name), 0)?;
+            db.query_album_covers(Some(num))?
+        }
+    };
+    focus.applied_covers = covers
         .into_iter()
         .filter_map(|r| {
             let (album, cover) = r.confirmed_cover_receipt()?;
             Some((r.start_year, (album.to_owned(), cover.to_owned())))
         })
         .collect();
-    let picker = albums_payload(&db, Some(name), 0)?;
-    Ok(FocusedCovers {
-        album_num,
-        primary_id,
-        shard_ids,
-        applied_covers,
-        picker,
-    })
+    Ok(focus)
 }

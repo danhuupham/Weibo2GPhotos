@@ -211,7 +211,9 @@ sticker, so the owner picks the cover visually in Desktop Studio.
 - `ReadOnlyDb::query_cover_targets` reads the configured targets and picks
   together. In the same snapshot it scans only the focused album's uploaded
   photos once, ranking the primary album and each year shard separately.
-  Studio requests all eligible candidates for the focused album (zero limit).
+  Studio requests all eligible candidates for the focused album (zero limit)
+  only in **Cover**. Selecting or refreshing an album in **Profile** reads
+  the primary binding and cover receipt without ranking photos.
   The CLI and default [picker](../../crates/w2g-sync/src/maint/cover_picker.rs)
   still return up to 36 photos per target. Other albums have no candidate rows.
 - The candidates of a target are its uploaded photos, ordered by highest photo
