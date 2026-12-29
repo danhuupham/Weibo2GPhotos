@@ -577,7 +577,7 @@ capability check, not native Studio layout, keyboard workflow, tray or
 active-job shutdown evidence. The separate guard tests use stand-ins and
 send no input.
 
-A separate optional native demo job reuses the minimized Studio smoke's
+On the same guarded VM, the native demo reuses the minimized Studio smoke's
 locally installed Framework UI Automation client and MTA preflight before
 building and launching the real Studio GPUI
 window with the disposable Normal fixture at a requested logical 960×560

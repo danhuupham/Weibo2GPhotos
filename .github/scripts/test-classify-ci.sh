@@ -108,4 +108,47 @@ echo unknown >docs/example.txt
 unknown=$(commit_fixture unknown)
 assert_classification full pull_request "$base" "$unknown" 'unknown path under docs'
 
+
+# Project-authored, regular Markdown uses the existing docs+fixture gate.
+git checkout -q --detach "$base"
+mkdir -p .agents/skills/{dev/references,auth-and-verify,library-ops,sync-ops}
+echo guide >AGENTS.md
+for skill in dev auth-and-verify library-ops sync-ops; do
+  echo guide >".agents/skills/$skill/SKILL.md"
+done
+echo recipe >.agents/skills/dev/references/change-recipes.md
+guides=$(commit_fixture guides)
+assert_classification docs pull_request "$base" "$guides" 'owned guide Markdown'
+assert_classification docs push "$base" "$guides" 'owned guide Markdown push'
+
+mkdir -p crates/example/src
+echo changed >crates/example/src/lib.rs
+mixed_guides=$(commit_fixture mixed-guides)
+assert_classification rust pull_request "$base" "$mixed_guides" 'guide with Rust still runs Rust CI'
+echo changed >.github/workflows/example.yml
+guide_tooling=$(commit_fixture guide-tooling)
+assert_classification full pull_request "$base" "$guide_tooling" 'guide with changed workflow'
+
+for path in .agents/skills/gpui-kit/SKILL.md .agents/skills/dev/references/example.sh \
+  .agents/skills/unknown/SKILL.md; do
+  git checkout -q --detach "$guides"
+  mkdir -p "$(dirname -- "$path")"
+  echo changed >"$path"
+  change=$(commit_fixture unknown-guide)
+  assert_classification full pull_request "$guides" "$change" "excluded guide path: $path"
+done
+
+git checkout -q --detach "$guides"
+git mv AGENTS.md .agents/skills/dev/references/other.md
+moved_guide=$(commit_fixture moved-guide)
+assert_classification full pull_request "$guides" "$moved_guide" 'owned guide rename'
+git checkout -q --detach "$guides"
+git rm -q AGENTS.md
+removed_guide=$(commit_fixture removed-guide)
+assert_classification full pull_request "$guides" "$removed_guide" 'owned guide deletion'
+git checkout -q --detach "$guides"
+git update-index --add --cacheinfo "120000,$link,.agents/skills/dev/references/link.md"
+git commit -qm guide-link
+assert_classification full pull_request "$guides" "$(git rev-parse HEAD)" 'owned guide symlink'
+
 echo 'CI classifier fixtures passed'
