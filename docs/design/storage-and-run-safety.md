@@ -64,6 +64,9 @@ indexed scans.
   inside `BEGIN IMMEDIATE` transactions. Short-lived writers alongside `sync`
   serialize through the busy timeout instead of failing, provided batch
   transactions stay short.
+- Photo lookups by `(uid, pid)` and photo upserts reuse prepared SQL statements
+  on each connection. Every execution binds fresh values; no photo rows are
+  cached across transactions.
 - `ReadOnlyPool` is a bounded pool of read-only connections, checked out per
   query inside a `BEGIN`/`COMMIT` read snapshot. It invalidates idle connections
   on file removal or read errors. Read-only WAL access may create `-wal`/`-shm`

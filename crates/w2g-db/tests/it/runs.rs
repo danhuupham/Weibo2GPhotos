@@ -24,15 +24,26 @@ use crate::support::{raw_sqlite, sample_job_run, seed_uploaded_album_photo};
 fn test_job_runs_history_is_bounded() {
     let dir = TempDir::new().unwrap();
     let db = SyncDatabase::open(dir.path().join("state.sqlite3")).unwrap();
-    for i in 0..JOB_RUNS_RETENTION + 2 {
-        db.job_runs
-            .insert(&sample_job_run(&format!("run {i}")))
-            .unwrap();
+    // Seed just below the limit in one commit, then exercise real inserts at and above it.
+    let seeded = JOB_RUNS_RETENTION - 1;
+    let inserted = raw_sqlite(&db.db_path)
+        .execute(
+            "WITH RECURSIVE runs(n) AS (VALUES (0) UNION ALL SELECT n + 1 FROM runs WHERE n + 1 < ?1)
+             INSERT INTO job_runs (kind, outcome, ok, started_at, finished_at, summary)
+             SELECT 'search_and_trash', 'completed', 1, '2026-12-23 10:00:00', '2026-12-23 10:01:00',
+                    'run ' || n FROM runs ORDER BY n",
+            [seeded],
+        )
+        .unwrap();
+    assert_eq!(i64::try_from(inserted).unwrap(), seeded);
+    for oldest in 0..=2 {
+        let newest = format!("run {}", seeded + oldest);
+        db.job_runs.insert(&sample_job_run(&newest)).unwrap();
+        let rows = db.job_runs.recent(usize::MAX).unwrap();
+        assert_eq!(i64::try_from(rows.len()).unwrap(), JOB_RUNS_RETENTION);
+        assert_eq!(rows[0].summary, newest);
+        assert_eq!(rows.last().unwrap().summary, format!("run {oldest}"));
     }
-    let rows = db.job_runs.recent(usize::MAX).unwrap();
-    assert_eq!(i64::try_from(rows.len()).unwrap(), JOB_RUNS_RETENTION);
-    assert_eq!(rows[0].summary, format!("run {}", JOB_RUNS_RETENTION + 1));
-    assert_eq!(rows.last().unwrap().summary, format!("run {}", 2));
 }
 
 #[test]
