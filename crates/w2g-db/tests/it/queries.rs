@@ -158,17 +158,21 @@ fn overview_recent_runs_keeps_newest_50() {
     let db_path = dir.path().join("recent_runs.sqlite3");
     let db = SyncDatabase::open(&db_path).unwrap();
 
-    let mut ids = Vec::new();
-    for _ in 0..55 {
-        ids.push(db.runs.start_sync_run(Some("watch")).unwrap());
-    }
+    raw_sqlite(&db_path)
+        .execute_batch(
+            "WITH RECURSIVE runs(id) AS (VALUES (1) UNION ALL SELECT id + 1 FROM runs WHERE id < 54)
+             INSERT INTO sync_runs (run_id, started_at, mode, status)
+             SELECT id, '2026-12-23 10:00:00', 'watch', 'interrupted' FROM runs",
+        )
+        .unwrap();
+    let newest = db.runs.start_sync_run(Some("watch")).unwrap();
+    assert_eq!(newest, 55);
 
     let ro = ReadOnlyDb::open(&db_path).unwrap();
     let overview = ro.query_overview_summary().unwrap();
     assert_eq!(overview.recent_runs.len(), 50);
-    assert_eq!(overview.recent_runs[0].run_id, *ids.last().unwrap());
-    // Oldest kept run is the 6th started (50th newest) of the 55.
-    assert_eq!(overview.recent_runs[49].run_id, ids[5]);
+    assert_eq!(overview.recent_runs[0].run_id, newest);
+    assert_eq!(overview.recent_runs[49].run_id, 6);
 }
 
 fn seed_overview_and_stats_fixture(db: &SyncDatabase) -> Result<(), DbError> {

@@ -13,8 +13,7 @@ fn scheduled_search_shares_one_budget_and_rations_empty_collection_pages() {
             "Screenshots & recordings".to_owned(),
             "Fixture Docs".to_owned(),
         ];
-        record_budget_fixture(&db, "keyword", "dk-a");
-        record_budget_fixture(&db, "second-collection", "dk-b");
+        record_search_items(&db, [("keyword", "dk-a"), ("second-collection", "dk-b")]);
         let (backend, client) = search_fixture_backend(KeywordFixture::EndlessEmptyCollection);
         set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - available);
         let result = auto_trash_pass_with_sleep(&settings, &db.db_path, Some(&client), None, false)
@@ -102,9 +101,14 @@ fn collection_read_failures_skip_only_the_broken_collection() {
             "Screenshots & recordings".to_owned(),
             "Fixture Docs".to_owned(),
         ];
-        record_budget_fixture(&db, "kw-item", "dk-a");
-        record_budget_fixture(&db, "overlap-item", "dk-overlap");
-        record_budget_fixture(&db, "other-collection", "dk-b");
+        record_search_items(
+            &db,
+            [
+                ("kw-item", "dk-a"),
+                ("overlap-item", "dk-overlap"),
+                ("other-collection", "dk-b"),
+            ],
+        );
         let (backend, client) = search_fixture_backend(fixture);
         let result = search_and_trash_pass_with_sleep(
             &settings,
@@ -156,10 +160,7 @@ fn optional_read_failures_preserve_completed_sources_or_cancel_explicitly() {
                 "Screenshots & recordings".to_owned(),
                 "Fixture Docs".to_owned(),
             ];
-            record_budget_fixture(&db, "kw-item", "dk-a");
-            record_budget_fixture(&db, "overlap-item", "dk-overlap");
-            record_budget_fixture(&db, "col-only-item", "dk-col-only");
-            record_budget_fixture(&db, "second-col-item", "dk-b");
+            record_search_items(&db, OVERLAPPING_SEARCH_ITEMS);
 
             let (backend, client) = search_fixture_backend(mode);
             let stop = Arc::new(StopEvent::new());
@@ -262,8 +263,7 @@ fn malformed_required_keyword_does_not_prevent_an_independent_collection() {
     let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
     settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
     settings.search_trash.collections = vec!["Screenshots & recordings".to_owned()];
-    record_budget_fixture(&db, "keyword", "dk-a");
-    record_budget_fixture(&db, "collection", "dk-b");
+    record_search_items(&db, [("keyword", "dk-a"), ("collection", "dk-b")]);
     let (backend, client) = search_fixture_backend(KeywordFixture::MalformedAfterFirst);
     let result =
         search_and_trash_pass_with_sleep(&settings, &db.db_path, Some(&client), false, None, false)
@@ -332,8 +332,10 @@ fn scheduled_both_applies_only_authorized_archive_when_search_is_quota_blocked()
         settings.search_trash.scheduled_archive_allow_all_albums = true;
         settings.search_trash.scheduled_search_allow_all_albums = true;
         settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
-        record_budget_fixture(&db, "keyword", "dk1");
-        record_budget_fixture(&db, "archive", "fixture-archive-only");
+        record_search_items(
+            &db,
+            [("keyword", "dk1"), ("archive", "fixture-archive-only")],
+        );
         set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - available);
         let backend = Arc::new(MockFeMaintenanceBackend {
             archive_keys: Mutex::new(vec!["fixture-archive-only".to_owned()]),
