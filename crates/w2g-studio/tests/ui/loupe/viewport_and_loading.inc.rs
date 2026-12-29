@@ -33,8 +33,17 @@ fn loupe_image_is_bounded_by_the_actual_rectangular_viewport(cx: &mut TestAppCon
                 image,
                 "{width}×{height}: image {image:?}, well {well:?}"
             );
-            assert!(well.size.width - image.size.width <= px(2.));
-            assert!(well.size.height - image.size.height <= px(2.));
+            assert!(
+                well.size.width - image.size.width <= px(2.)
+                    || well.size.height - image.size.height <= px(2.)
+            );
+            assert!((image.center().x - well.center().x).abs() <= px(0.5));
+            assert!((image.center().y - well.center().y).abs() <= px(0.5));
+            assert!(
+                (image.size.width / image.size.height - source_width as f32 / source_height as f32)
+                    .abs()
+                    < 0.02
+            );
         }
     }
 }
@@ -144,14 +153,27 @@ fn loupe_keeps_its_frame_in_place_while_loading_or_switching_photos(cx: &mut Tes
             Rgba([30, 90, 180, 255]),
         ))]))
     };
-    let fallback = portrait(24, 48);
-    let preview = portrait(48, 96);
+    // The CDN and client resize independently, so the two ratios differ slightly.
+    let fallback = portrait(239, 360);
+    let preview = portrait(852, 1280);
 
     for [width, height] in [COMPACT_VIEWPORT, [1440., 900.]] {
         let (temp, _studio, pane, cx) = fixture(cx, [width, height]).expect("mount Loupe fixture");
         cx.simulate_accessibility_activation();
         open_first_tile(cx).expect("open first Inspect tile");
         load_fixture_detail(&temp, &pane, cx).expect("load offline photo detail");
+        let thumbnail_first = width == COMPACT_VIEWPORT[0];
+        pane.update(cx, |pane, cx| {
+            if thumbnail_first {
+                let key = pane.loupe.target.clone().unwrap();
+                pane.thumbnails.insert(key, Ok(Arc::clone(&fallback)));
+            } else {
+                pane.loupe.preview = Some(Ok(Arc::clone(&preview)));
+            }
+            cx.notify();
+        });
+        let before = loupe_layout(cx).unwrap();
+        let first_frame = cx.debug_bounds(LOUPE_IMAGE_SELECTOR).unwrap();
         pane.update(cx, |pane, cx| {
             let key = pane.loupe.target.clone().expect("open photo target");
             pane.thumbnails.insert(key, Ok(Arc::clone(&fallback)));
@@ -159,6 +181,8 @@ fn loupe_keeps_its_frame_in_place_while_loading_or_switching_photos(cx: &mut Tes
             cx.notify();
         });
         let ready = loupe_layout(cx).expect("ready Close, image well, and details rail");
+        assert_eq!(ready, before);
+        assert_eq!(cx.debug_bounds(LOUPE_IMAGE_SELECTOR), Some(first_frame));
         let image = cx
             .debug_bounds(LOUPE_IMAGE_SELECTOR)
             .expect("loaded portrait");
@@ -178,6 +202,11 @@ fn loupe_keeps_its_frame_in_place_while_loading_or_switching_photos(cx: &mut Tes
                 cx.notify();
             });
             assert_eq!(loupe_layout(cx), Some(ready), "{width}×{height}: {status}");
+            assert_eq!(
+                cx.debug_bounds(LOUPE_IMAGE_SELECTOR),
+                Some(image),
+                "the visible image edges must not move"
+            );
             (status, loupe_has_status(cx, "Status", status))
         });
 

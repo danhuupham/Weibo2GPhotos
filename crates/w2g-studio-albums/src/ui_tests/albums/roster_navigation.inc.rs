@@ -28,6 +28,13 @@ fn roster_keyboard_highlight_and_confirmation_keep_the_dirty_profile(cx: &mut Te
         pane.roster.read(cx).focus_handle(cx).focus(window, cx);
     });
     cx.run_until_parked();
+    let row = cx.debug_bounds("album-roster-row-0").unwrap();
+    let content = cx.debug_bounds("album-roster-content-0").unwrap();
+    assert_eq!(
+        row.right() - content.right(),
+        content.left() - row.left(),
+        "the active row should not reserve a trailing checkmark slot"
+    );
     cx.simulate_keystrokes("down");
     cx.run_until_parked();
     assert!(pane.read_with(cx, |pane, _| pane.selected.as_deref()
@@ -244,7 +251,8 @@ fn roster_held_and_deferred_actions_cannot_cross_workspace_or_modal_boundaries(
         pane.confirmation,
         Some(Confirmation::Discard { .. })
     )));
-    press_keyboard_key(cx, "enter").expect("default Cancel");
+    click_album_action(cx, "album-roster-row-1").expect("dismiss over the requested row");
+    assert!(cx.update(|window, app| pane.read(app).pane_focus.is_focused(window)));
     assert_roster_draft_retained(&pane, cx);
     assert_eq!(observed.get_config_sync(), before);
 }

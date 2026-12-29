@@ -117,8 +117,8 @@ or physical mixed-DPI monitor configuration.
 | `Ctrl+R` | Refresh Studio |
 | `Ctrl+S` | Save eligible album profile or current Settings edits |
 | `↑` / `↓`, `Enter`, `Esc` | Navigate Quick Launcher results, run the selection or close |
-| `Ctrl+F`, `Ctrl+←` / `Ctrl+→` | Focus search or change pages in Photos |
-| `←` / `→`, `Esc` | Inspect neighboring photos or close the viewer |
+| `Ctrl+F`, `←` / `→` or `Ctrl+←` / `Ctrl+→` | Focus search or change pages in Photos. Plain arrows still edit focused inputs. |
+| `←` / `→`, `Esc` | Inspect neighboring photos across pages or close the viewer |
 | `↑` / `↓`, `Enter`, `←` / `→`, `Esc` | Select an Album Status row, open details, pan columns or close details |
 | `F5` | Refresh Album Status or retry unavailable Photos picker choices |
 | `Page Up` / `Page Down` | Scroll focused review, lookup, feedback or notice content |
@@ -136,10 +136,10 @@ a dimmed backdrop that occludes pointer input, traps keyboard focus, blocks
 background workspace shortcuts, suppresses background form inputs and pickers
 against direct assistive edits while preserving draft text, selection and undo
 history, and exposes the dialog as modal (`aria-modal`)
-to assistive technology. **Keep editing** has visible initial focus; Escape
-keeps the draft and restores the previous input when available. Tab moves only
-between the two dialog actions, and clicking the backdrop does not dismiss the
-dialog. Holding Enter cannot carry a discard into the next confirmation. Quick
+to assistive technology. **Keep editing** has visible initial focus. Escape or
+clicking the backdrop keeps the draft and restores the previous input when
+available. Tab moves only between the two dialog actions. Holding Enter
+cannot carry a discard into the next confirmation. Quick
 Launcher hosts command search in a separate Kit dialog over the live workspace,
 dismisses on Escape or a backdrop click, and routes to the selected workspace
 or album; its sync actions use the same runtime as the visible controls. If you
@@ -185,7 +185,7 @@ current library-wide uploaded count. **Failed photos** shows the count needing
 attention, with filtered photos counted separately. Select a total with the
 mouse or keyboard to open the corresponding Photos filter, Issues, or Albums.
 **Upload activity** and **Photo status** share the same top and bottom edges
-when side by side. The chart grows with the window up to a 460-pixel plot;
+when side by side. The upload plot grows with the window up to 460 pixels tall;
 short windows use more compact cards and status rows. In narrow windows the
 panels stack at their natural heights.
 Use the equal-width range buttons in **Upload activity** to change the chart
@@ -200,8 +200,11 @@ visible. A small indicator beside the chart title marks the refresh; an
 unchanged status poll does not show it. A range with no cached overview uses
 loading placeholders while its data is read.
 **Photo status** shows the whole library across all chart ranges. Each row
-shows a count and its percentage of **Total photos**. Select a row to see
-those photos.
+shows a count and its percentage of **Total photos**. The ring grows into the
+space beside the total without crowding the rows. Hovering over a segment
+highlights its row and shows the exact count and share. Hovering over a row
+emphasizes its segment. Leaving the chart and legend clears the highlight,
+including when the pointer leaves the window. Select a row to see those photos.
 Scheduled watch, sync and cleanup times appear in **Activity** (`Ctrl+J`).
 **Pending** estimates time from the recent processing rate. For a backlog
 under one day it shows hours or minutes, with a minimum of one minute.
@@ -261,10 +264,10 @@ The single filter bar holds note search, searchable album and account pickers,
 status and sort dropdowns, **Reset filters** when a filter or non-default sort
 is active, and **Select page**. The album and account menus open below their
 controls. Press Escape to close a menu and keep the current filter. Use
-**Select** on a tile or **Select page** to show bulk actions in their own strip
-above the page summary and pagination controls. The grid refits its tiles
-without changing the page or selection. Shift-click
-extends a selection across the page. **Clear** and **Reset filters** return
+the round control in the top-right corner of a photo or **Select page** to
+show actions beside the pager without moving or resizing the grid. Click the
+rest of the photo to inspect it, Ctrl/Cmd-click to toggle it, or Shift-click
+to extend a selection across the page. **Clear selection** and **Reset filters** return
 keyboard focus to Photos. If you open Activity, open Quick Launcher, or leave
 Photos before releasing the mouse button, Studio cancels the click.
 By default each tile shows the album name when available. When sorting by
@@ -278,15 +281,21 @@ A keyboard-focused photo has a wider two-tone inset frame separate from the
 selection border; its tile and controls keep the same size.
 The preview is a Kit dialog with the filename and navigation controls in one
 header. Its recessed image area sits beside a scrollable metadata panel with
-independent Copy commands. Press Left or Right to inspect the neighboring
-result, or Escape for the original tile (or the Photos pane if the tile has
-disappeared).
+independent Copy commands. The thumbnail and full preview share the same
+centered frame when only raster rounding differs. Left/Right and the viewer's
+Previous/Next buttons continue across page boundaries and stop at the ends
+of the filtered results. If a resize changes the page size mid-turn, the
+viewer keeps the requested photo's position in the filtered results. Closing
+or replacing the viewer or changing filters cancels the pending turn.
+Escape or a backdrop click returns to the original tile, or to the Photos
+pane if that tile is no longer visible.
 Neither view changes the source file. Standard desktop windows size each page
 to complete rows that fit the visible gallery without scrolling; narrow or
 short windows wrap the filter controls cleanly and scroll results inside the
-pane. The Kit pager offers page buttons
-and ellipsis menus on wide layouts, compact previous/next controls on narrow
-layouts, and a page field for direct navigation. In the viewer, **Set as
+pane. The Kit pager offers page buttons and ellipsis menus when space allows.
+Compact layouts keep previous/next controls and the page field for direct
+navigation. Selection commands switch to labeled icons with tooltips when
+there is not enough room for text. In the viewer, **Set as
 cover** saves a local pick and requests an update to its exact Google Photos
 collection. In **Albums** → **Library** → **Cover**, picking only saves
 locally until you apply it.
@@ -295,22 +304,15 @@ locally until you apply it.
 counts include eligible photos on other pages. Use **Open trash** in Activity
 to open the Photos workspace filtered to trashed entries for recovery.
 
-**Review Archive** and **Review Trash** become available when at least one
-selected photo on the current page has uploaded status. The review lists the
-selected photos on that page, their tracked albums, and the number of distinct
-Google Photos items that can change. Hidden selections stay selected but are
-excluded. Two selected entries for the same remote photo count as one item.
-If a filter hides one of those entries, the visible entry is blocked even if
-the hidden entry is still selected. An item shared with an unselected tracked
-photo, or whose destination is also assigned to another saved album slot, is
-blocked. The preview checks
-local keys and bindings; it does not list albums added outside the app. The Kit
-dialog opens with Cancel focused. Cancel and Escape make no changes and
-return focus to the review opener when it is still available. Leaving Photos
-invalidates a pending review. Applying a reviewed or direct photo action
-focuses the persistent Photos pane as work starts, keeping keyboard shortcuts
-available if the selection controls disappear after success. If the checked
-selection or its saved bindings change, preview it again.
+**Archive** and **Trash** act immediately on selected uploads on the current
+page. They change the Google Photos library item, not just its album. Hidden
+selections are retained but excluded. Studio checks tracked owners and saved
+destinations in the background and rechecks them under the maintenance locks.
+Two selected entries for the same remote photo produce one remote operation.
+An unselected or hidden alias, a conflicting saved destination, or a changed
+binding blocks the affected action. Studio cannot detect albums added outside
+the app. Actions return focus to Photos at dispatch, disable repeat submission,
+and keep skipped or failed entries selected. The receipt reports the outcome.
 
 #### Albums
 
@@ -319,8 +321,10 @@ UID. Tab to the Kit roster and use Up/Down to highlight a saved profile; Enter
 or a click selects it. Highlighting does not replace the active saved profile.
 Switching with unsaved edits requires explicit confirmation. Changing the
 filter or refreshing remaps the roster cursor by exact title, not row position.
-The roster scales with text size. A segmented tab bar next to the album
-name switches between **Cover** and **Profile** at the top of each view.
+The roster scales with text size and marks the active profile by tint and
+label weight, without a second checkmark. A segmented tab bar next to the
+album name switches between **Cover** and **Profile**. Both tab bars use
+Kit's keyboard focus ring without underlining labels on pointer clicks.
 In **Profile**, **Screening and favorites** collapses
 under a disclosure button (auto-expanded when custom overrides are saved), and
 **Save profile** and **Revert** stay visible while the fields scroll. Name and
@@ -328,13 +332,15 @@ UID lookups (`find-uid` and `sino-vietnamese`) remain available from the CLI.
 
 The removal, discard, binding and cover-apply reviews are Kit
 modal dialogs with **Cancel** focused first. Tab and Shift+Tab stay inside the
-review until it closes. Escape and Cancel make no changes and return focus to
+review until it closes. Escape, Cancel and backdrop clicks make no changes and return focus to
 the opener when it is available, otherwise to the Albums pane. The review
 names the exact saved scope. Long details scroll inside the dialog without
 moving its actions; workspace or stage changes invalidate the review.
 Use the top bar to refresh the library. In **Cover**, click or activate any
-square photo tile to save it as the local cover. The grid uses the space
-below the target, binding and page controls. Progress and results share
+candidate to save it as the local cover. The grid fills the space below the
+target, binding and page controls with centered crops between 3:4 and 4:3,
+capped at the 300-pixel thumbnail edge. The local pick uses the same round
+corner checkmark as Photos. Progress and results share
 the action bar, so they do not move the tiles. Standard desktop windows fit
 each page of candidates on one screen. **Next** appears only when a second
 page exists. Changing albums or year slots resets to page 1. A saved cover
@@ -665,7 +671,7 @@ IDs and generated JPEGs. No account or existing library is needed.
   production read-only inventory with a scripted first-page source. They then
   seed known post-sync photo rows in that same temporary library and window
   (the separate core test below exercises actual sync orchestration). A hidden
-  alias blocks Apply; Cancel leaves the library untouched and restores focus.
+  alias blocks Archive and Trash without sending a request or changing the library.
   The test holds one dispatched Archive before the mock request to verify
   pending focus and retained selection without a mutation. Activity retains
   focus when that action settles. A subsequent held Unarchive is followed by
@@ -709,13 +715,13 @@ IDs and generated JPEGs. No account or existing library is needed.
 - The [first-sync recovery test](../../crates/w2g-sync/tests/it/first_sync_recovery.rs)
   saves two profiles, verifies and binds only the chosen destination with a
   mock provider, and runs a one-page sync through the production runner. It then
-  cancels an Archive review, archives and unarchives one uploaded item,
-  applies a reviewed Trash selection without affecting its unselected peer,
+  checks that local validation alone sends no request, archives and unarchives
+  one uploaded item, trashes it without affecting its unselected peer,
   and checks both a failed restore request and an accepted retry. The peer's
   library state and the other unbound profile remain unchanged. An accepted
   restore batch is not independent confirmation from Google Photos.
 - The existing [photo workspace tests](../../crates/w2g-studio/tests/ui/photos.rs)
-  check selections on other pages, Cancel, and the restore receipt.
+  check selection geometry, page scope, and the restore receipt.
 
 Run the portable service regression and, on a Studio-capable test build, the
 Studio tests:

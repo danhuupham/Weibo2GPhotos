@@ -40,6 +40,120 @@ fn activate_pager_button(
 }
 
 #[gpui::test]
+fn photos_and_loupe_arrows_cross_pages_without_wrapping_or_stealing_input(cx: &mut TestAppContext) {
+    let (temp, _studio, pane, cx) = fixture(cx, [1600., 900.]).unwrap();
+    let db = temp.path().join("empty.sqlite3");
+    let per_page = pane.read_with(cx, |pane, _| pane.filters.per_page);
+    seed_cleanup_pages(&db, per_page).unwrap();
+    pane.update_in(cx, |pane, window, cx| pane.refresh(window, cx));
+    cx.run_until_parked();
+    let first_page_end = pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.page_items().len() as i64, per_page);
+        photo_key(pane.page_items().last().unwrap())
+    });
+    cx.simulate_keystrokes("left right");
+    cx.run_until_parked();
+    let last = pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.filters.page, 2);
+        assert_eq!(pane.page_items().len(), 1);
+        photo_key(&pane.page_items()[0])
+    });
+    cx.simulate_keystrokes("left");
+    cx.run_until_parked();
+    assert_eq!(pane.read_with(cx, |pane, _| pane.filters.page), 1);
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    open_first_tile(cx).unwrap();
+    let assert_target = |cx: &mut VisualTestContext, page, expected: &PhotoKey| {
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.filters.page, page);
+            assert_eq!(pane.loupe.target.as_ref(), Some(expected));
+            assert!(pane.has_loupe_detail(&expected.0, &expected.1));
+        });
+    };
+    cx.simulate_keystrokes("right");
+    assert_target(cx, 2, &last);
+    cx.simulate_keystrokes("left");
+    assert_target(cx, 1, &first_page_end);
+    cx.simulate_keystrokes("right");
+    assert_target(cx, 2, &last);
+    let previous = cx.debug_bounds("kbd:←").unwrap();
+    cx.simulate_click(previous.center(), Modifiers::none());
+    assert_target(cx, 1, &first_page_end);
+    cx.simulate_keystrokes("escape ctrl-f right");
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        use gpui::Focusable as _;
+        let pane = pane.read(app);
+        assert!(pane.note.read(app).focus_handle(app).is_focused(window));
+        assert_eq!(pane.filters.page, 1);
+        assert!(!pane.dialog_is_open());
+    });
+}
+
+#[gpui::test]
+fn loupe_keeps_the_requested_photo_when_resize_replaces_a_pending_page(cx: &mut TestAppContext) {
+    let (temp, _studio, pane, cx) = fixture(cx, [860., 760.]).unwrap();
+    // The fixture seeds one extra item beyond the given page size.
+    seed_cleanup_pages(&temp.path().join("empty.sqlite3"), 24 - 1).unwrap();
+    pane.update_in(cx, |pane, window, cx| pane.refresh(window, cx));
+    cx.run_until_parked();
+    let twelfth = pane.update_in(cx, |pane, window, cx| {
+        assert_eq!(pane.filters.per_page, 12);
+        let key = photo_key(&pane.page_items()[11]);
+        pane.open_photo(key.0.clone(), key.1.clone(), window, cx);
+        key
+    });
+    cx.run_until_parked();
+
+    let turn_and_resize = |cx: &mut VisualTestContext, key: &'static str, width| {
+        // Dispatch without draining the executor: the new layout must queue a
+        // replacement query before the original page read can finish.
+        let turn = cx.update(|window, app| {
+            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), app);
+            assert!(pane.read(app).loading);
+            pane.read(app).query_id
+        });
+        cx.simulate_resize(size(px(width), px(560.)));
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            assert!(pane.read(app).loading);
+            assert_ne!(pane.read(app).query_id, turn);
+        });
+    };
+    turn_and_resize(cx, "right", 708.);
+    cx.run_until_parked();
+    let thirteenth = pane.read_with(cx, |pane, _| {
+        assert_eq!((pane.filters.page, pane.filters.per_page), (3, 6));
+        let key = photo_key(&pane.page_items()[0]);
+        assert!(pane.has_loupe_detail(&key.0, &key.1));
+        key
+    });
+
+    // With eight per page, photo 12 is in the middle, not at either edge.
+    turn_and_resize(cx, "left", 860.);
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!((pane.filters.page, pane.filters.per_page), (2, 8));
+        assert_eq!(photo_key(&pane.page_items()[3]), twelfth);
+        assert!(pane.has_loupe_detail(&twelfth.0, &twelfth.1));
+    });
+    cx.simulate_keystrokes("right");
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.loupe.target.as_ref(), Some(&thirteenth));
+    });
+
+    cx.simulate_keystrokes("right right right");
+    turn_and_resize(cx, "right", 708.);
+    cx.simulate_keystrokes("escape");
+    pane.read_with(cx, |pane, _| {
+        assert!(!pane.loading);
+        assert!(!pane.loupe_is_open());
+    });
+}
+
+#[gpui::test]
 fn kit_filters_and_pager_preserve_page_scoped_selection(cx: &mut TestAppContext) {
     use w2g_db::queries::PhotoSortOrder;
     use w2g_studio_core::{

@@ -348,7 +348,6 @@ impl StudioRoot {
     }
 
     fn render_album_navigation(&self, cx: &Context<'_, Self>) -> TabBar {
-        let focus_foreground = cx.theme().foreground;
         let selected = ALBUM_TABS
             .iter()
             .position(|(workspace, _, _)| *workspace == self.page)
@@ -360,11 +359,6 @@ impl StudioRoot {
             .children(ALBUM_TABS.into_iter().map(|(_, label, selector)| {
                 Tab::new()
                     .label(tr(label))
-                    .focus(|style| {
-                        style
-                            .text_decoration_2()
-                            .text_decoration_color(focus_foreground)
-                    })
                     .debug_selector(move || selector.to_owned())
             }))
             .on_click(cx.listener(|root, index: &usize, window, cx| {
@@ -445,6 +439,14 @@ impl Render for StudioRoot {
             // occlusion, focus trapping, and modal accessibility isolation.
             .when(!shell_overlay_open, |frame| {
                 frame
+                    // Until Tab enters a control, route Photos keys without moving the tab order.
+                    .on_key_down(cx.listener(|root, event, window, cx| {
+                        if root.page == Workspace::Photos && root.focus.is_focused(window)
+                            && let Some(photos) = &root.photos
+                        {
+                            photos.update(cx, |pane, cx| pane.panel_key(event, window, cx));
+                        }
+                    }))
                     .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
                     .on_action(cx.listener(|_, _: &FocusPrev, window, cx| window.focus_prev(cx)))
                     .on_action(cx.listener(|root, _: &ToggleActivity, window, cx| {

@@ -350,9 +350,7 @@ fn interrupted_restore_preserves_committed_rows_and_retries_only_unfinished_keys
     let dir = TempDir::new().unwrap();
     let (settings, db) = temp_settings_and_db(dir.path(), vec![]);
     let keys: Vec<_> = (0..51).map(|i| format!("restore-{i:02}")).collect();
-    for key in &keys {
-        record_budget_fixture(&db, key, key);
-    }
+    record_bulk_search_fixture(&db, &keys);
     let notes = keys
         .iter()
         .map(|key| (key.clone(), "search:undo".to_owned()))

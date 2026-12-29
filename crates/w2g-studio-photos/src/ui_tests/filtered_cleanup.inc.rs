@@ -43,7 +43,7 @@ fn check_latest_note_cleanup(cx: &mut TestAppContext) -> Result<(), Box<dyn std:
                 .selected
                 .insert(key.clone(), "uploaded".to_owned());
         }
-        pane.cleanup_preview_gate = Some(gate);
+        pane.action_gate = Some(gate);
         pane
     })?;
     cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(560.)));
@@ -70,7 +70,7 @@ fn check_latest_note_cleanup(cx: &mut TestAppContext) -> Result<(), Box<dyn std:
 
     clock.advance_clock(Duration::from_millis(1));
     cx.run_until_parked();
-    review_latest_note_match(&pane, cx, &keys[1], &settle)?;
+    dispatch_latest_note_match(&pane, cx, &keys[1], &settle)?;
     require_equal(
         &pane.read_with(cx, |pane, _| pane.selection.selected.clone()),
         &selection,
@@ -113,52 +113,41 @@ fn reject_cleanup_while_note_is_pending(
     pane: &Entity<PhotosPane>,
     cx: &mut gpui::VisualTestContext,
 ) -> Result<(), String> {
-    let id = pane.read_with(cx, |pane, app| {
+    pane.read_with(cx, |pane, app| {
         require(
             !pane.loading && pane.filters.note.is_empty(),
             "the old page remains cached until debounce settles",
         )?;
         require_equal(&pane.note.read(app).value().as_ref(), &"ghi chu moi")?;
         require_equal(&pane.page_items().len(), &2)?;
-        Ok::<_, String>(pane.cleanup_id)
+        Ok::<_, String>(())
     })?;
     require(
         cx.debug_bounds("photos-pending-summary").is_some(),
         "pending search is visible",
     )?;
     for (kind, label) in [
-        (PhotoActionKind::Archive, tr("Review Archive")),
-        (PhotoActionKind::Trash, tr("Review Trash")),
+        (PhotoActionKind::Archive, tr("Archive")),
+        (PhotoActionKind::Trash, tr("Trash")),
     ] {
         click_cleanup_control(cx, label)?;
-        require(
-            cx.debug_bounds("cleanup-cancel").is_none(),
-            "pending search cannot open cleanup",
-        )?;
         // A stale rendered callback must also be rejected by the pane itself.
         cx.update(|window, app| {
             pane.update(app, |pane, cx| pane.request_action(kind, window, cx));
         });
     }
     pane.read_with(cx, |pane, _| {
-        require_equal(&pane.cleanup_id, &id)?;
-        require(
-            pane.cleanup_review.is_none() && !pane.busy,
-            "pending search cannot dispatch cleanup",
-        )?;
-        require(
-            pane.cleanup_preview_gate.is_some(),
-            "no local review request was started",
-        )
+        require(!pane.busy, "pending search cannot dispatch cleanup")?;
+        require(pane.action_gate.is_some(), "no photo action was started")
     })
 }
 
 #[cfg(debug_assertions)]
-fn review_latest_note_match(
+fn dispatch_latest_note_match(
     pane: &Entity<PhotosPane>,
     cx: &mut gpui::VisualTestContext,
     fresh: &PhotoKey,
-    settle: &async_channel::Sender<Option<String>>,
+    settle: &async_channel::Sender<()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     pane.read_with(cx, |pane, _| {
         require_equal(&pane.filters.note, &"ghi chu moi")?;
@@ -173,59 +162,14 @@ fn review_latest_note_match(
         cx.debug_bounds("photos-pending-summary").is_none(),
         "settled query has no pending notice",
     )?;
-    click_cleanup_control(cx, tr("Review Trash"))?;
-    settle.try_send(None)?;
+    click_cleanup_control(cx, tr("Trash"))?;
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.busy && !pane.dialog_is_open());
+        assert_eq!(pane.selection.page_counts(pane.page_items()), (1, 1));
+    });
+    settle.try_send(())?;
     cx.run_until_parked();
-    pane.read_with(cx, |pane, _| {
-        let review = pane
-            .cleanup_review
-            .as_ref()
-            .ok_or("latest note review missing")?;
-        let preview = review
-            .result
-            .as_ref()
-            .and_then(|result| result.as_ref().ok())
-            .ok_or("latest note preview did not succeed")?;
-        require_equal(&review.hidden, &1)
-            .map_err(|error| format!("the stale selection stays off this page: {error}"))?;
-        require_equal(&preview.actionable_count(), &1)?;
-        require_equal(&preview.items().len(), &1)?;
-        require_equal(&preview.items()[0].uid.as_deref(), &Some(fresh.0.as_str()))?;
-        require_equal(&preview.items()[0].pid.as_deref(), &Some(fresh.1.as_str()))?;
-        Ok::<_, String>(())
-    })?;
-    cx.update(|window, app| {
-        pane.update(app, |pane, cx| {
-            let id = pane
-                .cleanup_review
-                .as_ref()
-                .ok_or("ready review missing")?
-                .id;
-            // A stale Apply callback must stop even with an otherwise valid preview.
-            pane.note
-                .update(cx, |input, cx| input.set_value("changed note", window, cx));
-            require(
-                pane.results_loading(cx),
-                "the changed input invalidates the review",
-            )?;
-            pane.confirm_cleanup(id, window, cx);
-            require(!pane.busy, "stale Apply must not start an action")?;
-            require_equal(
-                &pane.cleanup_review.as_ref().map(|review| review.id),
-                &Some(id),
-            )?;
-            pane.note
-                .update(cx, |input, cx| input.set_value("ghi chu moi", window, cx));
-            Ok::<_, String>(())
-        })
-    })?;
-    click_cleanup_control(cx, "cleanup-cancel")?;
-    pane.read_with(cx, |pane, _| {
-        require(
-            pane.cleanup_review.is_none() && !pane.busy,
-            "Cancel closes the review without dispatch",
-        )
-    })?;
+    assert!(!pane.read_with(cx, |pane, _| pane.busy));
     Ok(())
 }
 
@@ -334,97 +278,6 @@ fn clicking_reset_replaces_an_in_flight_photo_filter_query(cx: &mut TestAppConte
         assert_eq!(pane.page_items().first().map(photo_key), Some(key));
     });
     assert_eq!(w2g_db::db_version_token(&db_path), version);
-}
-
-#[gpui::test]
-fn cleanup_review_excludes_other_pages_and_escape_leaves_selection_unmodified(
-    cx: &mut TestAppContext,
-) {
-    let temp = tempfile::tempdir().unwrap();
-    let db_path = temp.path().join("state.sqlite3");
-    let runtime = offline_runtime(DesktopRuntime::with_credential_store(
-        temp.path().to_path_buf(),
-        temp.path().join("config.toml"),
-        db_path.clone(),
-        Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
-        Arc::new(|| {}),
-        Arc::new(|| {}),
-    ));
-    cx.update(gpui_component::init);
-    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx))
-        .expect("mount Photos in Kit Root");
-    cx.run_until_parked();
-    let item = make_cleanup_fixture(&db_path).expect("seed the current photo");
-    let version = w2g_db::db_version_token(&db_path);
-
-    for kind in [PhotoActionKind::Archive, PhotoActionKind::Trash] {
-        pane.update(cx, |pane, cx| {
-            assert!(!pane.loading);
-            pane.page = Some(PhotosPage {
-                items: vec![item.clone()],
-                total: pane.filters.per_page + 1,
-                page: 2,
-                per_page: pane.filters.per_page,
-                pages: 2,
-            });
-            pane.selection
-                .selected
-                .insert(photo_key(&item), "uploaded".to_owned());
-            pane.selection.selected.insert(
-                ("200".to_owned(), "off-page".to_owned()),
-                "uploaded".to_owned(),
-            );
-            cx.notify();
-        });
-        cx.run_until_parked();
-        #[cfg(debug_assertions)]
-        {
-            assert!(cx.debug_bounds("photos-all-pages").is_some());
-            let label = if kind == PhotoActionKind::Archive {
-                "Review Archive"
-            } else {
-                "Review Trash"
-            };
-            for status in ["pending", "trashed", "uploaded"] {
-                pane.update(cx, |pane, cx| {
-                    let items = &mut pane.page.as_mut().unwrap().items;
-                    items[0].status = status.to_owned();
-                    pane.selection.update_statuses(items);
-                    cx.notify();
-                });
-                cx.run_until_parked();
-                let button = cx.debug_bounds(label).unwrap();
-                cx.simulate_click(button.center(), gpui::Modifiers::default());
-                cx.run_until_parked();
-                pane.read_with(cx, |pane, _| {
-                    assert_eq!(
-                        pane.cleanup_review.as_ref().map(|r| r.kind),
-                        (status == "uploaded").then_some(kind),
-                        "{label} with {status}"
-                    );
-                });
-            }
-        }
-        #[cfg(not(debug_assertions))]
-        cx.update(|window, app| {
-            pane.update(app, |pane, cx| pane.request_action(kind, window, cx));
-        });
-        cx.run_until_parked();
-        pane.read_with(cx, |pane, _| {
-            let review = pane.cleanup_review.as_ref().unwrap();
-            assert_eq!(review.hidden, 1);
-            let preview = review.result.as_ref().unwrap().as_ref().unwrap();
-            assert_eq!(preview.actionable_count(), 1);
-            assert_eq!(preview.items()[0].pid.as_deref(), Some("current-page"));
-        });
-        cx.simulate_keystrokes("escape");
-        pane.read_with(cx, |pane, _| {
-            assert!(pane.cleanup_review.is_none());
-            assert!(!pane.busy);
-            assert_eq!(pane.selection.selected.len(), 2);
-        });
-        assert_eq!(w2g_db::db_version_token(&db_path), version);
-    }
 }
 
 #[cfg(debug_assertions)]

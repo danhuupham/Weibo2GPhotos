@@ -33,6 +33,6 @@ include!("ui_tests/loading_and_search.inc.rs");
 
 include!("ui_tests/filtered_cleanup.inc.rs");
 
-include!("ui_tests/review_identity.inc.rs");
+include!("ui_tests/selection_actions.inc.rs");
 
 include!("ui_tests/localized_tiles.inc.rs");

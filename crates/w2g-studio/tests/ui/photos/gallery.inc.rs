@@ -150,10 +150,10 @@ fn studio_photo_grid_renders_square_media_and_first_row_actions(cx: &mut TestApp
         assert_eq!(first.size, last.size);
         assert_eq!(first.origin.y, last.origin.y);
         assert!(first.origin.x < last.origin.x && last.right() <= body.right());
-        assert!(
-            select.origin.y >= last.bottom(),
-            "{width}x{height}, scale {scale}: Select {select:?} overlaps square media {last:?}"
-        );
+        assert_eq!(last.intersect(&select), select);
+        assert_eq!(select.right(), last.right());
+        assert_eq!(select.top(), last.top());
+        assert!(select.size.width >= px(28.) && select.size.height >= px(28.));
         assert!(
             select.bottom() <= body.bottom() && select.bottom() <= gallery.bottom(),
             "{width}x{height}, scale {scale}, client {client}, compact {compact}: Select {select:?} is clipped; media {last:?}, gallery {gallery:?}, body {body:?}, footer {footer:?}"
@@ -223,7 +223,6 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
         (18, Language::Vi, theme::Preference::Dark, Typeface::System),
         (18, Language::En, theme::Preference::Light, mono),
     ] {
-        let mono_fallback = font != Typeface::System;
         cx.update(|app| {
             let mut style = Style::default().with_language(language);
             style.size = text_size;
@@ -305,7 +304,7 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
             assert!(labels.contains("Mùa thu Hà Nội 微博精选"));
             assert!(!labels.contains("score-summary"));
             assert_eq!(footer_text_node_ids(&labels), before);
-            assert_score_footer_fit(visual, language, &labels, false);
+            assert_score_footer_fit(visual, language, &labels);
             for (selector, status) in [
                 ("photos-footer-heading-1", "No face found"),
                 ("photos-footer-heading-2", "Many faces"),
@@ -317,7 +316,7 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
                 1
             );
         }
-        // The label can truncate at the smallest fallback, but not the value.
+        // Moving the selection control frees the entire footer for the score.
         visual.simulate_resize(size(px(640.), px(480.)));
         visual.run_until_parked();
         pane.update(visual, |pane, cx| {
@@ -333,7 +332,7 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
         let media = visual.debug_bounds("photos-media-0").unwrap();
         assert_eq!(media.size.width, px(128.));
         let labels = tree(visual);
-        assert_score_footer_fit(visual, language, &labels, mono_fallback);
+        assert_score_footer_fit(visual, language, &labels);
         assert_score_status_fit(
             visual,
             "photos-footer-heading-1",
@@ -373,15 +372,10 @@ fn footer_text_node_ids(tree: &str) -> std::collections::BTreeSet<String> {
 }
 
 #[cfg(debug_assertions)]
-fn assert_score_footer_fit(
-    cx: &mut VisualTestContext,
-    language: Language,
-    tree: &str,
-    expect_truncation: bool,
-) {
+fn assert_score_footer_fit(cx: &mut VisualTestContext, language: Language, tree: &str) {
     let details = cx.debug_bounds("photos-footer-details-0").unwrap();
     let select = cx.debug_bounds("photos-select-0").unwrap();
-    assert!(details.right() <= select.left());
+    assert!(select.bottom() <= details.top());
     // AccessKit keeps the full string, so apply GPUI's ellipsis to the actual text slot.
     let tree: serde_json::Value = serde_json::from_str(tree).unwrap();
     let id = format!("{:?}", gpui::ElementId::from("tile-details"));
@@ -396,9 +390,6 @@ fn assert_score_footer_fit(
     assert!(score == format!("{label} 100.0") || score == format!("100.0 {label}"));
     let visible = cx.update(|window, app| {
         let family = gpui_component::Theme::global(app).font_family.clone();
-        if expect_truncation {
-            assert_eq!(family, "IBM Plex Mono");
-        }
         app.text_system()
             .line_wrapper(gpui::font(family), window.rem_size() * 0.75)
             .truncate_line(
@@ -410,12 +401,7 @@ fn assert_score_footer_fit(
             )
             .0
     });
-    assert_eq!(
-        visible != score,
-        expect_truncation,
-        "{score} in {details:?}"
-    );
-    assert!(visible.contains("100.0"), "truncated score: {visible}");
+    assert_eq!(visible, score, "{score} in {details:?}");
     assert_footer_text_fits(cx, details, &visible);
     assert_score_status_fit(
         cx,
@@ -490,7 +476,7 @@ fn photos_gallery_fills_viewport_height_without_bottom_void(cx: &mut TestAppCont
     });
     cx.run_until_parked();
     let pane = studio.read_with(cx, |studio, _| studio.photos.as_ref().unwrap().clone());
-    check_compact_selection_first_overflow(cx, &pane, &fixture);
+    check_compact_selection_stays_put(cx, &pane, &fixture);
     for (width, height) in [
         (960., 560.),
         (1024., 768.),
@@ -576,6 +562,12 @@ fn photos_gallery_fills_viewport_height_without_bottom_void(cx: &mut TestAppCont
         };
         let visible = cx.debug_bounds(container).unwrap();
         let selected_last = cx.debug_bounds("photos-tile-last").unwrap();
+        if !compact {
+            assert_eq!(
+                selected_last, last_tile,
+                "selection resized the grid at {width}x{height}"
+            );
+        }
         let actions = cx.debug_bounds("photos-selection-actions").unwrap();
         assert!(
             selected_last.bottom() <= visible.bottom() && visible.bottom() <= actions.top(),
@@ -610,7 +602,7 @@ fn selection_keeps_summary_and_pager_on_one_fixed_row(cx: &mut TestAppContext) {
     let db_path = temp.path().join("empty.sqlite3");
     drop(w2g_db::SyncDatabase::open(&db_path).unwrap());
     let mut fixture = make_cleanup_fixture(&temp.path().join("fixture.sqlite3")).unwrap();
-    // No uploaded photos: the selection strip also needs the full review hint.
+    // No uploaded photos: Archive and Trash must remain disabled.
     fixture.status = "pending".to_owned();
     let runtime = offline_runtime(DesktopRuntime::with_credential_store(
         temp.path().to_path_buf(),
@@ -658,6 +650,7 @@ fn selection_keeps_summary_and_pager_on_one_fixed_row(cx: &mut TestAppContext) {
             pane.query_id
         });
         settle_gallery_layout(cx);
+        let tile = cx.debug_bounds("photos-media-0").unwrap();
         let footer = cx.debug_bounds("photos-pagination").unwrap();
         let go = cx.debug_bounds("photos-page-go").unwrap();
         click_cleanup_control(cx, "photos-select-page").unwrap();
@@ -673,7 +666,10 @@ fn selection_keeps_summary_and_pager_on_one_fixed_row(cx: &mut TestAppContext) {
         .map(|id| cx.debug_bounds(id).unwrap());
         assert_eq!(cx.debug_bounds("photos-pagination"), Some(footer));
         assert_eq!(cx.debug_bounds("photos-page-go"), Some(go));
-        assert!(body.bottom() <= strip.top() && strip.bottom() <= footer.top());
+        assert_eq!(cx.debug_bounds("photos-media-0"), Some(tile));
+        assert!(body.bottom() <= strip.top());
+        assert_eq!(footer.intersect(&strip), strip);
+        assert!(strip.right() <= summary.left());
         assert!(footer.bottom() < status.top());
         assert!(summary.size.width > px(0.) && summary.right() <= retry.left());
         assert!(retry.right() <= pager.left());
@@ -698,6 +694,30 @@ fn selection_keeps_summary_and_pager_on_one_fixed_row(cx: &mut TestAppContext) {
             assert_eq!(pane.query_id, query);
             assert_eq!(pane.selection.selected.len(), pane.page_items().len());
         });
+        // Mixed selections show all four commands and both page scopes.
+        pane.update(cx, |pane, cx| {
+            let photo = &mut pane.page.as_mut().unwrap().items[0];
+            photo.status = "uploaded".into();
+            pane.selection
+                .selected
+                .insert(photo_key(photo), photo.status.clone());
+            pane.selection
+                .selected
+                .insert(("other".into(), "off-page".into()), "trashed".into());
+            cx.notify();
+        });
+        settle_gallery_layout(cx);
+        let mixed = cx.debug_bounds("photos-selection-bar").unwrap();
+        let retry = cx.debug_bounds("photos-retry").unwrap();
+        let pager = cx.debug_bounds("photos-pager").unwrap();
+        assert_eq!(cx.debug_bounds("photos-media-0"), Some(tile));
+        assert_eq!(cx.debug_bounds("photos-pagination"), Some(footer));
+        assert!(
+            mixed.right() <= retry.left()
+                && retry.right() <= pager.left()
+                && pager.right() <= footer.right(),
+            "{width}×{height}: {mixed:?}, {retry:?}, {pager:?}, {footer:?}"
+        );
         click_cleanup_control(cx, "photos-clear").unwrap();
         settle_gallery_layout(cx);
         assert!(cx.debug_bounds("photos-selection-bar").is_none());
@@ -705,14 +725,14 @@ fn selection_keeps_summary_and_pager_on_one_fixed_row(cx: &mut TestAppContext) {
 }
 
 #[cfg(debug_assertions)]
-fn check_compact_selection_first_overflow(
+fn check_compact_selection_stays_put(
     cx: &mut VisualTestContext,
     pane: &Entity<PhotosPane>,
     fixture: &PhotoItem,
 ) {
     use gpui::{px, size};
 
-    // Four columns and a partial second row fit until the selection bar appears.
+    // A partial second row that fits before selection must still fit afterwards.
     cx.simulate_resize(size(px(960.), px(730.)));
     cx.run_until_parked();
     let scroll = pane.update(cx, |pane, cx| {
@@ -728,19 +748,11 @@ fn check_compact_selection_first_overflow(
     for selector in ["photos-select-0", "photos-select-4"] {
         assert_eq!(scroll.offset().y, px(0.));
         assert_eq!(scroll.max_offset().y, px(0.));
+        let before = cx.debug_bounds(selector).unwrap();
         click_cleanup_control(cx, selector).expect("select a visible photo");
         settle_gallery_layout(cx);
-        assert!(scroll.max_offset().y > px(0.));
-        if selector == "photos-select-0" {
-            assert_eq!(scroll.offset().y, px(0.), "keep the first row in place");
-        } else {
-            let last = cx.debug_bounds("photos-tile-last").unwrap();
-            let body = cx.debug_bounds("photos-body").unwrap();
-            assert!(
-                last.bottom() <= body.bottom(),
-                "{last:?} clipped in {body:?}"
-            );
-        }
+        assert_eq!(scroll.max_offset().y, px(0.));
+        assert_eq!(cx.debug_bounds(selector), Some(before));
         click_cleanup_control(cx, "photos-clear").expect("clear selection");
         settle_gallery_layout(cx);
     }
@@ -749,7 +761,7 @@ fn check_compact_selection_first_overflow(
 #[cfg(debug_assertions)]
 fn settle_gallery_layout(cx: &mut VisualTestContext) {
     // TestWindow has no platform frame loop. A resize can already have
-    // queued a sample before populated results mounted their selection bar.
+    // queued a sample before populated results were painted.
     for _ in 0..2 {
         cx.run_until_parked();
         cx.update(|window, app| {

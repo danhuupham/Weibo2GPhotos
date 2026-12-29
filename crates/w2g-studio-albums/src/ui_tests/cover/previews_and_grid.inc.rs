@@ -6,6 +6,7 @@ const PREVIEW_SELECTORS: [&str; 3] = [
 
 struct CandidatePreviews {
     width: f32,
+    height: f32,
     image_width: u32,
     image_height: u32,
 }
@@ -42,25 +43,28 @@ impl Render for CandidatePreviews {
                     .into_iter()
                     .zip(thumbnails)
                     .map(|(selector, thumbnail)| {
-                        cover_candidate_preview(thumbnail.as_ref(), true, cx)
-                            .debug_selector(|| selector.to_owned())
+                        div().w_full().h(px(self.height)).child(
+                            cover_candidate_preview(thumbnail.as_ref(), true, cx)
+                                .debug_selector(|| selector.to_owned()),
+                        )
                     }),
             )
     }
 }
 
 #[gpui::test]
-fn cover_previews_fill_their_tracks_and_stay_square(cx: &mut TestAppContext) {
+fn cover_previews_fill_their_tracks_for_both_image_orientations(cx: &mut TestAppContext) {
     cx.update(|cx| {
         if !cx.has_global::<gpui_component::Theme>() {
             gpui_component::init(cx);
         }
         cx.set_reduce_motion(true);
     });
-    for width in [76., 92., 100., 128., 148., 174., 240.] {
+    for (width, height) in [(76., 76.), (128., 104.), (186., 221.), (240., 240.)] {
         for (image_width, image_height) in [(24, 48), (48, 24)] {
             let (_, cx) = cx.add_window_view(move |_, _| CandidatePreviews {
                 width,
+                height,
                 image_width,
                 image_height,
             });
@@ -74,7 +78,7 @@ fn cover_previews_fill_their_tracks_and_stay_square(cx: &mut TestAppContext) {
                     .expect("paint the candidate preview");
                 assert_eq!(
                     preview.size,
-                    size(px(width), px(width)),
+                    size(px(width), px(height)),
                     "tile width {width}, {selector}"
                 );
                 assert_eq!(
@@ -153,7 +157,7 @@ fn seed_cover_sheet_candidates(
 }
 
 #[test]
-fn cover_grid_metrics_maximizes_square_tiles_within_budget() {
+fn cover_grid_metrics_fit_the_stage_and_limit_the_crop() {
     for (width, height, count, must_fit_height) in [
         (1132., 564., 18, true),
         (972., 564., 18, true),
@@ -167,15 +171,18 @@ fn cover_grid_metrics_maximizes_square_tiles_within_budget() {
     ] {
         let (cols, tile) = cover_grid_metrics(width, height, count);
         assert!((1..=MAX_COVER_COLUMNS).contains(&cols));
-        assert!((MIN_COVER_TILE..=MAX_COVER_TILE).contains(&tile));
-        let grid_w = cols as f32 * tile + cols.saturating_sub(1) as f32 * COVER_GRID_GAP;
+        let short = tile.width.min(tile.height);
+        let long = tile.width.max(tile.height);
+        assert!(short >= MIN_COVER_TILE && long <= MAX_COVER_TILE);
+        assert!(long * 3. <= short * 4., "excessive crop: {tile:?}");
+        let grid_w = cols as f32 * tile.width + cols.saturating_sub(1) as f32 * COVER_GRID_GAP;
         assert!(
             width < MIN_COVER_TILE || grid_w <= width + 0.01,
             "{width}x{height} ({count}): grid width {grid_w} exceeds {width}"
         );
         if must_fit_height {
             let rows = count.div_ceil(cols);
-            let grid_h = rows as f32 * tile + rows.saturating_sub(1) as f32 * COVER_GRID_GAP;
+            let grid_h = rows as f32 * tile.height + rows.saturating_sub(1) as f32 * COVER_GRID_GAP;
             assert!(
                 grid_h <= height + 0.01,
                 "{width}x{height} ({count}): grid height {grid_h} exceeds {height}"

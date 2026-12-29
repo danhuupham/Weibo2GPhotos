@@ -12,6 +12,11 @@ use w2g_studio_core::locale::{cover_apply_failed, message, tr};
 use w2g_studio_core::thumbnails::load_thumbnail;
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
+pub(super) enum LoupeStep {
+    Photo(PhotoKey),
+    Page(i64),
+}
+
 #[doc(hidden)]
 pub struct LoupeDetailsScroll {
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
@@ -144,6 +149,8 @@ pub struct Loupe {
     pub cover_busy: bool,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(super) cover_busy: bool,
+    // A turn belongs to this Loupe version, not to any one gallery read.
+    pub(super) pending_offset: Option<i64>,
     pub(super) version: u64,
 }
 
@@ -168,7 +175,7 @@ impl PhotosPane {
 
     #[must_use]
     pub const fn dialog_is_open(&self) -> bool {
-        self.loupe_is_open() || self.cleanup_review.is_some()
+        self.loupe_is_open()
     }
 
     #[must_use]
@@ -187,7 +194,6 @@ impl PhotosPane {
         if self.query_id == 0 {
             self.refresh(window, cx);
         }
-        self.close_review(window, cx);
         self.loupe_opener = None;
         self.load_loupe_photo(uid, pid, cx);
         self.open_loupe_dialog(window, cx);
@@ -206,7 +212,7 @@ impl PhotosPane {
                     dialog
                 }
             });
-            // Kit focuses its native host on open or a blocked backdrop click.
+            // Kit can focus its native host on open or a title-bar click.
             // Keep the Loupe's arrow-key context live when that exact host has
             // focus, without affecting other stacked dialogs or their controls.
             let host_focus = window
@@ -264,23 +270,41 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some((uid, pid)) = self.neighbour(delta) {
+        if let Some(step) = self.neighbour(delta) {
             // The loaded controls unmount while the detail changes. Keep the key
             // dispatch path in the modal without disturbing the persistent header.
-            if self
-                .loupe_details_scroll
-                .actions
-                .iter()
-                .chain(&self.loupe_details_scroll.copies)
-                .any(|handle| handle.is_focused(window))
+            if matches!(step, LoupeStep::Page(_))
+                || self
+                    .loupe_details_scroll
+                    .actions
+                    .iter()
+                    .chain(&self.loupe_details_scroll.copies)
+                    .any(|handle| handle.is_focused(window))
             {
                 self.loupe_focus.focus(window, cx);
             }
-            self.load_loupe_photo(uid, pid, cx);
+            match step {
+                LoupeStep::Photo((uid, pid)) => self.load_loupe_photo(uid, pid, cx),
+                LoupeStep::Page(page) => {
+                    let offset = if delta > 0 {
+                        (page - 1) * self.filters.per_page
+                    } else {
+                        page * self.filters.per_page - 1
+                    };
+                    self.loupe.pending_offset = Some(offset);
+                    self.filters.resize_anchor = offset;
+                    self.set_page(page, window, cx);
+                }
+            }
         }
     }
 
-    fn load_loupe_photo(&mut self, uid: String, pid: String, cx: &mut Context<'_, Self>) {
+    pub(super) fn load_loupe_photo(
+        &mut self,
+        uid: String,
+        pid: String,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.clear_loupe_photo(cx);
         self.loupe.target = Some((uid.clone(), pid.clone()));
         let version = self.loupe.version;
@@ -394,15 +418,26 @@ impl PhotosPane {
         cx.notify();
     }
 
-    pub(super) fn neighbour(&self, delta: isize) -> Option<PhotoKey> {
+    pub(super) fn neighbour(&self, delta: isize) -> Option<LoupeStep> {
         let key = self.loupe.target.as_ref()?;
-        let index = self
-            .page_items()
+        let page = self.page.as_ref()?;
+        if self.loading && !self.retaining_refresh {
+            return None;
+        }
+        let index = page
+            .items
             .iter()
             .position(|photo| photo.uid == key.0 && photo.pid == key.1)?;
-        self.page_items()
-            .get(index.checked_add_signed(delta)?)
-            .map(photo_key)
+        if let Some(photo) = index
+            .checked_add_signed(delta)
+            .and_then(|i| page.items.get(i))
+        {
+            return Some(LoupeStep::Photo(photo_key(photo)));
+        }
+        let next = page.page.checked_add(delta as i64)?;
+        (1..=page.pages)
+            .contains(&next)
+            .then_some(LoupeStep::Page(next))
     }
 
     pub(super) fn pick_cover(&mut self, cx: &mut Context<'_, Self>) {

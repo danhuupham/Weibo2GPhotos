@@ -220,15 +220,13 @@ impl Render for DashboardPane {
                             .when(wide, Styled::flex_1),
                     )
                     .child(
-                        photo_status(overview, loading, placeholder, compact, &entity, cx).when(
-                            wide,
-                            |status| {
+                        photo_status(overview, loading, placeholder, compact, &entity, window, cx)
+                            .when(wide, |status| {
                                 status
                                     .w(gpui::relative(0.34))
                                     .min_w(gpui::rems(22.))
                                     .flex_none()
-                            },
-                        ),
+                            }),
                     ),
             )
         })

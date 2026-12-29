@@ -147,7 +147,7 @@ include!("loupe/viewport_and_loading.inc.rs");
 
 include!("loupe/keyboard_reveal.inc.rs");
 
-include!("loupe/cleanup_preview.inc.rs");
+include!("loupe/cleanup_actions.inc.rs");
 
 include!("loupe/focus_and_opener.inc.rs");
 

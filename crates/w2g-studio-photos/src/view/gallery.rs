@@ -13,8 +13,7 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::skeleton::Skeleton;
 use gpui_component::spinner::Spinner;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Selectable as _,
-    Sizable as _, h_flex,
+    ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _, h_flex,
 };
 use std::sync::Arc;
 use w2g_db::queries::{PhotoItem, PhotoSortOrder};
@@ -24,7 +23,8 @@ use w2g_studio_core::input::{
 };
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::theme::{
-    card_hover_surface, card_surface, empty_state, numeric_font_in, recessed_well_surface,
+    card_hover_surface, card_surface, empty_state, media_selection_mark, numeric_font_in,
+    recessed_well_surface,
 };
 
 pub(super) const GRID_GAP: f32 = 10.;
@@ -93,7 +93,7 @@ pub fn gallery_metrics(
 ) -> (i64, i64, f32, bool) {
     let width = gallery_width(viewport_width, rem_size);
     // Compact filters scroll with results, but leave room for a full initial
-    // square plus the selection footer even inside the client-drawn frame.
+    // square plus the pager even inside the client-drawn frame.
     // The search controls and the sort group share a row above this width.
     let compact = width < 992. || viewport_height < 660.;
     if compact {
@@ -281,8 +281,7 @@ impl PhotosPane {
         let last_index = items.len().saturating_sub(1);
         let grid = photo_grid(columns, card_width, compact).children(items.iter().enumerate().map(
             |(index, photo)| {
-                let last_compact_row = compact && index / columns == last_index / columns;
-                self.tile(index, card_width, photo, last_compact_row, window, cx)
+                self.tile(index, card_width, photo, window, cx)
                     .when(index == last_index, |tile| {
                         tile.debug_selector(|| "photos-tile-last".to_owned())
                     })
@@ -325,7 +324,6 @@ impl PhotosPane {
         index: usize,
         size: f32,
         photo: &PhotoItem,
-        last_compact_row: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
@@ -363,15 +361,31 @@ impl PhotosPane {
         };
         let identify = photo.filename.as_deref().unwrap_or(&photo.pid);
         let album = photo.album_name.as_deref().unwrap_or_default();
-        let select_button = Self::tile_select_button(
-            index,
-            key.clone(),
-            identify,
-            selected,
-            enabled,
-            last_compact_row,
-            cx,
-        );
+        let select_label = if selected {
+            tr("Deselect")
+        } else {
+            tr("Select")
+        };
+        let select_key = key.clone();
+        let select_button = Button::new(ElementId::from((tile_id.clone(), "select")))
+            .ghost()
+            .rounded_full()
+            .size_8()
+            .p_0()
+            .occlude()
+            .toggled(selected)
+            .disabled(!enabled)
+            .accessibility_label(format!("{select_label} {identify}"))
+            .tooltip(select_label)
+            .debug_selector(|| format!("photos-select-{index}"))
+            .child(media_selection_mark(selected, cx))
+            .when(enabled, |el| {
+                el.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if this.accepts_rendered_action(generation, window, cx) {
+                        this.select_tile(&select_key, event.modifiers().shift, cx);
+                    }
+                }))
+            });
         let open = div()
             .id(tile_id)
             .debug_selector(|| format!("photos-media-{index}"))
@@ -412,7 +426,7 @@ impl PhotosPane {
                     }
                     let modifiers = event.modifiers();
                     if modifiers.shift || modifiers.control || modifiers.platform {
-                        this.select_tile(&key, modifiers.shift, last_compact_row, cx);
+                        this.select_tile(&key, modifiers.shift, cx);
                         this.focus.focus(window, cx);
                     } else {
                         this.open_photo_from_tile(key.clone(), opener.clone(), window, cx);
@@ -420,6 +434,7 @@ impl PhotosPane {
                 }))
             });
         div()
+            .relative()
             .flex()
             .flex_col()
             .w(px(size))
@@ -436,54 +451,14 @@ impl PhotosPane {
                 card.hover(|style| style.bg(card_hover_surface(cx)))
             })
             .child(open)
+            .child(div().absolute().top_0().right_0().child(select_button))
             .child(Self::tile_footer(
                 index,
                 photo,
                 self.filters.order,
                 size < f32::from(window.rem_size()) * 10.,
-                select_button,
                 cx,
             ))
-    }
-
-    fn tile_select_button(
-        index: usize,
-        select_key: (String, String),
-        identify: &str,
-        selected: bool,
-        enabled: bool,
-        last_compact_row: bool,
-        cx: &mut Context<'_, Self>,
-    ) -> Button {
-        let select_label = if selected {
-            tr("Deselect")
-        } else {
-            tr("Select")
-        };
-        Button::new(("photos-checkbox", index))
-            .xsmall()
-            .compact()
-            .rounded_full()
-            .when_else(
-                selected,
-                |btn| btn.primary().icon(IconName::Check),
-                |btn| {
-                    btn.ghost()
-                        .icon(IconName::Square)
-                        .text_color(cx.theme().muted_foreground)
-                },
-            )
-            .selected(selected)
-            .toggled(selected)
-            .disabled(!enabled)
-            .accessibility_label(format!("{select_label} {identify}"))
-            .tooltip(select_label)
-            .debug_selector(|| format!("photos-select-{index}"))
-            .when(enabled, |el| {
-                el.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                    this.select_tile(&select_key, event.modifiers().shift, last_compact_row, cx);
-                }))
-            })
     }
 
     fn tile_footer(
@@ -491,7 +466,6 @@ impl PhotosPane {
         photo: &PhotoItem,
         order: PhotoSortOrder,
         narrow: bool,
-        select_button: Button,
         cx: &mut Context<'_, Self>,
     ) -> Stateful<Div> {
         let identify = photo.filename.as_deref().unwrap_or(&photo.pid);
@@ -606,18 +580,11 @@ impl PhotosPane {
                             .text_color(color)
                             .when(!scored, |element| numeric_font_in(element, cx))
                             .child(gpui::text!(id = "tile-details", details)),
-                    )
-                    .child(select_button),
+                    ),
             )
     }
 
-    fn select_tile(
-        &mut self,
-        key: &PhotoKey,
-        range: bool,
-        last_compact_row: bool,
-        cx: &mut Context<'_, Self>,
-    ) {
+    fn select_tile(&mut self, key: &PhotoKey, range: bool, cx: &mut Context<'_, Self>) {
         if self.loading || self.busy {
             return;
         }
@@ -631,10 +598,6 @@ impl PhotosPane {
             {
                 self.selection.toggle(photo);
             }
-        }
-        // A page that fits is also at the bottom until the selection bar appears.
-        if last_compact_row && self.body_scroll.offset().y <= -self.body_scroll.max_offset().y {
-            self.body_scroll.scroll_to_bottom();
         }
         cx.notify();
     }
@@ -650,6 +613,15 @@ impl PhotosPane {
             .as_ref()
             .map_or((1, 0), |page| (page.pages.max(1), page.total));
         let current = self.filters.page;
+        let selecting = !self.selection.selected.is_empty() || self.busy;
+        let available = gallery_width(
+            f32::from(content_viewport(window).width),
+            f32::from(window.rem_size()),
+        );
+        // Give cross-page action labels priority over numbered links. The jump
+        // field and arrow buttons stay in place even at the smallest width.
+        let available_rem = available / f32::from(window.rem_size());
+        let compact_pager = compact_pager || (selecting && available_rem < 96.);
         let load_failed = self.page_items().iter().any(|photo| {
             self.thumbnails
                 .get(&photo_key(photo))
@@ -682,6 +654,9 @@ impl PhotosPane {
             .pt_1p5()
             .border_t_1()
             .border_color(cx.theme().border)
+            .when(selecting, |footer| {
+                footer.child(self.selection_bar(available_rem, cx))
+            })
             .child(
                 h_flex()
                     .flex_1()
@@ -694,7 +669,7 @@ impl PhotosPane {
                             .min_w_0()
                             .role(Role::Status)
                             .aria_label(announcement)
-                            .when(!placeholder && compact_pager, |el| {
+                            .when(!placeholder && (compact_pager || selecting), |el| {
                                 let summary = summary.clone();
                                 el.tooltip(move |window, cx| {
                                     gpui_component::tooltip::Tooltip::new(summary.clone())
@@ -745,7 +720,7 @@ impl PhotosPane {
                                 .debug_selector(|| "photos-retry".to_owned())
                                 .accessibility_label(tr("Retry thumbnails"))
                                 .when_else(
-                                    compact_pager,
+                                    compact_pager || selecting,
                                     |button| {
                                         button
                                             .icon(IconName::RefreshCw)

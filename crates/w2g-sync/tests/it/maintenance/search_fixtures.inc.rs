@@ -382,6 +382,17 @@ fn record_budget_fixture(db: &SyncDatabase, pid: &str, key: &str) {
         .unwrap();
 }
 
+fn record_bulk_search_fixture(db: &SyncDatabase, keys: &[String]) {
+    let photos: Vec<_> = keys
+        .iter()
+        .map(|key| make_uploaded_dedup_photo(key, key, key))
+        .collect();
+    let posts: Vec<_> = keys.iter().map(PostRecord::new).collect();
+    db.photos
+        .record_batch_sync("u1", 1, keys, &photos, Some("FixtureAlbum"), &posts)
+        .unwrap();
+}
+
 fn set_recent_budget_usage(home: &Path, used: usize) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

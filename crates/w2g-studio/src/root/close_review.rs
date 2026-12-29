@@ -159,7 +159,7 @@ impl StudioRoot {
                 .centered()
                 .w(px(540.))
                 .entrance(DialogEntrance::None)
-                .overlay_closable(false)
+                .overlay_closable(true)
                 .close_button(false)
                 // The host's unclaimed Enter cannot authorize a destructive
                 // action. Only an explicit, focused footer button can act.

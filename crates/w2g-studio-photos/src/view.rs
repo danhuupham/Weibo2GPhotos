@@ -1,4 +1,3 @@
-mod dialogs;
 mod gallery;
 mod loupe;
 mod pickers;
@@ -7,7 +6,7 @@ mod selection;
 use super::{PhotosPane, STATUSES};
 use gallery::{PHOTO_BOTTOM_INSET, PHOTO_GUTTER_REM, fit_wide_tile, gallery_width};
 use gpui::prelude::*;
-use gpui::{App, Context, Div, KeyDownEvent, Role, SharedString, Window, div, px};
+use gpui::{App, Context, Div, Focusable as _, KeyDownEvent, Role, SharedString, Window, div, px};
 use gpui_component::ActiveTheme as _;
 use gpui_component::scroll::ScrollableElement as _;
 use std::borrow::Cow;
@@ -45,14 +44,23 @@ fn photo_status_label(status: &str) -> Cow<'_, str> {
 }
 
 impl PhotosPane {
-    fn panel_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub fn panel_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let key = event.keystroke.key.as_str();
         let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
         if key == "escape" {
             if self.dialog_is_open() || self.pickers.contains_popup_focus(window, cx) {
                 return;
             }
+            if self.busy || self.selection.selected.is_empty() {
+                return;
+            }
             self.selection.clear();
+            self.focus.focus(window, cx);
             cx.stop_propagation();
             cx.notify();
         } else if key == "f5"
@@ -61,11 +69,25 @@ impl PhotosPane {
             && self.retry_picker_choices(window, cx)
         {
             cx.stop_propagation();
-        } else if !self.dialog_is_open() && ctrl {
+        } else if !self.dialog_is_open() && !self.pickers.contains_popup_focus(window, cx) {
+            let plain = event.keystroke.modifiers == gpui::Modifiers::none()
+                && !self
+                    .note
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+                && !self
+                    .jump
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx);
             match key {
-                "f" => self.focus_search(window, cx),
-                "left" => self.set_page(self.filters.page.saturating_sub(1), window, cx),
-                "right" => self.set_page(self.filters.page.saturating_add(1), window, cx),
+                "f" if ctrl => self.focus_search(window, cx),
+                "left" | "right" if plain || ctrl => {
+                    let delta = if key == "left" { -1 } else { 1 };
+                    self.focus.focus(window, cx);
+                    self.set_page(self.filters.page.saturating_add(delta), window, cx);
+                }
                 _ => return,
             }
             cx.stop_propagation();
@@ -84,7 +106,7 @@ impl Render for PhotosPane {
         let available = gallery_width(width, rem_size);
         // A zoomed desktop grid may fit fewer page links alongside the jump and retry controls.
         let compact_pager = compact || available < rem_size * 60.;
-        // Keep the page shape stable when the filter/selection rows wrap. The
+        // Keep the page shape stable when filter controls wrap. The
         // last measured chrome also seeds the first frame of a window resize.
         if !compact && let Some(chrome) = self.wide_gallery_chrome {
             let height = f32::from(viewport.height - chrome);
@@ -141,9 +163,6 @@ impl Render for PhotosPane {
                     )
                     .when(compact, |wrap| wrap.vertical_scrollbar(&self.body_scroll)),
             )
-            .when(!self.selection.selected.is_empty() || self.busy, |pane| {
-                pane.child(self.selection_bar(cx))
-            })
             .child(self.footer(compact_pager, window, cx))
     }
 }

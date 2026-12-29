@@ -113,10 +113,12 @@ fn saved_profile_keeps_destination_draft_and_focus_through_refresh(cx: &mut Test
             "the retained draft still opens the exact local review"
         );
     });
-    cx.simulate_keystrokes("escape");
-    albums.read_with(cx, |pane, _| {
+    click_cover_control(cx, "album-roster-row-0");
+    albums.read_with(cx, |pane, app| {
         assert!(pane.confirmation.is_none() && !pane.writing);
+        assert_eq!(pane.destination.read(app).value(), DESTINATION);
     });
+    assert!(cx.update(|window, app| albums.read(app).bind_focus.is_focused(window)));
     assert_eq!(w2g_db::db_version_token(&db_path), db_token);
 }
 
@@ -287,6 +289,10 @@ fn check_cover_apply_geometry(cx: &mut TestAppContext, text_size: u8) -> Option<
     assert!(cx.debug_bounds("album-confirm").is_some());
     assert_eq!(cover_geometry(&albums, cx)?, before, "opening Apply review");
     click_under_cover_review(cx)?;
+    assert!(cx.update(|window, _| apply.is_focused(window)));
+    assert_eq!(cover_geometry(&albums, cx)?, before, "backdrop cancel");
+    assert_eq!(w2g_db::db_version_token(&db_path), db_token);
+    click_cover_control(cx, "apply-covers");
     assert_eq!(accessibility_gallery_buttons(cx)?, 0);
     traverse_cover_review(cx, &albums, &gallery_focus, &footer_focus)?;
     reject_stale_gallery_actions(cx, &albums)?;
@@ -428,25 +434,23 @@ fn reject_stale_gallery_actions(
 }
 
 fn click_under_cover_review(cx: &mut VisualTestContext) -> Option<()> {
-    let confirm = cx.debug_bounds("album-confirm")?;
-    let cancel = cx.debug_bounds("album-confirm-cancel")?;
+    let dialog = cx.debug_bounds("dialog-0")?;
     let stage = cx.debug_bounds("album-stage-content")?;
     let mut points = [
         "cover-candidate-19",
         "cover-candidate-20",
+        "cover-candidate-24",
         "cover-candidate-25",
         "cover-candidate-28",
     ]
     .into_iter()
     .filter_map(|tile| cx.debug_bounds(tile).map(|bounds| bounds.center()));
-    let position = points.find(|point| {
-        stage.contains(point) && !confirm.contains(point) && !cancel.contains(point)
-    })?;
+    let position = points.find(|point| stage.contains(point) && !dialog.contains(point))?;
     cx.simulate_click(position, Modifiers::none());
     cx.run_until_parked();
     assert!(
-        cx.debug_bounds("album-confirm").is_some(),
-        "shield is not a dismissal"
+        cx.debug_bounds("album-confirm").is_none(),
+        "the backdrop cancels Apply without picking the underlying tile"
     );
     Some(())
 }

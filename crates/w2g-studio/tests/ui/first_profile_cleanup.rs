@@ -54,7 +54,7 @@ pub(super) fn run_first_profile_cleanup(
         "Photos must settle with three fixture rows",
     )?;
 
-    review_archive_and_trash(studio, &pane, cx, remote, db, &rows)?;
+    archive_and_trash(studio, &pane, cx, remote, db, &rows)?;
     recover_from_activity(studio, &pane, cx, remote, db, &rows)?;
     remote.assert_cleanup_exhausted();
     rows.assert_state(db, "uploaded", None)?;
@@ -147,7 +147,7 @@ impl FixtureRows {
     }
 }
 
-fn review_archive_and_trash(
+fn archive_and_trash(
     studio: &Entity<StudioRoot>,
     pane: &Entity<PhotosPane>,
     cx: &mut VisualTestContext,
@@ -160,39 +160,44 @@ fn review_archive_and_trash(
     let before = w2g_db::db_version_token(&db.db_path);
     click(cx, "photos-album")?;
     click(cx, "photos-picker-choice-First synthetic profile")?;
-    assert_review(pane, cx, Archive, 1, 0, 1)?;
-    click(cx, "cleanup-apply")?;
     require(
-        pane.read_with(cx, |pane, _| pane.cleanup_review.is_some() && !pane.busy),
-        "hidden alias must block Apply",
+        pane.read_with(cx, |pane, _| {
+            matches!(pane.page_items(), [item] if item.uid == SOURCE && item.pid == FIRST_PHOTO)
+        }),
+        "the filter must hide the selected peer alias",
     )?;
-    click(cx, "cleanup-cancel")?;
-    assert_alias_selection(pane, cx, "uploaded");
-    remote.assert_mutations(&[]);
-    require_equal(&w2g_db::db_version_token(&db.db_path), &before)?;
+    for action in [tr("Archive"), tr("Trash")] {
+        click(cx, action)?;
+        require(
+            pane.read_with(cx, |pane, _| !pane.busy && !pane.loading),
+            "blocked cleanup must settle",
+        )?;
+        assert_stable_focus(pane, cx);
+        assert_alias_selection(pane, cx, "uploaded");
+        remote.assert_mutations(&[]);
+        require_equal(&w2g_db::db_version_token(&db.db_path), &before)?;
+        assert_receipt(
+            cx,
+            Language::En,
+            &format!("Shared with unselected tracked photos in: {PEER}."),
+        )?;
+        click(cx, "dismiss-studio-notice-photos")?;
+        require(
+            cx.debug_bounds("studio-notice-photos").is_none(),
+            "the next action must produce its own receipt",
+        )?;
+    }
 
     click(cx, "photos-album")?;
     click(cx, "photos-picker-all")?;
-    assert_review(pane, cx, Archive, 0, 1, 2)?;
-    let opener = pane.read_with(cx, |pane, _| pane.cleanup_triggers[1].clone());
-    click(cx, "cleanup-cancel")?;
-    cx.update(|window, _| {
-        require(
-            opener.is_rendered(window) && opener.is_focused(window),
-            "Cancel must restore its opener",
-        )
-    })?;
     assert_alias_selection(pane, cx, "uploaded");
-    remote.assert_mutations(&[]);
-    require_equal(&w2g_db::db_version_token(&db.db_path), &before)?;
-
-    assert_review(pane, cx, Archive, 0, 1, 2)?;
     let (release, gate) = async_channel::bounded(1);
     pane.update(cx, |pane, _| pane.action_gate = Some(gate));
-    click(cx, "cleanup-apply")?;
+    click(cx, tr("Archive"))?;
     require(
-        pane.read_with(cx, |pane, _| pane.busy && pane.cleanup_review.is_none()),
-        "accepted Apply closes review while mutation is pending",
+        pane.read_with(cx, |pane, _| pane.busy)
+            && !cx.update(gpui_component::WindowExt::has_active_dialog),
+        "Archive starts immediately without a dialog",
     )?;
     assert_alias_selection(pane, cx, "uploaded");
     assert_stable_focus(pane, cx);
@@ -241,8 +246,7 @@ fn review_archive_and_trash(
     )?;
 
     select_aliases(pane, cx, "uploaded")?;
-    assert_review(pane, cx, Trash, 0, 1, 2)?;
-    click(cx, "cleanup-apply")?;
+    click(cx, tr("Trash"))?;
     assert_completed(pane, cx);
     remote.assert_mutations(&[Archive, Unarchive, Trash]);
     rows.assert_state(db, "trashed", Some(MANUAL_TRASH_NOTE))?;
@@ -457,49 +461,9 @@ fn select_aliases(
     Ok(())
 }
 
-fn assert_review(
-    pane: &Entity<PhotosPane>,
-    cx: &mut VisualTestContext,
-    kind: PhotoActionKind,
-    hidden: usize,
-    actionable: usize,
-    visible: usize,
-) -> FixtureResult {
-    click(
-        cx,
-        match kind {
-            PhotoActionKind::Archive => "Review Archive",
-            PhotoActionKind::Trash => "Review Trash",
-            _ => return Err("only destructive/reviewed actions belong here".into()),
-        },
-    )?;
-    require(
-        cx.debug_bounds("dialog-layer").is_some(),
-        "Kit Root owns the actual cleanup review",
-    )?;
-    pane.read_with(cx, |pane, _| {
-        let review = pane
-            .cleanup_review
-            .as_ref()
-            .ok_or("open actual cleanup review")?;
-        require_equal(&review.kind, &kind)?;
-        require_equal(&review.hidden, &hidden)?;
-        let preview = review
-            .result
-            .as_ref()
-            .ok_or("cleanup preview has not settled")?
-            .as_ref()
-            .map_err(String::as_str)?;
-        require_equal(&preview.actionable_count(), &actionable)?;
-        require_equal(&preview.items().len(), &visible)?;
-        require(!pane.busy, "cleanup review does not mutate")?;
-        Ok(())
-    })
-}
-
 fn assert_completed(pane: &Entity<PhotosPane>, cx: &mut VisualTestContext) {
     pane.read_with(cx, |pane, _| {
-        assert!(!pane.busy && !pane.loading && pane.cleanup_review.is_none());
+        assert!(!pane.busy && !pane.loading);
         assert!(pane.selection.selected.is_empty());
     });
     assert_stable_focus(pane, cx);

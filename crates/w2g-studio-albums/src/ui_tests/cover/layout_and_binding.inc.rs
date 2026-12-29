@@ -49,6 +49,15 @@ fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAp
                 last.right() <= stage.right(),
                 "{width}x{height}: last {last:?} overflows stage right {stage:?}"
             );
+            assert!(
+                stage.bottom() - last.bottom() < px(COVER_GRID_GAP)
+                    || last.size.height == px(MAX_COVER_TILE),
+                "{width}x{height}: unused space below {last:?} in stage {stage:?}"
+            );
+            assert!(
+                outside_first.left() - stage.left() < px(COVER_GRID_GAP),
+                "{width}x{height}: unused space beside {outside_first:?} in stage {stage:?}"
+            );
             // Switching to page 2 keeps the exact same grid origin and tile size.
             let next = cx.debug_bounds("cover-page-next").expect("Next page");
             assert_eq!(next.intersect(&stage), next, "{width}x{height}: {stage:?}");

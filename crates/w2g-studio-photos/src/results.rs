@@ -93,22 +93,14 @@ impl PhotosPane {
             selection: Selection::default(),
             workspace_active: true,
             workspace_generation: 0,
-            cleanup_review: None,
-            #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-            cleanup_preview_gate: None,
             #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
             action_gate: None,
-            cleanup_id: 0,
             busy: false,
             loupe: Loupe::default(),
             preview_active: false,
             preview_pending: None,
             focus: cx.focus_handle(),
             loupe_focus: cx.focus_handle(),
-            cleanup_focus: cx.focus_handle(),
-            cleanup_cancel: cx.focus_handle().tab_stop(true),
-            cleanup_triggers: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-            cleanup_dialog_id: None,
             gallery_scroll: ScrollHandle::new(),
             wide_gallery_chrome: None,
             body_scroll: ScrollHandle::new(),
@@ -154,7 +146,6 @@ impl PhotosPane {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.search_id = self.search_id.wrapping_add(1);
         self.selection.clear();
-        self.close_review(window, cx);
         self.reset_scroll();
         self.dismiss_loupe(window, cx);
     }
@@ -219,6 +210,7 @@ impl PhotosPane {
     }
 
     pub(super) fn change_filter(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.loupe.pending_offset = None;
         self.filters.page = 1;
         self.filters.resize_anchor = 0;
         self.reset_scroll();
@@ -231,7 +223,6 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.close_review(window, cx);
         // A resize can supersede the first page query before it returns. Carry
         // unresolved choices into its replacement; a successful empty list is ready.
         let refresh_choices = refresh_choices || self.picker_choices != PickerChoices::Ready;
@@ -278,8 +269,10 @@ impl PhotosPane {
                 }
                 this.loading = false;
                 this.retaining_refresh = false;
+                let loupe_offset = this.loupe.pending_offset.take();
                 match result {
                     Ok(page) => {
+                        let page_start = (page.page - 1).saturating_mul(page.per_page);
                         this.filters.page = page.page;
                         this.jump.update(cx, |input, cx| {
                             input.set_value(page.page.to_string(), window, cx);
@@ -287,6 +280,12 @@ impl PhotosPane {
                         this.selection.update_statuses(&page.items);
                         this.page = Some(page);
                         this.prepare_thumbnails(cx);
+                        if let Some(offset) = loupe_offset
+                            && let Ok(index) = usize::try_from(offset - page_start)
+                            && let Some(photo) = this.page_items().get(index)
+                        {
+                            this.load_loupe_photo(photo.uid.clone(), photo.pid.clone(), cx);
+                        }
                     }
                     Err(error) => {
                         this.page = None;
@@ -389,7 +388,6 @@ impl PhotosPane {
         // Re-entering before a paint must not revive one of those listeners.
         self.workspace_active = false;
         self.invalidate_workspace_actions(cx);
-        self.close_review(window, cx);
         self.dismiss_loupe(window, cx);
     }
 }

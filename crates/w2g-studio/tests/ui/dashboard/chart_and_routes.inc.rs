@@ -347,6 +347,7 @@ fn dashboard_plot_fits_beside_status_at_each_preset(cx: &mut gpui::TestAppContex
         (960., 560., 18),
         (1280., 720., 16),
         (1600., 900., 14),
+        (1920., 1080., 18),
     ] {
         for language in [Language::En, Language::Vi] {
             for scheme in [theme::Preference::Light, theme::Preference::Dark] {
@@ -394,6 +395,11 @@ fn dashboard_plot_fits_beside_status_at_each_preset(cx: &mut gpui::TestAppContex
                 assert!(annotation.bottom() < plot.top());
                 assert!(annotation.size.height <= px(f32::from(size) * 1.5));
                 assert!(plot.right() < status.left() && status.right() <= px(width));
+                let ring = cx.debug_bounds("photo-status-ring").unwrap();
+                let first = cx.debug_bounds("photo-status-no_face").unwrap();
+                assert_eq!(status.intersect(&ring), ring);
+                assert!(ring.bottom() < first.top());
+                assert!(ring.size.width.min(ring.size.height) >= px(f32::from(size) * 3.));
                 let long = cx.debug_bounds("photo-status-share-no_face").unwrap();
                 let short = cx.debug_bounds("photo-status-share-pending").unwrap();
                 assert_eq!(long.left(), short.left());
@@ -493,6 +499,91 @@ fn dashboard_keeps_all_nine_status_routes_above_the_footer(cx: &mut gpui::TestAp
             );
         }
     }
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+#[gpui::test]
+fn dashboard_status_ring_fills_spare_space_and_links_hover_to_routes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (home, _studio, pane, cx) =
+        studio_loader_fixture(cx, gpui::size(px(1600.), px(900.))).unwrap();
+    let mut overview = populated_chart_fixture(&home.path().join("fixture.sqlite3"));
+    let summary = &mut Arc::make_mut(&mut overview).summary;
+    summary.photos_total = 2_000_000;
+    summary.photos_by_status = [
+        ("uploaded", 1_200_000),
+        ("no_face", 300_000),
+        ("trashed", 250_000),
+        ("duplicate", 150_000),
+        ("gif", 100_000),
+    ]
+    .map(|(key, count)| (key.to_owned(), count))
+    .into();
+    pane.update(cx, |pane, cx| {
+        pane.app = Some(hydrated_loader_app());
+        pane.overview = Some(overview);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let slot = cx.debug_bounds("photo-status-ring").unwrap();
+    let uploaded = cx.debug_bounds("photo-status-uploaded").unwrap();
+    let trashed = cx.debug_bounds("photo-status-trashed").unwrap();
+    let last = cx.debug_bounds("photo-status-failed").unwrap();
+    let panel = cx.debug_bounds("dashboard-photo-status").unwrap();
+    let title = cx.debug_bounds("photo-status-heading").unwrap();
+    let ranges = cx.debug_bounds("dashboard-chart-3D").unwrap();
+    assert!((title.center().y - ranges.center().y).abs() < px(4.));
+    let side = slot.size.width.min(slot.size.height);
+    let radius = side * 0.4; // Kit's default outer radius for a square plot.
+    assert!(
+        radius >= px(70.),
+        "ring should use spare panel space: {slot:?}"
+    );
+    assert!(slot.bottom() < uploaded.top());
+    assert!(last.bottom() <= panel.bottom() && panel.bottom() - last.bottom() < last.size.height);
+    let mut hover = |position, expected: Option<gpui::Bounds<gpui::Pixels>>| {
+        cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            let quads = window.painted_quads();
+            for row in [uploaded, trashed] {
+                let highlighted = quads.iter().any(|quad| {
+                    quad.bounds == row.scale(window.scale_factor())
+                        && quad.background.as_solid() == Some(theme::card_hover_surface(app))
+                });
+                assert_eq!(highlighted, expected == Some(row), "{position:?}: {row:?}");
+            }
+        });
+        assert_eq!(cx.debug_bounds("photo-status-ring"), Some(slot));
+        assert_eq!(cx.debug_bounds("photo-status-uploaded"), Some(uploaded));
+    };
+    let center = slot.center();
+    // A 70px offset falls beyond the old fixed donut, but on the enlarged ring.
+    hover(center + gpui::point(px(70.), px(0.)), Some(uploaded));
+    hover(center, None);
+    hover(
+        center + gpui::point(-radius * 0.8, -radius * 0.3),
+        Some(trashed),
+    );
+    hover(slot.origin, None);
+    hover(uploaded.center(), Some(uploaded));
+    hover(last.center(), None);
+
+    let routes = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let recorded = Rc::clone(&routes);
+    let _subscription = cx.update(|_, app| {
+        app.subscribe(&pane, move |_, route: &StudioRoute, _| {
+            recorded.borrow_mut().push(route.clone());
+        })
+    });
+    cx.simulate_click(trashed.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        *routes.borrow(),
+        [StudioRoute::PhotosStatus("trashed".into())]
+    );
 }
 
 #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]

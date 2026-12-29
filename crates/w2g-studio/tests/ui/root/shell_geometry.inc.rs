@@ -303,7 +303,7 @@ fn quick_launcher_and_activity_keep_shell_geometry_and_dismiss_on_backdrop(
         assert_eq!(shell_bounds(cx), baseline);
     }
 
-    // Discard dialog also keeps the live shell stationary and refuses backdrop dismissal.
+    // Dismissing Discard cancels the route, not the draft.
     cx.simulate_resize(size(px(1440.), px(900.)));
     cx.run_until_parked();
     cx.simulate_keystrokes("6");
@@ -325,13 +325,11 @@ fn quick_launcher_and_activity_keep_shell_geometry_and_dismiss_on_backdrop(
         gpui::Modifiers::none(),
     );
     cx.run_until_parked();
-    assert!(
-        studio.read_with(cx, |root, _| root.discard_dialog.is_some()),
-        "backdrop click below titlebar must not dismiss Discard"
-    );
-    assert!(cx.update(|window, cx| studio.read(cx).discard_keep_focus.is_focused(window)));
-    assert_eq!(
-        studio.read_with(cx, |root, _| root.page),
-        Workspace::Settings
-    );
+    assert!(studio.read_with(cx, |root, app| {
+        root.discard_dialog.is_none()
+            && root.pending_route.is_none()
+            && root.page == Workspace::Settings
+            && root.has_unsaved_form(app)
+    }));
+    assert_eq!(shell_bounds(cx), settings_baseline);
 }

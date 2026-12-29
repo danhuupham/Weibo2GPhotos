@@ -78,8 +78,23 @@ excludes failed and trashed photos. **Albums** opens the album workspace.
 Change the range in **Upload activity** to see uploads for that period.
 Hover over a range to see how much time each bar covers. For example, **3D**
 shows three days in three-hour intervals.
-**Photo status** still counts the whole library: select a status row to see
-the matching photos. Open **Activity** (Ctrl+J) for jobs and upcoming schedules.
+**Photo status** always counts the whole library. Hover over a segment to see
+its count and percentage, or hover over a status row to find its segment.
+Select the row to see matching photos. Open **Activity** (Ctrl+J) for jobs and
+upcoming schedules.
+
+## Browse and select photos
+
+On **Photos**, use Left and Right to change pages. Click a thumbnail to open
+its full preview. The same arrows move between photos, including across page
+boundaries. Press Escape or click outside the viewer to close it.
+
+Use the circle at the top right of a photo to select it. Shift-click to select
+a range. **Archive** and **Trash** immediately affect the selected uploads on
+the current page in Google Photos, not just the album you are viewing.
+Selections hidden by filters or on other pages are excluded from those two
+actions. **Unarchive** and **Restore** include eligible selections on other
+pages. Use **Clear selection** or Escape to start over.
 
 ## Customize Studio
 

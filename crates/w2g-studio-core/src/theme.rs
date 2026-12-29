@@ -231,6 +231,33 @@ pub fn card_hover_surface(cx: &App) -> gpui::Hsla {
     card_surface(cx).blend(cx.theme().foreground.opacity(0.055))
 }
 
+/// Shared visual mark for selected photos and cover candidates, independent of the hit area.
+#[must_use]
+pub fn media_selection_mark(selected: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .size_5()
+        .flex_none()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .shadow_sm()
+        .when_else(
+            selected,
+            |mark| {
+                mark.bg(theme.primary)
+                    .text_color(theme.primary_foreground)
+                    .child(Icon::new(IconName::Check).size_3p5())
+            },
+            |mark| {
+                mark.border_2()
+                    .border_color(theme.primary.opacity(0.9))
+                    .bg(theme.primary_foreground.opacity(0.48))
+            },
+        )
+}
+
 /// A neutral surround for media and empty plots, not the brighter muted fill.
 #[must_use]
 pub fn recessed_well_surface(cx: &App) -> gpui::Hsla {

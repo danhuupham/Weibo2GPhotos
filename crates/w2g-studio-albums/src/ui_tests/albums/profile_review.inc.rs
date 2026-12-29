@@ -405,12 +405,18 @@ async fn check_remove_profile_review(
         matches!(&pane.confirmation, Some(Confirmation::Remove { name, .. }) if name == "Synthetic replacement")
     })?);
 
-    // The modal blocks an underlying tab click. A genuine external
-    // stage change must still invalidate the exact review.
-    click_album_action(&mut cx, "album-stage-0")?;
-    assert!(window.read_with(&cx, |pane, _| {
-        pane.stage == Stage::Profile && pane.confirmation.is_some()
+    // A backdrop click cancels removal without selecting the profile beneath it.
+    click_album_action(&mut cx, "album-roster-row-0")?;
+    assert!(window.update(&mut cx, |pane, window, _| {
+        pane.selected.as_deref() == Some("Synthetic replacement")
+            && pane.confirmation.is_none()
+            && opener.is_focused(window)
     })?);
+    assert_eq!(observed.get_config_sync(), before);
+
+    // A genuine external stage change must still invalidate a fresh review.
+    click_album_action(&mut cx, "remove-profile")?;
+    assert!(window.read_with(&cx, |pane, _| pane.confirmation.is_some())?);
     window.update(&mut cx, |pane, window, cx| {
         pane.change_stage(Stage::Covers, window, cx);
     })?;

@@ -1,9 +1,12 @@
 use super::view::route_control;
 use super::{CHART_PLOT_HEIGHT, DashboardPane, RANGES};
 use gpui::prelude::*;
-use gpui::{App, Div, Entity, ParentElement, Pixels, Role, Stateful, Styled, div, px, rems};
+use gpui::{
+    App, Div, Entity, ParentElement, Pixels, Role, SharedString, Stateful, Styled, Window, div, px,
+    rems,
+};
 use gpui_component::button::{Button, ButtonGroup, ButtonVariants as _};
-use gpui_component::chart::{BarChart, PieChart};
+use gpui_component::chart::BarChart;
 use gpui_component::skeleton::Skeleton;
 use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable, h_flex, v_flex};
@@ -14,9 +17,12 @@ use w2g_studio_core::input::number;
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::route::{PHOTO_STATUSES, StudioRoute, Workspace};
 use w2g_studio_core::theme::{
-    card_surface, muted_on_tint, numeric_font_in, recessed_well_surface, section_title,
-    segmented_active_surface, segmented_track_surface,
+    card_hover_surface, card_surface, muted_on_tint, numeric_font_in, recessed_well_surface,
+    section_title, segmented_active_surface, segmented_track_surface,
 };
+
+mod status_ring;
+use status_ring::{StatusHover, StatusRing, StatusSlice};
 
 // Put the outline on the flex item itself so both panels stretch with the row.
 fn dashboard_panel(id: &'static str, compact: bool, cx: &App) -> Stateful<Div> {
@@ -457,7 +463,12 @@ fn library_total(total: i64, compact: bool, cx: &App) -> Stateful<Div> {
         .when_else(
             compact,
             |line| line.items_baseline().gap_2(),
-            |line| line.flex_col().justify_center().min_h(rems(5.)),
+            |line| {
+                line.flex_col()
+                    .flex_grow_1()
+                    .justify_center()
+                    .min_h(rems(5.))
+            },
         )
         .child(display_number(value, cx).when(compact, Styled::text_xl))
         .child(div().text_sm().text_color(muted_on_tint(cx)).child(label))
@@ -481,16 +492,33 @@ fn status_color(key: &str, cx: &App) -> gpui::Hsla {
     }
 }
 
+fn status_label(key: &str) -> &str {
+    PHOTO_STATUSES
+        .iter()
+        .find(|(id, _)| *id == key)
+        .map_or(key, |(_, label)| tr(label))
+}
+
+fn status_share(count: i64, total: i64) -> String {
+    let percent = 100.0 * count as f64 / total.max(1) as f64;
+    if count > 0 && percent < 0.1 {
+        "<0.1%".to_owned()
+    } else {
+        format!("{percent:.1}%")
+    }
+}
+
 pub(super) fn photo_status(
     summary: Option<&OverviewSummary>,
     loading: bool,
     placeholder: gpui::Hsla,
     compact: bool,
     entity: &Entity<DashboardPane>,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Stateful<Div> {
     let widget = dashboard_panel("dashboard-photo-status", compact, cx);
-    let title = section_title(tr("Photo status"));
+    let title = section_title(tr("Photo status")).debug_selector(|| "photo-status-heading".into());
     let Some(summary) = summary else {
         let widget = widget.child(title);
         if loading {
@@ -516,31 +544,51 @@ pub(super) fn photo_status(
     }
     rows.sort_by_key(|(_, total)| Reverse(*total));
     let total = summary.photos_total;
-    let slices = rows
-        .iter()
-        .filter(|(_, n)| *n > 0)
-        .map(|(key, n)| (*n as f32, status_color(key, cx)));
+    // Native leave can retain the last hit coordinates. Drop both the plot and
+    // legend hover state on exit. Headless GPUI sends moves without native enter.
+    let hover = (window.is_window_hovered() || cx.is_test())
+        .then(|| window.use_keyed_state("photo-status-hover", cx, |_, _| StatusHover::default()));
+    let hovered = hover.as_ref().map(|state| state.read(cx));
+    let legend = hovered
+        .and_then(|state| state.legend.as_deref())
+        .filter(|key| count(summary, key) > 0);
+    // Kit skips zero values but keeps each original index for linked legend hover.
+    let slices = rows.iter().map(|(key, n)| {
+        let color = status_color(key, cx);
+        StatusSlice {
+            count: *n,
+            name: SharedString::from(status_label(key).to_owned()),
+            color: match legend {
+                Some(active) if active == *key => color.blend(cx.theme().foreground.opacity(0.18)),
+                Some(_) => color.opacity(0.5),
+                None => color,
+            },
+        }
+    });
     widget
         .child(
             h_flex()
-                .justify_between()
+                .gap_2()
                 .flex_wrap()
+                // Split surplus height with the legend without increasing either minimum.
+                .when(total > 0, |header| header.flex_grow(0.6))
                 .child(
                     v_flex()
+                        .self_stretch()
+                        .flex_none()
                         .when(!compact, Styled::gap_2)
                         .child(title)
                         .child(library_total(total, compact, cx)),
                 )
                 .when(total > 0, |ring| {
                     ring.child(
-                        div().size_24().when(compact, Styled::size_12).child(
-                            PieChart::new(slices)
-                                .value(|(n, _)| *n)
-                                .color(|(_, color)| *color)
-                                .appear(false)
-                                .interactive(false)
-                                .inner_radius_ratio(0.72),
-                        ),
+                        div()
+                            .debug_selector(|| "photo-status-ring".into())
+                            .self_stretch()
+                            .flex_1()
+                            .min_w_12()
+                            .min_h_12()
+                            .child(StatusRing::new(slices, total, hover.clone())),
                     )
                 }),
         )
@@ -550,17 +598,9 @@ pub(super) fn photo_status(
                 .border_t_1()
                 .border_color(cx.theme().border)
                 .pt_1()
-                .children(rows.into_iter().map(|(key, count)| {
-                    let percent = 100.0 * count as f64 / total.max(1) as f64;
-                    let share = if count > 0 && percent < 0.1 {
-                        "<0.1%".to_owned()
-                    } else {
-                        format!("{percent:.1}%")
-                    };
-                    let status = PHOTO_STATUSES
-                        .iter()
-                        .find(|(id, _)| *id == key)
-                        .map_or(key, |(_, label)| tr(label));
+                .children(rows.into_iter().enumerate().map(|(ix, (key, count))| {
+                    let share = status_share(count, total);
+                    let status = status_label(key);
                     let formatted = number(count);
                     route_control(
                         entity,
@@ -570,6 +610,21 @@ pub(super) fn photo_status(
                         cx,
                     )
                     .debug_selector(|| format!("photo-status-{key}"))
+                    .when_some(hover.as_ref().filter(|_| count > 0), |row, hover| {
+                        let hover = hover.clone();
+                        let key = SharedString::from(key.to_owned());
+                        row.when(hovered.and_then(|state| state.slice) == Some(ix), |row| {
+                            row.bg(card_hover_surface(cx))
+                        })
+                        .on_hover(move |inside, _, cx| {
+                            hover.update(cx, |hover, cx| {
+                                if *inside || hover.legend.as_ref() == Some(&key) {
+                                    hover.legend = inside.then(|| key.clone());
+                                    cx.notify();
+                                }
+                            });
+                        })
+                    })
                     .flex()
                     .flex_grow_1()
                     .items_center()
