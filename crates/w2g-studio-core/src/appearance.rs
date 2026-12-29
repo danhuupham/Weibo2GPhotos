@@ -251,7 +251,32 @@ mod tests {
             // Albums and Dashboard override Kit's default segmented track.
             let studio_track = canvas.blend(theme.foreground.opacity(0.06));
             let studio_active = studio_track.blend(theme.primary.opacity(0.32));
+            // History uses a transparent Ghost filter. Kit halves only the dark hover fill.
+            let ghost_hover = if theme.mode.is_dark() {
+                theme.accent.opacity(0.5)
+            } else {
+                theme.accent
+            };
             for (role, ink, surface, minimum) in [
+                ("resting Ghost", theme.secondary_foreground, canvas, 4.5),
+                (
+                    "hovered Ghost",
+                    theme.accent_foreground,
+                    canvas.blend(ghost_hover),
+                    4.5,
+                ),
+                (
+                    "selected Ghost",
+                    theme.secondary_foreground,
+                    canvas.blend(theme.secondary_active),
+                    4.5,
+                ),
+                (
+                    "pressed Ghost",
+                    theme.secondary_foreground,
+                    canvas.blend(theme.button_active),
+                    4.5,
+                ),
                 ("text", theme.foreground, canvas, 4.5),
                 ("muted text", theme.muted_foreground, muted_surface, 4.5),
                 (
