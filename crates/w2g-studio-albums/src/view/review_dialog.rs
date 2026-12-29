@@ -91,12 +91,17 @@ impl AlbumsPane {
         focus.focus(window, cx);
     }
 
-    fn owns_rendered_review(&self, review_id: u64, window: &Window, cx: &gpui::App) -> bool {
+    fn owns_rendered_review(
+        &self,
+        review_id: u64,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
         self.workspace_active
             && self.confirmation.as_ref().map(Confirmation::review_id) == Some(review_id)
             && self.review_dialog.as_ref().is_some_and(|review| {
                 review.review_id == review_id
-                    && review.window == window.window_handle()
+                    && window.active_dialog(cx) == Some(review.dialog_id)
                     && review.scope.as_ref().is_some_and(|scope| {
                         scope.is_focused(window) || scope.contains_focused(window, cx)
                     })
@@ -111,7 +116,7 @@ impl AlbumsPane {
         cx: &mut Context<'_, Self>,
     ) {
         // An unchanged domain review can be buried beneath a newer modal.
-        // Only the rendered review that currently owns focus may answer.
+        // Only the topmost review that also owns focus may answer.
         if self.owns_rendered_review(review_id, window, cx) {
             self.answer(accepted, window, cx);
         }

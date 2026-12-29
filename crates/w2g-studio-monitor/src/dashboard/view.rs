@@ -3,11 +3,11 @@ use super::{CHART_PLOT_HEIGHT, DashboardPane};
 use crate::activity::{active_job_row, last_job_row};
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, ElementId, Entity, IntoElement, ParentElement, Render, Role, Stateful,
+    App, Context, Div, Entity, IntoElement, ParentElement, Render, Role, SharedString, Stateful,
     Styled, Window, div, px,
 };
 use gpui_component::alert::Alert;
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::group_box::{GroupBox, GroupBoxVariants};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::status_bar::StatusBar;
@@ -542,27 +542,22 @@ fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
 
 pub(super) fn route_control(
     entity: &Entity<DashboardPane>,
-    id: impl Into<ElementId>,
+    id: SharedString,
     label: String,
     route: StudioRoute,
     cx: &App,
-) -> Stateful<Div> {
+) -> Button {
     let entity = entity.clone();
-    let hover = card_hover_surface(cx);
-    let selected = cx.theme().list_active;
-    let accent = cx.theme().primary;
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .focusable()
-        .tab_index(0)
-        // GPUI maps an unmodified Enter/Space press and release into a click
-        // for a focused control. A separate key-down handler can route twice.
+    Button::new(id.clone())
+        .accessibility_id(id)
+        .accessibility_label(label)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .hover(card_hover_surface(cx))
+                .active(cx.theme().list_active),
+        )
+        .h_auto()
         .on_click(move |_, _, cx| {
             entity.update(cx, |_, cx| cx.emit(route.clone()));
         })
-        .hover(move |style| style.bg(hover))
-        .focus(move |style| style.bg(selected))
-        .focus_visible(move |style| style.border_color(accent))
 }

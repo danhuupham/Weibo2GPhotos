@@ -1,17 +1,28 @@
+fn page_boundary(size: usize) -> (&'static str, &'static str) {
+    match size {
+        12 => ("cover-candidate-12", "cover-candidate-13"),
+        14 => ("cover-candidate-14", "cover-candidate-15"),
+        15 => ("cover-candidate-15", "cover-candidate-16"),
+        16 => ("cover-candidate-16", "cover-candidate-17"),
+        18 => ("cover-candidate-18", "cover-candidate-19"),
+        other => panic!("unexpected grid capacity {other}"),
+    }
+}
+
 #[gpui::test]
 fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAppContext) {
     const ALBUM: &str = "Strip fit";
     let (_temp, db_path, albums, cx) =
         open_cover_fixture(cx, &[(ALBUM, "700001")]).expect("open strip fit fixture");
-    seed_album_photos(&db_path, ALBUM, "700001", "fit", 40).expect("seed 40 photos");
+    seed_album_photos(&db_path, ALBUM, "700001", "fit", 96).expect("seed 96 photos");
     let db = w2g_db::SyncDatabase::open(&db_path).expect("open db");
     db.albums
-        .set_cover_pick("700001", "fit-pid-40")
-        .expect("pick outside top 36");
+        .set_cover_pick("700001", "fit-pid-96")
+        .expect("pick on the last page");
     drop(db);
     albums.update_in(cx, |pane, window, cx| {
         pane.covers.thumbnail_stub = Some(Arc::new(|pid| {
-            (pid != "fit-pid-40").then(|| border_fixture(24, 24))
+            (pid != "fit-pid-96").then(|| border_fixture(24, 24))
         }));
         pane.notice = Some(Ok(crate::AlbumReceipt::Label("Primary destination saved.")));
         pane.refresh(window, cx);
@@ -36,10 +47,10 @@ fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAp
             .expect("stage bounds");
         let outside_first = cx
             .debug_bounds("cover-candidate-1")
-            .expect("first tile with outside-36 cover");
-        let last = cx
-            .debug_bounds("cover-candidate-18")
-            .expect("last tile on page 1");
+            .expect("first tile with an off-page cover");
+        let (end, start) = albums.read_with(cx, |pane, _| page_boundary(pane.covers.page_size));
+        let last = cx.debug_bounds(end).expect("last tile on page 1");
+        assert!(cx.debug_bounds(start).is_none());
         assert_eq!(outside_first.size.width, outside_first.size.height);
         assert_eq!(outside_first.size, last.size);
         let image = cx
@@ -50,48 +61,42 @@ fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAp
             "{width}x{height}: image well"
         );
         if must_fit {
+            assert!(last.bottom() <= stage.bottom());
             assert!(
-                last.bottom() <= stage.bottom(),
-                "{width}x{height}: last {last:?} overflows stage {stage:?} with pill + notice"
+                stage.bottom() - last.bottom() < px(12.)
+                    || outside_first.left() - stage.left() < px(12.),
+                "{width}x{height}: the grid must fill at least one axis"
             );
             assert!(
                 last.right() <= stage.right(),
                 "{width}x{height}: last {last:?} overflows stage right {stage:?}"
             );
-            // Square tiles can fill either axis, but need not fill both.
-            assert!(
-                stage.bottom() - last.bottom() < px(COVER_GRID_GAP)
-                    || outside_first.left() - stage.left() < px(COVER_GRID_GAP)
-                    || last.size.height == px(MAX_COVER_TILE),
-                "{width}x{height}: unused space on both axes"
-            );
             // Switching to page 2 keeps the exact same grid origin and tile size.
-            let next = cx.debug_bounds("cover-page-next").expect("Next page");
+            let next = cover_page_button(cx, "next").bounds();
             assert_eq!(next.intersect(&stage), next, "{width}x{height}: {stage:?}");
-            click_cover_control(cx, "cover-page-next");
+            click_cover_page(cx, "next");
             assert_eq!(
                 albums.read_with(cx, |pane, _| pane.covers.page),
                 1,
                 "{width}x{height}: clicking {next:?} in {stage:?} must advance the page"
             );
-            let page2_first = cx
-                .debug_bounds("cover-candidate-19")
-                .expect("first tile on page 2");
+            let page2_first = cx.debug_bounds(start).expect("first tile on page 2");
             assert_eq!(
                 page2_first, outside_first,
                 "{width}x{height}: Current cover pill must not shift or shrink the grid"
             );
-            click_cover_control(cx, "cover-page-prev");
+            click_cover_page(cx, "prev");
         }
     }
 
-    // A magnified preview is useful for the saved image outside the sheet,
+    // A magnified preview is useful for the saved image on another page,
     // but dwelling on an ordinary candidate must not cover adjacent photos.
     cx.simulate_resize(size(px(1600.), px(900.)));
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
-    for (selector, shows_hint) in [("cover-page-next", true), ("cover-candidate-1", false)] {
-        let target = cx.debug_bounds(selector).expect("visible hover target");
+    let next = cover_page_button(cx, "next").bounds();
+    let first = cx.debug_bounds("cover-candidate-1").expect("first tile");
+    for (target, shows_hint) in [(next, true), (first, false)] {
         cx.simulate_mouse_move(target.center(), None, Modifiers::none());
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(1));
@@ -107,7 +112,7 @@ fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAp
         assert_eq!(
             nodes.values().any(|node| node["aria"]["role"] == "Tooltip"),
             shows_hint,
-            "{selector}: keep the icon-only control hint, not a hover label on photos"
+            "{target:?}: retain the navigation hint, not a hover label on photos"
         );
         assert!(
             nodes
@@ -121,9 +126,10 @@ fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAp
     click_cover_control(cx, "cover-candidate-5");
     assert!(cx.debug_bounds("cover-current-saved").is_none());
     let p1_first = cx.debug_bounds("cover-candidate-1").expect("page 1 first");
-    click_cover_control(cx, "cover-page-next");
+    click_cover_page(cx, "next");
     assert!(cx.debug_bounds("cover-current-saved").is_some());
-    let p2_first = cx.debug_bounds("cover-candidate-19").expect("page 2 first");
+    let (_, start) = albums.read_with(cx, |pane, _| page_boundary(pane.covers.page_size));
+    let p2_first = cx.debug_bounds(start).expect("page 2 first");
     assert_eq!(
         p2_first, p1_first,
         "showing inline Current cover pill on page 2 must not shift or shrink tiles"
@@ -139,11 +145,11 @@ fn saved_cover_matches_exact_source_photo_when_media_key_is_shared(cx: &mut Test
     let (_temp, db_path, albums, cx) =
         open_cover_fixture(cx, &[(ALBUM, "800001")]).expect("open shared-key fixture");
     let db = w2g_db::SyncDatabase::open(&db_path).expect("open db");
-    let photos: Vec<_> = (1..=40)
+    let photos: Vec<_> = (1..=96)
         .map(|n| {
             let mut photo =
                 PhotoRecord::new(format!("dup-pid-{n:02}"), "dup-post", PhotoStatus::Uploaded);
-            let shared = matches!(n, 1 | 25 | 40);
+            let shared = matches!(n, 1 | 25 | 96);
             photo.media_key = Some(if shared {
                 "shared-mk".to_owned()
             } else {
@@ -163,11 +169,11 @@ fn saved_cover_matches_exact_source_photo_when_media_key_is_shared(cx: &mut Test
             Some(ALBUM),
             &[PostRecord::new("dup-post")],
         )
-        .expect("seed 40 photos with shared media_key");
-    // Case A: save rank-40 photo outside top 36 while rank 1 & rank 25 share its media_key.
+        .expect("seed 96 photos with shared media_key");
+    // Case A: the last photo shares its media key with ranks 1 and 25.
     db.albums
-        .set_cover_pick("800001", "dup-pid-40")
-        .expect("pick rank-40 cover");
+        .set_cover_pick("800001", "dup-pid-96")
+        .expect("pick rank-96 cover");
     drop(db);
     cx.simulate_accessibility_activation();
     albums.update_in(cx, |pane, window, cx| {
@@ -178,17 +184,17 @@ fn saved_cover_matches_exact_source_photo_when_media_key_is_shared(cx: &mut Test
 
     let pill = cx
         .debug_bounds("cover-current-saved")
-        .expect("saved rank-40 photo must remain visible even though rank 1 shares its key");
+        .expect("saved rank-96 photo must remain visible even though rank 1 shares its key");
     let badge = cx.debug_bounds("cover-picked-badge").expect("picked badge");
     let rank1 = cx.debug_bounds("cover-candidate-1").expect("rank 1 tile");
     assert!(pill.contains(&badge.center()));
     assert!(!rank1.contains(&badge.center()));
-    assert!(cx.debug_bounds("cover-jump-saved").is_none());
+    assert!(cx.debug_bounds("cover-jump-saved").is_some());
     albums.read_with(cx, |pane, _| {
         assert!(
             pane.covers
                 .thumbnails
-                .get("dup-pid-40")
+                .get("dup-pid-96")
                 .is_some_and(Option::is_some)
         );
     });
@@ -196,14 +202,18 @@ fn saved_cover_matches_exact_source_photo_when_media_key_is_shared(cx: &mut Test
     assert!(a11y.contains("Cover candidate 1: select as cover"));
     assert!(!a11y.contains("Cover candidate 1: selected"));
 
-    // Page 2 must also keep rank-40 in Current cover and not badge rank 25.
-    click_cover_control(cx, "cover-page-next");
+    // Page 2 must also keep rank-96 in Current cover and not badge rank 25.
+    click_cover_page(cx, "next");
     let pill_p2 = cx.debug_bounds("cover-current-saved").expect("page 2 pill");
     let badge_p2 = cx.debug_bounds("cover-picked-badge").expect("page 2 badge");
     let rank25 = cx.debug_bounds("cover-candidate-25").expect("rank 25 tile");
     assert!(pill_p2.contains(&badge_p2.center()));
     assert!(!rank25.contains(&badge_p2.center()));
-    assert!(cx.debug_bounds("cover-jump-saved").is_none());
+    assert!(cx.debug_bounds("cover-jump-saved").is_some());
+
+    click_cover_control(cx, "cover-jump-saved");
+    let rank96 = cx.debug_bounds("cover-candidate-96").expect("saved photo");
+    assert!(rank96.contains(&cx.debug_bounds("cover-picked-badge").unwrap().center()));
 
     // Case B: save rank-25 on page 2 while rank-1 on page 1 shares its media_key.
     let db = w2g_db::SyncDatabase::open(&db_path).expect("open db");
@@ -211,7 +221,7 @@ fn saved_cover_matches_exact_source_photo_when_media_key_is_shared(cx: &mut Test
         .set_cover_pick("800001", "dup-pid-25")
         .expect("pick rank-25 cover");
     drop(db);
-    click_cover_control(cx, "cover-page-prev");
+    click_cover_page(cx, 1usize);
     albums.update_in(cx, AlbumsPane::refresh);
     cx.run_until_parked();
     let pill_b = cx

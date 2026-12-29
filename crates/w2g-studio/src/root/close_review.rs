@@ -5,11 +5,11 @@ use gpui::{App, Context, Entity, FocusHandle, Role, Window, px};
 use gpui_component::button::Button;
 use gpui_component::dialog::{DialogEntrance, DialogId};
 use gpui_component::{Selectable as _, WindowExt, h_flex, v_flex};
-use std::cell::{Cell, OnceCell};
+use std::cell::OnceCell;
 use std::rc::Rc;
 use w2g_studio_albums::AlbumsPane;
 use w2g_studio_core::locale::tr;
-use w2g_studio_core::route::{FocusNext, Workspace};
+use w2g_studio_core::route::Workspace;
 use w2g_studio_core::theme::paint_scope;
 use w2g_studio_settings::SettingsPane;
 
@@ -145,8 +145,6 @@ impl StudioRoot {
         self.invalidate_workspace_actions(cx);
         let owner = cx.weak_entity();
         let keep = self.discard_keep_focus.clone();
-        let discard = self.discard_action_focus.clone();
-        let first_focus = Cell::new(true);
         let host = Rc::new(OnceCell::<FocusHandle>::new());
         let actual_host = Rc::clone(&host);
         let identity = Rc::new(OnceCell::<DialogId>::new());
@@ -170,10 +168,10 @@ impl StudioRoot {
             let Some(id) = actual_id.get().copied() else {
                 return dialog;
             };
-            if first_focus.replace(false)
-                || actual_host
-                    .get()
-                    .is_some_and(|focus| focus.is_focused(window))
+            if actual_host
+                .get()
+                .is_some_and(|focus| focus.is_focused(window))
+                && window.active_dialog(cx) == Some(id)
             {
                 keep.focus(window, cx);
             }
@@ -191,8 +189,6 @@ impl StudioRoot {
                 })
                 .unwrap_or_else(|_| gpui::Empty.into_any_element());
             let cancel_owner = owner.clone();
-            let keep_action = keep.clone();
-            let discard_action = discard.clone();
             dialog
                 .on_cancel(move |_, window, cx| {
                     let _ = cancel_owner
@@ -205,14 +201,6 @@ impl StudioRoot {
                         .debug_selector(|| "discard-confirmation-content".into())
                         .role(Role::Group)
                         .aria_label(tr("Your edits in this work area have not been saved."))
-                        .key_context("StudioDiscard")
-                        .on_action(move |_: &FocusNext, window, cx| {
-                            if keep_action.is_focused(window) {
-                                discard_action.focus(window, cx);
-                            } else {
-                                keep_action.focus(window, cx);
-                            }
-                        })
                         .w_full()
                         .gap_3()
                         .child(tr("Your edits in this work area have not been saved."))
@@ -246,8 +234,8 @@ impl StudioRoot {
         cx: &mut Context<'_, Self>,
     ) {
         // A pending mouse release can dispatch against the previous rendered
-        // frame. Neither choice can authorize a different, newer review.
-        if self.discard_dialog != Some(id) {
+        // frame. Only the current, topmost review can authorize a decision.
+        if self.discard_dialog != Some(id) || window.active_dialog(cx) != Some(id) {
             return;
         }
         if discard {

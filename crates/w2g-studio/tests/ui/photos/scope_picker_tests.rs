@@ -162,6 +162,52 @@ fn keyboard_keeps_the_highlighted_match_during_roster_refresh(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn wrapped_account_rows_stay_stable_until_a_large_roster_reopens(cx: &mut TestAppContext) {
+    let (_temp, _studio, pane, cx) = fixture(cx);
+    cx.simulate_resize(size(px(960.), px(560.)));
+    cx.run_until_parked();
+    update_roster(&pane, cx, |pane| {
+        pane.users.retain(|user| user.uid == "31001");
+        pane.users[0].screen_name = Some(
+            "A shared account with a long display name that pushes the UID onto another line"
+                .into(),
+        );
+    });
+    let account_row = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("photos-picker-choice-31001")
+            .expect("visible account row")
+    };
+    let trigger = cx.debug_bounds("photos-account").expect("account trigger");
+    open(cx, Picker::Account);
+    let single = cx.debug_bounds("photos-picker-all").expect("all accounts");
+    let wrapped = account_row(cx);
+    assert!(wrapped.size.height > single.size.height);
+    assert!(wrapped.top() >= single.bottom());
+
+    let mut target = wrapped.center();
+    target.y = wrapped.bottom() - px(2.);
+    cx.simulate_mouse_move(target, None, Modifiers::none());
+    cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::none());
+    update_roster(&pane, cx, |pane| {
+        let mut extra = pane.users[0].clone();
+        extra.screen_name = Some("Zed".into());
+        for n in 0..100 {
+            extra.uid = format!("4{n:04}");
+            pane.users.push(extra.clone());
+        }
+    });
+    assert_eq!(account_row(cx), wrapped);
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| assert_eq!(pane.filters.uid, "31001"));
+    let selected = cx.debug_bounds("photos-account").expect("selected account");
+    assert_eq!(selected.size, trigger.size);
+
+    open(cx, Picker::Account);
+    assert_eq!(account_row(cx).size.height, single.size.height);
+}
+
+#[gpui::test]
 fn pointer_release_does_not_pick_the_replacement_row(cx: &mut TestAppContext) {
     let (_temp, _studio, pane, cx) = fixture(cx);
     open(cx, Picker::Account);

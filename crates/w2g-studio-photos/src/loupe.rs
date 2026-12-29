@@ -224,7 +224,7 @@ impl PhotosPane {
             let host_redirect = host_focus.as_ref().map(|host| {
                 let focus = host.clone();
                 cx.on_focus(host, window, move |pane, window, cx| {
-                    if pane.loupe_surface.is_some()
+                    if window.active_dialog(cx) == Some(id)
                         && focus.is_focused(window)
                         && pane.loupe_focus.is_rendered(window)
                     {
@@ -267,12 +267,21 @@ impl PhotosPane {
         self.loupe_opener = Some((key, opener));
     }
 
+    pub(super) fn loupe_is_active(&self, window: &mut Window, cx: &mut gpui::App) -> bool {
+        self.loupe_surface
+            .as_ref()
+            .is_some_and(|surface| window.active_dialog(cx) == Some(surface.id))
+    }
+
     pub(super) fn step_loupe(
         &mut self,
         delta: isize,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if !self.loupe_is_active(window, cx) {
+            return;
+        }
         if let Some(step) = self.neighbour(delta) {
             // The loaded controls unmount while the detail changes. Keep the key
             // dispatch path in the modal without disturbing the persistent header.
@@ -393,11 +402,12 @@ impl PhotosPane {
             return;
         };
         let opener = self.loupe_opener.take();
-        let owned_focus = self.loupe_focus.contains_focused(window, cx)
-            || surface
-                .host_focus
-                .as_ref()
-                .is_some_and(|host| host.is_focused(window));
+        let owned_focus = window.active_dialog(cx) == Some(surface.id)
+            && (self.loupe_focus.contains_focused(window, cx)
+                || surface
+                    .host_focus
+                    .as_ref()
+                    .is_some_and(|host| host.is_focused(window)));
         let id = surface.id;
         drop(surface);
         self.clear_loupe_photo(cx);

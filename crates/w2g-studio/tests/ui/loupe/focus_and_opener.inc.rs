@@ -395,6 +395,26 @@ fn loupe_does_not_activate_a_replacement_tile_on_stale_pointer_release(cx: &mut 
 }
 
 #[gpui::test]
+fn a_covered_loupe_ignores_navigation_even_after_a_late_focus_transfer(cx: &mut TestAppContext) {
+    use gpui_component::WindowExt as _;
+
+    let (_temp, _studio, pane, cx) = fixture(cx, COMPACT_VIEWPORT).unwrap();
+    open_first_tile(cx).unwrap();
+    let loupe = focused(cx).unwrap();
+    let overlay = crate::open_other_dialog(cx);
+    cx.update(|window, app| loupe.focus(window, app));
+    cx.simulate_keystrokes("right");
+    assert_photo(&pane, cx, "100");
+    cx.update(|window, app| {
+        assert_eq!(window.active_dialog(app), Some(overlay));
+        window.close_dialog_by_id(overlay, app);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right");
+    assert_photo(&pane, cx, "200");
+}
+
+#[gpui::test]
 fn cleanup_completion_and_refresh_preserve_a_newer_dialog(cx: &mut TestAppContext) {
     use gpui::{InteractiveElement as _, ParentElement as _};
     use gpui_component::{WindowExt as _, button::Button, dialog::DialogEntrance};

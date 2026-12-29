@@ -33,11 +33,20 @@ impl<T: Copy + PartialEq> SelectItem for PickerItem<T> {
         &self.value
     }
 
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(&self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.render_highlighted("", window, cx)
+    }
+
+    fn render_highlighted(
+        &self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
         let label = self.label;
         div()
             .debug_selector(move || format!("style-option-{label}"))
-            .child(label)
+            .child(label.render_highlighted(query, window, cx))
     }
 }
 

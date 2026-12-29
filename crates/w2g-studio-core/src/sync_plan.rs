@@ -1,6 +1,6 @@
 //! Read-only Sync Run Plan inspector shared by the launcher and a saved album.
 use gpui::{App, Context, Div, IntoElement, Render, Role, Stateful, Window, div, prelude::*, px};
-use gpui_component::{ActiveTheme as _, WindowExt as _, label::Label, v_flex};
+use gpui_component::{WindowExt as _, label::Label, skeleton::Skeleton, v_flex};
 use w2g_sync::run_plan::{DiscoveryForecast, PlanSelection, PlannedAlbum, SyncRunPlan};
 
 use crate::locale::{Language, message, tr};
@@ -65,9 +65,7 @@ impl Render for PlanView {
                     .role(Role::Status)
                     .aria_label(tr("Reading sync plan"))
                     .w_full()
-                    .h(px(20.))
-                    .rounded_md()
-                    .bg(cx.theme().skeleton),
+                    .child(Skeleton::new().w_full().h_5().rounded_md()),
             ),
             Some(Err(error)) => content.child(Label::new(message(
                 "Could not read the plan: {}",

@@ -179,7 +179,7 @@ fn clicking_force_moves_keyboard_focus_off_previous_cover_action(cx: &mut TestAp
     }
 }
 
-fn assert_outside_ranked_cover_visible(
+fn assert_off_page_cover_visible(
     albums: &gpui::Entity<AlbumsPane>,
     cx: &mut VisualTestContext,
     pid: &str,
@@ -187,11 +187,11 @@ fn assert_outside_ranked_cover_visible(
 ) -> Option<()> {
     assert!(cx.debug_bounds("cover-current-saved").is_some());
     assert!(cx.debug_bounds("cover-picked-badge").is_some());
-    assert!(cx.debug_bounds("cover-jump-saved").is_none());
+    assert!(cx.debug_bounds("cover-jump-saved").is_some());
     albums.read_with(cx, |pane, _| {
         assert!(
             pane.covers.thumbnails.get(pid).is_some_and(Option::is_some),
-            "saved outside-36 cover thumbnail must load"
+            "saved off-page cover thumbnail must load"
         );
     });
     let stage = cx.debug_bounds("album-stage-content")?;
@@ -201,7 +201,53 @@ fn assert_outside_ranked_cover_visible(
 }
 
 #[gpui::test]
-fn cover_pagination_shows_ranks_19_to_36_resets_on_album_switch_and_keeps_saved_cover(
+fn profile_selection_and_refresh_defer_large_album_ranking_until_cover(cx: &mut TestAppContext) {
+    const LARGE: &str = "Large album";
+    let (_home, db_path, albums, cx) =
+        open_cover_fixture(cx, &[("Empty album", "500001"), (LARGE, "500002")])
+            .expect("open album fixture");
+    seed_album_photos(&db_path, LARGE, "500002", "large", 1_501).expect("seed large album");
+    let album_num = ReadOnlyDb::open(&db_path)
+        .expect("read fixture")
+        .album_num_for_name(LARGE)
+        .expect("read album number")
+        .expect("large album");
+    albums.update(cx, |pane, _| {
+        pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
+    });
+
+    let assert_profile = |pane: &AlbumsPane, _: &gpui::App| {
+        assert_eq!(pane.stage, Stage::Profile);
+        assert_eq!(pane.selected.as_deref(), Some(LARGE));
+        assert!(!pane.covers.loading && pane.covers.focus_error.is_none());
+        assert_eq!(pane.unbound_binding_target(), Some(album_num));
+        assert!(pane.covers.focused.picker.albums.is_empty());
+        assert!(pane.covers.thumbnail_queue.is_empty());
+        assert!(pane.covers.thumbnails.is_empty());
+    };
+    click_cover_control(cx, "album-stage-1");
+    click_cover_control(cx, "album-roster-row-1");
+    albums.read_with(cx, assert_profile);
+    albums.update_in(cx, AlbumsPane::refresh);
+    cx.run_until_parked();
+    albums.read_with(cx, assert_profile);
+
+    click_cover_control(cx, "album-stage-0");
+    let last_page = albums.read_with(cx, |pane, _| 1_501usize.div_ceil(pane.covers.page_size));
+    click_cover_page(cx, last_page);
+    assert!(cx.debug_bounds("cover-candidate-1501").is_some());
+
+    // Returning to the same album restores its page, even after a Profile refresh.
+    click_cover_control(cx, "album-stage-1");
+    albums.read_with(cx, assert_profile);
+    albums.update_in(cx, AlbumsPane::refresh);
+    cx.run_until_parked();
+    click_cover_control(cx, "album-stage-0");
+    assert!(cx.debug_bounds("cover-candidate-1501").is_some());
+}
+
+#[gpui::test]
+fn cover_pagination_reaches_every_candidate_resets_on_album_switch_and_keeps_saved_cover(
     cx: &mut TestAppContext,
 ) {
     const FULL: &str = "Album Full";
@@ -209,7 +255,8 @@ fn cover_pagination_shows_ranks_19_to_36_resets_on_album_switch_and_keeps_saved_
     let (_temp, db_path, albums, cx) =
         open_cover_fixture(cx, &[(FULL, "500001"), (SMALL, "500002")])
             .expect("open two-album pagination fixture");
-    seed_album_photos(&db_path, FULL, "500001", "full", 40).expect("seed 40 photos");
+    cx.simulate_resize(size(px(1740.), px(900.))); // Six columns in the standalone pane.
+    seed_album_photos(&db_path, FULL, "500001", "full", 96).expect("seed 96 photos");
     seed_album_photos(&db_path, SMALL, "500002", "small", 12).expect("seed 12 photos");
     albums.update_in(cx, |pane, window, cx| {
         pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
@@ -217,43 +264,57 @@ fn cover_pagination_shows_ranks_19_to_36_resets_on_album_switch_and_keeps_saved_
     });
     cx.run_until_parked();
 
-    // Page 1 shows ranks 1..=18 and Next; clicking Next shows ranks 19..=36 without repeats.
-    let page1_pids = albums.read_with(cx, |pane, _| {
-        let album = pane.covers.current().expect("focused full album");
-        assert_eq!(album.cells.len(), 36);
-        let (page, total, slice) = pane.covers.page_slice(album);
-        assert_eq!((page, total, slice.len()), (0, 2, 18));
-        slice.iter().map(|c| c.pid.clone()).collect::<Vec<_>>()
-    });
-    assert!(cx.debug_bounds("cover-candidate-1").is_some());
-    assert!(cx.debug_bounds("cover-candidate-18").is_some());
-    assert!(cx.debug_bounds("cover-candidate-19").is_none());
-    click_cover_control(cx, "cover-page-next");
-    let page2_pids = albums.read_with(cx, |pane, _| {
-        let album = pane.covers.current().expect("focused full album");
-        let (page, total, slice) = pane.covers.page_slice(album);
-        assert_eq!((page, total, slice.len()), (1, 2, 18));
-        slice.iter().map(|c| c.pid.clone()).collect::<Vec<_>>()
-    });
-    assert_eq!(page1_pids.first().map(String::as_str), Some("full-pid-01"));
-    assert_eq!(page1_pids.last().map(String::as_str), Some("full-pid-18"));
-    assert_eq!(page2_pids.first().map(String::as_str), Some("full-pid-19"));
-    assert_eq!(page2_pids.last().map(String::as_str), Some("full-pid-36"));
-    assert!(page2_pids.iter().all(|pid| !page1_pids.contains(pid)));
-    assert!(cx.debug_bounds("cover-candidate-18").is_none());
+    // Visit every ranked photo exactly once, including the partial sixth page.
     let stage = cx
         .debug_bounds("album-stage-content")
         .expect("stage bounds");
-    let last_p2 = cx.debug_bounds("cover-candidate-36").expect("rank 36 tile");
-    assert!(last_p2.bottom() <= stage.bottom());
+    for (page, last_id) in [
+        "cover-candidate-18",
+        "cover-candidate-36",
+        "cover-candidate-54",
+        "cover-candidate-72",
+        "cover-candidate-90",
+        "cover-candidate-96",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if page > 0 {
+            click_cover_page(cx, "next");
+        }
+        albums.read_with(cx, |pane, _| {
+            let album = pane.covers.current().expect("loaded album");
+            assert_eq!(album.cells.len(), 96);
+            let (current, total, visible) = pane.covers.page_slice(album);
+            assert_eq!((current, total), (page, 6));
+            assert_eq!(visible.len(), (96 - page * 18).min(18));
+            assert_eq!(pane.covers.thumbnails.len(), visible.len());
+            for (index, cell) in visible.iter().enumerate() {
+                assert_eq!(cell.pid, format!("full-pid-{:02}", page * 18 + index + 1));
+                assert!(
+                    pane.covers
+                        .thumbnails
+                        .get(&cell.pid)
+                        .is_some_and(Option::is_some)
+                );
+            }
+        });
+        let last = cx.debug_bounds(last_id).expect("last tile on page");
+        assert_eq!(last.intersect(&stage), last);
+    }
+    click_cover_page(cx, "next");
+    assert!(cx.debug_bounds("cover-candidate-90").is_none());
+    assert!(cx.debug_bounds("cover-candidate-91").is_some());
+    assert!(cx.debug_bounds("cover-candidate-96").is_some());
+    assert!(cx.debug_bounds("cover-candidate-97").is_none());
 
-    // Switching to a <=18 album resets to page 1 and hides Next; switching back stays on page 1.
+    // Switching to a one-page album resets the page and hides Next.
     click_cover_control(cx, "album-roster-row-1");
     albums.read_with(cx, |pane, _| {
         assert_eq!(pane.selected.as_deref(), Some(SMALL));
         assert_eq!(pane.covers.page, 0);
     });
-    assert!(cx.debug_bounds("cover-page-next").is_none());
+    assert!(cx.debug_bounds("cover-pagination").is_none());
     assert!(cx.debug_bounds("cover-candidate-12").is_some());
 
     click_cover_control(cx, "album-roster-row-0");
@@ -264,19 +325,26 @@ fn cover_pagination_shows_ranks_19_to_36_resets_on_album_switch_and_keeps_saved_
     assert!(cx.debug_bounds("cover-candidate-1").is_some());
     assert!(cx.debug_bounds("cover-candidate-19").is_none());
 
-    // A saved cover outside the ranked 36 stays visible as Current cover on page 1 and page 2.
+    // The saved cover on the final page is also available from both earlier pages.
     let db = w2g_db::SyncDatabase::open(&db_path).expect("open db");
     db.albums
-        .set_cover_pick("500001", "full-pid-40")
-        .expect("pick rank-40 cover outside top 36");
+        .set_cover_pick("500001", "full-pid-96")
+        .expect("pick the last photo");
     drop(db);
     albums.update_in(cx, AlbumsPane::refresh);
     cx.run_until_parked();
-    assert_outside_ranked_cover_visible(&albums, cx, "full-pid-40", "cover-candidate-18")
-        .expect("page 1 outside-36 saved cover");
-    click_cover_control(cx, "cover-page-next");
-    assert_outside_ranked_cover_visible(&albums, cx, "full-pid-40", "cover-candidate-36")
-        .expect("page 2 outside-36 saved cover");
+    assert_off_page_cover_visible(&albums, cx, "full-pid-96", "cover-candidate-18")
+        .expect("page 1 off-page saved cover");
+    click_cover_page(cx, "next");
+    assert_off_page_cover_visible(&albums, cx, "full-pid-96", "cover-candidate-36")
+        .expect("page 2 off-page saved cover");
+
+    albums.read_with(cx, |pane, _| assert_eq!(pane.covers.thumbnails.len(), 19));
+    click_cover_control(cx, "cover-jump-saved");
+    albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 5));
+    assert!(cx.debug_bounds("cover-current-saved").is_none());
+    click_cover_page(cx, 1usize);
+    click_cover_page(cx, "next");
 
     // Picking rank 25 on page 2 saves it, auto-advances to Album Small on page 1,
     // and returning to Album Full starts on page 1 with a Show page 2 shortcut to rank 25.
@@ -298,7 +366,7 @@ fn cover_pagination_shows_ranks_19_to_36_resets_on_album_switch_and_keeps_saved_
     albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 1));
     assert!(cx.debug_bounds("cover-current-saved").is_none());
     assert!(cx.debug_bounds("cover-picked-badge").is_some());
-    click_cover_control(cx, "cover-page-prev");
+    click_cover_page(cx, "prev");
     albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 0));
     assert!(cx.debug_bounds("cover-current-saved").is_some());
 }
@@ -342,11 +410,109 @@ fn seed_year_photos(
     Ok(())
 }
 
+// Dispatch real clicks without running the queued pick or the next gallery read.
+fn click_before_cover_tasks(cx: &mut VisualTestContext, selector: &'static str) {
+    use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
+
+    let position = cx.debug_bounds(selector).expect(selector).center();
+    cx.update(|window, app| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            app,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            app,
+        );
+    });
+    draw_album_frame(cx);
+}
+
+#[gpui::test]
+fn pending_cover_pick_saves_without_advancing_after_tab_changes(cx: &mut TestAppContext) {
+    const ALBUM: &str = "Album A";
+    let (_home, db_path, albums, cx) =
+        open_cover_fixture(cx, &[(ALBUM, "600001"), ("Album B", "600002")])
+            .expect("open two-album fixture");
+    let db = w2g_db::SyncDatabase::open(&db_path).expect("open fixture");
+    db.albums
+        .upsert_album_shard(ALBUM, 2020, 2021, "shard-id-2020", false)
+        .expect("add unpicked sibling");
+    drop(db);
+    seed_year_photos(&db_path, ALBUM, "600001", "main", 2025, 100., 2).expect("seed main");
+    seed_year_photos(&db_path, ALBUM, "600001", "shard", 2020, 100., 1).expect("seed shard");
+    albums.update_in(cx, |pane, window, cx| {
+        pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
+        pane.refresh(window, cx);
+    });
+    cx.run_until_parked();
+
+    for (tile, stage, saved) in [
+        ("cover-candidate-1", Stage::Profile, "main-media-01"),
+        ("cover-candidate-2", Stage::Covers, "main-media-02"),
+    ] {
+        click_before_cover_tasks(cx, tile);
+        click_before_cover_tasks(cx, "album-stage-1");
+        assert_eq!(albums.read_with(cx, |pane, _| pane.stage), Stage::Profile);
+        if stage == Stage::Covers {
+            click_before_cover_tasks(cx, "album-stage-0");
+        }
+        albums.read_with(cx, |pane, _| {
+            assert!(pane.covers.picking);
+            assert_eq!(pane.covers.loading, stage == Stage::Covers);
+            assert!(pane.covers.current().is_none());
+        });
+        assert_ne!(
+            read_album_cover(&db_path, ALBUM)
+                .expect("read main pick")
+                .as_deref(),
+            Some(saved)
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            read_album_cover(&db_path, ALBUM)
+                .expect("read main pick")
+                .as_deref(),
+            Some(saved)
+        );
+        albums.read_with(cx, |pane, _| {
+            assert_eq!(pane.stage, stage);
+            assert_eq!(pane.selected.as_deref(), Some(ALBUM));
+            assert_eq!(pane.covers.target, Some(i32::MIN));
+            assert!(!pane.covers.picking && !pane.covers.loading);
+            assert!(pane.covers.has_notice());
+            assert_eq!(pane.covers.roster.picked, 1);
+        });
+        if stage == Stage::Profile {
+            click_cover_control(cx, "album-stage-0");
+        }
+        assert!(cx.debug_bounds("cover-picked-badge").is_some());
+    }
+
+    // A fresh pick on the unchanged sheet still advances to the sibling first.
+    click_cover_control(cx, "cover-candidate-1");
+    albums.read_with(cx, |pane, _| {
+        assert_eq!(pane.selected.as_deref(), Some(ALBUM));
+        assert_eq!(pane.covers.target, Some(2020));
+    });
+}
+
 #[gpui::test]
 fn cover_pagination_boundary_keyboard_and_shard_reset(cx: &mut TestAppContext) {
     const ALBUM: &str = "Boundary & shards";
     let (_temp, db_path, albums, cx) =
         open_cover_fixture(cx, &[(ALBUM, "600001")]).expect("open boundary fixture");
+    cx.simulate_resize(size(px(1740.), px(900.))); // Exercise the 18-candidate boundary.
     let db = w2g_db::SyncDatabase::open(&db_path).expect("open db");
     let album_num = db
         .albums
@@ -366,26 +532,26 @@ fn cover_pagination_boundary_keyboard_and_shard_reset(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     // Exact 18-candidate boundary hides Next; adding a 19th shows Next with rank 19 on page 2.
-    assert!(cx.debug_bounds("cover-page-next").is_none());
+    assert!(cx.debug_bounds("cover-pagination").is_none());
     seed_year_photos(&db_path, ALBUM, "600001", "extra", 2025, 50.0, 1).expect("seed 19th main");
     albums.update_in(cx, AlbumsPane::refresh);
     cx.run_until_parked();
-    assert!(cx.debug_bounds("cover-page-next").is_some());
+    assert!(cx.debug_bounds("cover-pagination").is_some());
 
     // Keyboard Enter on Next, disabled button no-ops, Space on Previous, Enter on Show page 2.
     let enter = Keystroke::parse("enter").expect("enter");
     let space = Keystroke::parse("space").expect("space");
-    click_cover_control(cx, "cover-page-prev");
+    click_cover_page(cx, "prev");
     albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 0));
-    focus_control_without_click(cx, "cover-page-next").expect("focus Next");
+    focus_control_without_click(cx, "next").expect("focus Next");
     press_enter(cx, &enter);
     albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 1));
     assert!(cx.debug_bounds("cover-candidate-19").is_some());
     assert!(cx.debug_bounds("cover-candidate-18").is_none());
     assert!(cx.debug_bounds("cover-candidate-20").is_none());
-    click_cover_control(cx, "cover-page-next");
+    click_cover_page(cx, "next");
     albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 1));
-    focus_control_without_click(cx, "cover-page-prev").expect("focus Previous");
+    focus_control_without_click(cx, "prev").expect("focus Previous");
     press_enter(cx, &space);
     albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 0));
 
@@ -415,7 +581,7 @@ fn cover_pagination_boundary_keyboard_and_shard_reset(cx: &mut TestAppContext) {
     drop(db);
     albums.update_in(cx, AlbumsPane::refresh);
     cx.run_until_parked();
-    click_cover_control(cx, "cover-page-next");
+    click_cover_page(cx, "next");
     albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 1));
     click_cover_control(cx, "cover-candidate-19");
     albums.read_with(cx, |pane, _| {

@@ -210,13 +210,15 @@ sticker, so the owner picks the cover visually in Desktop Studio.
   the primary entry plus one per year shard.
 - `ReadOnlyDb::query_cover_targets` reads the configured targets and picks
   together. In the same snapshot it scans only the focused album's uploaded
-  photos once, keeping a separate ranked shortlist for the primary album and
-  each year shard. [The picker](../../crates/w2g-sync/src/maint/cover_picker.rs)
-  sets the per-target limit.
+  photos once, ranking the primary album and each year shard separately.
+  Studio requests all eligible candidates for the focused album (zero limit)
+  only in **Cover**. Selecting or refreshing an album in **Profile** reads
+  the primary binding and cover receipt without ranking photos.
+  The CLI and default [picker](../../crates/w2g-sync/src/maint/cover_picker.rs)
+  still return up to 36 photos per target. Other albums have no candidate rows.
 - The candidates of a target are its uploaded photos, ordered by highest photo
-  score, then newest capture time, then `pid`. The main album shortlist leaves
-  out photos archived into shards; each shard shortlist holds only its own year
-  range.
+  score, then newest capture time, then `pid`. The main album excludes photos
+  archived into shards; each shard holds only its own year range.
 - A photo without a media key is left out, because a pick names its photo by
   that key.
 - `total` counts targets and `picked` counts targets with a cover row, so an
@@ -224,8 +226,9 @@ sticker, so the owner picks the cover visually in Desktop Studio.
   the progress meter.
 - The
   [Cover Sheet](../../crates/w2g-studio-albums/src/cover/actions.rs)
-  loads previews for the selected target with limited concurrency. It discards
-  results for earlier selections and releases replaced GPU images.
+  loads and retains thumbnails only for the visible page and the saved cover,
+  with up to four concurrent loads. It discards results for earlier selections
+  and releases replaced GPU images.
 
 ### Cover Sheet page
 
@@ -233,14 +236,14 @@ sticker, so the owner picks the cover visually in Desktop Studio.
   cover candidates and saves local picks for Studio and the CLI.
 - A split album shows one chip per Google Photos album (`Main`, then each year
   range) above the grid.
-- Desktop Studio paginates the ranked shortlist across pages of square tiles
-  (showing **Next** only when a second page exists and resetting to page 1 when
-  switching albums or slots) and keeps a saved cover visible even when it falls
-  outside the ranked shortlist.
-- Selecting a tile writes the pick to `state.sqlite3`; on success the sheet
-  advances to the next unpicked chip of the group, then to the next unpicked
-  album below the current one in the roster, and stops at the end. A failed pick
-  stays put.
+- Desktop Studio paginates all ranked photos as square tiles. It shows the
+  pager only for multiple pages and resets to page 1 on an album or slot
+  change. A saved cover stays visible even when it is no longer eligible.
+- Selecting a tile writes the pick to `state.sqlite3`. If the same Cover view
+  is still active when the write succeeds, the sheet advances to the next
+  unpicked chip, then to the next unpicked album below it in the roster.
+  Switching tabs or reloading the sheet keeps the pick without moving the
+  selection. A failed pick stays put.
 - The Cover Sheet requests fresh cells when the workspace opens, the selection
   changes or the user refreshes. It reserves one row for target chips during the
   first read and keeps loaded candidates visible during refresh. It skips
@@ -251,7 +254,7 @@ sticker, so the owner picks the cover visually in Desktop Studio.
 - In **Albums** → **Library** → **Cover**, inspect the thumbnails and click the
   chosen cover.
 - In the **Photo Loupe**, **Set as cover** accepts uploaded photos with a cover
-  target, including photos outside the shortlist. Both Studio entry points save
+  target and a media key. Both Studio entry points save
   only if the photo still belongs to the album and year slot shown when it was
   loaded. If the destination changed, refresh or reopen the photo before picking
   again. Slots follow the

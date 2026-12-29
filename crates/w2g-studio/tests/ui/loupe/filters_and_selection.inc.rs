@@ -203,13 +203,22 @@ fn kit_filters_and_pager_preserve_page_scoped_selection(cx: &mut TestAppContext)
             assert_eq!(pane.filters.page, 1);
         });
     }
-    let sort_trigger = cx.debug_bounds("photos-sort").expect("sort select");
-    cx.simulate_click(sort_trigger.center(), Modifiers::none());
+    let query_id = pane.read_with(cx, |pane, _| pane.query_id);
+    let status_trigger = cx.debug_bounds("photos-status").expect("status select");
+    cx.simulate_click(status_trigger.center(), Modifiers::none());
     cx.run_until_parked();
-    cx.simulate_keystrokes("up");
+    // Tab discards the pending Failed choice and moves from Status to Sort.
+    cx.simulate_keystrokes("f a tab");
     cx.run_until_parked();
-    // Moving highlight inside the popup does not reset the query until confirmed.
+    cx.simulate_keystrokes("enter n e");
+    cx.run_until_parked();
+    cx.update(|window, app| window.draw(app).clear(app));
+    assert!(cx.debug_bounds("photos-status-option-uploaded").is_none());
+    assert!(cx.debug_bounds("photos-sort-option-newest").is_some());
+    // Typeahead only highlights Newest; the query waits for confirmation.
     pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.query_id, query_id);
+        assert_eq!(pane.filters.status, "uploaded");
         assert_eq!(pane.filters.order, PhotoSortOrder::Oldest);
     });
     cx.simulate_keystrokes("enter");

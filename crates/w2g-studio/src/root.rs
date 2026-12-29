@@ -266,8 +266,6 @@ impl StudioRoot {
             ),
             KeyBinding::new("tab", FocusNext, focus_scope),
             KeyBinding::new("shift-tab", FocusPrev, focus_scope),
-            KeyBinding::new("tab", FocusNext, Some("StudioDiscard")),
-            KeyBinding::new("shift-tab", FocusNext, Some("StudioDiscard")),
             KeyBinding::new("ctrl-j", ToggleActivity, scope),
             KeyBinding::new("ctrl-j", Cancel, Some("Sheet")),
         ]);

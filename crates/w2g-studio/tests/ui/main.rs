@@ -23,6 +23,19 @@ where
     }
 }
 
+fn open_other_dialog(cx: &mut gpui::VisualTestContext) -> gpui_component::dialog::DialogId {
+    use gpui_component::WindowExt as _;
+    let id = cx.update(|window, app| {
+        window.open_dialog(app, |dialog, _, _| {
+            dialog
+                .title("Synthetic unrelated decision")
+                .entrance(gpui_component::dialog::DialogEntrance::None)
+        })
+    });
+    cx.run_until_parked();
+    id
+}
+
 #[cfg(test)]
 mod activity;
 #[cfg(test)]

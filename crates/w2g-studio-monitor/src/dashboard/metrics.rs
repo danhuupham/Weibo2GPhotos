@@ -246,6 +246,7 @@ pub(super) fn summary_cards(
         .or_else(|| app.map(|s| number(i64::try_from(s.album_count).unwrap_or_default())));
     let metrics = [
         (
+            "dashboard-metric-uploaded",
             tr("Uploaded total"),
             IconName::CircleCheck,
             cx.theme().muted_foreground,
@@ -264,6 +265,7 @@ pub(super) fn summary_cards(
             StudioRoute::PhotosStatus("uploaded".into()),
         ),
         (
+            "dashboard-metric-pending",
             tr("Pending"),
             IconName::Inbox,
             if pending.is_some_and(|n| n > 0) {
@@ -288,6 +290,7 @@ pub(super) fn summary_cards(
             StudioRoute::PhotosStatus("pending".into()),
         ),
         (
+            "dashboard-metric-failed",
             tr("Failed photos"),
             IconName::TriangleAlert,
             if failed.is_some_and(|n| n > 0) {
@@ -301,6 +304,7 @@ pub(super) fn summary_cards(
             StudioRoute::Workspace(Workspace::Issues),
         ),
         (
+            "dashboard-metric-albums",
             tr("Albums"),
             IconName::FolderOpen,
             cx.theme().muted_foreground,
@@ -311,27 +315,16 @@ pub(super) fn summary_cards(
         ),
     ];
     let cards = metrics.into_iter().enumerate().map(
-        |(ix, (label, icon, color, value, badge, detail, route))| {
+        |(ix, (id, label, icon, color, value, badge, detail, route))| {
             let detail = detail.unwrap_or_default();
             let (title, value_row) = metric_display(label, value, badge, &detail, placeholder, cx);
-            route_control(entity, ("dashboard-metric", ix), title, route, cx)
-                .debug_selector(move || format!("dashboard-metric-{ix}"))
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(rems(11.))
+            let content = v_flex()
+                .w_full()
+                .min_w_0()
+                .self_stretch()
+                .whitespace_normal()
                 .gap_1()
-                .p_4()
-                .when(compact, |card| {
-                    card.px_2()
-                        .py_1p5()
-                        .gap_0p5()
-                        .line_height(gpui::relative(1.25))
-                })
-                .rounded_lg()
-                .bg(card_surface(cx))
-                .border_1()
-                .border_color(cx.theme().border)
+                .when(compact, Styled::gap_0p5)
                 .child(metric_heading(label, icon, color, compact, cx))
                 .child(value_row.when(compact, |row| row.min_h_9().gap_x_1()))
                 .child(
@@ -341,7 +334,18 @@ pub(super) fn summary_cards(
                         .when(compact, Styled::text_xs)
                         .text_color(muted_on_tint(cx))
                         .child(detail),
-                )
+                );
+            route_control(entity, id.into(), title, route, cx)
+                .debug_selector(move || format!("dashboard-metric-{ix}"))
+                .flex_1()
+                .min_w(rems(11.))
+                .p_4()
+                .when(compact, |card| card.px_2().py_1p5())
+                .rounded_lg()
+                .bg(card_surface(cx))
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(content)
         },
     );
     div()
@@ -604,7 +608,7 @@ pub(super) fn photo_status(
                     let formatted = number(count);
                     route_control(
                         entity,
-                        format!("photo-status-{key}"),
+                        format!("photo-status-{key}").into(),
                         format!("{status}: {formatted} ({share})"),
                         StudioRoute::PhotosStatus(key.into()),
                         cx,
@@ -625,14 +629,11 @@ pub(super) fn photo_status(
                             });
                         })
                     })
-                    .flex()
                     .flex_grow_1()
-                    .items_center()
-                    .gap_2()
                     .px_1p5()
                     .min_h_7()
                     .max_h(rems(3.))
-                    .when(compact, |row| row.min_h_6().gap_1().px_1())
+                    .when(compact, |row| row.small().min_h_6().px_1())
                     .rounded_md()
                     .border_1()
                     .border_color(gpui::transparent_black())
@@ -645,7 +646,13 @@ pub(super) fn photo_status(
                             .bg(status_color(key, cx))
                             .when(count == 0, |dot| dot.opacity(0.35)),
                     )
-                    .child(div().flex_1().min_w_0().child(status.to_owned()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(status.to_owned()),
+                    )
                     .child(
                         numeric_font_in(div(), cx)
                             .flex_none()
