@@ -145,6 +145,13 @@ fn fetch_wall_post(env: &DiscoveryEnv<'_>, uid: &str, post_id: &str) -> Result<P
             post.user_id
         )));
     }
+    // The wall may name a post by its numeric MID or its case-sensitive base62 mblogid.
+    if post.id != post_id && (post.bid.is_empty() || post.bid != post_id) {
+        return Err(SyncError::Validation(format!(
+            "Post detail for {post_id} returned a different post ({})",
+            post.id
+        )));
+    }
     Ok(post)
 }
 

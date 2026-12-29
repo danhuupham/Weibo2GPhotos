@@ -17,6 +17,7 @@ pub enum DestinationProbeResult {
     CoverMatches,
     CoverDiffers,
     AuthRequired,
+    /// Back off on 429 or a 503 carrying a valid Retry-After.
     RateLimited(Duration),
     Unavailable,
     Changed,
@@ -104,17 +105,21 @@ fn inspect_with(
     };
     // Throttling applies to future requests even if this observation became stale meanwhile.
     if let Err(RpcError::HttpStatus {
-        status: 429,
+        status,
         retry_after,
         ..
     }) = &remote
     {
-        let delay = retry_after
-            .filter(|secs| secs.is_finite() && *secs >= 0.)
-            .map(|secs| Duration::try_from_secs_f64(secs).unwrap_or(Duration::MAX))
-            .unwrap_or(Duration::ZERO)
-            .max(Duration::from_secs(60));
-        return Probe::RateLimited(delay);
+        let requested_delay = retry_after.filter(|secs| secs.is_finite() && *secs >= 0.);
+        // A headerless or malformed 503 is an ordinary unavailable observation.
+        // A valid Retry-After on 503 is a temporary service-wide request restriction.
+        if *status == 429 || (*status == 503 && requested_delay.is_some()) {
+            let delay = requested_delay
+                .map(|secs| Duration::try_from_secs_f64(secs).unwrap_or(Duration::MAX))
+                .unwrap_or(Duration::ZERO)
+                .max(Duration::from_secs(60));
+            return Probe::RateLimited(delay);
+        }
     }
     let after_key = match credentials() {
         Ok(key) => key,
@@ -394,12 +399,15 @@ mod tests {
             .album_num_for_name("A")
             .unwrap()
             .unwrap();
-        for (retry_after, expected) in [
-            (Some(300.), Duration::from_secs(300)),
-            (Some(f64::MAX), Duration::MAX),
-            (Some(-1.), Duration::from_secs(60)),
-            (Some(f64::NAN), Duration::from_secs(60)),
-            (None, Duration::from_secs(60)),
+        for (status, retry_after, expected) in [
+            (429, Some(300.), Duration::from_secs(300)),
+            (429, Some(f64::MAX), Duration::MAX),
+            (429, Some(-1.), Duration::from_secs(60)),
+            (429, Some(f64::NAN), Duration::from_secs(60)),
+            (429, None, Duration::from_secs(60)),
+            (503, Some(300.), Duration::from_secs(300)),
+            (503, Some(f64::MAX), Duration::MAX),
+            (503, Some(0.), Duration::from_secs(60)),
         ] {
             db.albums.set_album_id("A", "dest").unwrap();
             let rev = Cell::new(1);
@@ -415,7 +423,7 @@ mod tests {
                         rev.set(2);
                         db.albums.set_album_id("A", "replacement").unwrap();
                         Err(RpcError::HttpStatus {
-                            status: 429,
+                            status,
                             url: String::new(),
                             body: String::new(),
                             retry_after,
@@ -449,12 +457,21 @@ mod tests {
             |_| panic!("must not request without credentials"),
         );
         assert_eq!(absent, DestinationProbeResult::AuthRequired);
-        for (status, result) in [
-            (401, DestinationProbeResult::AuthRequired),
-            (404, DestinationProbeResult::Unavailable),
-            (503, DestinationProbeResult::Unavailable),
+        for (status, retry_after, result) in [
+            (401, None, DestinationProbeResult::AuthRequired),
+            (404, None, DestinationProbeResult::Unavailable),
+            (500, Some(300.), DestinationProbeResult::Unavailable),
+            (503, None, DestinationProbeResult::Unavailable),
+            (503, Some(-1.), DestinationProbeResult::Unavailable),
+            (503, Some(f64::NAN), DestinationProbeResult::Unavailable),
+            (
+                503,
+                Some(300.),
+                DestinationProbeResult::RateLimited(Duration::from_secs(300)),
+            ),
             (
                 429,
+                Some(123.),
                 DestinationProbeResult::RateLimited(Duration::from_secs(123)),
             ),
         ] {
@@ -473,7 +490,7 @@ mod tests {
                             status,
                             url: String::new(),
                             body: String::new(),
-                            retry_after: Some(123.),
+                            retry_after,
                         })
                     },
                 ),

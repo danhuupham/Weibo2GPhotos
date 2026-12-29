@@ -165,7 +165,7 @@ impl AlbumsPane {
         Some(tr(if probe.active.as_ref() == Some(&key) {
             "Checking Google Photos…"
         } else if probe.cooling_down(Instant::now()) {
-            "Google Photos rate limit · try later"
+            "Google Photos checks paused · try later"
         } else if let Some(observation) = probe.observations.get(&key) {
             match observation.result {
                 ResultKind::Readable => "Destination was readable",
@@ -271,6 +271,44 @@ mod tests {
         state.finish(a.clone(), ResultKind::CoverDiffers, now);
         assert!(!state.start(&a, now + FRESH_FOR - Duration::from_secs(1)));
         assert!(state.start(&a, now + FRESH_FOR));
+    }
+
+    #[test]
+    fn retry_after_blocks_requests_to_both_destinations_until_expiry() {
+        let now = Instant::now();
+        let mut state = Probe::default();
+        let a = key("a");
+        let mut b = key("b");
+        b.name = "Another synthetic album".into();
+        b.number += 1;
+        let mut requests = Vec::new();
+        let mut request = |state: &mut Probe, key: &Key, at: Instant| {
+            if state.start(key, at) {
+                requests.push(key.id.clone());
+                let result = if requests.len() == 1 {
+                    ResultKind::RateLimited(Duration::from_secs(300))
+                } else {
+                    ResultKind::Readable
+                };
+                state.finish(key.clone(), result, at);
+            }
+            requests.len()
+        };
+        assert_eq!(request(&mut state, &a, now), 1);
+        assert_eq!(request(&mut state, &b, now), 1);
+        // Even invalidating the observation for explicit recheck cannot bypass cooldown.
+        state.observations.remove(&a);
+        assert_eq!(request(&mut state, &a, now + Duration::from_secs(299)), 1);
+        assert_eq!(request(&mut state, &b, now + Duration::from_secs(299)), 1);
+        assert_eq!(request(&mut state, &b, now + Duration::from_secs(300)), 2);
+        assert_eq!(request(&mut state, &b, now + Duration::from_secs(301)), 2);
+        assert_eq!(requests, ["a", "b"]);
+
+        let mut state = Probe::default();
+        assert!(state.start(&a, now));
+        state.finish(a, ResultKind::Unavailable, now);
+        // Headerless 503 is an ordinary failed check, not a service-wide throttle.
+        assert!(state.start(&b, now));
     }
 
     #[test]

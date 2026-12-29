@@ -426,9 +426,11 @@ fn inspect_saved_destination_reads_one_exact_page_and_rejects_unknown_shape() {
 
 #[test]
 fn destination_observation_honors_rate_limits_without_replaying_auth_or_collection() {
-    for limited_url in [
-        w2g_gphotos::rpc::transport::AUTH_TOKEN_URL,
-        PHOTOS_FE_GET_COLLECTION_URL,
+    for (limited_url, status) in [
+        (w2g_gphotos::rpc::transport::AUTH_TOKEN_URL, 429),
+        (PHOTOS_FE_GET_COLLECTION_URL, 429),
+        (w2g_gphotos::rpc::transport::AUTH_TOKEN_URL, 503),
+        (PHOTOS_FE_GET_COLLECTION_URL, 503),
     ] {
         let mut attempts = 0;
         let transport = MockFeTransport::new(move |_, url, _, body| {
@@ -440,7 +442,7 @@ fn destination_observation_honors_rate_limits_without_replaying_auth_or_collecti
             attempts += 1;
             Ok(if attempts == 1 {
                 HttpResponse {
-                    status: 429,
+                    status,
                     url: url.to_owned(),
                     headers: vec![("Retry-After".into(), "300".into())],
                     body: Vec::new(),
@@ -470,17 +472,17 @@ fn destination_observation_honors_rate_limits_without_replaying_auth_or_collecti
             matches!(
                 error,
                 RpcError::HttpStatus {
-                    status: 429,
+                    status: actual_status,
                     retry_after: Some(300.),
                     ..
-                }
+                } if status == actual_status
             ),
             "{error:?}"
         );
         assert_eq!(
             transport.calls().len(),
             1,
-            "no automatic retry of {limited_url}"
+            "no automatic retry of {status} at {limited_url}"
         );
     }
 }

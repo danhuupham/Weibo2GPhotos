@@ -332,3 +332,80 @@ fn discovery_does_not_file_another_authors_photo_under_the_selected_uid() {
     assert!(db.discovery.is_pid_known("100", "correct").unwrap());
     assert_eq!(db.discovery.count_pending_photos(Some("100")).unwrap(), 1);
 }
+
+#[test]
+fn wall_detail_identity_is_checked_during_page_hydration() {
+    check_wall_detail_identity(false);
+}
+
+#[test]
+fn wall_detail_identity_is_checked_during_failed_post_retry() {
+    check_wall_detail_identity(true);
+}
+
+fn check_wall_detail_identity(retry: bool) {
+    let dir = TempDir::new().unwrap();
+    let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+    let weibo = MockWeibo::default();
+    let detail = |id: &str, bid: &str, pid: &str| Post {
+        id: id.into(),
+        bid: bid.into(),
+        user_id: "100".into(),
+        pic_urls: vec![format!("https://example.test/photos/{pid}.jpg")],
+        is_original: true,
+        ..Post::default()
+    };
+    weibo.posts.lock().unwrap().extend([
+        ("501".into(), Ok(detail("502", "86", "wrong"))),
+        ("8a".into(), Ok(detail("506", "8a", "viaalias"))),
+    ]);
+    let env = DiscoveryEnv {
+        db: &db,
+        weibo: &weibo,
+        stop_event: None,
+        on_page_committed: None,
+        sleep_enabled: false,
+    };
+    if retry {
+        db.discovery
+            .record_discovery_failures(
+                "100",
+                &[("501", "earlier failure"), ("8a", "earlier failure")],
+            )
+            .unwrap();
+        let mut state = open_discovery_state(&db, "100", "A").unwrap();
+        retry_discovery_failures(&env, &mut state).unwrap();
+    } else {
+        weibo.wall_pages.lock().unwrap().insert(
+            "100".into(),
+            vec![(None, vec![wall_item("501"), wall_item("8a")], None)],
+        );
+        discover_uid(&env, "100", "A", &mut SyncStats::default(), None, None).unwrap();
+    }
+    assert_eq!(
+        db.discovery.get_discovery_failure_ids("100").unwrap(),
+        ["501"]
+    );
+    assert!(!db.discovery.is_post_known("100", "502").unwrap());
+    assert!(!db.discovery.is_pid_known("100", "wrong").unwrap());
+    assert!(db.discovery.is_post_known("100", "506").unwrap());
+    assert!(db.discovery.is_pid_known("100", "viaalias").unwrap());
+    assert_eq!(db.discovery.count_pending_photos(Some("100")).unwrap(), 1);
+
+    // A later matching canonical ID can be recovered even without a bid.
+    weibo
+        .posts
+        .lock()
+        .unwrap()
+        .insert("501".into(), Ok(detail("501", "", "recovered")));
+    let mut state = open_discovery_state(&db, "100", "A").unwrap();
+    retry_discovery_failures(&env, &mut state).unwrap();
+    assert!(
+        db.discovery
+            .get_discovery_failure_ids("100")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(db.discovery.is_pid_known("100", "recovered").unwrap());
+    assert_eq!(db.discovery.count_pending_photos(Some("100")).unwrap(), 2);
+}
