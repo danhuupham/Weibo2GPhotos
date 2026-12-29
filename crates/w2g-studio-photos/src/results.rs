@@ -210,6 +210,7 @@ impl PhotosPane {
     }
 
     pub(super) fn change_filter(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.loupe.pending_offset = None;
         self.filters.page = 1;
         self.filters.resize_anchor = 0;
         self.reset_scroll();
@@ -219,16 +220,6 @@ impl PhotosPane {
     pub(super) fn load(
         &mut self,
         refresh_choices: bool,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.load_page(refresh_choices, None, window, cx);
-    }
-
-    fn load_page(
-        &mut self,
-        refresh_choices: bool,
-        loupe_turn: Option<(u64, i64)>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -278,8 +269,10 @@ impl PhotosPane {
                 }
                 this.loading = false;
                 this.retaining_refresh = false;
+                let loupe_offset = this.loupe.pending_offset.take();
                 match result {
                     Ok(page) => {
+                        let page_start = (page.page - 1).saturating_mul(page.per_page);
                         this.filters.page = page.page;
                         this.jump.update(cx, |input, cx| {
                             input.set_value(page.page.to_string(), window, cx);
@@ -287,20 +280,11 @@ impl PhotosPane {
                         this.selection.update_statuses(&page.items);
                         this.page = Some(page);
                         this.prepare_thumbnails(cx);
-                        // A dismissed or replaced Loupe must not reopen when the page arrives.
-                        if let Some((version, from)) = loupe_turn
-                            && this.loupe.version == version
-                            && this.filters.page != from
+                        if let Some(offset) = loupe_offset
+                            && let Ok(index) = usize::try_from(offset - page_start)
+                            && let Some(photo) = this.page_items().get(index)
                         {
-                            let items = this.page_items();
-                            let edge = if this.filters.page > from {
-                                items.first()
-                            } else {
-                                items.last()
-                            };
-                            if let Some(photo) = edge {
-                                this.load_loupe_photo(photo.uid.clone(), photo.pid.clone(), cx);
-                            }
+                            this.load_loupe_photo(photo.uid.clone(), photo.pid.clone(), cx);
                         }
                     }
                     Err(error) => {
@@ -358,12 +342,9 @@ impl PhotosPane {
         let pages = self.page.as_ref().map_or(1, |data| data.pages.max(1));
         let chosen = page.clamp(1, pages);
         if chosen != self.filters.page {
-            let loupe_turn = self
-                .loupe_is_open()
-                .then_some((self.loupe.version, self.filters.page));
             self.filters.page = chosen;
             self.reset_scroll();
-            self.load_page(false, loupe_turn, window, cx);
+            self.load(false, window, cx);
         }
     }
 

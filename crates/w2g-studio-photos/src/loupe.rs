@@ -149,6 +149,8 @@ pub struct Loupe {
     pub cover_busy: bool,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(super) cover_busy: bool,
+    // A turn belongs to this Loupe version, not to any one gallery read.
+    pub(super) pending_offset: Option<i64>,
     pub(super) version: u64,
 }
 
@@ -283,7 +285,16 @@ impl PhotosPane {
             }
             match step {
                 LoupeStep::Photo((uid, pid)) => self.load_loupe_photo(uid, pid, cx),
-                LoupeStep::Page(page) => self.set_page(page, window, cx),
+                LoupeStep::Page(page) => {
+                    let offset = if delta > 0 {
+                        (page - 1) * self.filters.per_page
+                    } else {
+                        page * self.filters.per_page - 1
+                    };
+                    self.loupe.pending_offset = Some(offset);
+                    self.filters.resize_anchor = offset;
+                    self.set_page(page, window, cx);
+                }
             }
         }
     }

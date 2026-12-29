@@ -284,8 +284,11 @@ header. Its recessed image area sits beside a scrollable metadata panel with
 independent Copy commands. The thumbnail and full preview share the same
 centered frame when only raster rounding differs. Left/Right and the viewer's
 Previous/Next buttons continue across page boundaries and stop at the ends
-of the filtered results. Escape or a backdrop click returns to the original
-tile, or to the Photos pane if that tile is no longer visible.
+of the filtered results. If a resize changes the page size mid-turn, the
+viewer keeps the requested photo's position in the filtered results. Closing
+or replacing the viewer or changing filters cancels the pending turn.
+Escape or a backdrop click returns to the original tile, or to the Photos
+pane if that tile is no longer visible.
 Neither view changes the source file. Standard desktop windows size each page
 to complete rows that fit the visible gallery without scrolling; narrow or
 short windows wrap the filter controls cleanly and scroll results inside the
