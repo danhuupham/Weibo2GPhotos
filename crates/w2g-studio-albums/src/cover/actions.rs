@@ -243,6 +243,8 @@ impl AlbumsPane {
         self.dismiss_review(cx);
         self.clear_cover_notice();
         self.covers.picking = true;
+        let generation_at_pick = self.covers.generation;
+        let workspace_at_pick = self.workspace_generation;
         let focus_at_pick = self.covers.focus_name.clone();
         let target_at_pick = self.covers.target;
         let picker = self.runtime.picker();
@@ -256,7 +258,12 @@ impl AlbumsPane {
                 match result {
                     Ok((target, roster)) => {
                         pane.covers.roster = roster;
-                        if pane.covers.focus_name == focus_at_pick
+                        // The pick is durable, but only its original gallery may advance.
+                        if pane.workspace_active
+                            && pane.workspace_generation == workspace_at_pick
+                            && pane.stage == Stage::Covers
+                            && pane.covers.generation == generation_at_pick
+                            && pane.covers.focus_name == focus_at_pick
                             && pane.covers.target == target_at_pick
                         {
                             pane.advance_cover(window, cx);

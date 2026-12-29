@@ -410,6 +410,103 @@ fn seed_year_photos(
     Ok(())
 }
 
+// Dispatch real clicks without running the queued pick or the next gallery read.
+fn click_before_cover_tasks(cx: &mut VisualTestContext, selector: &'static str) {
+    use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
+
+    let position = cx.debug_bounds(selector).expect(selector).center();
+    cx.update(|window, app| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            app,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            app,
+        );
+    });
+    draw_album_frame(cx);
+}
+
+#[gpui::test]
+fn pending_cover_pick_saves_without_advancing_after_tab_changes(cx: &mut TestAppContext) {
+    const ALBUM: &str = "Album A";
+    let (_home, db_path, albums, cx) =
+        open_cover_fixture(cx, &[(ALBUM, "600001"), ("Album B", "600002")])
+            .expect("open two-album fixture");
+    let db = w2g_db::SyncDatabase::open(&db_path).expect("open fixture");
+    db.albums
+        .upsert_album_shard(ALBUM, 2020, 2021, "shard-id-2020", false)
+        .expect("add unpicked sibling");
+    drop(db);
+    seed_year_photos(&db_path, ALBUM, "600001", "main", 2025, 100., 2).expect("seed main");
+    seed_year_photos(&db_path, ALBUM, "600001", "shard", 2020, 100., 1).expect("seed shard");
+    albums.update_in(cx, |pane, window, cx| {
+        pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
+        pane.refresh(window, cx);
+    });
+    cx.run_until_parked();
+
+    for (tile, stage, saved) in [
+        ("cover-candidate-1", Stage::Profile, "main-media-01"),
+        ("cover-candidate-2", Stage::Covers, "main-media-02"),
+    ] {
+        click_before_cover_tasks(cx, tile);
+        click_before_cover_tasks(cx, "album-stage-1");
+        assert_eq!(albums.read_with(cx, |pane, _| pane.stage), Stage::Profile);
+        if stage == Stage::Covers {
+            click_before_cover_tasks(cx, "album-stage-0");
+        }
+        albums.read_with(cx, |pane, _| {
+            assert!(pane.covers.picking);
+            assert_eq!(pane.covers.loading, stage == Stage::Covers);
+            assert!(pane.covers.current().is_none());
+        });
+        assert_ne!(
+            read_album_cover(&db_path, ALBUM)
+                .expect("read main pick")
+                .as_deref(),
+            Some(saved)
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            read_album_cover(&db_path, ALBUM)
+                .expect("read main pick")
+                .as_deref(),
+            Some(saved)
+        );
+        albums.read_with(cx, |pane, _| {
+            assert_eq!(pane.stage, stage);
+            assert_eq!(pane.selected.as_deref(), Some(ALBUM));
+            assert_eq!(pane.covers.target, Some(i32::MIN));
+            assert!(!pane.covers.picking && !pane.covers.loading);
+            assert!(pane.covers.has_notice());
+            assert_eq!(pane.covers.roster.picked, 1);
+        });
+        if stage == Stage::Profile {
+            click_cover_control(cx, "album-stage-0");
+        }
+        assert!(cx.debug_bounds("cover-picked-badge").is_some());
+    }
+
+    // A fresh pick on the unchanged sheet still advances to the sibling first.
+    click_cover_control(cx, "cover-candidate-1");
+    albums.read_with(cx, |pane, _| {
+        assert_eq!(pane.selected.as_deref(), Some(ALBUM));
+        assert_eq!(pane.covers.target, Some(2020));
+    });
+}
+
 #[gpui::test]
 fn cover_pagination_boundary_keyboard_and_shard_reset(cx: &mut TestAppContext) {
     const ALBUM: &str = "Boundary & shards";

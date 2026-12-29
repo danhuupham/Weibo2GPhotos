@@ -239,10 +239,11 @@ sticker, so the owner picks the cover visually in Desktop Studio.
 - Desktop Studio paginates all ranked photos as square tiles. It shows the
   pager only for multiple pages and resets to page 1 on an album or slot
   change. A saved cover stays visible even when it is no longer eligible.
-- Selecting a tile writes the pick to `state.sqlite3`; on success the sheet
-  advances to the next unpicked chip of the group, then to the next unpicked
-  album below the current one in the roster, and stops at the end. A failed pick
-  stays put.
+- Selecting a tile writes the pick to `state.sqlite3`. If the same Cover view
+  is still active when the write succeeds, the sheet advances to the next
+  unpicked chip, then to the next unpicked album below it in the roster.
+  Switching tabs or reloading the sheet keeps the pick without moving the
+  selection. A failed pick stays put.
 - The Cover Sheet requests fresh cells when the workspace opens, the selection
   changes or the user refreshes. It reserves one row for target chips during the
   first read and keeps loaded candidates visible during refresh. It skips
