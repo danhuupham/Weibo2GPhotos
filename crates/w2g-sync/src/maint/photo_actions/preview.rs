@@ -1,4 +1,4 @@
-//! Fail-closed local review for Studio Archive and Trash only.
+//! Fail-closed local validation for Studio Archive and Trash only.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -13,7 +13,7 @@ use super::{
 };
 use crate::maint::MaintError;
 
-/// What Studio displayed, including the exact target set and local owner/binding snapshot.
+/// The exact target set and local owner/binding snapshot for a Studio action.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PhotoCleanupPreview {
     action: PhotoActionKind,
@@ -71,14 +71,13 @@ pub fn apply_photo_cleanup_preview(
 ) -> Result<PhotoActionSummary, MaintError> {
     if approved.actionable_count() == 0 {
         return Err(MaintError::InvalidInput(
-            "No reviewed Google Photos items can be changed.".to_owned(),
+            "No selected Google Photos items can be changed.".to_owned(),
         ));
     }
     let current = preview_photo_cleanup(db_path, approved.action, approved.targets.clone())?;
     if current != approved {
         return Err(MaintError::Validation(
-            "Photos, linked albums, or destinations changed. Review the selection again."
-                .to_owned(),
+            "Photos, linked albums, or destinations changed. Select the photos again.".to_owned(),
         ));
     }
     let db = SyncDatabase::open_existing(db_path)?;

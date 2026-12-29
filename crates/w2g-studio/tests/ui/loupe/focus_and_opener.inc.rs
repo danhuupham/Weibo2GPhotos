@@ -240,8 +240,16 @@ fn loupe_traps_real_tab_and_restores_the_original_tile_after_reorder(cx: &mut Te
     assert_ne!(initial, opener);
     assert_photo(&pane, cx, "100");
 
-    // The stock toolbar is behind the modal; a real click and a real shell
-    // shortcut must not activate it or reset focus.
+    // Click the dimmed workspace, below the reserved native title bar.
+    let rail = cx.debug_bounds("studio-rail").expect("background rail");
+    let backdrop = gpui::point(rail.left() + px(16.), rail.center().y);
+    assert!(!cx.debug_bounds("dialog-0").unwrap().contains(&backdrop));
+    cx.simulate_click(backdrop, Modifiers::default());
+    cx.run_until_parked();
+    assert!(!pane.read_with(cx, |pane, _| pane.dialog_is_open()));
+    assert_eq!(focused(cx).as_ref(), Some(&opener));
+    open_first_tile(cx).expect("reopen from the same tile");
+    // The reserved title-bar strip must not pass through to the theme button.
     let theme = cx
         .debug_bounds("studio-theme")
         .expect("background theme button");
@@ -264,7 +272,6 @@ fn loupe_traps_real_tab_and_restores_the_original_tile_after_reorder(cx: &mut Te
         Some(&dialog),
         "Loupe key context should retain focus; Kit host: {host:?}"
     );
-    // The blocked background click must not strand arrow navigation.
     cx.simulate_keystrokes("right");
     assert_photo(&pane, cx, "200");
     cx.simulate_keystrokes("left");
@@ -388,20 +395,17 @@ fn loupe_does_not_activate_a_replacement_tile_on_stale_pointer_release(cx: &mut 
 }
 
 #[gpui::test]
-fn refresh_retires_the_owned_cleanup_without_closing_a_newer_dialog(cx: &mut TestAppContext) {
+fn cleanup_completion_and_refresh_preserve_a_newer_dialog(cx: &mut TestAppContext) {
     use gpui::{InteractiveElement as _, ParentElement as _};
     use gpui_component::{WindowExt as _, button::Button, dialog::DialogEntrance};
 
+    let _locale = locale::lock_component_locale_for_test();
     let (temp, _studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).unwrap();
     let db_path = temp.path().join("empty.sqlite3");
     let targets = seed_cleanup_pages(&db_path, 2).unwrap();
     install_cleanup_selection(cx, &pane, &targets).unwrap();
-    let (reply, gate) = async_channel::bounded(1);
-    pane.update(cx, |pane, _| pane.cleanup_preview_gate = Some(gate));
-    let opener = open_cleanup_layout_review(cx, &pane).unwrap();
-    pane.read_with(cx, |pane, _| {
-        assert!(pane.cleanup_review.as_ref().unwrap().result.is_none());
-    });
+    let pending = start_cleanup_action(cx, &pane, "Trash");
+    let opener = pane.read_with(cx, |pane, _| pane.focus.clone());
     cx.update(|window, app| {
         window.open_dialog(app, |dialog, _, _| {
             dialog
@@ -420,14 +424,12 @@ fn refresh_retires_the_owned_cleanup_without_closing_a_newer_dialog(cx: &mut Tes
     assert_ne!(top_focus, opener);
     assert!(cx.debug_bounds("independent-test-button").is_some());
     cx.update(|window, app| pane.update(app, |pane, cx| pane.refresh(window, cx)));
-    reply.try_send(None).unwrap();
+    drop(pending);
     cx.run_until_parked();
     pane.read_with(cx, |pane, _| {
-        assert!(pane.cleanup_review.is_none());
-        assert!(pane.cleanup_dialog_id.is_none());
         assert!(!pane.busy && !pane.loading);
+        assert_eq!(pane.selection.selected.len(), targets.len());
     });
-    assert!(cx.debug_bounds("cleanup-modal-card").is_none());
     assert!(cx.debug_bounds("independent-test-button").is_some());
     assert_eq!(focused(cx), Some(top_focus));
     cx.simulate_keystrokes("escape");

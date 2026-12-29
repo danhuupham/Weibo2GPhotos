@@ -16,7 +16,6 @@ mod view;
 mod ui_tests;
 
 use gpui::{Entity, FocusHandle, RenderImage, ScrollHandle, Subscription, WeakFocusHandle};
-use gpui_component::dialog::DialogId;
 use gpui_component::input::InputState;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -28,7 +27,6 @@ use w2g_desktop::runtime::DesktopRuntime;
 use w2g_studio_core::notices::NoticeEvent;
 pub use w2g_studio_core::route::PHOTO_STATUSES as STATUSES;
 
-pub use cleanup::CleanupReview;
 pub use loupe::{Loupe, LoupeDetailsScroll, LoupeSurface};
 
 #[derive(Debug)]
@@ -48,7 +46,7 @@ pub use view::{
 pub mod test_support {
     pub use super::view::gallery_metrics;
     pub use super::{
-        CleanupReview, Filters, LOUPE_COPY_SELECTORS, LOUPE_DETAILS_ACTIONS_SELECTOR,
+        Filters, LOUPE_COPY_SELECTORS, LOUPE_DETAILS_ACTIONS_SELECTOR,
         LOUPE_DETAILS_LOADING_SELECTOR, LOUPE_DETAILS_SELECTOR, LOUPE_IMAGE_SELECTOR,
         LOUPE_PREVIEW_ERROR_SELECTOR, LOUPE_PREVIEW_LOADING_SELECTOR, LOUPE_WELL_LOADING_SELECTOR,
         LOUPE_WELL_SELECTOR, Loupe, LoupeDetailsScroll, LoupeSurface, PhotoKey, PhotoPickers,
@@ -135,14 +133,7 @@ pub struct PhotosPane {
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     workspace_generation: u64,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub cleanup_review: Option<CleanupReview>,
-    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    cleanup_review: Option<CleanupReview>,
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub cleanup_preview_gate: Option<async_channel::Receiver<Option<String>>>,
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub action_gate: Option<async_channel::Receiver<()>>,
-    cleanup_id: u64,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub busy: bool,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
@@ -161,19 +152,6 @@ pub struct PhotosPane {
     pub loupe_focus: FocusHandle,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     loupe_focus: FocusHandle,
-    cleanup_focus: FocusHandle,
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub cleanup_cancel: FocusHandle,
-    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    cleanup_cancel: FocusHandle,
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub cleanup_triggers: [FocusHandle; 2],
-    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    cleanup_triggers: [FocusHandle; 2],
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub cleanup_dialog_id: Option<DialogId>,
-    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    cleanup_dialog_id: Option<DialogId>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub gallery_scroll: ScrollHandle,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]

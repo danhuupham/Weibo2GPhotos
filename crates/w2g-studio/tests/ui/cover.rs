@@ -286,8 +286,7 @@ fn compact_cover_sheet_fits_whole_rows_and_zoomed_roster_filters(cx: &mut TestAp
                 tile,
                 "{language:?}: {tile:?} in {stage:?}"
             );
-            assert_eq!(tile.size.width, tile.size.height);
-            assert!(tile.size.width >= px(72.));
+            assert!(tile.size.width.min(tile.size.height) >= px(72.));
         }
         click_cover_control(cx, "cover-page-next");
         let last = cx.debug_bounds("cover-candidate-36").expect("second page");
@@ -350,7 +349,7 @@ fn open_full_cover_sheet(
 }
 
 #[gpui::test]
-fn cover_sheet_fits_all_square_candidates_on_one_screen(cx: &mut TestAppContext) {
+fn cover_sheet_fills_the_stage_without_clipping_candidates(cx: &mut TestAppContext) {
     const ALBUM: &str = "Full cover sheet";
     let (_home, db_path, _albums, cx) = open_full_cover_sheet(cx);
     assert_eq!(COVER_CELL_LIMIT, 36);
@@ -381,10 +380,9 @@ fn cover_sheet_fits_all_square_candidates_on_one_screen(cx: &mut TestAppContext)
             cx.debug_bounds("cover-page-next").is_some(),
             "{width}x{height}: 36 candidates should show Next"
         );
-        assert_eq!(first.size.width, first.size.height, "{width}x{height}");
         assert_eq!(first.size, last.size);
         assert!(
-            first.size.width >= px(min_tile),
+            first.size.width.min(first.size.height) >= px(min_tile),
             "{width}x{height}: tile {:?} smaller than {min_tile}",
             first.size
         );
@@ -396,6 +394,14 @@ fn cover_sheet_fits_all_square_candidates_on_one_screen(cx: &mut TestAppContext)
             assert!(
                 last.right() <= stage.right(),
                 "{width}x{height}: last {last:?} overflows stage right {stage:?}"
+            );
+            assert!(
+                first.left() - stage.left() < px(4.) && stage.right() - last.right() < px(4.),
+                "{width}x{height}: a full page should span the stage width"
+            );
+            assert!(
+                stage.bottom() - last.bottom() < (stage.bottom() - first.top()) * 0.05,
+                "{width}x{height}: unused space below {last:?} in stage {stage:?}"
             );
         }
     }
@@ -444,23 +450,22 @@ fn exercise_cover_review_scope(
     for selector in ["cover-all-albums", "cover-force", "apply-covers"] {
         click_cover_control(cx, selector);
     }
-    albums.read_with(cx, |pane, _| {
-        assert!(matches!(
-            pane.confirmation,
-            Some(Confirmation::ApplyCovers {
-                scope: None,
-                force: true,
-                ..
-            })
-        ));
-    });
-    click_cover_control(cx, "cover-all-albums");
-    assert!(cx.debug_bounds("album-confirm").is_some(), "same scope");
-    click_cover_control(cx, "cover-this-album");
-    assert!(
-        cx.debug_bounds("album-confirm").is_some(),
-        "modal blocks background scope click"
-    );
+    for selector in ["cover-all-albums", "cover-this-album", "cover-force"] {
+        click_cover_control(cx, selector);
+        assert!(cx.debug_bounds("album-confirm").is_none());
+        click_cover_control(cx, "apply-covers");
+        assert!(
+            albums.read_with(cx, |pane, _| matches!(
+                pane.confirmation,
+                Some(Confirmation::ApplyCovers {
+                    scope: None,
+                    force: true,
+                    ..
+                })
+            )),
+            "backdrop click over {selector} must not change the review scope"
+        );
+    }
     albums.update(cx, |pane, cx| pane.change_cover_scope_for_test(false, cx));
     cx.run_until_parked();
     assert!(
@@ -468,11 +473,7 @@ fn exercise_cover_review_scope(
         "changed scope invalidates review"
     );
     click_cover_control(cx, "apply-covers");
-    click_cover_control(cx, "cover-force");
-    assert!(
-        cx.debug_bounds("album-confirm").is_some(),
-        "modal blocks background force click"
-    );
+    assert!(cx.debug_bounds("album-confirm").is_some());
     albums.update(cx, |pane, cx| pane.change_cover_force_for_test(false, cx));
     cx.run_until_parked();
     assert!(
@@ -487,10 +488,10 @@ fn exercise_cover_review_scope(
 
 fn check_stage_scroll(cx: &mut VisualTestContext, albums: &gpui::Entity<AlbumsPane>) {
     click_cover_control(cx, "album-stage-1");
-    assert!(
-        cx.debug_bounds("album-confirm").is_some(),
-        "modal blocks stage click"
-    );
+    assert!(cx.debug_bounds("album-confirm").is_none());
+    assert!(albums.read_with(cx, |pane, _| pane.stage == Stage::Covers));
+    click_cover_control(cx, "apply-covers");
+    assert!(cx.debug_bounds("album-confirm").is_some());
     albums.update_in(cx, |pane, window, cx| {
         pane.change_stage_for_test(Stage::Profile, window, cx);
     });

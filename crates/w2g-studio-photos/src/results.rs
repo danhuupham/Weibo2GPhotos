@@ -93,22 +93,14 @@ impl PhotosPane {
             selection: Selection::default(),
             workspace_active: true,
             workspace_generation: 0,
-            cleanup_review: None,
-            #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-            cleanup_preview_gate: None,
             #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
             action_gate: None,
-            cleanup_id: 0,
             busy: false,
             loupe: Loupe::default(),
             preview_active: false,
             preview_pending: None,
             focus: cx.focus_handle(),
             loupe_focus: cx.focus_handle(),
-            cleanup_focus: cx.focus_handle(),
-            cleanup_cancel: cx.focus_handle().tab_stop(true),
-            cleanup_triggers: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-            cleanup_dialog_id: None,
             gallery_scroll: ScrollHandle::new(),
             wide_gallery_chrome: None,
             body_scroll: ScrollHandle::new(),
@@ -154,7 +146,6 @@ impl PhotosPane {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.search_id = self.search_id.wrapping_add(1);
         self.selection.clear();
-        self.close_review(window, cx);
         self.reset_scroll();
         self.dismiss_loupe(window, cx);
     }
@@ -231,7 +222,16 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.close_review(window, cx);
+        self.load_page(refresh_choices, None, window, cx);
+    }
+
+    fn load_page(
+        &mut self,
+        refresh_choices: bool,
+        loupe_turn: Option<(u64, i64)>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         // A resize can supersede the first page query before it returns. Carry
         // unresolved choices into its replacement; a successful empty list is ready.
         let refresh_choices = refresh_choices || self.picker_choices != PickerChoices::Ready;
@@ -287,6 +287,21 @@ impl PhotosPane {
                         this.selection.update_statuses(&page.items);
                         this.page = Some(page);
                         this.prepare_thumbnails(cx);
+                        // A dismissed or replaced Loupe must not reopen when the page arrives.
+                        if let Some((version, from)) = loupe_turn
+                            && this.loupe.version == version
+                            && this.filters.page != from
+                        {
+                            let items = this.page_items();
+                            let edge = if this.filters.page > from {
+                                items.first()
+                            } else {
+                                items.last()
+                            };
+                            if let Some(photo) = edge {
+                                this.load_loupe_photo(photo.uid.clone(), photo.pid.clone(), cx);
+                            }
+                        }
                     }
                     Err(error) => {
                         this.page = None;
@@ -343,9 +358,12 @@ impl PhotosPane {
         let pages = self.page.as_ref().map_or(1, |data| data.pages.max(1));
         let chosen = page.clamp(1, pages);
         if chosen != self.filters.page {
+            let loupe_turn = self
+                .loupe_is_open()
+                .then_some((self.loupe.version, self.filters.page));
             self.filters.page = chosen;
             self.reset_scroll();
-            self.load(false, window, cx);
+            self.load_page(false, loupe_turn, window, cx);
         }
     }
 
@@ -389,7 +407,6 @@ impl PhotosPane {
         // Re-entering before a paint must not revive one of those listeners.
         self.workspace_active = false;
         self.invalidate_workspace_actions(cx);
-        self.close_review(window, cx);
         self.dismiss_loupe(window, cx);
     }
 }

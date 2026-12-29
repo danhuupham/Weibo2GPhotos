@@ -224,7 +224,6 @@ impl AlbumsPane {
 
     fn render_stage_tabs(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
         const STAGES: [(Stage, &str); 2] = [(Stage::Covers, "Cover"), (Stage::Profile, "Profile")];
-        let focus_foreground = cx.theme().foreground;
         let selected = STAGES
             .iter()
             .position(|(stage, _)| *stage == self.stage)
@@ -238,11 +237,6 @@ impl AlbumsPane {
             .children(STAGES.into_iter().enumerate().map(|(idx, (_, label))| {
                 Tab::new()
                     .label(tr(label))
-                    .focus(|style| {
-                        style
-                            .text_decoration_2()
-                            .text_decoration_color(focus_foreground)
-                    })
                     .debug_selector(move || format!("album-stage-{idx}"))
             }))
             .on_click(cx.listener(|pane, index: &usize, window, cx| {

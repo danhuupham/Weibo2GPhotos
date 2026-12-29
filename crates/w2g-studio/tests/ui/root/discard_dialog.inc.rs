@@ -117,9 +117,16 @@ fn discard_dialog_is_centered_and_modal_for_close_and_navigation(cx: &mut TestAp
             assert!(!cx.simulate_close());
             assert_discard_modal(cx, &studio, language, true).expect("verify dirty-close modal");
             assert!(!cx.simulate_close(), "repeated Close cannot discard");
-            cx.simulate_keystrokes("escape");
+            cx.simulate_keystrokes("tab");
+            click(cx, "studio-rail");
             cx.update(|window, _| assert!(timer.is_focused(window)));
-            assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
+            assert!(studio.read_with(cx, |root, app| {
+                !root.close_review_open()
+                    && root.discard_dialog.is_none()
+                    && root.page == Workspace::Settings
+                    && root.has_unsaved_form(app)
+            }));
+            assert!(screen(cx).is_some_and(|tree| tree.contains("12:34")));
 
             // A second actual navigation can discard, not save. Verify the destination.
             cx.simulate_keystrokes("alt-1");
@@ -377,7 +384,7 @@ fn assert_discard_modal(
     } else {
         "Discard changes"
     });
-    let frame = assert_discard_layout(cx, language, keep, discard)?;
+    let card = assert_discard_layout(cx, language, keep, discard)?;
 
     let assert_pending = |cx: &mut gpui::VisualTestContext| {
         studio.update(cx, |studio, app| {
@@ -426,10 +433,9 @@ fn assert_discard_modal(
     cx.simulate_keystrokes("shift-tab");
     assert_focus(cx, keep)?;
 
-    // Click on the dimmed shell below the titlebar strip (y >= 34px), not the card.
-    // No background command or discard dismissal may occur.
+    // A press inside the card is not a backdrop dismissal.
     cx.simulate_click(
-        frame.origin + gpui::point(px(24.), frame.size.height - px(24.)),
+        card.origin + gpui::point(px(24.), px(24.)),
         gpui::Modifiers::none(),
     );
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
@@ -494,7 +500,7 @@ fn assert_discard_layout(
         }));
     }
 
-    Some(frame)
+    Some(card)
 }
 
 #[cfg(all(windows, debug_assertions))]

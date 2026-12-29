@@ -134,6 +134,25 @@ fn album_workspace_tabs_activate_only_on_commit_and_keep_the_dirty_route_guard(
         .expect("stock Kit Root contains Studio");
     cx.simulate_keystrokes("3");
     cx.run_until_parked();
+    for selector in [
+        ALBUM_TABS[1].2,
+        ALBUM_TABS[0].2,
+        "album-stage-1",
+        "album-stage-0",
+    ] {
+        click_album_action(cx, selector).expect("activate a segmented album tab");
+        let tab = cx.debug_bounds(selector).expect("active tab");
+        cx.update(|window, _| {
+            let tab = tab.scale(window.scale_factor());
+            assert!(
+                !window
+                    .painted_underlines()
+                    .iter()
+                    .any(|line| tab.contains(&line.bounds.center())),
+                "pointer focus must not underline {selector}"
+            );
+        });
+    }
     let albums = studio.read_with(cx, |studio, _| studio.albums.clone().expect("Library pane"));
     cx.update(|window, app| {
         albums.update(app, |pane, cx| {
@@ -436,7 +455,7 @@ fn first_saved_profile_reviews_binding_and_preview_without_starting_sync(cx: &mu
 
     // The separate core first-sync test exercises upload orchestration. Seed
     // the corresponding post-sync entries here so this same window exercises
-    // the actual reviewed cleanup and recovery controls without a live sync.
+    // the actual cleanup and recovery controls without a live sync.
     crate::first_profile_cleanup::run_first_profile_cleanup(&studio, cx, &remote, &db)
         .expect("first profile cleanup and recovery journey");
     assert!(!sync_started.load(Ordering::Relaxed));

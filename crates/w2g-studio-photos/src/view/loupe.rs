@@ -64,7 +64,6 @@ impl PhotosPane {
             .centered()
             .entrance(DialogEntrance::None)
             .close_button(false)
-            .overlay_closable(false)
             .on_ok(|_, _, _| false)
             .on_cancel({
                 let cancel =
@@ -180,16 +179,18 @@ impl PhotosPane {
 
     fn loupe_body(&self, cx: &mut Context<'_, Self>) -> Div {
         let detail = self.loupe.detail.as_ref();
+        let thumbnail = self
+            .loupe
+            .target
+            .as_ref()
+            .and_then(|key| self.thumbnails.get(key))
+            .and_then(|result| result.as_ref().ok());
         let preview = self
             .loupe
             .preview
             .as_ref()
             .and_then(|result| result.as_ref().ok())
-            .or_else(|| {
-                self.thumbnails
-                    .get(self.loupe.target.as_ref()?)
-                    .and_then(|result| result.as_ref().ok())
-            });
+            .or(thumbnail);
         let (loading_label, preview_error) = match (detail, &self.loupe.preview) {
             (None, _) if self.loupe.error.is_none() => (Some(tr("Loading photo details…")), None),
             (Some(_), None) => (Some(tr("Loading preview…")), None),
@@ -209,7 +210,12 @@ impl PhotosPane {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(loupe_media_well(preview, loading_label.is_some(), cx))
+                    .child(loupe_media_well(
+                        preview,
+                        self.loupe.version,
+                        loading_label.is_some(),
+                        cx,
+                    ))
                     .child(
                         div()
                             .id("photos-loupe-preview-status")
@@ -363,18 +369,48 @@ impl PhotosPane {
     }
 }
 
-fn loupe_media_well(preview: Option<&Arc<gpui::RenderImage>>, loading: bool, cx: &App) -> Div {
+fn loupe_media_well(
+    preview: Option<&Arc<gpui::RenderImage>>,
+    version: u64,
+    loading: bool,
+    cx: &App,
+) -> Div {
     let image = preview.map(|image| {
-        // Pin the loaded child to this viewport before Contain uses the source ratio.
-        // An in-flow Img can acquire its intrinsic ratio and overflow the well.
-        img(Arc::clone(image))
-            .absolute()
-            .inset_0()
-            .size_full()
-            .max_w_full()
-            .max_h_full()
-            .object_fit(LOUPE_IMAGE_FIT)
-            .debug_selector(|| LOUPE_IMAGE_SELECTOR.to_owned())
+        let image = Arc::clone(image);
+        let source = image.size(0);
+        gpui::container_query(move |well, window, cx| {
+            // Keep the first displayed ratio in either load order, but only for
+            // differences within a single pixel of the smaller raster.
+            let first = *window
+                .use_keyed_state(("loupe-image-size", version), cx, |_, _| source)
+                .read(cx);
+            let (w, h) = (i64::from(source.width.0), i64::from(source.height.0));
+            let (fw, fh) = (i64::from(first.width.0), i64::from(first.height.0));
+            let reference = if (w * fh - h * fw).abs() <= w.max(h).max(fw).max(fh) {
+                first
+            } else {
+                source
+            };
+            let frame =
+                LOUPE_IMAGE_FIT.get_bounds(gpui::Bounds::new(Default::default(), well), reference);
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    img(image)
+                        .flex_none()
+                        .w(frame.size.width)
+                        .h(frame.size.height)
+                        .aspect_ratio(reference.width.0 as f32 / reference.height.0 as f32)
+                        .object_fit(ObjectFit::Fill)
+                        .debug_selector(|| LOUPE_IMAGE_SELECTOR.to_owned()),
+                )
+        })
+        .absolute()
+        .inset_0()
+        .size_full()
     });
     div()
         .relative()

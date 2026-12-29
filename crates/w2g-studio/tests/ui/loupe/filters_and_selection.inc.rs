@@ -40,6 +40,59 @@ fn activate_pager_button(
 }
 
 #[gpui::test]
+fn photos_and_loupe_arrows_cross_pages_without_wrapping_or_stealing_input(cx: &mut TestAppContext) {
+    let (temp, _studio, pane, cx) = fixture(cx, [1600., 900.]).unwrap();
+    let db = temp.path().join("empty.sqlite3");
+    let per_page = pane.read_with(cx, |pane, _| pane.filters.per_page);
+    seed_cleanup_pages(&db, per_page).unwrap();
+    pane.update_in(cx, |pane, window, cx| pane.refresh(window, cx));
+    cx.run_until_parked();
+    let first_page_end = pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.page_items().len() as i64, per_page);
+        photo_key(pane.page_items().last().unwrap())
+    });
+    cx.simulate_keystrokes("left right");
+    cx.run_until_parked();
+    let last = pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.filters.page, 2);
+        assert_eq!(pane.page_items().len(), 1);
+        photo_key(&pane.page_items()[0])
+    });
+    cx.simulate_keystrokes("left");
+    cx.run_until_parked();
+    assert_eq!(pane.read_with(cx, |pane, _| pane.filters.page), 1);
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    open_first_tile(cx).unwrap();
+    let assert_target = |cx: &mut VisualTestContext, page, expected: &PhotoKey| {
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.filters.page, page);
+            assert_eq!(pane.loupe.target.as_ref(), Some(expected));
+            assert!(pane.has_loupe_detail(&expected.0, &expected.1));
+        });
+    };
+    cx.simulate_keystrokes("right");
+    assert_target(cx, 2, &last);
+    cx.simulate_keystrokes("left");
+    assert_target(cx, 1, &first_page_end);
+    cx.simulate_keystrokes("right");
+    assert_target(cx, 2, &last);
+    let previous = cx.debug_bounds("kbd:←").unwrap();
+    cx.simulate_click(previous.center(), Modifiers::none());
+    assert_target(cx, 1, &first_page_end);
+    cx.simulate_keystrokes("escape ctrl-f right");
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        use gpui::Focusable as _;
+        let pane = pane.read(app);
+        assert!(pane.note.read(app).focus_handle(app).is_focused(window));
+        assert_eq!(pane.filters.page, 1);
+        assert!(!pane.dialog_is_open());
+    });
+}
+
+#[gpui::test]
 fn kit_filters_and_pager_preserve_page_scoped_selection(cx: &mut TestAppContext) {
     use w2g_db::queries::PhotoSortOrder;
     use w2g_studio_core::{

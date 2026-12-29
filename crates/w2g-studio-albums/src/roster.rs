@@ -2,7 +2,7 @@
 
 use gpui::{App, Context, MouseButton, SharedString, WeakEntity, Window, div, prelude::*};
 use gpui_component::{
-    ActiveTheme as _, Icon, IconName, IndexPath, WindowExt as _,
+    ActiveTheme as _, IndexPath, WindowExt as _,
     list::{ListDelegate, ListItem, ListState},
     tooltip::Tooltip,
 };
@@ -198,7 +198,6 @@ impl ListDelegate for AlbumRoster {
                 .rounded_md()
                 .px_1p5()
                 .confirmed(active)
-                .check_icon(Icon::new(IconName::Check))
                 .disabled(self.snapshot.disabled)
                 .accessibility_label(label)
                 .debug_selector(move || format!("album-roster-row-{index}"))
@@ -211,6 +210,7 @@ impl ListDelegate for AlbumRoster {
                 )
                 .child(
                     div()
+                        .debug_selector(move || format!("album-roster-content-{index}"))
                         .flex()
                         .items_center()
                         .min_w_0()
@@ -242,7 +242,11 @@ impl ListDelegate for AlbumRoster {
                                     div()
                                         .w_full()
                                         .truncate()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .font_weight(if active {
+                                            gpui::FontWeight::SEMIBOLD
+                                        } else {
+                                            gpui::FontWeight::MEDIUM
+                                        })
                                         .child(entry.name),
                                 )
                                 .child(

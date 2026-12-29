@@ -1,31 +1,26 @@
 #[gpui::test]
-fn leaving_photos_invalidates_a_pending_cleanup_review(cx: &mut TestAppContext) {
+fn cleanup_completion_does_not_steal_focus_after_leaving_photos(cx: &mut TestAppContext) {
+    let _locale = locale::lock_component_locale_for_test();
     let (temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).unwrap();
     let db_path = temp.path().join("empty.sqlite3");
     let targets = seed_cleanup_pages(&db_path, 2).unwrap();
     install_cleanup_selection(cx, &pane, &targets).unwrap();
     let before = w2g_db::db_version_token(&db_path);
-    let (reply, gate) = async_channel::bounded(1);
-    pane.update(cx, |pane, _| pane.cleanup_preview_gate = Some(gate));
-    open_cleanup_layout_review(cx, &pane).unwrap();
-    pane.read_with(cx, |pane, _| {
-        assert!(pane.cleanup_review.as_ref().unwrap().result.is_none());
-    });
-    cx.update(|window, app| {
-        studio.update(app, |studio, cx| {
-            studio.navigate(StudioRoute::Workspace(Workspace::Dashboard), window, cx);
-        });
-    });
-    reply.try_send(None).unwrap();
+    let pending = start_cleanup_action(cx, &pane, "Archive");
+    cx.simulate_keystrokes("alt-1");
+    cx.run_until_parked();
+    assert_eq!(
+        studio.read_with(cx, |studio, _| studio.page),
+        Workspace::Dashboard
+    );
+    assert!(pane.read_with(cx, |pane, _| pane.busy));
+    drop(pending);
     cx.run_until_parked();
     pane.read_with(cx, |pane, _| {
-        assert!(
-            pane.cleanup_review.is_none(),
-            "a departed pane must not retain a stale review"
-        );
-        assert!(!pane.busy);
+        assert!(!pane.busy && !pane.loading);
+        assert_eq!(pane.selection.selected.len(), targets.len());
     });
-    assert_eq!(cx.debug_bounds("cleanup-modal-card"), None);
+    assert!(cx.debug_bounds("studio-notice-photos").is_none());
     assert_eq!(
         focused(cx),
         Some(studio.read_with(cx, |studio, _| studio.focus.clone()))
@@ -63,6 +58,7 @@ fn dispatch_departed_photos_click(
             !pane.read(app).dialog_is_open(),
             "press alone must not open a dialog",
         )?;
+        require(!pane.read(app).busy, "press alone must not start an action")?;
         window.dispatch_keystroke(route, app);
         require_equal(&studio.read(app).page, &Workspace::Dashboard)?;
         require(
@@ -96,6 +92,10 @@ fn dispatch_departed_photos_click(
         require(
             !pane.read(app).dialog_is_open(),
             "departed rendered frame opened a Photos dialog",
+        )?;
+        require(
+            !pane.read(app).busy,
+            "departed rendered frame dispatched a photo action",
         )?;
         require(
             !window.has_active_dialog(app),
@@ -252,7 +252,7 @@ fn shell_overlay_blocks_stale_rendered_photo_actions(cx: &mut TestAppContext) {
         ("photos-clear", "ctrl-j", true, "uploaded"),
         ("photos-reset-filters", launcher, false, "uploaded"),
         ("photos-media-0", "ctrl-j", true, "uploaded"),
-        (locale::tr("Review Trash"), launcher, false, "uploaded"),
+        (locale::tr("Trash"), launcher, false, "uploaded"),
         (locale::tr("Restore"), "ctrl-j", true, "trashed"),
     ] {
         let selection = pane.update(cx, |pane, cx| {
@@ -331,45 +331,38 @@ fn departed_photos_tile_release_does_not_open_a_loupe(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn departed_photos_review_release_does_not_open_a_cleanup(cx: &mut TestAppContext) {
+fn departed_photos_release_does_not_dispatch_trash(cx: &mut TestAppContext) {
     let _locale = locale::lock_component_locale_for_test();
     let (temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).unwrap();
     let db_path = temp.path().join("empty.sqlite3");
     let targets = seed_cleanup_pages(&db_path, 2).unwrap();
     install_cleanup_selection(cx, &pane, &targets).unwrap();
     let before = w2g_db::db_version_token(&db_path);
-    let position = cx
-        .debug_bounds(locale::tr("Review Trash"))
-        .unwrap()
-        .center();
+    let position = cx.debug_bounds(locale::tr("Trash")).unwrap().center();
     dispatch_departed_photos_click(cx, &studio, &pane, position, false).unwrap();
     cx.run_until_parked();
     assert_eq!(
         studio.read_with(cx, |studio, _| studio.page),
         Workspace::Dashboard
     );
-    assert_eq!(cx.debug_bounds("cleanup-modal-card"), None);
     pane.read_with(cx, |pane, _| {
-        assert!(pane.cleanup_review.is_none());
         assert!(!pane.busy);
         assert_eq!(pane.selection.selected.len(), targets.len());
     });
 
     cx.simulate_keystrokes("alt-2");
     cx.run_until_parked();
-    let opener = open_cleanup_layout_review(cx, &pane).unwrap();
-    assert_eq!(
-        focused(cx),
-        Some(pane.read_with(cx, |pane, _| pane.cleanup_cancel.clone()))
-    );
-    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("studio-notice-photos").is_none());
+    let pending = start_cleanup_action(cx, &pane, "Trash");
+    drop(pending);
     cx.run_until_parked();
-    assert_eq!(focused(cx), Some(opener));
+    assert!(cx.debug_bounds("studio-notice-photos").is_some());
     assert_eq!(w2g_db::db_version_token(&db_path), before);
 }
 
 #[gpui::test]
 fn photos_reentry_invalidates_previous_frame_clicks(cx: &mut TestAppContext) {
+    let _locale = locale::lock_component_locale_for_test();
     let (temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).unwrap();
     let db_path = temp.path().join("empty.sqlite3");
     let targets = seed_cleanup_pages(&db_path, 2).unwrap();
@@ -380,7 +373,12 @@ fn photos_reentry_invalidates_previous_frame_clicks(cx: &mut TestAppContext) {
         cx.notify();
     });
     cx.run_until_parked();
-    for selector in ["photos-clear", "photos-reset-filters", "photos-media-0"] {
+    for selector in [
+        "photos-clear",
+        "photos-reset-filters",
+        "photos-media-0",
+        locale::tr("Archive"),
+    ] {
         let position = cx.debug_bounds(selector).unwrap().center();
         dispatch_departed_photos_click(cx, &studio, &pane, position, true).unwrap();
         cx.run_until_parked();

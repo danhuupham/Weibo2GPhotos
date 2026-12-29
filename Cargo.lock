@@ -8038,6 +8038,7 @@ dependencies = [
  "async-channel",
  "gpui",
  "gpui-component",
+ "gpui-kit-assets",
  "image",
  "serde_json",
  "tempfile",

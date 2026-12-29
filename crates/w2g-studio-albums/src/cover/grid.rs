@@ -15,7 +15,7 @@ use gpui_component::{
 use std::sync::Arc;
 use w2g_db::records::CoverSlotKey;
 use w2g_studio_core::locale::{message, tr};
-use w2g_studio_core::theme::{paint_scope, recessed_well_surface};
+use w2g_studio_core::theme::{media_selection_mark, paint_scope, recessed_well_surface};
 use w2g_sync::maint::cover_picker::{COVER_CELL_LIMIT, PickerAlbum, PickerCell};
 
 impl AlbumsPane {
@@ -413,7 +413,8 @@ impl AlbumsPane {
             start_year: album.start_year,
         };
         let (cols, tile_size) = cover_grid_metrics(available.0, available.1, visible_cells.len());
-        let grid_width = cols as f32 * tile_size + cols.saturating_sub(1) as f32 * COVER_GRID_GAP;
+        let grid_width =
+            cols as f32 * tile_size.width + cols.saturating_sub(1) as f32 * COVER_GRID_GAP;
         let pending = visible_cells
             .iter()
             .position(|cell| !self.covers.thumbnails.contains_key(&cell.pid));
@@ -454,7 +455,7 @@ impl AlbumsPane {
         album: &PickerAlbum,
         cell: &PickerCell,
         expected_slot: CoverSlotKey,
-        tile_size: f32,
+        tile_size: gpui::Size<f32>,
         pulse: bool,
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
@@ -494,19 +495,11 @@ impl AlbumsPane {
             ))
             .when(picked, |el| {
                 el.child(
-                    div()
+                    media_selection_mark(true, cx)
                         .debug_selector(|| "cover-picked-badge".to_owned())
                         .absolute()
-                        .top_1()
-                        .right_1()
-                        .size_5()
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(cx.theme().primary)
-                        .text_color(cx.theme().primary_foreground)
-                        .child(Icon::new(IconName::Check).size_3()),
+                        .top_1p5()
+                        .right_1p5(),
                 )
             });
         if reviewing {
@@ -515,7 +508,8 @@ impl AlbumsPane {
             return div()
                 .id(tile_id)
                 .debug_selector(move || format!("cover-candidate-{cell_num}"))
-                .size(px(tile_size))
+                .w(px(tile_size.width))
+                .h(px(tile_size.height))
                 .flex_none()
                 .child(tile)
                 .into_any_element();
@@ -529,7 +523,8 @@ impl AlbumsPane {
             .disabled(!can_pick || focus.is_none())
             .ghost()
             .rounded_lg()
-            .size(px(tile_size))
+            .w(px(tile_size.width))
+            .h(px(tile_size.height))
             .p_0()
             .flex_none()
             .toggled(picked)
@@ -569,7 +564,8 @@ pub(super) fn cover_tile_id(slot: CoverSlotKey, cell: &PickerCell) -> ElementId 
 pub(crate) const COVER_GRID_GAP: f32 = 8.;
 pub(crate) const MIN_COVER_TILE: f32 = 72.;
 const FALLBACK_COVER_TILE: f32 = 96.;
-pub(crate) const MAX_COVER_TILE: f32 = 224.;
+// The small cover thumbnails are decoded at up to 300 pixels per side.
+pub(crate) const MAX_COVER_TILE: f32 = 300.;
 pub(crate) const MAX_COVER_COLUMNS: usize = 8;
 
 /// Match the exact saved source photo `(uid, pid)` when `cover_cell` is present;
@@ -624,18 +620,27 @@ fn current_cover_tooltip(
     .build(window, cx)
 }
 
-pub(crate) fn cover_grid_metrics(width: f32, height: f32, count: usize) -> (usize, f32) {
+pub(crate) fn cover_grid_metrics(
+    width: f32,
+    height: f32,
+    count: usize,
+) -> (usize, gpui::Size<f32>) {
     let count = count.max(1);
-    let max_cols = count.clamp(1, MAX_COVER_COLUMNS);
-    let mut best: Option<(usize, f32)> = None;
+    let max_cols = count.min(MAX_COVER_COLUMNS);
+    let mut best: Option<(usize, gpui::Size<f32>)> = None;
     for cols in 1..=max_cols {
         let rows = count.div_ceil(cols);
-        let tile_w = (width - COVER_GRID_GAP * (cols - 1) as f32) / cols as f32;
-        let tile_h = (height - COVER_GRID_GAP * (rows - 1) as f32) / rows as f32;
-        let fit = tile_w.min(tile_h).floor().min(MAX_COVER_TILE);
-        // Iterating cols upward lets `>=` break equal-size ties toward wider grids.
-        if fit >= MIN_COVER_TILE && best.is_none_or(|(_, best_tile)| fit >= best_tile) {
-            best = Some((cols, fit));
+        let tile_w = ((width - COVER_GRID_GAP * (cols - 1) as f32) / cols as f32).floor();
+        let tile_h = ((height - COVER_GRID_GAP * (rows - 1) as f32) / rows as f32).floor();
+        let short = tile_w.min(tile_h);
+        if short < MIN_COVER_TILE {
+            continue;
+        }
+        // Maximize preview area, but keep center crops between 3:4 and 4:3.
+        let long = (short * 4. / 3.).floor().min(MAX_COVER_TILE);
+        let tile = size(tile_w.min(long), tile_h.min(long));
+        if best.is_none_or(|(_, prior)| tile.width * tile.height >= prior.width * prior.height) {
+            best = Some((cols, tile));
         }
     }
     if let Some(found) = best {
@@ -647,7 +652,7 @@ pub(crate) fn cover_grid_metrics(width: f32, height: f32, count: usize) -> (usiz
     let tile = ((width - COVER_GRID_GAP * (cols - 1) as f32) / cols as f32)
         .floor()
         .clamp(MIN_COVER_TILE, MAX_COVER_TILE);
-    (cols, tile)
+    (cols, size(tile, tile))
 }
 
 pub(crate) const COVER_PREVIEW_IMAGE_SELECTOR: &str = "cover-preview-image";
@@ -707,7 +712,7 @@ fn current_cover_thumbnail(thumbnail: Option<&Option<Arc<RenderImage>>>, cx: &gp
 }
 
 fn cover_grid_placeholder(available: (f32, f32), cx: &gpui::App) -> Div {
-    let (columns, side) = cover_grid_metrics(available.0, available.1, COVER_PAGE_SIZE);
+    let (columns, tile) = cover_grid_metrics(available.0, available.1, COVER_PAGE_SIZE);
     let color = cx.theme().skeleton;
     div().w_full().child(
         album_read_status("cover-candidates-loading", tr("Loading cover candidates…"))
@@ -719,7 +724,8 @@ fn cover_grid_placeholder(available: (f32, f32), cx: &gpui::App) -> Div {
             .children((0..columns).map(|column| {
                 div()
                     .flex_none()
-                    .size(px(side))
+                    .w(px(tile.width))
+                    .h(px(tile.height))
                     .rounded_lg()
                     .overflow_hidden()
                     .when_else(
@@ -737,16 +743,18 @@ pub(crate) fn cover_candidate_preview(
     cx: &gpui::App,
 ) -> Div {
     let content = match thumbnail {
-        Some(Some(image)) => div().child(
-            img(Arc::clone(image))
-                .size_full()
-                // Keep GPUI from laying out the child at the intrinsic aspect ratio
-                // before it applies the centered Cover crop.
-                .aspect_square()
-                .object_fit(ObjectFit::Cover)
-                .rounded_md()
-                .debug_selector(|| COVER_PREVIEW_IMAGE_SELECTOR.to_owned()),
-        ),
+        Some(Some(image)) => {
+            let image = Arc::clone(image);
+            // Resolve the well before GPUI applies the image's intrinsic aspect ratio.
+            div().child(gpui::container_query(move |well, _, _| {
+                img(image)
+                    .size_full()
+                    .aspect_ratio(well.width / well.height)
+                    .object_fit(ObjectFit::Cover)
+                    .rounded_md()
+                    .debug_selector(|| COVER_PREVIEW_IMAGE_SELECTOR.to_owned())
+            }))
+        }
         Some(None) => div()
             .flex()
             .items_center()
@@ -768,9 +776,7 @@ pub(crate) fn cover_candidate_preview(
         ),
     };
     content
-        .w_full()
-        .aspect_square()
-        .self_center()
+        .size_full()
         .flex_none()
         .overflow_hidden()
         .rounded_md()
