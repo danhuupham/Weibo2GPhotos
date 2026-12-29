@@ -139,6 +139,67 @@ fn cover_apply_and_refresh_feedback_keep_gallery_geometry(cx: &mut TestAppContex
     }
 }
 
+#[gpui::test]
+fn wrapped_cover_pick_receipt_keeps_stage_and_actions_still(cx: &mut TestAppContext) {
+    use w2g_studio_core::preferences::{Language, Style};
+
+    const ALBUM: &str = "Bộ ảnh kiểm thử chọn bìa";
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    cx.update(|app| {
+        let mut style = Style::current(app);
+        style.language = Language::Vi;
+        style.size = 18;
+        style.reduce_motion = true;
+        app.set_global(style);
+    });
+    let (_home, db, albums, cx) =
+        open_cover_fixture(cx, &[(ALBUM, "222222")]).expect("isolated Albums pane");
+    seed_cover_sheet_candidates(&db, ALBUM, &albums, cx).expect("synthetic cover candidates");
+    cx.simulate_resize(size(px(640.), px(480.)));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|window, _| window.rem_size()), px(18.));
+
+    let stage = cx
+        .debug_bounds("album-stage-content")
+        .expect("cover viewport");
+    let tile = cx
+        .debug_bounds("cover-candidate-1")
+        .expect("first candidate");
+    assert_eq!(tile.intersect(&stage), tile, "the pick must be visible");
+    let selectors = [
+        "album-stage-content",
+        "album-cover-actions",
+        "cover-this-album",
+        "apply-covers",
+        "cover-candidate-18",
+    ];
+    let before = selectors.map(|id| cx.debug_bounds(id).expect("layout before pick"));
+    assert!(cx.debug_bounds("cover-feedback-body").is_none());
+    click_cover_control(cx, "cover-candidate-1");
+    let receipt = cx
+        .debug_bounds("cover-feedback-body")
+        .expect("local pick receipt");
+    assert!(cx.debug_bounds("cover-picked-badge").is_some());
+    let actions = cx
+        .debug_bounds("album-cover-actions")
+        .expect("pinned actions");
+    assert_eq!(
+        receipt.intersect(&actions),
+        receipt,
+        "receipt must remain readable"
+    );
+    let apply = cx.debug_bounds("apply-covers").expect("Apply action");
+    assert!(
+        receipt.right() <= apply.left()
+            && receipt.top() <= apply.top()
+            && apply.bottom() <= receipt.bottom(),
+        "feedback shares the Apply line instead of consuming gallery space"
+    );
+    for (id, old) in selectors.into_iter().zip(before) {
+        assert_eq!(cx.debug_bounds(id), Some(old), "receipt shifted {id}");
+    }
+}
+
 type CoverGeometry = (
     Vec<gpui::Bounds<gpui::Pixels>>,
     gpui::Point<gpui::Pixels>,

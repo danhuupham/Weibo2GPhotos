@@ -188,38 +188,46 @@ impl AlbumsPane {
             .border_t_1()
             .border_color(cx.theme().border)
             .child(
-                // Receipts share the action band. They never claim a separate idle row
-                // or move the click targets when an asynchronous operation settles.
                 div()
                     .debug_selector(|| "cover-feedback-zone".into())
                     .flex()
                     .items_center()
-                    .min_h(rems(2.75))
                     .when(narrow, Styled::flex_wrap)
                     .gap_2()
                     .when(!compact, |row| row.child(eyebrow(tr("Apply"), cx)))
                     .child(self.render_cover_scope(compact, modal_inert, cx))
                     .child(
+                        // Wrap the receipt and Apply together: a settling receipt
+                        // cannot add a flex line or displace a gallery row.
                         div()
+                            .flex()
                             .flex_1()
                             .min_w_0()
-                            .when(narrow, |body| body.min_w(rems(10.)))
-                            .child(self.render_cover_feedback(cx)),
-                    )
-                    .child(
-                        button(
-                            "apply-covers",
-                            tr("Apply covers…"),
-                            scope_ready,
-                            false,
-                            cx,
-                            |pane, _, cx| pane.plan_cover_job(cx),
-                        )
-                        .primary()
-                        .when(scope_ready, |apply| {
-                            apply.track_focus(&self.apply_cover_focus)
-                        })
-                        .debug_selector(|| "apply-covers".into()),
+                            .min_h(rems(2.75))
+                            .items_center()
+                            .gap_2()
+                            .when(narrow, |band| band.flex_basis(rems(20.)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(self.render_cover_feedback(cx)),
+                            )
+                            .child(
+                                button(
+                                    "apply-covers",
+                                    tr("Apply covers…"),
+                                    scope_ready,
+                                    false,
+                                    cx,
+                                    |pane, _, cx| pane.plan_cover_job(cx),
+                                )
+                                .primary()
+                                .when(scope_ready, |apply| {
+                                    apply.track_focus(&self.apply_cover_focus)
+                                })
+                                .debug_selector(|| "apply-covers".into()),
+                            ),
                     ),
             )
     }
