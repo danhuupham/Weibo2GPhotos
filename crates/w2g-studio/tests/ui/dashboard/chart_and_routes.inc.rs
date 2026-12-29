@@ -412,6 +412,91 @@ fn dashboard_plot_fits_beside_status_at_each_preset(cx: &mut gpui::TestAppContex
 
 #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
 #[gpui::test]
+fn dashboard_keeps_all_nine_status_routes_above_the_footer(cx: &mut gpui::TestAppContext) {
+    use w2g_studio_core::preferences::{Language, Style};
+
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    let (home, _studio, pane, cx) =
+        studio_loader_fixture(cx, gpui::size(px(960.), px(560.))).unwrap();
+    let mut overview = populated_chart_fixture(&home.path().join("fixture.sqlite3"));
+    let summary = &mut Arc::make_mut(&mut overview).summary;
+    summary.photos_by_status = [
+        ("uploaded", 627),
+        ("pending", 48),
+        ("failed", 24),
+        ("duplicate", 36),
+        ("gif", 33),
+        ("invalid_ratio", 33),
+        ("multi_face", 33),
+        ("no_face", 33),
+        ("trashed", 33),
+    ]
+    .map(|(status, count)| (status.to_owned(), count))
+    .into();
+    summary.photos_total = 900;
+    summary.backlog.rate_per_day = 1_977.9;
+    summary.backlog.eta_days = Some(1.4);
+    pane.update(cx, |pane, cx| {
+        pane.app = Some(hydrated_loader_app());
+        pane.overview = Some(overview);
+        cx.notify();
+    });
+    for (width, height, size, language) in [
+        (960., 560., 16, Language::En),
+        (960., 560., 18, Language::Vi),
+        (1600., 900., 16, Language::En),
+    ] {
+        cx.update(|window, app| {
+            let mut style = Style::current(app);
+            style.language = language;
+            style.size = size;
+            theme::update(app, style, window.appearance());
+        });
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        cx.run_until_parked();
+        let tree = studio_loader_labels(cx).unwrap();
+        assert!(tree.contains("1,977.9"));
+        let activity = cx.debug_bounds("dashboard-upload-activity").unwrap();
+        let status = cx.debug_bounds("dashboard-photo-status").unwrap();
+        let footer = cx.debug_bounds("studio-status-bar").unwrap();
+        let plot = cx.debug_bounds("dashboard-upload-plot").unwrap();
+        assert_eq!(activity.top(), status.top());
+        assert_eq!(activity.bottom(), status.bottom());
+        assert!(
+            status.bottom() <= footer.top(),
+            "{status:?} overlaps {footer:?} at {width}x{height}, {size}px"
+        );
+        assert_eq!(activity.intersect(&plot), plot);
+        if height == 900. {
+            assert_eq!(plot.size.height, px(460.));
+        }
+        for selector in [
+            "photo-status-uploaded",
+            "photo-status-pending",
+            "photo-status-failed",
+            "photo-status-duplicate",
+            "photo-status-gif",
+            "photo-status-invalid_ratio",
+            "photo-status-multi_face",
+            "photo-status-no_face",
+            "photo-status-trashed",
+        ] {
+            let row = cx.debug_bounds(selector).expect(selector);
+            assert!(
+                row.size.height >= px(f32::from(size) * 1.5),
+                "{selector}: {row:?}"
+            );
+            assert_eq!(
+                status.intersect(&row),
+                row,
+                "{selector} at {width}x{height}, {size}px"
+            );
+        }
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+#[gpui::test]
 fn dashboard_metrics_are_keyboard_routes(cx: &mut gpui::TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let runtime = DesktopRuntime::with_credential_store(

@@ -1,5 +1,5 @@
 use super::controls::{can_force, can_start, stop_request};
-use super::metrics::{backlog_eta, storage_size, upload_tick_count};
+use super::metrics::{backlog_eta, daily_rate, storage_size, upload_tick_count};
 use super::overview::overview_due;
 use super::*;
 use w2g_desktop::types::{ActiveJobDto, JobKind};
@@ -15,6 +15,13 @@ fn library_figures_keep_grouping_and_scale_to_terabytes() {
     assert_eq!(storage_size(17_900_000), "17.9 MB");
     assert_eq!(storage_size(4_530_000_000), "4.53 GB");
     assert_eq!(storage_size(6_120_000_000_000), "6.12 TB");
+}
+
+#[test]
+fn daily_throughput_groups_after_rounding_to_tenths() {
+    assert_eq!(daily_rate(0.), "0.0");
+    assert_eq!(daily_rate(999.97), "1,000.0");
+    assert_eq!(daily_rate(1_977.9), "1,977.9");
 }
 
 #[test]

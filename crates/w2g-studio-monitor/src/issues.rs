@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use w2g_studio_core::locale::{message, tr};
 
-use gpui::{App, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px};
+use gpui::{App, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px, rems};
 use gpui_component::{
     ActiveTheme, Icon, IconName, Sizable,
     alert::Alert,
@@ -23,7 +23,7 @@ use w2g_desktop::runtime::DesktopRuntime;
 use w2g_desktop::types::{ActiveJobDto, AppStateDto, JobKind};
 use w2g_studio_core::{
     route::StudioRoute,
-    theme::{empty_state as themed_empty_state, paint_scope},
+    theme::{card_surface, empty_state as themed_empty_state, paint_scope},
 };
 
 const REFRESH_DURING_JOB: Duration = Duration::from_secs(5);
@@ -191,9 +191,7 @@ impl IssuesPane {
             h_flex()
                 .flex_wrap()
                 .gap_2()
-                .pb_3()
-                .border_b_1()
-                .border_color(cx.theme().border)
+                .pb_1()
                 .child(
                     note(tr("Open a group for source errors and photo examples."))
                         .text_color(cx.theme().muted_foreground),
@@ -243,7 +241,12 @@ impl IssuesPane {
         };
         let mut row = v_flex()
             .id(format!("issue-category-{}", group.class))
-            .gap_1()
+            .min_w_0()
+            .p_1()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(card_surface(cx))
             .child(
                 Button::new(selector.clone())
                     .ghost()
@@ -265,12 +268,10 @@ impl IssuesPane {
             row = row.child(
                 v_flex()
                     .id("failure-photo-examples")
-                    .ml_3()
-                    .pl_3()
+                    .min_w_0()
+                    .px_3()
                     .py_2()
                     .gap_2()
-                    .border_l_2()
-                    .border_color(cx.theme().border)
                     .child(
                         div()
                             .text_xs()
@@ -356,53 +357,73 @@ impl IssuesPane {
             format!("{attempts} · {stamp}")
         };
         let accessible_name = message("Open photo: {} · {}", &[&filename, &metadata]);
-        div()
-            .flex()
-            .flex_col()
+        let details = v_flex()
+            .id(format!("issue-details-{}-{}", photo.uid, photo.pid))
+            .debug_selector(|| format!("issue-details-{}-{}", photo.uid, photo.pid))
+            .flex_grow_1()
+            .flex_basis(rems(22.))
+            .min_w_0()
             .gap_1()
+            .child(
+                h_flex()
+                    .items_baseline()
+                    .flex_wrap()
+                    .gap_x_2()
+                    .child(
+                        note(filename.to_owned())
+                            .min_w_0()
+                            .font_weight(gpui::FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(metadata),
+                    ),
+            )
+            .children(photo.last_error.as_ref().map(|error| {
+                h_flex()
+                    .items_baseline()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(gpui::text!(tr("Source error"))),
+                    )
+                    .child(
+                        note(gpui::text!(error.clone()))
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal(),
+                    )
+            }));
+        let actions = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                route_button(
+                    entity,
+                    format!("issue-photo-{}-{}", photo.uid, photo.pid),
+                    tr("Open photo").to_owned(),
+                    failure_example_route(photo),
+                )
+                .small()
+                .accessibility_label(accessible_name),
+            )
+            .when(photo.status == "failed", |row| {
+                row.child(Self::retry_button(photo, entity).small())
+            });
+        h_flex()
+            .flex_wrap()
+            .gap_x_3()
+            .gap_y_2()
             .border_t_1()
             .border_color(cx.theme().border)
             .pt_2()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(filename.to_owned()),
-            )
-            .child(note(metadata))
-            .children(photo.last_error.as_ref().map(|error| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .min_w_0()
-                    .child(note(tr("Source error")))
-                    .child(
-                        div()
-                            .text_sm()
-                            .whitespace_normal()
-                            .text_color(cx.theme().foreground)
-                            .child(error.clone()),
-                    )
-            }))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        route_button(
-                            entity,
-                            format!("issue-photo-{}-{}", photo.uid, photo.pid),
-                            tr("Open photo").to_owned(),
-                            failure_example_route(photo),
-                        )
-                        .accessibility_label(accessible_name),
-                    )
-                    .when(photo.status == "failed", |row| {
-                        row.child(Self::retry_button(photo, entity))
-                    }),
-            )
+            .child(details)
+            .child(actions)
     }
 
     fn status_banners(&self, entity: &Entity<Self>) -> Vec<gpui::AnyElement> {
@@ -480,6 +501,9 @@ impl Render for IssuesPane {
         let entity = cx.entity();
         let banners = self.status_banners(&entity);
         let content = v_flex()
+            .w_full()
+            .max_w(rems(68.))
+            .mx_auto()
             .gap_4()
             .px_5()
             .pt_4()
@@ -578,7 +602,11 @@ fn live_sync(job: &ActiveJobDto) -> GroupBox {
             tr("Current sync")
         }))
         .child(note(gpui::text!(message(
-            "{} · {} filtered · {} errors",
+            if job.progress.photos_failed == 1 {
+                "{} · {} filtered · {} error"
+            } else {
+                "{} · {} filtered · {} errors"
+            },
             &[
                 &phase,
                 &job.progress.photos_rejected,
@@ -602,6 +630,16 @@ mod tests {
     use w2g_core::models::PhotoStatus;
     use w2g_db::{PhotoRecord, SyncDatabase};
 
+    fn seed_failed_photo(path: &Path) {
+        let db = SyncDatabase::open(path).unwrap();
+        let mut failed = PhotoRecord::new("fixture-photo", "fixture-post", PhotoStatus::Failed);
+        failed.last_error = Some("HTTP 503: Unavailable".into());
+        db.photos
+            .record_batch_sync("fixture-user", 1, &["fixture-post"], &[failed], None, &[])
+            .unwrap();
+        db.close();
+    }
+
     #[test]
     fn issues_reader_never_creates_a_database_and_returns_existing_failures() {
         let temp = tempfile::tempdir().unwrap();
@@ -610,14 +648,7 @@ mod tests {
         assert!(missing.failures.is_none());
         assert!(!path.exists());
 
-        let db = SyncDatabase::open(&path).unwrap();
-        let mut failed = PhotoRecord::new("fixture-photo", "fixture-post", PhotoStatus::Failed);
-        failed.last_error = Some("HTTP 503: Unavailable".into());
-        db.photos
-            .record_batch_sync("fixture-user", 1, &["fixture-post"], &[failed], None, &[])
-            .unwrap();
-        db.close();
-
+        seed_failed_photo(&path);
         let report = IssuesReport::read(&path).unwrap();
         let failures = report.failures.unwrap();
         assert_eq!((failures.dead_total, failures.retrying_total), (1, 0));
@@ -627,6 +658,47 @@ mod tests {
             failure_example_route(example),
             StudioRoute::OpenPhoto { uid, pid } if uid == "fixture-user" && pid == "fixture-photo"
         ));
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
+    #[gpui::test]
+    fn issue_actions_share_the_example_row_until_the_pane_is_too_narrow(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let home = tempfile::tempdir().unwrap();
+        let runtime = DesktopRuntime::demo(home.path(), w2g_db::demo::Scenario::Errors);
+        seed_failed_photo(runtime.db_path());
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|window, cx| IssuesPane::new(runtime, window, cx));
+        cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+        cx.run_until_parked();
+        let group = cx
+            .debug_bounds("issue-group-http 503")
+            .expect("failure group");
+        assert!(group.size.width <= cx.update(|window, _| window.rem_size() * 68.));
+        cx.simulate_click(group.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        for width in [1600., 420.] {
+            cx.simulate_resize(gpui::size(px(width), px(900.)));
+            cx.run_until_parked();
+            let details = cx
+                .debug_bounds("issue-details-fixture-user-fixture-photo")
+                .expect("metadata and source error");
+            let open = cx
+                .debug_bounds("issue-photo-fixture-user-fixture-photo")
+                .expect("Open photo");
+            let retry = cx
+                .debug_bounds("retry-failed-fixture-user-fixture-photo")
+                .expect("Retry");
+            assert!(open.right() < retry.left() && retry.right() <= px(width));
+            assert_eq!(open.top(), retry.top());
+            if width > 420. {
+                assert!(details.right() < open.left() && open.top() < details.bottom());
+            } else {
+                assert!(open.top() >= details.bottom());
+            }
+        }
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]

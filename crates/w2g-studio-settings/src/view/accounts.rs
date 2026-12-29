@@ -1,5 +1,5 @@
 use crate::credentials::{CredentialEdit, CredentialsForm, Service};
-use crate::view::{button, note, pending_line, title, warning};
+use crate::view::{FORM_WIDTH, button, note, pending_line, title, warning};
 use crate::{READ_ONLY, SettingsPane};
 use gpui::prelude::*;
 use gpui::{Context, Div, Window, div};
@@ -42,13 +42,13 @@ impl SettingsPane {
                     .debug_selector(|| "settings-connections-content".to_owned())
                     .when(
                         self.credentials.is_none() && !self.runtime.is_demo(),
-                        |section| section.child(note(tr(READ_ONLY), cx)),
+                        |section| section.child(note(tr(READ_ONLY), cx).max_w(FORM_WIDTH)),
                     )
             })
             .child(
                 h_flex()
                     .gap_2()
-                    .justify_between()
+                    .max_w(FORM_WIDTH)
                     .flex_wrap()
                     .child(title(service.name()))
                     .when(auth.is_some(), |row| {
@@ -74,13 +74,16 @@ impl SettingsPane {
             .when_else(
                 auth.is_some(),
                 |section| {
-                    section.child(note(
-                        gpui::text!(
-                            id = ("settings-connection-detail", service.index()),
-                            tr(status.detail).to_owned()
-                        ),
-                        cx,
-                    ))
+                    section.child(
+                        note(
+                            gpui::text!(
+                                id = ("settings-connection-detail", service.index()),
+                                tr(status.detail).to_owned()
+                            ),
+                            cx,
+                        )
+                        .max_w(FORM_WIDTH),
+                    )
                 },
                 |section| {
                     let (id, announcement) = match service {
@@ -115,6 +118,7 @@ impl SettingsPane {
             };
             section = section.child(
                 Form::new()
+                    .max_w(FORM_WIDTH)
                     .child(Field::new().child(input).description(service.note()))
                     .footer(
                         self.credential_actions(service, status.has_keyring_entry, form, cx)

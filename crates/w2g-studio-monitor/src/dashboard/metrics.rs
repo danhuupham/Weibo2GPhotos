@@ -1,5 +1,5 @@
 use super::view::route_control;
-use super::{DashboardPane, RANGES};
+use super::{CHART_PLOT_HEIGHT, DashboardPane, RANGES};
 use gpui::prelude::*;
 use gpui::{App, Div, Entity, ParentElement, Pixels, Role, Stateful, Styled, div, px, rems};
 use gpui_component::button::{Button, ButtonGroup, ButtonVariants as _};
@@ -13,24 +13,37 @@ use w2g_desktop::types::AppStateDto;
 use w2g_studio_core::input::number;
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::route::{PHOTO_STATUSES, StudioRoute, Workspace};
-use w2g_studio_core::theme::{muted_on_tint, numeric_font_in, section_title};
+use w2g_studio_core::theme::{
+    card_surface, muted_on_tint, numeric_font_in, recessed_well_surface, section_title,
+    segmented_active_surface, segmented_track_surface,
+};
 
 // Put the outline on the flex item itself so both panels stretch with the row.
-fn dashboard_panel(id: &'static str, cx: &App) -> Stateful<Div> {
+fn dashboard_panel(id: &'static str, compact: bool, cx: &App) -> Stateful<Div> {
     v_flex()
         .id(id)
         .debug_selector(move || id.into())
         .min_w_0()
-        .gap_2()
-        .p_3()
-        .rounded(cx.theme().radius)
+        .gap_4()
+        .p_4()
+        .when(compact, |panel| {
+            panel.gap_1().p_2().line_height(gpui::relative(1.25))
+        })
+        .rounded_lg()
+        .bg(card_surface(cx))
         .border_1()
         .border_color(cx.theme().border)
         .text_color(cx.theme().group_box_foreground)
 }
 
 impl DashboardPane {
-    pub(super) fn chart(&self, entity: &Entity<Self>, height: Pixels, cx: &App) -> Stateful<Div> {
+    pub(super) fn chart(
+        &self,
+        entity: &Entity<Self>,
+        height: Pixels,
+        compact: bool,
+        cx: &App,
+    ) -> Stateful<Div> {
         let range_pane = entity.clone();
         let accent = cx.theme().list_highlight_foreground;
         let ranges = ButtonGroup::new("dashboard-chart-ranges")
@@ -40,7 +53,7 @@ impl DashboardPane {
             .p_0p5()
             .gap_0p5()
             .rounded_lg()
-            .bg(cx.theme().muted)
+            .bg(segmented_track_surface(cx))
             .children(RANGES.into_iter().map(|range @ (label, days, hours)| {
                 let selected = range == self.range;
                 let step = upload_step_minutes(upload_window_minutes(days, hours));
@@ -53,16 +66,30 @@ impl DashboardPane {
                     .h_7()
                     .px_1()
                     .rounded_md()
-                    .label(label)
                     .tooltip(hint)
                     .selected(selected)
                     .aria_selected(selected)
-                    .when(selected, |button| {
-                        button
-                            .bg(cx.theme().muted.blend(accent.opacity(0.16)))
-                            .text_color(accent.blend(cx.theme().foreground.opacity(0.25)))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                    })
+                    .when_else(
+                        selected,
+                        |button| {
+                            // Retain a tinted rim around the raised, high-contrast selection.
+                            button
+                                .accessibility_label(label)
+                                .p_0p5()
+                                .bg(cx.theme().muted.blend(accent.opacity(0.16)))
+                                .text_color(cx.theme().foreground)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(
+                                    h_flex()
+                                        .size_full()
+                                        .justify_center()
+                                        .rounded_sm()
+                                        .bg(segmented_active_surface(cx))
+                                        .child(label),
+                                )
+                        },
+                        |button| button.label(label),
+                    )
                     .debug_selector(move || format!("dashboard-chart-{label}"))
             }))
             .on_click(move |indices, _, cx| {
@@ -83,7 +110,7 @@ impl DashboardPane {
                 .iter()
                 .fold(0_i64, |sum, bucket| sum.saturating_add(bucket.count.max(0)))
         });
-        let mut plot = dashboard_panel("dashboard-upload-activity", cx)
+        let mut plot = dashboard_panel("dashboard-upload-activity", compact, cx)
             .child(
                 div()
                     .flex()
@@ -192,6 +219,7 @@ pub(super) fn summary_cards(
     summary: Option<&OverviewSummary>,
     app: Option<&AppStateDto>,
     placeholder: Option<gpui::Hsla>,
+    compact: bool,
     entity: &Entity<DashboardPane>,
     cx: &App,
 ) -> Div {
@@ -246,7 +274,7 @@ pub(super) fn summary_cards(
                 message(
                     "{}/day · {} retrying",
                     &[
-                        &format_args!("{:.1}", s.backlog.rate_per_day),
+                        &daily_rate(s.backlog.rate_per_day),
                         &number(s.pending.stuck),
                     ],
                 )
@@ -287,18 +315,25 @@ pub(super) fn summary_cards(
                 .flex_1()
                 .min_w(rems(11.))
                 .gap_1()
-                .px_3()
-                .py_2()
+                .p_4()
+                .when(compact, |card| {
+                    card.px_2()
+                        .py_1p5()
+                        .gap_0p5()
+                        .line_height(gpui::relative(1.25))
+                })
                 .rounded_lg()
+                .bg(card_surface(cx))
                 .border_1()
                 .border_color(cx.theme().border)
-                .child(metric_heading(label, icon, color, cx))
-                .child(value_row)
+                .child(metric_heading(label, icon, color, compact, cx))
+                .child(value_row.when(compact, |row| row.min_h_9().gap_x_1()))
                 .child(
                     div()
                         .min_h(rems(1.25))
                         .text_sm()
-                        .text_color(cx.theme().muted_foreground)
+                        .when(compact, Styled::text_xs)
+                        .text_color(muted_on_tint(cx))
                         .child(detail),
                 )
         },
@@ -307,8 +342,14 @@ pub(super) fn summary_cards(
         .flex()
         .flex_wrap()
         .items_stretch()
-        .gap_2()
+        .gap_4()
         .children(cards)
+}
+
+pub(super) fn daily_rate(rate: f64) -> String {
+    // Round before grouping so a carry into the next thousand is preserved.
+    let tenths = (rate.max(0.) * 10.).round() as i64;
+    format!("{}.{}", number(tenths / 10), tenths % 10)
 }
 
 fn source_accounts(count: i64) -> String {
@@ -320,12 +361,28 @@ fn source_accounts(count: i64) -> String {
     message(key, &[&number(count)])
 }
 
-fn metric_heading(label: &'static str, icon: IconName, color: gpui::Hsla, cx: &App) -> Div {
+fn metric_heading(
+    label: &'static str,
+    icon: IconName,
+    color: gpui::Hsla,
+    compact: bool,
+    cx: &App,
+) -> Div {
     h_flex()
         .gap_2()
+        .when(compact, Styled::gap_1)
         .text_sm()
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(Icon::new(icon).size_4().text_color(color))
+        .child(
+            h_flex()
+                .flex_none()
+                .size_6()
+                .when(compact, Styled::size_5)
+                .justify_center()
+                .rounded_md()
+                .bg(color.opacity(0.14))
+                .child(Icon::new(icon).size_4().text_color(color)),
+        )
         .child(div().flex_1().min_w_0().child(label))
         .child(
             Icon::new(IconName::ChevronRight)
@@ -363,13 +420,19 @@ fn metric_display(
 
 fn metric_value(value: String, badge: Option<String>, cx: &App) -> Div {
     h_flex()
+        .items_baseline()
         .min_h_10()
         .flex_wrap()
         .gap_x_3()
         .child(display_number(value, cx))
         .when_some(badge, |row, text| {
             row.child(numeric_font_in(
-                div().text_sm().text_color(muted_on_tint(cx)).child(text),
+                div()
+                    .flex_1()
+                    .min_w(rems(5.))
+                    .text_sm()
+                    .text_color(muted_on_tint(cx))
+                    .child(text),
                 cx,
             ))
         })
@@ -383,15 +446,20 @@ fn display_number(value: String, cx: &App) -> Div {
         .child(value)
 }
 
-fn total_line(id: &'static str, total: i64, label: &'static str, cx: &App) -> Stateful<Div> {
+fn library_total(total: i64, compact: bool, cx: &App) -> Stateful<Div> {
+    let label = tr("Total photos");
     let value = number(total);
-    v_flex()
-        .id(id)
+    div()
+        .id("dashboard-library-total")
         .role(Role::Group)
         .aria_label(format!("{label}: {value}"))
-        .justify_center()
-        .min_h(rems(5.))
-        .child(display_number(value, cx))
+        .flex()
+        .when_else(
+            compact,
+            |line| line.items_baseline().gap_2(),
+            |line| line.flex_col().justify_center().min_h(rems(5.)),
+        )
+        .child(display_number(value, cx).when(compact, Styled::text_xl))
         .child(div().text_sm().text_color(muted_on_tint(cx)).child(label))
 }
 
@@ -404,11 +472,11 @@ fn status_color(key: &str, cx: &App) -> gpui::Hsla {
         "uploaded" => cx.theme().blue,
         "pending" => cx.theme().warning,
         "failed" => cx.theme().danger,
-        "no_face" => cx.theme().chart_4,
+        "no_face" => cx.theme().chart_2,
         "duplicate" => cx.theme().magenta,
         "multi_face" => cx.theme().cyan,
-        "invalid_ratio" => cx.theme().yellow_light,
-        "gif" => cx.theme().blue_light,
+        "invalid_ratio" => cx.theme().yellow,
+        "gif" => cx.theme().green,
         _ => cx.theme().muted_foreground,
     }
 }
@@ -417,12 +485,14 @@ pub(super) fn photo_status(
     summary: Option<&OverviewSummary>,
     loading: bool,
     placeholder: gpui::Hsla,
+    compact: bool,
     entity: &Entity<DashboardPane>,
     cx: &App,
 ) -> Stateful<Div> {
-    let widget =
-        dashboard_panel("dashboard-photo-status", cx).child(section_title(tr("Photo status")));
+    let widget = dashboard_panel("dashboard-photo-status", compact, cx);
+    let title = section_title(tr("Photo status"));
     let Some(summary) = summary else {
+        let widget = widget.child(title);
         if loading {
             return widget.child(photo_status_placeholder(placeholder));
         }
@@ -455,15 +525,15 @@ pub(super) fn photo_status(
             h_flex()
                 .justify_between()
                 .flex_wrap()
-                .child(total_line(
-                    "dashboard-library-total",
-                    total,
-                    tr("Total photos"),
-                    cx,
-                ))
+                .child(
+                    v_flex()
+                        .when(!compact, Styled::gap_2)
+                        .child(title)
+                        .child(library_total(total, compact, cx)),
+                )
                 .when(total > 0, |ring| {
                     ring.child(
-                        div().size_20().child(
+                        div().size_24().when(compact, Styled::size_12).child(
                             PieChart::new(slices)
                                 .value(|(n, _)| *n)
                                 .color(|(_, color)| *color)
@@ -476,6 +546,7 @@ pub(super) fn photo_status(
         )
         .child(
             v_flex()
+                .flex_grow_1()
                 .border_t_1()
                 .border_color(cx.theme().border)
                 .pt_1()
@@ -490,19 +561,23 @@ pub(super) fn photo_status(
                         .iter()
                         .find(|(id, _)| *id == key)
                         .map_or(key, |(_, label)| tr(label));
-                    let count = number(count);
+                    let formatted = number(count);
                     route_control(
                         entity,
                         format!("photo-status-{key}"),
-                        format!("{status}: {count} ({share})"),
+                        format!("{status}: {formatted} ({share})"),
                         StudioRoute::PhotosStatus(key.into()),
                         cx,
                     )
+                    .debug_selector(|| format!("photo-status-{key}"))
                     .flex()
+                    .flex_grow_1()
                     .items_center()
                     .gap_2()
                     .px_1p5()
                     .min_h_7()
+                    .max_h(rems(3.))
+                    .when(compact, |row| row.min_h_6().gap_1().px_1())
                     .rounded_md()
                     .border_1()
                     .border_color(gpui::transparent_black())
@@ -512,14 +587,15 @@ pub(super) fn photo_status(
                             .flex_none()
                             .size_2()
                             .rounded_full()
-                            .bg(status_color(key, cx)),
+                            .bg(status_color(key, cx))
+                            .when(count == 0, |dot| dot.opacity(0.35)),
                     )
                     .child(div().flex_1().min_w_0().child(status.to_owned()))
                     .child(
                         numeric_font_in(div(), cx)
                             .flex_none()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(count),
+                            .child(formatted),
                     )
                     .child(numeric_font_in(
                         div()
@@ -527,6 +603,7 @@ pub(super) fn photo_status(
                             .flex_none()
                             .text_right()
                             .w_16()
+                            .when(compact, |share| share.w(gpui::rems(3.5)))
                             .text_color(muted_on_tint(cx))
                             .child(share),
                         cx,
@@ -638,12 +715,11 @@ fn render_uploads(buckets: &[UploadBucket], height: Pixels, cx: &App) -> gpui::A
             .aria_label(reason)
             .flex_1()
             .min_h(height)
+            .max_h(CHART_PLOT_HEIGHT)
             .items_center()
             .justify_center()
             .rounded_md()
-            .border_1()
-            .border_dashed()
-            .border_color(cx.theme().border)
+            .bg(recessed_well_surface(cx))
             .p_6()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
@@ -654,6 +730,8 @@ fn render_uploads(buckets: &[UploadBucket], height: Pixels, cx: &App) -> gpui::A
         .debug_selector(|| "dashboard-upload-plot".to_owned())
         .w_full()
         .h(height)
+        .flex_grow_1()
+        .max_h(CHART_PLOT_HEIGHT)
         .child(upload_chart(buckets, peak, cx))
         .into_any_element()
 }

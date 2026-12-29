@@ -18,7 +18,7 @@ use w2g_db::queries::PhotoSortOrder;
 use w2g_studio_core::input::{modal_open, number, studio_input_with_inert};
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::preferences::Language;
-use w2g_studio_core::theme::{language, paint_scope, shortcut_tooltip};
+use w2g_studio_core::theme::{card_surface, language, paint_scope, shortcut_tooltip};
 
 const SORTS: &[(PhotoSortOrder, &str)] = &[
     (PhotoSortOrder::Newest, "Newest taken"),
@@ -422,10 +422,16 @@ impl PhotosPane {
         let page_selected = !items.is_empty() && visible == items.len();
         GroupBox::new()
             .id("photos-filters")
-            .content_style(gpui::StyleRefinement::default().py_2())
+            .content_style(
+                gpui::StyleRefinement::default()
+                    .rounded_lg()
+                    .bg(card_surface(cx))
+                    .p_2(),
+            )
             .flex_none()
             .child(
                 row()
+                    .when(compact, Styled::gap_1p5)
                     .child(
                         div()
                             .flex_1()
@@ -440,7 +446,14 @@ impl PhotosPane {
                     .when(active_filters, |bar| {
                         bar.child(self.reset_filters_button(cx))
                     })
-                    .child(self.select_page_button(page_selected, cx)),
+                    .child(
+                        div()
+                            .flex_none()
+                            .border_l_1()
+                            .border_color(cx.theme().border)
+                            .pl_2()
+                            .child(self.select_page_button(page_selected, cx)),
+                    ),
             )
     }
 

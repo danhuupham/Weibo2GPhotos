@@ -81,11 +81,14 @@ impl Render for PhotosPane {
         let rem_size = f32::from(window.rem_size());
         let (cols, rows, mut tile, compact) =
             gallery_metrics(width, f32::from(viewport.height), rem_size);
+        let available = gallery_width(width, rem_size);
+        // A zoomed desktop grid may fit fewer page links alongside the jump and retry controls.
+        let compact_pager = compact || available < rem_size * 60.;
         // Keep the page shape stable when the filter/selection rows wrap. The
         // last measured chrome also seeds the first frame of a window resize.
         if !compact && let Some(chrome) = self.wide_gallery_chrome {
             let height = f32::from(viewport.height - chrome);
-            tile = fit_wide_tile(gallery_width(width, rem_size), height, cols, rows, tile);
+            tile = fit_wide_tile(available, height, cols, rows, tile);
         }
         let columns = usize::try_from(cols).unwrap_or_default();
         if self.visible_columns != columns {
@@ -104,8 +107,6 @@ impl Render for PhotosPane {
             .when(!compact, Styled::size_full)
             .child(self.filter_card(compact, window, cx))
             .child(self.gallery(columns, tile, compact, window, cx));
-        let mut selection = (!self.selection.selected.is_empty() || self.busy)
-            .then(|| self.selection_bar(compact, cx));
         div()
             .id("photos-pane")
             .track_focus(&self.focus)
@@ -140,8 +141,10 @@ impl Render for PhotosPane {
                     )
                     .when(compact, |wrap| wrap.vertical_scrollbar(&self.body_scroll)),
             )
-            .when(compact, |pane| pane.children(selection.take()))
-            .child(self.footer(compact, selection, window, cx))
+            .when(!self.selection.selected.is_empty() || self.busy, |pane| {
+                pane.child(self.selection_bar(cx))
+            })
+            .child(self.footer(compact_pager, window, cx))
     }
 }
 

@@ -2,7 +2,7 @@
 
 use gpui::{App, Context, Div, Focusable, FontWeight, Render, Role, Window, div, prelude::*, px};
 use gpui_component::{
-    ActiveTheme, IconName, Sizable, Size,
+    ActiveTheme, IconName, Sizable,
     alert::Alert,
     button::Button,
     group_box::{GroupBox, GroupBoxVariants},
@@ -16,7 +16,7 @@ use w2g_studio_core::{
 };
 
 use super::data::SavedDestination;
-use super::table::{ROW_H, StatusTable, with_tooltip};
+use super::table::{ROW_H, StatusTable, TABLE_SIZE, with_tooltip};
 use super::{
     AlbumStatusPane, CloseDetails, Detail, Next, OpenDetails, Previous, Refresh, ScrollColumnsLeft,
     ScrollColumnsRight,
@@ -198,8 +198,12 @@ impl AlbumStatusPane {
             GroupBox::new()
                 .outline()
                 .id("saved-destination")
-                .title(tr("Saved destination"))
-                .gap_2()
+                .content_style(
+                    gpui::StyleRefinement::default()
+                        .bg(theme::card_surface(cx))
+                        .rounded_lg()
+                        .gap_2(),
+                )
                 .min_w_0()
                 .flex_none()
                 .child(
@@ -333,8 +337,7 @@ impl Render for AlbumStatusPane {
                             .min_h_0()
                             .child(
                                 DataTable::new(&self.table)
-                                    .with_size(Size::Size(px(ROW_H)))
-                                    .stripe(true)
+                                    .with_size(TABLE_SIZE)
                                     .accessibility_label(tr(
                                         "Album Status: discovery, uploads, and saved destinations",
                                     )),

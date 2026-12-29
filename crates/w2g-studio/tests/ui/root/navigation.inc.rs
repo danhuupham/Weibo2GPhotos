@@ -199,13 +199,33 @@ fn rail_clicks_and_number_chords_follow_the_same_visible_order(cx: &mut TestAppC
         ("kbd:5", "alt-5", Workspace::History),
         ("kbd:6", "alt-6", Workspace::Settings),
     ];
-    let bounds = routes.map(|(row, _, _)| cx.debug_bounds(row).expect("visible number in rail"));
+    let bounds = routes.map(|(row, _, _)| cx.debug_bounds(row).expect("rail shortcut target"));
     assert!(
         bounds
             .windows(2)
             .all(|pair| pair[0].bottom() < pair[1].top() && pair[0].right() == pair[1].right())
     );
     assert!(bounds[3].top() - bounds[2].bottom() > bounds[2].top() - bounds[1].bottom());
+    let rail = cx.debug_bounds("studio-rail").unwrap();
+    assert!(
+        bounds[4].bottom() < rail.center().y,
+        "History follows Issues"
+    );
+    assert!(bounds[5].bottom() <= rail.bottom());
+    assert!(
+        bounds[5].top() > rail.bottom() - px(80.),
+        "Settings stays at the bottom"
+    );
+    assert!(cx.debug_bounds("kbd:Alt+2").is_none());
+    cx.simulate_mouse_move(bounds[1].center(), None, gpui::Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update(|window, app| window.draw(app).clear(app));
+    assert!(
+        cx.debug_bounds("kbd:Alt+2").is_some(),
+        "hover reveals the Photos shortcut"
+    );
     cx.simulate_keystrokes("tab home down down down enter");
     cx.run_until_parked();
     assert_eq!(studio.read_with(cx, |s, _| s.page), Workspace::Issues);

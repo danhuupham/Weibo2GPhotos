@@ -9,7 +9,8 @@ pub(super) use widgets::{button, note, pending_line, title, warning};
 use crate::SettingsPane;
 use crate::search::SectionExt;
 use gpui::prelude::*;
-use gpui::{Context, IntoElement, Render, Window, div};
+use gpui::{Context, Div, IntoElement, Render, Window, div};
+use gpui_component::button::ButtonVariants;
 use gpui_component::live_region::LiveRegion;
 use gpui_component::setting::Settings;
 use gpui_component::{ActiveTheme, IconName, h_flex, v_flex};
@@ -18,8 +19,10 @@ use w2g_studio_core::input::{inert_text_mirror, modal_open};
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::preferences::Style;
 use w2g_studio_core::route::SettingsSection as Section;
-use w2g_studio_core::theme::paint_scope;
+use w2g_studio_core::theme::{card_surface, paint_scope, rail_surface};
 use widgets::{SETTINGS_ID, settings_resizable_state, settings_sidebar_width};
+
+pub(crate) const FORM_WIDTH: gpui::Rems = gpui::rems(48.);
 
 impl SettingsPane {
     pub fn open_section(
@@ -32,6 +35,52 @@ impl SettingsPane {
             state.set_query("", window, cx);
             state.set_selected_index(section.index(), cx);
         });
+    }
+
+    fn draft_footer(&self, inert: bool, cx: &Context<'_, Self>) -> Option<Div> {
+        let state = self.settings.read(cx);
+        let section = *Section::ALL.get(state.selected_index().page_ix)?;
+        let actions = match section {
+            Section::General if cfg!(windows) => self.general_actions(inert, cx),
+            Section::Schedule => self.schedule_actions(inert, cx),
+            Section::Library(group) => {
+                let draft = self.library.iter().find(|d| d.group == group)?;
+                self.library_actions(draft, inert, cx)
+            }
+            _ => return None,
+        };
+        // These pages contain only custom items, all sharing the page's search terms.
+        // Kit retains the last selected index even when a search hides every item.
+        let query = state.query(cx).to_lowercase();
+        if !query.is_empty()
+            && !section
+                .keywords()
+                .iter()
+                .any(|key| key.to_lowercase().contains(&query))
+        {
+            return None;
+        }
+        let visible = Rc::clone(&self.visible_page);
+        Some(
+            div()
+                .flex_none()
+                .h_12()
+                .child(gpui::container_query(move |size, window, cx| {
+                    // Kit may switch pages during layout. Never present another draft's commands.
+                    if visible.get() != Some(section) {
+                        return div();
+                    }
+                    let panels = settings_resizable_state(window, cx);
+                    let sidebar = settings_sidebar_width(panels.read(cx).sizes(), size.width);
+                    h_flex()
+                        .size_full()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .bg(card_surface(cx))
+                        .child(div().w(sidebar).min_w_0())
+                        .child(actions.flex_none().px_4())
+                })),
+        )
     }
 }
 
@@ -51,11 +100,15 @@ impl Render for SettingsPane {
         // stack untouched while exposing zero SetValue/Focus actions, offset the
         // sidebar by the exact header height (pt_3() + h_8() = 2.75rem), and clear
         // Sidebar's h_full() so ResizablePanel stretches it to viewport - 2.75rem.
-        let mut sidebar_style = gpui::StyleRefinement::default();
+        let mut sidebar_style = gpui::StyleRefinement::default().bg(rail_surface(cx));
         if modal_inert {
             sidebar_style.margin.top = Some(gpui::rems(2.75).into());
             sidebar_style.size.height = Some(gpui::Length::Auto);
         }
+        let editing_appearance =
+            self.settings.read(cx).selected_index().page_ix == Section::Appearance.index().page_ix;
+        let draft_footer = self.draft_footer(modal_inert, cx);
+        let preview_primary = draft_footer.is_none();
         let settings = Settings::new(SETTINGS_ID)
             .state(&self.settings)
             .searchable(!modal_inert)
@@ -93,7 +146,7 @@ impl Render for SettingsPane {
                                     .h_full()
                                     .pt_3()
                                     .px_3()
-                                    .bg(cx.theme().tokens.sidebar)
+                                    .bg(rail_surface(cx))
                                     .child(inert_text_mirror(
                                         query.as_ref(),
                                         placeholder.as_ref(),
@@ -131,6 +184,7 @@ impl Render for SettingsPane {
                         .size_0(),
                     ),
             )
+            .children(draft_footer)
             .when(self.previewing(), |pane| {
                 pane.child(
                     h_flex()
@@ -138,26 +192,28 @@ impl Render for SettingsPane {
                         .flex_wrap()
                         .border_t_1()
                         .border_color(cx.theme().border)
-                        .bg(cx.theme().sidebar)
+                        .bg(card_surface(cx))
                         .gap_2()
-                        .p_3()
+                        .px_4()
+                        .py_2()
                         .child(
                             button(
                                 "apply-style",
                                 tr("Apply appearance and language"),
-                                true,
+                                !modal_inert,
                                 cx.listener(|this, _, _, cx| {
                                     this.apply_style(Style::current(cx), cx);
                                 }),
                             )
-                            .map(w2g_studio_core::theme::save_shortcut)
+                            .when(preview_primary, ButtonVariants::primary)
+                            .when(editing_appearance, w2g_studio_core::theme::save_shortcut)
                             .debug_selector(|| "apply-style".into()),
                         )
                         .child(
                             button(
                                 "cancel-style",
                                 tr("Cancel preview"),
-                                true,
+                                !modal_inert,
                                 cx.listener(|this, _, _, cx| this.cancel_style(cx)),
                             )
                             .debug_selector(|| "cancel-style".into()),

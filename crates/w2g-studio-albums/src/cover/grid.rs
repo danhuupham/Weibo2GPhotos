@@ -3,20 +3,28 @@ use crate::{AlbumsPane, album_read_status, button};
 use gpui::prelude::*;
 use gpui::{
     Context, Div, ElementId, ObjectFit, RenderImage, Role, SharedString, Stateful, Window, div,
-    img, px,
+    img, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::skeleton::Skeleton;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _};
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Selectable as _,
+    Sizable as _,
+};
 use std::sync::Arc;
 use w2g_db::records::CoverSlotKey;
 use w2g_studio_core::locale::{message, tr};
-use w2g_studio_core::theme::paint_scope;
+use w2g_studio_core::theme::{paint_scope, recessed_well_surface};
 use w2g_sync::maint::cover_picker::{COVER_CELL_LIMIT, PickerAlbum, PickerCell};
 
 impl AlbumsPane {
-    pub(crate) fn render_covers(&self, available: (f32, f32), cx: &mut Context<'_, Self>) -> Div {
+    pub(crate) fn render_covers(
+        &self,
+        compact: bool,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
         let current = self.covers.current();
         let gallery = current.filter(|album| !album.cells.is_empty());
         let (page, total_pages, visible) =
@@ -24,12 +32,49 @@ impl AlbumsPane {
         let pagination = self.render_cover_pagination(page, total_pages, cx);
         let current_cover =
             current.and_then(|album| self.render_current_cover_pill(album, visible, cx));
+        let prior = self.covers.grid_size;
+        let stage = self.stage_scroll.clone();
+        let budget = prior.unwrap_or_else(|| stage.bounds().size);
+        let available = (f32::from(budget.width), f32::from(budget.height));
+        let pane = cx.weak_entity();
+        let grid = div()
+            .relative()
+            .w_full()
+            .on_prepaint(move |bounds, _, cx| {
+                // Sample below the actual target strip, in unscrolled coordinates.
+                let height = stage.bounds().bottom() - bounds.top() + stage.offset().y;
+                let measured = size(bounds.size.width, height.max(px(0.)));
+                if prior != Some(measured) {
+                    cx.defer(move |cx| {
+                        let _ = pane.update(cx, |pane, cx| {
+                            if pane.covers.grid_size == prior {
+                                pane.covers.grid_size = Some(measured);
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+            })
+            .child(if let Some(album) = gallery {
+                self.render_cover_grid(album, visible, available, cx)
+            } else if self.reading_first_binding() && !self.creating && self.selected.is_some() {
+                cover_grid_placeholder(available, cx)
+            } else {
+                self.render_cover_empty(cx)
+            });
         div()
             .relative()
             .w_full()
             .flex()
             .flex_col()
             .gap_2()
+            // Leave focus clearance when the saved-cover shortcut crowds a full compact page.
+            .when(
+                compact && current_cover.is_some() && visible.len() == COVER_PAGE_SIZE,
+                |body| {
+                    body.min_h(self.stage_scroll.bounds().size.height + window.rem_size() * 0.25)
+                },
+            )
             .when(
                 (self.loading || self.covers.loading) && self.covers.focused.album_num.is_some(),
                 |body| {
@@ -40,32 +85,20 @@ impl AlbumsPane {
                     )
                 },
             )
-            .child(self.render_cover_binding_badge(cx))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
+                    .min_h_8()
                     .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(self.render_cover_targets(cx))
-                            .when_some(current_cover, ParentElement::child),
-                    )
+                    .gap_x_2()
+                    .gap_y_1()
+                    .child(self.render_cover_targets(compact, cx))
+                    .when_some(current_cover, ParentElement::child)
+                    .child(self.render_cover_binding_badge(cx))
                     .when_some(pagination, ParentElement::child),
             )
-            .child(if let Some(album) = gallery {
-                self.render_cover_grid(album, visible, available, cx)
-            } else if self.reading_first_binding() && !self.creating && self.selected.is_some() {
-                cover_grid_placeholder(available, cx)
-            } else {
-                self.render_cover_empty(cx)
-            })
+            .child(grid)
     }
 
     fn render_cover_pagination(
@@ -85,8 +118,12 @@ impl AlbumsPane {
         Some(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
-                .gap_1p5()
+                .gap_1()
+                .ml_auto()
+                // Keep Next clear of the stage scrollbar's hit area.
+                .mr_3()
                 .child(
                     div()
                         .id("cover-page-summary")
@@ -98,7 +135,10 @@ impl AlbumsPane {
                 )
                 .child(
                     Button::new("cover-page-prev")
-                        .label(tr("Previous"))
+                        .small()
+                        .icon(IconName::ChevronLeft)
+                        .accessibility_label(tr("Previous"))
+                        .tooltip(tr("Previous"))
                         .disabled(!prev_enabled)
                         .when(!prev_enabled, |item| item.role(Role::Label).tab_stop(false))
                         .debug_selector(|| "cover-page-prev".to_owned())
@@ -110,7 +150,10 @@ impl AlbumsPane {
                 )
                 .child(
                     Button::new("cover-page-next")
-                        .label(tr("Next"))
+                        .small()
+                        .icon(IconName::ChevronRight)
+                        .accessibility_label(tr("Next"))
+                        .tooltip(tr("Next"))
                         .disabled(!next_enabled)
                         .when(!next_enabled, |item| item.role(Role::Label).tab_stop(false))
                         .debug_selector(|| "cover-page-next".to_owned())
@@ -154,7 +197,7 @@ impl AlbumsPane {
             .child(
                 div()
                     .debug_selector(|| "cover-current-saved-preview".to_owned())
-                    .size(px(22.))
+                    .size_5()
                     .flex_none()
                     .overflow_hidden()
                     .rounded_sm()
@@ -181,6 +224,8 @@ impl AlbumsPane {
         let pill = if let Some(target_page) = jump_page {
             let enabled = !self.cover_review_open();
             Button::new("cover-jump-saved")
+                .compact()
+                .h_7()
                 .selected(true)
                 .disabled(!enabled)
                 .when(!enabled, |pill| pill.role(Role::Label).tab_stop(false))
@@ -201,7 +246,7 @@ impl AlbumsPane {
                 .aria_label(caption)
                 .flex()
                 .items_center()
-                .h_8()
+                .h_7()
                 .px_1p5()
                 .rounded_md()
                 .border_1()
@@ -228,15 +273,16 @@ impl AlbumsPane {
         )
     }
 
-    fn render_cover_targets(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn render_cover_targets(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
         let reviewing = self.cover_review_open();
         div()
             .flex()
             .flex_wrap()
-            .gap_2()
+            .gap_1()
+            .max_w_full()
             .when(self.reading_first_binding(), |row| {
                 // Reserve one target row at the active text size until the bindings arrive.
-                row.child(div().h_8().invisible())
+                row.child(div().h_7().invisible())
             })
             .children(
                 self.covers
@@ -252,11 +298,8 @@ impl AlbumsPane {
                         } else {
                             format!("{year}–{}", entry.end_year)
                         };
-                        let label = if entry.picked {
-                            message("{} · local pick", &[&label])
-                        } else {
-                            label
-                        };
+                        let picked_label =
+                            entry.picked.then(|| message("{} · local pick", &[&label]));
                         let active = self.covers.target == Some(year);
                         button(
                             ("cover-target", idx),
@@ -266,6 +309,17 @@ impl AlbumsPane {
                             cx,
                             move |pane, _, cx| pane.set_cover_target(year, cx),
                         )
+                        .small()
+                        .h_7()
+                        .when_some(picked_label, |item, label| {
+                            if compact {
+                                item.icon(IconName::Check)
+                                    .accessibility_label(label.clone())
+                                    .tooltip(label)
+                            } else {
+                                item.label(label)
+                            }
+                        })
                         .debug_selector(move || format!("cover-target-{idx}"))
                         .when_else(
                             reviewing,
@@ -426,8 +480,8 @@ impl AlbumsPane {
             .size_full()
             .flex_none()
             .overflow_hidden()
-            .rounded_md()
-            .bg(cx.theme().muted)
+            .rounded_lg()
+            .bg(recessed_well_surface(cx))
             .when_else(
                 picked,
                 |el| el.border_2().border_color(cx.theme().primary),
@@ -474,6 +528,7 @@ impl AlbumsPane {
             .when_some(focus.as_ref(), Button::track_focus)
             .disabled(!can_pick || focus.is_none())
             .ghost()
+            .rounded_lg()
             .size(px(tile_size))
             .p_0()
             .flex_none()
@@ -665,11 +720,11 @@ fn cover_grid_placeholder(available: (f32, f32), cx: &gpui::App) -> Div {
                 div()
                     .flex_none()
                     .size(px(side))
-                    .rounded_md()
+                    .rounded_lg()
                     .overflow_hidden()
                     .when_else(
                         column == 0,
-                        |tile| tile.child(Skeleton::new().size_full()),
+                        |tile| tile.child(Skeleton::new().size_full().rounded_lg()),
                         |tile| tile.bg(color),
                     )
             })),
@@ -689,6 +744,7 @@ pub(crate) fn cover_candidate_preview(
                 // before it applies the centered Cover crop.
                 .aspect_square()
                 .object_fit(ObjectFit::Cover)
+                .rounded_md()
                 .debug_selector(|| COVER_PREVIEW_IMAGE_SELECTOR.to_owned()),
         ),
         Some(None) => div()
@@ -700,11 +756,12 @@ pub(crate) fn cover_candidate_preview(
             div()
                 .id("cover-thumbnail-placeholder")
                 .size_full()
+                .rounded_md()
                 .when_else(
                     pulse,
                     |tile| {
                         tile.debug_selector(|| "cover-thumbnail-pulse".to_owned())
-                            .child(Skeleton::new().size_full())
+                            .child(Skeleton::new().size_full().rounded_md())
                     },
                     |tile| tile.bg(cx.theme().skeleton),
                 ),
@@ -720,5 +777,5 @@ pub(crate) fn cover_candidate_preview(
         .text_center()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .bg(cx.theme().list_hover)
+        .bg(recessed_well_surface(cx))
 }

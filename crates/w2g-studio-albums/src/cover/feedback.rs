@@ -1,11 +1,12 @@
+use crate::view::segments;
 use crate::{AlbumsPane, Stage, album_read_status, button};
 use gpui::prelude::*;
-use gpui::{Context, Div, Role, Stateful, Window, div, px};
-use gpui_component::button::Button;
+use gpui::{Context, Div, Role, Stateful, Window, div, px, rems};
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::skeleton::Skeleton;
-use gpui_component::{ActiveTheme as _, Disableable as _};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::theme::eyebrow;
 use w2g_sync::maint::set_covers::ExactCoverScope;
@@ -20,71 +21,63 @@ impl AlbumsPane {
         let busy = self.covers.applying || self.covers.picking;
         let has_text =
             cached_error.is_some() || self.covers.notice.is_some() || self.notice.is_some();
-        // Reserve room for Working… plus a readable scrollable receipt/error without
-        // clipping single-line text or shifting the gallery or left roster.
+        if !busy && !has_text {
+            return div().h_0();
+        }
         div()
-            .debug_selector(|| "cover-feedback-zone".into())
-            .h(gpui::rems(2.75))
-            .min_h(px(44.))
+            .debug_selector(|| "cover-feedback-body".into())
+            .h(rems(2.75))
+            .w_full()
             .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
             .child(
                 div()
-                    .size_full()
-                    .min_h_0()
+                    .min_w_0()
+                    .h_full()
+                    .flex_1()
                     .flex()
+                    .flex_col()
                     .gap_1()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .h_full()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .when(busy, |body| {
-                                body.child(
-                                    album_read_status("cover-job-pending", tr("Working…"))
-                                        .flex_none()
-                                        .h_3()
-                                        .flex()
-                                        .items_center()
-                                        .child(
-                                            Skeleton::new()
-                                                .h_2()
-                                                .w_20()
-                                                .max_w_full()
-                                                .rounded_full(),
-                                        ),
-                                )
-                            })
-                            .when(has_text, |body| {
-                                body.child(
-                                    div()
-                                        .debug_selector(|| "cover-feedback-viewport".into())
-                                        .relative()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .child(self.cover_feedback_text(cached_error, cx))
-                                        .vertical_scrollbar(&self.covers.feedback_scroll),
-                                )
-                            }),
-                    )
-                    .when(cached_error.is_some(), |row| {
-                        row.child(
-                            Button::new("retry-cover-refresh")
-                                .label(tr("Retry"))
-                                .track_focus(&self.retry_cover_focus)
-                                .disabled(self.covers.loading)
-                                .debug_selector(|| "retry-cover-refresh".into())
-                                .on_click(cx.listener(|pane, _, window, cx| {
-                                    pane.load_covers(cx);
-                                    pane.pane_focus.focus(window, cx);
-                                })),
+                    .when(busy, |body| {
+                        body.child(
+                            album_read_status("cover-job-pending", tr("Working…"))
+                                .flex_none()
+                                .h_3()
+                                .flex()
+                                .items_center()
+                                .child(Skeleton::new().h_2().w_20().max_w_full().rounded_full()),
+                        )
+                    })
+                    .when(has_text, |body| {
+                        body.child(
+                            div()
+                                .debug_selector(|| "cover-feedback-viewport".into())
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(self.cover_feedback_text(cached_error, cx))
+                                .vertical_scrollbar(&self.covers.feedback_scroll),
                         )
                     }),
             )
+            .when(cached_error.is_some(), |row| {
+                row.child(
+                    Button::new("retry-cover-refresh")
+                        .small()
+                        .label(tr("Retry"))
+                        .track_focus(&self.retry_cover_focus)
+                        .disabled(self.covers.loading)
+                        .debug_selector(|| "retry-cover-refresh".into())
+                        .on_click(cx.listener(|pane, _, window, cx| {
+                            pane.load_covers(cx);
+                            pane.pane_focus.focus(window, cx);
+                        })),
+                )
+            })
     }
 
     fn cover_feedback_text(&self, cached_error: Option<&str>, cx: &gpui::App) -> Stateful<Div> {
@@ -103,6 +96,7 @@ impl AlbumsPane {
             .overflow_y_scroll()
             .track_scroll(&self.covers.feedback_scroll)
             .pr_2()
+            .line_height(gpui::relative(1.25))
             .tab_index(0)
             .border_1()
             .border_color(gpui::transparent_black())
@@ -184,29 +178,33 @@ impl AlbumsPane {
         cx: &mut Context<'_, Self>,
     ) -> Stateful<Div> {
         let scope_ready = self.cover_scope_ready();
+        let narrow = window.viewport_size().width < window.rem_size() * 48.;
         let modal_inert = w2g_studio_core::input::modal_open(window, cx);
         div()
             .id("album-cover-actions")
             .debug_selector(|| "album-cover-actions".into())
             .flex_none()
-            .pt_2()
+            .pt_1()
             .border_t_1()
             .border_color(cx.theme().border)
             .child(
+                // Receipts share the action band. They never claim a separate idle row
+                // or move the click targets when an asynchronous operation settles.
                 div()
+                    .debug_selector(|| "cover-feedback-zone".into())
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .justify_between()
+                    .min_h(rems(2.75))
+                    .when(narrow, Styled::flex_wrap)
                     .gap_2()
+                    .when(!compact, |row| row.child(eyebrow(tr("Apply"), cx)))
+                    .child(self.render_cover_scope(compact, modal_inert, cx))
                     .child(
                         div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .when(!compact, |row| row.child(eyebrow(tr("Apply"), cx)))
-                            .child(self.render_cover_scope(compact, modal_inert, cx)),
+                            .flex_1()
+                            .min_w_0()
+                            .when(narrow, |body| body.min_w(rems(10.)))
+                            .child(self.render_cover_feedback(cx)),
                     )
                     .child(
                         button(
@@ -217,6 +215,7 @@ impl AlbumsPane {
                             cx,
                             |pane, _, cx| pane.plan_cover_job(cx),
                         )
+                        .primary()
                         .when(scope_ready, |apply| {
                             apply.track_focus(&self.apply_cover_focus)
                         })
@@ -231,11 +230,8 @@ impl AlbumsPane {
         modal_inert: bool,
         cx: &mut Context<'_, Self>,
     ) -> Div {
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
+        let scope = segments("cover-scope", cx)
+            .compact()
             .child(
                 button(
                     "cover-this-album",
@@ -252,8 +248,7 @@ impl AlbumsPane {
                     },
                 )
                 .debug_selector(|| "cover-this-album".into())
-                .accessibility_label(tr("Selected album only"))
-                .toggled(!self.covers.all_albums),
+                .accessibility_label(tr("Selected album only")),
             )
             .child(
                 button(
@@ -266,9 +261,15 @@ impl AlbumsPane {
                         pane.change_cover_scope(true, cx);
                     },
                 )
-                .debug_selector(|| "cover-all-albums".into())
-                .toggled(self.covers.all_albums),
-            )
+                .debug_selector(|| "cover-all-albums".into()),
+            );
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .when(compact, |row| row.flex_col().items_start().gap_1())
+            .child(scope)
             .child(self.render_force_toggle(modal_inert, cx))
     }
 

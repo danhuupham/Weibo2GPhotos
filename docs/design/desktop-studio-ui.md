@@ -41,16 +41,20 @@ derived from the last window bounds. The obsolete `studio-window-size.json`
 does not override it. Position, maximized/fullscreen state and selections
 are not restored. Select a workspace from the left
 rail, or use the shortcuts below. Dashboard, Photos and Albums form the library
-group; Issues, History and Settings follow a divider. Both groups share one Tab
-stop and arrow-key sequence. The expanded rail shows numbered keycaps.
-In narrow windows, hover over a rail icon to see its workspace name.
+group. Issues and History follow a divider; Settings sits at the bottom when
+space permits. All six share one Tab stop and arrow-key sequence. Hover over
+a workspace label or a collapsed icon for its name and Alt+number shortcut.
 The initial Quick Launcher list shows each workspace's Alt+number keycap
-in either layout. The rail
-waits for valid native window bounds during hidden startup so its navigation
-rows are available when Studio is shown. On Windows, the logo, workspace toolbar
-and window controls form one title bar using the active theme. Drag the logo,
-workspace heading or a blank area to move the window. Minimize and Close use
-Windows caption actions. Both expose **Invoke** to Windows UI Automation.
+in either layout. The rail waits for valid native window bounds during hidden
+startup so its navigation rows are available when Studio is shown.
+
+The brand and toolbar share a three-rem header at desktop widths. Studio
+derives rail, card, selector and media surfaces from the active palette
+without rewriting Kit's global colors. On Windows, the logo, workspace
+toolbar and window controls form one title bar using the active theme.
+Drag the logo, workspace heading or a blank area to move the window.
+Minimize and Close use Windows caption actions. Both expose **Invoke** to
+Windows UI Automation.
 Invoking Close posts the same `WM_CLOSE` as a caption click, preserving
 close-to-tray and unsaved-edit review.
 Other platforms retain their system title bars. The GPUI Kit toolbar groups
@@ -122,7 +126,9 @@ or physical mixed-DPI monitor configuration.
 On macOS, use Command for Quick Launcher, Refresh and Save. Photos also
 accepts the platform modifier for search and paging. Activity uses Control.
 Studio draws key hints with outlined Kit keycaps, including action tooltips.
-The launcher limits the results list to leave room for its shortcut footer.
+The launcher fits whole results above a shortcut bar. Select the Esc hint to
+close it with the mouse. The bar also identifies the external Hán–Việt lookup
+provider before you enter a query.
 
 Unsaved album or settings edits prompt before a workspace change discards
 them. A centered GPUI Kit modal dialog keeps the live workspace visible beneath
@@ -149,11 +155,12 @@ Activity button.
 Studio shows progress and exposes the stop actions for running jobs. The
 runtime owns graceful shutdown and rejects jobs blocked by other work.
 Activity starts with running jobs and indicates when Studio is idle or locked.
-The latest result, scheduled runs and shortcuts follow. The sheet scales with text
-size. It lists accepted jobs from the Dashboard snapshot. The toolbar's
-**Activity** button shows a dot for an active sync or maintenance job and a
-warning icon when another process owns the library lock. **Refresh status** and **Copy
-diagnostics** stay in the footer while the job list scrolls. The report
+The latest result stays with the job list. Separate panels show scheduled
+runs and quick actions. The sheet scales with text size. It lists accepted
+jobs from the Dashboard snapshot. The toolbar's **Activity** button shows a
+dot for an active sync or maintenance job and a warning icon when another
+process owns the library lock. **Refresh status** and **Copy diagnostics** stay
+in the footer while the job list scrolls. The report
 includes job and connection states, version, platform and known counts.
 It excludes raw errors, progress messages, paths, identifiers and names.
 See [job lanes](operations.md#window-tray-and-job-lanes).
@@ -178,7 +185,9 @@ current library-wide uploaded count. **Failed photos** shows the count needing
 attention, with filtered photos counted separately. Select a total with the
 mouse or keyboard to open the corresponding Photos filter, Issues, or Albums.
 **Upload activity** and **Photo status** share the same top and bottom edges
-when side by side. In narrow windows they stack at their natural heights.
+when side by side. The chart grows with the window up to a 460-pixel plot;
+short windows use more compact cards and status rows. In narrow windows the
+panels stack at their natural heights.
 Use the equal-width range buttons in **Upload activity** to change the chart
 range. A tinted background and heavier label mark the selection. Each
 button's tooltip and accessible description give
@@ -204,8 +213,10 @@ buckets, and the database path and size, never individual run records or their
 errors. Studio paints that placeholder at launch and replaces it when the fresh
 query finishes. The overview is not reloaded while a sync or maintenance job is
 active; it refreshes once the job goes idle.
-On first run, the setup card marks **Connect accounts** complete when Google
-Photos is configured and Weibo is configured or in Visitor mode.
+On first run, Studio shows three setup steps. An initialized library without
+albums or photos keeps these steps above compact totals and charts.
+**Connect accounts** is complete when Google Photos is configured and Weibo
+is configured or in Visitor mode.
 **Check accounts** opens **Settings** → **Accounts**. **Open album library**
 opens the local profiles without starting a job. Before uploading, use
 **Albums** or the CLI to
@@ -214,8 +225,9 @@ and [inspect one album](../cli-and-automation.md#inspect-one-album).
 
 #### Issues
 
-Inspect failed photos grouped by error message across the full width of the
-workspace, and review eligible retries before dispatch. Read the result before
+Inspect failed photos grouped by error message in a bounded reading column.
+Expand a group to see photo details beside the available actions and review
+eligible retries before dispatch. Read the result before
 widening the selection. Complete sync and maintenance run history lives in
 **History**. **Retry…** queues one failed photo after confirmation. A stale
 failure or an item with upload progress cannot be requeued here.
@@ -223,8 +235,8 @@ failure or an item with upload progress cannot be requeued here.
 #### History
 
 The run history merges sync runs from the state database with finished Studio
-jobs, newest first. Each row shows the job kind, its outcome, the summary and
-known counts, the local start time and duration. Sync runs
+jobs, newest first. Each card groups the job kind, outcome and known counts
+with the summary, local start time and duration. Sync runs
 keep their uploaded, filtered and error counts; Studio jobs show the counts
 reported by the job. A missing count is unknown. Use the job filters
 to narrow the list to one kind. Expand **Show error details** to read a
@@ -249,9 +261,9 @@ The single filter bar holds note search, searchable album and account pickers,
 status and sort dropdowns, **Reset filters** when a filter or non-default sort
 is active, and **Select page**. The album and account menus open below their
 controls. Press Escape to close a menu and keep the current filter. Use
-**Select** on a tile or **Select page** to show bulk actions beside pagination
-on wide screens or above it on compact screens. If the controls wrap, the
-grid refits its tiles without changing the page or selection. Shift-click
+**Select** on a tile or **Select page** to show bulk actions in their own strip
+above the page summary and pagination controls. The grid refits its tiles
+without changing the page or selection. Shift-click
 extends a selection across the page. **Clear** and **Reset filters** return
 keyboard focus to Photos. If you open Activity, open Quick Launcher, or leave
 Photos before releasing the mouse button, Studio cancels the click.
@@ -264,10 +276,11 @@ the preview is truncated.
 Grid thumbnails are 1:1 visual crops, centered on a known face when available.
 A keyboard-focused photo has a wider two-tone inset frame separate from the
 selection border; its tile and controls keep the same size.
-The preview is a Kit dialog with a fixed-size image and metadata panel. Its
-one-column metadata list preserves the local record and the independent Copy
-commands. Press Left or Right to inspect the neighboring result, or Escape
-for the original tile (or the Photos pane if the tile has disappeared).
+The preview is a Kit dialog with the filename and navigation controls in one
+header. Its recessed image area sits beside a scrollable metadata panel with
+independent Copy commands. Press Left or Right to inspect the neighboring
+result, or Escape for the original tile (or the Photos pane if the tile has
+disappeared).
 Neither view changes the source file. Standard desktop windows size each page
 to complete rows that fit the visible gallery without scrolling; narrow or
 short windows wrap the filter controls cleanly and scroll results inside the
@@ -306,8 +319,9 @@ UID. Tab to the Kit roster and use Up/Down to highlight a saved profile; Enter
 or a click selects it. Highlighting does not replace the active saved profile.
 Switching with unsaved edits requires explicit confirmation. Changing the
 filter or refreshing remaps the roster cursor by exact title, not row position.
-Switching between **Cover** and **Profile** uses a segmented tab bar and starts
-at the top of that view. In **Profile**, **Screening and favorites** collapses
+The roster scales with text size. A segmented tab bar next to the album
+name switches between **Cover** and **Profile** at the top of each view.
+In **Profile**, **Screening and favorites** collapses
 under a disclosure button (auto-expanded when custom overrides are saved), and
 **Save profile** and **Revert** stay visible while the fields scroll. Name and
 UID lookups (`find-uid` and `sino-vietnamese`) remain available from the CLI.
@@ -319,11 +333,13 @@ the opener when it is available, otherwise to the Albums pane. The review
 names the exact saved scope. Long details scroll inside the dialog without
 moving its actions; workspace or stage changes invalidate the review.
 Use the top bar to refresh the library. In **Cover**, click or activate any
-square photo tile to save it as the local
-cover; standard desktop windows fit each page of candidates on one screen,
-showing **Next** only when a second page exists, resetting to page 1 when
-changing albums or year slots, and keeping a saved cover visible even when it
-lies outside the current page or ranked shortlist. Refresh keeps the loaded
+square photo tile to save it as the local cover. The grid uses the space
+below the target, binding and page controls. Progress and results share
+the action bar, so they do not move the tiles. Standard desktop windows fit
+each page of candidates on one screen. **Next** appears only when a second
+page exists. Changing albums or year slots resets to page 1. A saved cover
+stays visible even outside the current page or ranked shortlist.
+Refresh keeps the loaded
 gallery (including an empty result), target and page visible until the focused
 read finishes. Select one album or all albums, choose whether to force a
 re-apply, and select **Apply covers…** to review the exact scope before
@@ -359,9 +375,13 @@ shares one Kit `SettingsState` across the [settings view](../../crates/w2g-studi
 The four global library pages keep [independent drafts](../../crates/w2g-studio-settings/src/library.rs);
 saving a page passes only its [configuration group](../../crates/w2g-desktop/src/config_service/library.rs)
 to the settings service.
-Each `SettingPage` groups related controls in a `SettingGroup`. Related library
-fields share a row when space allows and wrap as the window narrows or text
-size increases. Items in one draft share English, Vietnamese and unaccented
+Each `SettingPage` groups related controls in a `SettingGroup`. Short numeric
+fields stay compact, while related library fields share a row when space allows
+and wrap as the window narrows or text size increases. Draft actions stay
+below the scrolling form on **General** (Windows), **Sync & schedules** and
+the four library pages. A search with no matching page hides its draft
+commands without discarding edits. Items in one draft share English,
+Vietnamese and unaccented
 [search terms](../../crates/w2g-studio-settings/src/search.rs) so a
 search for **dong bo** or **cleanup mode** keeps the schedule, its warnings
 and its actions together. Kit filters the sidebar, shows one matching page

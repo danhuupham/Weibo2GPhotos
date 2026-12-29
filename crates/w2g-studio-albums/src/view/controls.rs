@@ -4,13 +4,14 @@ use crate::state::{AlbumReceipt, Stage};
 use crate::view::review_dialog::album_action_handler;
 use crate::{AlbumProblem, AlbumsPane, ReviewReturnFocus, scoped_sync_request};
 use gpui::prelude::*;
-use gpui::{Context, Div, Role, SharedString, Stateful, Window, div, px};
-use gpui_component::button::{Button, ButtonVariants};
+use gpui::{Context, Div, Role, SharedString, Stateful, Window, div, px, rems};
+use gpui_component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _};
+use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::sync_plan;
+use w2g_studio_core::theme::{segmented_active_surface, segmented_track_surface};
 
 impl AlbumsPane {
     pub(crate) fn render_header(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
@@ -39,19 +40,20 @@ impl AlbumsPane {
                     .flex_wrap()
                     .gap_2()
                     .items_center()
-                    .justify_between()
                     .child(
                         div()
-                            .min_w_0()
+                            .min_w(rems(6.5))
                             .flex_1()
                             .flex()
-                            .flex_wrap()
                             .items_baseline()
-                            .gap_x_2()
-                            .gap_y_0p5()
+                            .gap_2()
+                            .when(compact, |title| title.flex_col().items_start().gap_0())
                             .child(
                                 div()
                                     .id("selected-album-heading")
+                                    .debug_selector(|| "selected-album-heading".into())
+                                    .min_w_0()
+                                    .max_w_full()
                                     .role(Role::Heading)
                                     .aria_label(title.clone())
                                     .tooltip(move |window, cx| {
@@ -60,21 +62,23 @@ impl AlbumsPane {
                                             .build(window, cx)
                                     })
                                     .text_lg()
+                                    .when(compact, Styled::text_base)
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .truncate()
                                     .child(title),
                             )
                             .children(source_detail.map(|text| {
                                 div()
-                                    .text_sm()
+                                    .flex_none()
+                                    .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .whitespace_nowrap()
                                     .child(text)
                             })),
                     )
-                    .child(self.render_album_tools(cx)),
+                    .child(self.render_stage_tabs(compact, cx))
+                    .child(self.render_album_tools(compact, cx)),
             )
-            .child(self.render_stage_tabs(cx))
             .when(self.is_dirty(), |this| {
                 this.child(div().text_sm().text_color(cx.theme().warning).child(tr(
                     "Unsaved profile changes. Sync Album uses the saved profile.",
@@ -82,14 +86,21 @@ impl AlbumsPane {
             })
     }
 
-    fn render_album_tools(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn render_album_tools(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
+        let secondary = |item: Button, label: &'static str, icon: IconName| {
+            item.small().ghost().when_else(
+                compact,
+                |item| item.icon(icon).accessibility_label(label).tooltip(label),
+                |item| item.label(label),
+            )
+        };
         let has_selection = self.selected.is_some() && !self.creating;
         let sync_enabled = self.can_start_selected_sync() && self.confirmation.is_none();
         div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_2()
+            .gap_1()
             .child(if self.preview_cancel.is_some() {
                 button(
                     "cancel-album-preview",
@@ -103,6 +114,9 @@ impl AlbumsPane {
                         cx.notify();
                     },
                 )
+                .small()
+                .compact()
+                .when(compact, |item| item.xsmall().h_6())
                 .debug_selector(|| "cancel-album-preview".into())
             } else {
                 button(
@@ -116,6 +130,9 @@ impl AlbumsPane {
                 .when(sync_enabled, |button| {
                     button.track_focus(&self.preview_focus)
                 })
+                .small()
+                .compact()
+                .when(compact, |item| item.xsmall().h_6())
                 .debug_selector(|| "preview-selected-album".into())
             })
             .child(
@@ -130,12 +147,14 @@ impl AlbumsPane {
                 .when(sync_enabled, |button| {
                     button.track_focus(&self.save_focus.sync_album)
                 })
+                .small()
+                .compact()
+                .when(compact, |item| item.xsmall().h_6())
                 .debug_selector(|| "sync-selected-album".into()),
             )
             .child(
-                button(
+                command(
                     "inspect-album-plan",
-                    tr("Inspect plan"),
                     sync_enabled,
                     false,
                     cx,
@@ -168,19 +187,19 @@ impl AlbumsPane {
                         }
                     },
                 )
-                .ghost()
+                .map(|item| secondary(item, tr("Inspect plan"), IconName::FileText))
                 .debug_selector(|| "inspect-album-plan".into()),
             )
             .child(
-                button(
+                command(
                     "view-album-photos",
-                    tr("View Photos"),
                     has_selection,
                     false,
                     cx,
                     |pane, _, cx| pane.relay_photos(cx),
                 )
-                .ghost(),
+                .map(|item| secondary(item, tr("View Photos"), IconName::GalleryVerticalEnd))
+                .debug_selector(|| "view-album-photos".into()),
             )
     }
 
@@ -203,7 +222,7 @@ impl AlbumsPane {
         cx.notify();
     }
 
-    fn render_stage_tabs(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn render_stage_tabs(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
         const STAGES: [(Stage, &str); 2] = [(Stage::Covers, "Cover"), (Stage::Profile, "Profile")];
         let focus_foreground = cx.theme().foreground;
         let selected = STAGES
@@ -212,7 +231,9 @@ impl AlbumsPane {
             .unwrap_or_default();
         let tabs = TabBar::new("album-stage-navigation")
             .segmented()
+            .bg(segmented_track_surface(cx))
             .small()
+            .when(compact, |tabs| tabs.xsmall())
             .selected_index(selected)
             .children(STAGES.into_iter().enumerate().map(|(idx, (_, label))| {
                 Tab::new()
@@ -230,13 +251,7 @@ impl AlbumsPane {
                 };
                 pane.change_stage(stage, window, cx);
             }));
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(tabs)
+        div().flex().flex_none().items_center().child(tabs)
     }
 }
 
@@ -248,9 +263,31 @@ pub(crate) fn button(
     cx: &mut Context<'_, AlbumsPane>,
     action: impl Fn(&mut AlbumsPane, &mut Window, &mut Context<'_, AlbumsPane>) + 'static,
 ) -> Button {
+    command(id, enabled, active, cx, action).label(label)
+}
+
+pub(crate) fn segments(id: &'static str, cx: &gpui::App) -> ButtonGroup {
+    ButtonGroup::new(id)
+        .small()
+        .ghost()
+        .flex_none()
+        .rounded(cx.theme().radius)
+        .bg(segmented_track_surface(cx))
+}
+
+fn command(
+    id: impl Into<gpui::ElementId>,
+    enabled: bool,
+    active: bool,
+    cx: &mut Context<'_, AlbumsPane>,
+    action: impl Fn(&mut AlbumsPane, &mut Window, &mut Context<'_, AlbumsPane>) + 'static,
+) -> Button {
     Button::new(id)
-        .label(label)
         .selected(active)
+        .when(active && enabled, |item| {
+            item.bg(segmented_active_surface(cx))
+                .text_color(cx.theme().foreground)
+        })
         .disabled(!enabled)
         .when(enabled, |item| {
             item.on_click(cx.listener(album_action_handler(ReviewReturnFocus::Pane, action)))

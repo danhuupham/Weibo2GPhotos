@@ -603,6 +603,108 @@ fn photos_gallery_fills_viewport_height_without_bottom_void(cx: &mut TestAppCont
 }
 
 #[cfg(debug_assertions)]
+#[gpui::test]
+fn selection_keeps_summary_and_pager_on_one_fixed_row(cx: &mut TestAppContext) {
+    let _locale = locale::lock_component_locale_for_test();
+    let temp = tempfile::tempdir().unwrap();
+    let db_path = temp.path().join("empty.sqlite3");
+    drop(w2g_db::SyncDatabase::open(&db_path).unwrap());
+    let mut fixture = make_cleanup_fixture(&temp.path().join("fixture.sqlite3")).unwrap();
+    // No uploaded photos: the selection strip also needs the full review hint.
+    fixture.status = "pending".to_owned();
+    let runtime = offline_runtime(DesktopRuntime::with_credential_store(
+        temp.path().to_path_buf(),
+        temp.path().join("config.toml"),
+        db_path,
+        Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    ));
+    let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    let studio = root
+        .read_with(cx, |root, _| StudioRoot::entity(root))
+        .unwrap();
+    cx.update(|window, app| {
+        studio.update(app, |studio, cx| {
+            studio.navigate(StudioRoute::Workspace(Workspace::Photos), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let pane = studio.read_with(cx, |studio, _| studio.photos.as_ref().unwrap().clone());
+    for (width, height, language, font_size) in [
+        (1600., 900., Language::En, 16),
+        (1280., 720., Language::Vi, 18),
+        (960., 560., Language::Vi, 18),
+        (640., 480., Language::Vi, 18),
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        studio.update_in(cx, |studio, window, cx| {
+            let mut style = Style::current(cx);
+            style.language = language;
+            style.size = font_size;
+            style.reduce_motion = true;
+            studio.change_style(style, window, cx);
+        });
+        cx.run_until_parked();
+        let query = pane.update(cx, |pane, cx| {
+            populate_grid(pane, &fixture).unwrap();
+            let page = pane.page.as_mut().unwrap();
+            page.pages = 20;
+            page.total = page.per_page * page.pages;
+            page.items[1].face_box_norm = Some((0.4, 0.7, 0.2, 0.2));
+            pane.thumbnails
+                .insert(photo_key(&page.items[0]), Err("offline".into()));
+            cx.notify();
+            pane.query_id
+        });
+        settle_gallery_layout(cx);
+        let footer = cx.debug_bounds("photos-pagination").unwrap();
+        let go = cx.debug_bounds("photos-page-go").unwrap();
+        click_cleanup_control(cx, "photos-select-page").unwrap();
+        settle_gallery_layout(cx);
+        let [body, strip, summary, retry, pager, status] = [
+            "photos-body",
+            "photos-selection-bar",
+            "photos-page-summary",
+            "photos-retry",
+            "photos-pager",
+            "studio-status-bar",
+        ]
+        .map(|id| cx.debug_bounds(id).unwrap());
+        assert_eq!(cx.debug_bounds("photos-pagination"), Some(footer));
+        assert_eq!(cx.debug_bounds("photos-page-go"), Some(go));
+        assert!(body.bottom() <= strip.top() && strip.bottom() <= footer.top());
+        assert!(footer.bottom() < status.top());
+        assert!(summary.size.width > px(0.) && summary.right() <= retry.left());
+        assert!(retry.right() <= pager.left());
+        assert_eq!(pager.right(), footer.right());
+        for control in [summary, retry, pager, go] {
+            assert_eq!(footer.intersect(&control), control, "{width}×{height}");
+            assert!(control.top() <= go.center().y && control.bottom() >= go.center().y);
+        }
+        let actions = cx.debug_bounds("photos-selection-actions").unwrap();
+        assert_eq!(strip.intersect(&actions), actions);
+        if width >= 1280. {
+            let gallery = cx.debug_bounds("photos-gallery").unwrap();
+            let last = cx.debug_bounds("photos-tile-last").unwrap();
+            assert_eq!(gallery.intersect(&last), last);
+            assert!(gallery.bottom() <= body.bottom());
+            assert_eq!(
+                pane.read_with(cx, |pane, _| pane.gallery_scroll.max_offset().y),
+                px(0.)
+            );
+        }
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.query_id, query);
+            assert_eq!(pane.selection.selected.len(), pane.page_items().len());
+        });
+        click_cleanup_control(cx, "photos-clear").unwrap();
+        settle_gallery_layout(cx);
+        assert!(cx.debug_bounds("photos-selection-bar").is_none());
+    }
+}
+
+#[cfg(debug_assertions)]
 fn check_compact_selection_first_overflow(
     cx: &mut VisualTestContext,
     pane: &Entity<PhotosPane>,

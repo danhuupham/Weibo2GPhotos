@@ -1,13 +1,13 @@
 //! Kit list delegate for saved album profiles; keyboard movement is not a draft switch.
 
-use gpui::{App, Context, MouseButton, SharedString, WeakEntity, Window, div, prelude::*, px};
+use gpui::{App, Context, MouseButton, SharedString, WeakEntity, Window, div, prelude::*};
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, IndexPath, WindowExt as _,
     list::{ListDelegate, ListItem, ListState},
     tooltip::Tooltip,
 };
 
-use super::{AlbumsPane, source_count};
+use super::{AlbumsPane, ROSTER_ROW_REM, source_count};
 use w2g_studio_core::locale::tr;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,7 +171,7 @@ impl ListDelegate for AlbumRoster {
     fn render_item(
         &mut self,
         ix: IndexPath,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<'_, ListState<Self>>,
     ) -> Option<Self::Item> {
         let _palette = super::paint_scope(cx);
@@ -192,11 +192,11 @@ impl ListDelegate for AlbumRoster {
             );
         Some(
             ListItem::new((gpui::ElementId::from("saved-album"), entry.name.clone()))
-                .h(px(58.))
+                .h(window.pixel_snap(window.rem_size() * ROSTER_ROW_REM))
                 .w_full()
                 .min_w_0()
                 .rounded_md()
-                .px_2()
+                .px_1p5()
                 .confirmed(active)
                 .check_icon(Icon::new(IconName::Check))
                 .disabled(self.snapshot.disabled)
@@ -217,8 +217,7 @@ impl ListDelegate for AlbumRoster {
                         .gap_2()
                         .child(
                             div()
-                                .relative()
-                                .size(px(29.))
+                                .size_8()
                                 .flex_none()
                                 .rounded_md()
                                 .flex()
@@ -231,24 +230,7 @@ impl ListDelegate for AlbumRoster {
                                         .text_color(cx.theme().foreground)
                                 })
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(monogram)
-                                .when_some(entry.cover_needs, |badge, needs_cover| {
-                                    badge.child(
-                                        div()
-                                            .absolute()
-                                            .bottom(px(-2.))
-                                            .right(px(-2.))
-                                            .size_2()
-                                            .rounded_full()
-                                            .border_1()
-                                            .border_color(cx.theme().background)
-                                            .bg(if needs_cover {
-                                                cx.theme().warning
-                                            } else {
-                                                cx.theme().success
-                                            }),
-                                    )
-                                }),
+                                .child(monogram),
                         )
                         .child(
                             div()
@@ -265,11 +247,24 @@ impl ListDelegate for AlbumRoster {
                                 )
                                 .child(
                                     div()
-                                        .w_full()
-                                        .truncate()
-                                        .text_sm()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .min_w_0()
+                                        .text_xs()
                                         .text_color(cx.theme().muted_foreground)
-                                        .child(entry.detail),
+                                        .when_some(entry.cover_needs, |line, needs_cover| {
+                                            line.child(
+                                                div().size_1p5().flex_none().rounded_full().bg(
+                                                    if needs_cover {
+                                                        cx.theme().warning
+                                                    } else {
+                                                        cx.theme().success
+                                                    },
+                                                ),
+                                            )
+                                        })
+                                        .child(div().min_w_0().truncate().child(entry.detail)),
                                 ),
                         ),
                 ),

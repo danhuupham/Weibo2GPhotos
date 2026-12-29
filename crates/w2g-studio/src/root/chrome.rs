@@ -7,11 +7,14 @@ use gpui_component::kbd::Kbd;
 use gpui_component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::toolbar::{Toolbar, ToolbarGroup};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex};
 use std::sync::Arc;
 use w2g_studio_albums::AlbumsPane;
 use w2g_studio_core::assets::W2G_LOGO_PNG;
-use w2g_studio_core::input::{COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport};
+use w2g_studio_core::input::{
+    COMPACT_RAIL_BREAKPOINT, STUDIO_HEADER_HEIGHT_REM, STUDIO_RAIL_WIDTH, content_viewport,
+};
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::route::{
     ALBUM_TABS, AlbumsTab, DashboardTab, FocusNext, FocusPrev, HistoryTab, IssuesTab, PhotosTab,
@@ -46,9 +49,11 @@ impl StudioRoot {
                 bar.window_control_area(gpui::WindowControlArea::Drag)
             })
             .flex_none()
-            .h(cx.theme().font_size * 2.5 + px(1.))
+            .h(gpui::rems(STUDIO_HEADER_HEIGHT_REM))
+            // Continue the edge drawn by Kit's sidebar below the brand.
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_r_1()
+            .border_color(cx.theme().sidebar_border)
             .gap_2()
             .when_else(compact, Styled::justify_center, Styled::pl_3)
             .child(gpui::img(logo).size_8().flex_none())
@@ -69,15 +74,21 @@ impl StudioRoot {
         window: &Window,
         cx: &Context<'_, Self>,
     ) -> Sidebar<SidebarMenu> {
-        let accent = cx.theme().list_highlight_foreground;
         let mut menu = Workspace::MAIN.into_iter().enumerate().map(|(ix, page)| {
             let active = page == self.page.tab();
             let number = ix + 1;
             let label = tr(page.label());
-            SidebarMenuItem::new(label)
+            // Kit uses the item text as the collapsed icon's tooltip.
+            let title = if compact {
+                format!("{label}  Alt+{number}").into()
+            } else {
+                gpui::SharedString::from(label)
+            };
+            SidebarMenuItem::new(title)
                 .id(page.label())
+                .accessibility_label(label)
                 .icon(Icon::new(page.icon()).size_4().text_color(if active {
-                    accent
+                    cx.theme().primary
                 } else {
                     theme::muted_on_tint(cx)
                 }))
@@ -85,37 +96,53 @@ impl StudioRoot {
                 .when(active, |item| {
                     item.label_style(
                         gpui::StyleRefinement::default()
-                            .text_color(
-                                accent.blend(cx.theme().sidebar_accent_foreground.opacity(0.25)),
-                            )
+                            .text_color(cx.theme().foreground)
                             .font_weight(gpui::FontWeight::SEMIBOLD),
                     )
                 })
-                .suffix(move |_, cx| {
-                    Kbd::label(number.to_string())
-                        .outline()
-                        .text_color(theme::muted_on_tint(cx))
+                // SidebarMenuItem has no expanded tooltip slot. Cover its label
+                // without adding width or intercepting the row's click handler.
+                .suffix(move |_, _| {
+                    div()
+                        .id("rail-shortcut")
+                        .debug_selector(move || format!("kbd:{number}"))
+                        .absolute()
+                        .inset_0()
+                        .tooltip(move |window, cx| {
+                            Tooltip::element(move |_, _| {
+                                theme::shortcut_hint(format!("Alt+{number}"), label)
+                            })
+                            .build(window, cx)
+                        })
                 })
                 .active(active)
                 .on_click(cx.listener(move |root, _, window, cx| {
                     root.navigate(StudioRoute::Workspace(page), window, cx);
                 }))
         });
-        // One Kit sidebar keeps both groups on the same arrow-key path and Tab stop.
-        // Kit virtualizes menu groups. Leave room for the brand, insets and three
-        // utility rows, but let the list scroll naturally on a short display.
-        let library = SidebarMenu::new()
-            .gap_1()
-            .min_h((content_viewport(window).height - window.rem_size() * 16.).max(px(0.)))
-            .children(menu.by_ref().take(3));
+        // Kit virtualizes groups rather than laying them out as flex siblings.
+        // Allocate the surplus to the last group so Settings stays on the same
+        // arrow-key path, with normal scrolling when the window is very short.
+        let library = SidebarMenu::new().gap_1().children(menu.by_ref().take(3));
         let operations = SidebarMenu::new()
             .mt_3()
             .pt_3()
             .border_t_1()
             .border_color(cx.theme().sidebar_border)
             .gap_1()
+            .children(menu.by_ref().take(2));
+        let row = if compact { 2. } else { 2.25 };
+        let insets = if compact { 2.5 } else { 1.5 };
+        let above = STUDIO_HEADER_HEIGHT_REM + insets + 5. * row + 3. * 0.25 + 1.5;
+        let settings = SidebarMenu::new()
+            .min_h(
+                (content_viewport(window).height - window.rem_size() * above - px(1.))
+                    .max(window.rem_size() * (row + 0.25)),
+            )
+            .justify_end()
             .children(menu);
         Sidebar::new("studio-navigation")
+            .bg(theme::rail_surface(cx))
             // Snap to the same width the gallery uses, without Kit's animated pixel wrapper.
             .when_else(
                 compact,
@@ -124,6 +151,7 @@ impl StudioRoot {
             )
             .child(library)
             .child(operations)
+            .child(settings)
     }
 
     fn launcher_button(&self, compact: bool, cx: &Context<'_, Self>) -> Button {
@@ -160,7 +188,7 @@ impl StudioRoot {
             }))
     }
 
-    fn render_toolbar(&self, compact: bool, cx: &Context<'_, Self>) -> gpui::Div {
+    fn render_toolbar(&self, compact: bool, narrow: bool, cx: &Context<'_, Self>) -> gpui::Div {
         let app = self.dashboard.read(cx).app.as_ref();
         let library_locked = app.is_some_and(|app| app.external_lock_holder.is_some());
         let refresh_hint = if cfg!(target_os = "macos") {
@@ -200,6 +228,7 @@ impl StudioRoot {
             });
         let toolbar = div()
             .debug_selector(|| "studio-toolbar".into())
+            .when(!narrow, |bar| bar.h(gpui::rems(STUDIO_HEADER_HEIGHT_REM)))
             .relative()
             .flex()
             .items_stretch()
@@ -217,11 +246,11 @@ impl StudioRoot {
                     .child(
                         Toolbar::new("studio-action-bar")
                             .px_5()
-                            .when(cfg!(windows), Styled::pr_2)
-                            .min_h_10()
+                            .when(cfg!(windows), Styled::pr_3)
+                            .min_h_0()
                             .py_1()
                             .w_full()
-                            .flex_wrap()
+                            .when_else(narrow, Styled::flex_wrap, |bar| bar.h_full().flex_nowrap())
                             .justify_between()
                             .when_else(compact_actions, Styled::gap_1, Styled::gap_2)
                             .content(heading_area)
@@ -296,20 +325,22 @@ impl StudioRoot {
             .occlude()
             .track_focus(&self.activity_button_focus)
             .icon(if library_locked {
-                IconName::TriangleAlert
+                Icon::new(IconName::TriangleAlert)
             } else {
-                IconName::Calendar
+                crate::activity_sheet::activity_icon()
             })
             .accessibility_label(tr("Activity"))
             .when(!icon_only, |button| button.label(tr("Activity")))
             .when(active_job_running, |button| {
                 button.child(div().ml_1().size_2().rounded_full().bg(cx.theme().primary))
             })
-            .when_else(
-                library_locked,
-                |button| button.tooltip(tr(dashboard::EXTERNAL_LIBRARY_LOCK_REASON)),
-                |button| theme::shortcut_tooltip(button, "Ctrl+J", tr("Activity")),
-            )
+            .when(!self.activity_open, |button| {
+                button.when_else(
+                    library_locked,
+                    |button| button.tooltip(tr(dashboard::EXTERNAL_LIBRARY_LOCK_REASON)),
+                    |button| theme::shortcut_tooltip(button, "Ctrl+J", tr("Activity")),
+                )
+            })
             .debug_selector(|| "open-activity".into())
             .on_click(cx.listener(|root, _, window, cx| {
                 root.toggle_activity(window, cx);
@@ -467,7 +498,7 @@ impl Render for StudioRoot {
                         .flex()
                         .flex_col()
                         .child(
-                            self.render_toolbar(compact_toolbar, cx).when(
+                            self.render_toolbar(compact_toolbar, workspace_width < window.rem_size() * 45., cx).when(
                                 blocked,
                                 |toolbar| {
                                     toolbar.child(loupe_input_shield("studio-loupe-toolbar-shield"))
@@ -518,6 +549,7 @@ impl StudioRoot {
         // input so Sidebar retains its GPUI element identity and layout bounds.
         div()
             .debug_selector(|| "studio-rail".into())
+            .bg(theme::rail_surface(cx))
             .relative()
             .flex()
             .flex_col()

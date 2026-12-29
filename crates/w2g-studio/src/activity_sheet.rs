@@ -15,6 +15,16 @@ use w2g_studio_monitor::dashboard::{DashboardPane, render_activity};
 
 use crate::root::{ReturnFocus, StudioRoot};
 
+/// The full Lucide catalog is not part of Kit's default asset bundle.
+pub(crate) fn activity_icon() -> Icon {
+    use gpui::AssetSource as _;
+    gpui_kit_assets::icon_assets!(ActivityAsset, [Activity]);
+    match ActivityAsset.load(&gpui_kit_assets::IconName::Activity.path()) {
+        Ok(Some(svg)) => Icon::empty().data(&svg),
+        _ => Icon::new(IconName::Bell),
+    }
+}
+
 // The overlay is a retained view. Observe the Studio owner because dashboard
 // snapshots and copy receipts can change while the sheet is already open.
 struct ActivityView {
@@ -124,7 +134,7 @@ impl StudioRoot {
 
     pub(crate) fn activity_panel(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let app = self.dashboard.read(cx).app.as_ref();
-        let mut panel = v_flex().w_full().gap_4().py_2();
+        let mut panel = v_flex().w_full().gap_3().py_2();
         if let Some(app) = app {
             panel = panel.child(render_activity(app, cx));
             let links = [
@@ -154,9 +164,11 @@ impl StudioRoot {
             panel = panel.child(
                 v_flex()
                     .gap_2()
-                    .border_t_1()
+                    .rounded_lg()
+                    .bg(theme::card_surface(cx))
+                    .border_1()
                     .border_color(cx.theme().border)
-                    .pt_4()
+                    .p_3()
                     .child(theme::eyebrow(tr("Quick actions"), cx))
                     .when(!app.auth.gp_auth_ok, |actions| {
                         actions.child(

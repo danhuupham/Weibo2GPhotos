@@ -251,6 +251,8 @@ include!("settings/diagnostics.inc.rs");
 
 include!("settings/draft_navigation.inc.rs");
 
+include!("settings/form_layout.inc.rs");
+
 include!("settings/schedule_feedback.inc.rs");
 
 include!("settings/search_and_launcher.inc.rs");

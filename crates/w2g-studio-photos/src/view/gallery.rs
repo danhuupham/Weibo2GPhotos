@@ -13,7 +13,8 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::skeleton::Skeleton;
 use gpui_component::spinner::Spinner;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, ElementExt as _, IconName, Selectable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Selectable as _,
+    Sizable as _, h_flex,
 };
 use std::sync::Arc;
 use w2g_db::queries::{PhotoItem, PhotoSortOrder};
@@ -22,7 +23,9 @@ use w2g_studio_core::input::{
     studio_input_with_inert,
 };
 use w2g_studio_core::locale::{message, tr};
-use w2g_studio_core::theme::{empty_state, numeric_font_in};
+use w2g_studio_core::theme::{
+    card_hover_surface, card_surface, empty_state, numeric_font_in, recessed_well_surface,
+};
 
 pub(super) const GRID_GAP: f32 = 10.;
 // Match the Studio toolbar's px_5 (1.25 rem), at every base text size.
@@ -341,18 +344,20 @@ impl PhotosPane {
         let opener = focus.downgrade();
         let keyboard_focused =
             enabled && focus.is_focused(window) && window.last_input_was_keyboard();
-        // The card and media each have a 1 px border. The footer is separate:
-        // the image's inner width and height must both be size minus both borders.
+        // Only the card owns a border. The entire inner square is the crop viewport.
         let media_side = size - 2.;
-        let image_side = media_side - 2.;
         let (preview, description) = match self.thumbnails.get(&key) {
-            Some(Ok(render)) => (thumbnail(render, image_side, photo), None),
+            Some(Ok(render)) => (thumbnail(render, media_side, photo), None),
             Some(Err(_)) => {
                 let label = tr("Thumbnail unavailable");
                 (thumbnail_message(label, cx), Some(label))
             }
             None => (
-                div().size_full().bg(cx.theme().skeleton).into_any_element(),
+                div()
+                    .size_full()
+                    .rounded_t_md()
+                    .bg(cx.theme().skeleton)
+                    .into_any_element(),
                 Some(tr("Loading thumbnail…")),
             ),
         };
@@ -377,9 +382,8 @@ impl PhotosPane {
             .size(px(media_side))
             .flex_none()
             .overflow_hidden()
-            .border_1()
-            .border_color(cx.theme().muted)
-            .bg(cx.theme().muted)
+            .rounded_t_md()
+            .bg(recessed_well_surface(cx))
             .track_focus(&focus)
             .child(preview)
             .when(keyboard_focused, |el| {
@@ -389,7 +393,7 @@ impl PhotosPane {
                     div()
                         .debug_selector(|| format!("photos-focus-ring-{index}"))
                         .absolute()
-                        .inset_0()
+                        .inset(px(1.))
                         .border_2()
                         .border_color(cx.theme().foreground)
                         .child(
@@ -420,18 +424,16 @@ impl PhotosPane {
             .flex_col()
             .w(px(size))
             .flex_none()
-            .overflow_hidden()
             .rounded_lg()
-            .bg(if selected {
-                cx.theme().list_active
-            } else {
-                cx.theme().background
-            })
+            .bg(card_surface(cx))
             .border_1()
-            .border_color(if selected {
-                cx.theme().list_highlight_foreground
-            } else {
-                gpui::transparent_black()
+            .border_color(cx.theme().border)
+            .when(selected, |card| {
+                card.bg(cx.theme().list_active)
+                    .border_color(cx.theme().primary)
+            })
+            .when(enabled && !selected, |card| {
+                card.hover(|style| style.bg(card_hover_surface(cx)))
             })
             .child(open)
             .child(Self::tile_footer(
@@ -462,11 +464,18 @@ impl PhotosPane {
             .xsmall()
             .compact()
             .rounded_full()
-            .when(selected, |btn| btn.icon(IconName::Check))
+            .when_else(
+                selected,
+                |btn| btn.primary().icon(IconName::Check),
+                |btn| {
+                    btn.ghost()
+                        .icon(IconName::Square)
+                        .text_color(cx.theme().muted_foreground)
+                },
+            )
             .selected(selected)
             .toggled(selected)
             .disabled(!enabled)
-            .when_else(selected, ButtonVariants::primary, Button::outline)
             .accessibility_label(format!("{select_label} {identify}"))
             .tooltip(select_label)
             .debug_selector(|| format!("photos-select-{index}"))
@@ -557,6 +566,7 @@ impl PhotosPane {
             .flex_col()
             .justify_center()
             .gap_0p5()
+            .line_height(gpui::relative(1.25))
             .px_1p5()
             .child(
                 div()
@@ -631,8 +641,7 @@ impl PhotosPane {
 
     pub(super) fn footer(
         &self,
-        compact: bool,
-        selection: Option<Div>,
+        compact_pager: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
@@ -665,27 +674,44 @@ impl PhotosPane {
             summary.clone()
         };
         let placeholder = pending && !retaining;
-        row()
+        h_flex()
             .debug_selector(|| "photos-pagination".to_owned())
-            .justify_between()
+            .gap_2()
             .flex_none()
             .min_w_0()
             .pt_1p5()
             .border_t_1()
             .border_color(cx.theme().border)
             .child(
-                row()
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
                     .child(
                         div()
                             .id("photos-page-summary")
+                            .debug_selector(|| "photos-page-summary".to_owned())
+                            .min_w_0()
                             .role(Role::Status)
                             .aria_label(announcement)
+                            .when(!placeholder && compact_pager, |el| {
+                                let summary = summary.clone();
+                                el.tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(summary.clone())
+                                        .build(window, cx)
+                                })
+                            })
                             .relative()
                             .flex()
                             .items_center()
                             .gap_1()
                             // Reserve the settled count's width and a small progress slot.
-                            .child(hint(summary, cx).when(placeholder, |label| label.opacity(0.)))
+                            .child(
+                                hint(summary, cx)
+                                    .min_w_0()
+                                    .truncate()
+                                    .when(placeholder, |label| label.opacity(0.)),
+                            )
                             .child(
                                 div()
                                     .id("photos-refresh-indicator")
@@ -716,13 +742,22 @@ impl PhotosPane {
                     .when(load_failed, |el| {
                         el.child(
                             Button::new("photos-retry")
-                                .label(tr("Retry thumbnails"))
+                                .debug_selector(|| "photos-retry".to_owned())
+                                .accessibility_label(tr("Retry thumbnails"))
+                                .when_else(
+                                    compact_pager,
+                                    |button| {
+                                        button
+                                            .icon(IconName::RefreshCw)
+                                            .tooltip(tr("Retry thumbnails"))
+                                    },
+                                    |button| button.label(tr("Retry thumbnails")),
+                                )
                                 .on_click(cx.listener(|this, _, _, cx| this.retry_thumbnails(cx))),
                         )
                     }),
             )
-            .children(selection)
-            .child(self.pagination_controls(current, pages, compact, window, cx))
+            .child(self.pagination_controls(current, pages, compact_pager, window, cx))
     }
 
     fn pagination_controls(
@@ -744,7 +779,10 @@ impl PhotosPane {
             window,
             cx,
         );
-        row()
+        h_flex()
+            .debug_selector(|| "photos-pager".to_owned())
+            .flex_none()
+            .gap_2()
             .child(
                 Pagination::new("photos-pages")
                     .current_page(usize::try_from(current).unwrap_or(1))
@@ -758,7 +796,7 @@ impl PhotosPane {
                         }
                     })),
             )
-            .child(div().w(px(72.)).child(jump_input))
+            .child(div().w(gpui::rems(4.5)).flex_none().child(jump_input))
             .child(
                 Button::new("photos-page-go")
                     .label(tr("Go"))
@@ -784,11 +822,15 @@ fn thumbnail_message(label: &'static str, cx: &App) -> AnyElement {
     div()
         .size_full()
         .flex()
+        .flex_col()
         .items_center()
         .justify_center()
+        .gap_1()
         .p_2()
+        .text_center()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
+        .child(Icon::new(IconName::GalleryVerticalEnd).size_5())
         .child(label)
         .into_any_element()
 }
@@ -805,21 +847,35 @@ pub(super) fn thumbnail(
     }) else {
         return img(Arc::clone(render))
             .size_full()
+            .rounded_t_md()
             .object_fit(GRID_IMAGE_FIT)
             .into_any_element();
     };
-    div()
-        .relative()
-        .size_full()
-        .overflow_hidden()
-        .child(
-            img(Arc::clone(render))
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(width))
-                .h(px(height))
-                .object_fit(ObjectFit::Fill),
-        )
-        .into_any_element()
+    // Round the visible square, not the oversized, offset image behind a rectangular clip.
+    let render = Arc::clone(render);
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let radius = window.rem_size() * 0.375; // Match rounded_t_md on uncropped images.
+            let corners = gpui::Corners {
+                top_left: radius,
+                top_right: radius,
+                ..Default::default()
+            };
+            let image = gpui::Bounds::new(
+                bounds.origin + gpui::point(px(left), px(top)),
+                gpui::size(px(width), px(height)),
+            );
+            if let Err(error) = window.paint_image(bounds, image, corners, render, 0, false) {
+                w2g_core::logging::log_error(
+                    "desktop.window",
+                    Some("thumbnail_paint_failed"),
+                    &[],
+                    &error.to_string(),
+                );
+            }
+        },
+    )
+    .size_full()
+    .into_any_element()
 }
