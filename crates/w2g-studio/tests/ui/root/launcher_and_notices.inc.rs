@@ -57,6 +57,19 @@ fn escaping_keyboard_opened_launcher_restores_its_button_and_workspace_shortcuts
     enter(cx);
     cx.run_until_parked();
     assert!(studio.read_with(cx, |studio, _| studio.launcher_open()));
+    let launcher = cx.update(|window, app| window.active_dialog(app).unwrap());
+    let overlay = open_other_dialog(cx);
+    studio.update_in(cx, |root, window, cx| {
+        assert!(!root.close_launcher(window, cx));
+        assert!(root.launcher_open());
+        assert_eq!(window.active_dialog(cx), Some(overlay));
+        window.close_dialog_by_id(overlay, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|window, app| window.active_dialog(app)),
+        Some(launcher)
+    );
     cx.simulate_keystrokes("alt-3");
     assert_eq!(
         studio.read_with(cx, |studio, _| studio.page),

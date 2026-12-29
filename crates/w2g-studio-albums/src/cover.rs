@@ -88,10 +88,11 @@ pub struct CoverSheet {
     pub(crate) focus_error: Option<String>,
     notice: Option<CoverNotice>,
     pub(crate) feedback_scroll: gpui::ScrollHandle,
-    grid_size: Option<gpui::Size<gpui::Pixels>>,
+    grid: Option<grid::CoverGrid>,
     pub(crate) generation: u64,
     pub(crate) target: Option<i32>,
     pub(crate) page: usize,
+    pub(crate) page_size: usize,
     pub(crate) tile_generation: u64,
     pub(crate) thumbnails_running: usize,
     pub(crate) thumbnail_queue: Vec<PickerCell>,
@@ -130,10 +131,11 @@ impl CoverSheet {
             focus_error: None,
             notice: None,
             feedback_scroll: gpui::ScrollHandle::new(),
-            grid_size: None,
+            grid: None,
             generation: 0,
             target: None,
             page: 0,
+            page_size: MAX_COVER_PAGE_SIZE,
             tile_generation: 0,
             thumbnails_running: 0,
             thumbnail_queue: Vec::new(),
@@ -207,17 +209,23 @@ impl CoverSheet {
         }
     }
 
+    fn max_page(&self) -> usize {
+        self.current().map_or(0, |album| {
+            album.cells.len().saturating_sub(1) / self.page_size
+        })
+    }
+
     pub(crate) fn page_slice<'a>(
         &self,
         album: &'a PickerAlbum,
     ) -> (usize, usize, &'a [PickerCell]) {
-        let total_pages = album.cells.len().div_ceil(COVER_PAGE_SIZE).max(1);
+        let total_pages = album.cells.len().div_ceil(self.page_size).max(1);
         let page = self.page.min(total_pages - 1);
-        let start = page * COVER_PAGE_SIZE;
-        let end = (start + COVER_PAGE_SIZE).min(album.cells.len());
+        let start = page * self.page_size;
+        let end = (start + self.page_size).min(album.cells.len());
         let visible = album.cells.get(start..end).unwrap_or_default();
         (page, total_pages, visible)
     }
 }
 
-pub(crate) const COVER_PAGE_SIZE: usize = 18;
+pub(crate) const MAX_COVER_PAGE_SIZE: usize = 18;

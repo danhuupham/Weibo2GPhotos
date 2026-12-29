@@ -193,7 +193,6 @@ impl AlbumsPane {
                 [
                     (RailFilter::All, tr("All")),
                     (RailFilter::NeedsCover, tr("Needs cover")),
-                    (RailFilter::Overrides, tr("Overrides")),
                 ]
                 .into_iter()
                 .enumerate()
@@ -212,7 +211,7 @@ impl AlbumsPane {
                     .debug_selector(move || format!("album-filter-{idx}"))
                     .h_6()
                     .px_0()
-                    .flex_grow_1()
+                    .flex_1()
                 }),
             )
     }

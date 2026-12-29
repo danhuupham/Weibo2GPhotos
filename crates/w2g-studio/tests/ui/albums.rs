@@ -845,28 +845,56 @@ fn profile_journey_has_no_photo_work(
 #[gpui::test]
 fn screening_choices_form_one_control_and_edit_only_the_draft(cx: &mut TestAppContext) {
     use w2g_studio_albums::TriBool;
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    // Exercise the choices immediately, without a partially revealed hit target.
+    cx.update(|app| app.set_reduce_motion(true));
     let (_home, runtime) = preview_test_runtime(&[("Studio profile", "123456")]).expect("profile");
     let observed = runtime.clone();
     let before = observed.get_config_sync();
     let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
-    cx.simulate_resize(gpui::size(px(1600.), px(1100.)));
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    cx.simulate_accessibility_activation();
     cx.run_until_parked();
     let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).expect("Studio"));
     cx.simulate_keystrokes("3");
     cx.run_until_parked();
     let pane = studio.read_with(cx, |studio, _| studio.albums.clone().expect("Library pane"));
     click_album_action(cx, "album-stage-1").expect("open Profile");
+    assert!(cx.debug_bounds("profile-solo-0").is_none());
     click_album_action(cx, "profile-toggle-screening").expect("show override options");
+    press_keyboard_key(cx, "space").expect("collapse the focused header");
+    assert!(cx.debug_bounds("profile-solo-0").is_none());
+    press_keyboard_key(cx, "enter").expect("expand the focused header");
+    // Kit measures the newly mounted fields on the opening frame.
+    cx.update(|window, app| window.draw(app).clear(app));
     let [inherit, on, off] = ["profile-solo-0", "profile-solo-1", "profile-solo-2"]
         .map(|id| cx.debug_bounds(id).expect("three-way choice"));
     assert_eq!(inherit.right(), on.left());
     assert_eq!(on.right(), off.left());
     assert_eq!(on.top(), off.top());
+    let stage = cx.debug_bounds("album-stage-content").unwrap();
+    assert!(stage.contains(&on.center()), "{on:?} outside {stage:?}");
     click_album_action(cx, "profile-solo-1").expect("enable solo portraits");
     assert!(
         pane.read_with(cx, |pane, _| pane.draft.solo_only == TriBool::True
             && pane.is_dirty())
     );
+    click_album_action(cx, "profile-toggle-screening").expect("collapse custom options");
+    assert!(cx.debug_bounds("profile-solo-0").is_none());
+    let tree = cx.update(|window, app| {
+        window.draw(app).clear(app);
+        window.debug_a11y_tree_json().unwrap()
+    });
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+        let aria = &node["aria"];
+        aria["role"] == "Button"
+            && aria["expanded"] == false
+            && aria["label"] == w2g_studio_core::locale::tr("Screening and favorites · Custom")
+    }));
+    click_album_action(cx, "profile-toggle-screening").expect("reopen custom options");
+    cx.update(|window, app| window.draw(app).clear(app));
+    assert!(pane.read_with(cx, |pane, _| pane.draft.solo_only == TriBool::True));
     click_album_action(cx, "profile-solo-0").expect("restore inheritance");
     assert!(
         pane.read_with(cx, |pane, _| pane.draft.solo_only == TriBool::Inherit

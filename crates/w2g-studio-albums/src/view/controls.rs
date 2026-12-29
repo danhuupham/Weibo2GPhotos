@@ -213,13 +213,12 @@ impl AlbumsPane {
         if self.stage != stage {
             self.stage_scroll.set_offset(gpui::Point::default());
             self.stage = stage;
-            self.check_visible_destination(cx);
             self.dismiss_review(cx);
+            self.cover_stage_changed(cx);
         }
         if reviewing && self.confirmation.is_none() {
             self.restore_review_focus(ReviewReturnFocus::Pane, window, cx);
         }
-        self.resume_cover_thumbnails(cx);
         cx.notify();
     }
 

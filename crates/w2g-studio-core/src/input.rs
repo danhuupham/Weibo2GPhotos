@@ -2,7 +2,7 @@
 
 use gpui::{App, Decorations, Entity, Pixels, Size, Window, div, prelude::*, px, size};
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Root, Sizable as _, WindowExt, h_flex,
+    ActiveTheme, Icon, IconName, Root, Sizable as _, StyleSized as _, WindowExt, h_flex,
     input::{Input as KitInput, InputContentType, InputState},
 };
 
@@ -58,11 +58,7 @@ pub fn inert_text_mirror(
     prefix: Option<IconName>,
     cx: &App,
 ) -> gpui::Div {
-    let bg = if disabled {
-        cx.theme().muted
-    } else {
-        cx.theme().input_background()
-    };
+    // Match Kit Input's prefix gap; the rest of its sizing is public via StyleSized.
     let gap = match size {
         gpui_component::Size::Small => px(4.),
         gpui_component::Size::Large => px(8.),
@@ -81,16 +77,10 @@ pub fn inert_text_mirror(
         .overflow_hidden()
         .items_center()
         .line_height(gpui::rems(1.25))
-        .px(size.input_px())
-        .py(size.input_py())
-        .map(|this| match size {
-            gpui_component::Size::XSmall => this.h_5().text_xs(),
-            gpui_component::Size::Small => this.h_6().text_sm(),
-            gpui_component::Size::Large => this.h_11().text_base(),
-            _ => this.h_8().text_sm(),
-        })
+        .input_size(size)
+        .input_text_size(size)
         .gap(gap)
-        .bg(bg)
+        .bg(cx.theme().input_background())
         .when(disabled, |this| this.opacity(0.5))
         .rounded(cx.theme().radius)
         .border_1()
@@ -224,7 +214,7 @@ pub fn content_viewport(window: &Window) -> Size<Pixels> {
         return viewport;
     };
     let shadow = gpui_component::window_paddings(window);
-    // Kit 1.0's Root adds a 1px border on each untiled edge, inside its public shadow paddings.
+    // Kit Root adds a 1px border on each untiled edge inside its public shadow paddings.
     let border = |tiled: bool| if tiled { px(0.) } else { px(1.) };
     size(
         viewport.width - shadow.left - shadow.right - border(tiling.left) - border(tiling.right),

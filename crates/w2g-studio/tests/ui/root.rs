@@ -24,6 +24,8 @@ use w2g_studio_core::{
 use w2g_studio::StudioRoot;
 use w2g_studio::test_support::{logo_target_px, render_scaled_logo};
 
+use super::open_other_dialog;
+
 include!("root/navigation.inc.rs");
 
 include!("root/launcher_and_notices.inc.rs");

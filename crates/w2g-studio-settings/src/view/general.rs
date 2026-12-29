@@ -231,7 +231,17 @@ pub(crate) fn picker<D: gpui_component::select::SelectDelegate + 'static>(
                         .w_full()
                         .disabled(modal_open(window, cx))
                         .accessibility_label(title)
-                        .when_some(search, Select::search_placeholder),
+                        .when_some(search, |select, placeholder| {
+                            select
+                                .search_placeholder(placeholder)
+                                .highlight_matches(true)
+                        })
+                        .when(label == DEFAULT_FONT_LABEL, |select| {
+                            // Leave room for search and the title bar when the menu opens upward.
+                            select.menu_width(gpui::rems(24.)).menu_max_h(
+                                (window.viewport_size().height * 0.4).min(window.rem_size() * 20.),
+                            )
+                        }),
                 )
         }),
     )

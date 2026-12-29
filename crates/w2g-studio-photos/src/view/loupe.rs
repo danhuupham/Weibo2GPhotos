@@ -66,14 +66,13 @@ impl PhotosPane {
             .close_button(false)
             .on_ok(|_, _, _| false)
             .on_cancel({
-                let cancel =
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.dismiss_loupe(window, cx));
+                let cancel = cx.listener(Self::close_active_loupe);
                 move |event, window, cx| {
                     cancel(event, window, cx);
                     false
                 }
             })
-            // Kit 1.1 derives the dialog name only from a plain title. Fill the
+            // Kit derives the dialog name from a plain title. Fill the
             // title and body slots together so the filename is the sole visible heading.
             .content(move |content, _, app| {
                 let Some(pane) = pane.upgrade() else {
@@ -157,12 +156,21 @@ impl PhotosPane {
                             .icon(IconName::Close)
                             .label(tr("Close"))
                             .debug_selector(|| "photos-loupe-close".to_owned())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dismiss_loupe(window, cx);
-                            })),
+                            .on_click(cx.listener(Self::close_active_loupe)),
                     ),
             )
             .child(self.loupe_body(cx))
+    }
+
+    fn close_active_loupe(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.loupe_is_active(window, cx) {
+            self.dismiss_loupe(window, cx);
+        }
     }
 
     fn loupe_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -342,7 +350,11 @@ impl PhotosPane {
                             .track_focus(&scroll.actions[0])
                             .tab_stop(can_pick)
                             .when(can_pick, |el| {
-                                el.on_click(cx.listener(|this, _, _, cx| this.pick_cover(cx)))
+                                el.on_click(cx.listener(|this, _, window, cx| {
+                                    if this.loupe_is_active(window, cx) {
+                                        this.pick_cover(cx);
+                                    }
+                                }))
                             }),
                     )
                     .when(!self.runtime.is_demo(), |row| {

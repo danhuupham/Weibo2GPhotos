@@ -35,8 +35,17 @@ fn roster_keyboard_highlight_and_confirmation_keep_the_dirty_profile(cx: &mut Te
         content.left() - row.left(),
         "the active row should not reserve a trailing checkmark slot"
     );
-    cx.simulate_keystrokes("down");
-    cx.run_until_parked();
+    for (key, row) in [("end", 1), ("home", 0), ("down", 1)] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, app| {
+            assert_eq!(
+                pane.roster.read(app).selected_index().map(|ix| ix.row),
+                Some(row)
+            );
+            assert_eq!(pane.draft.name, "Unsaved title");
+        });
+    }
     assert!(pane.read_with(cx, |pane, _| pane.selected.as_deref()
         == Some("A synthetic")
         && pane.is_dirty()));
@@ -287,8 +296,11 @@ fn buried_same_domain_review_cannot_answer_until_it_owns_focus(cx: &mut TestAppC
     });
     cx.run_until_parked();
     let overlay_focus = cx.update(|window, app| window.focused(app));
-    assert!(overlay_focus.is_some());
+    let overlay_focus = overlay_focus.expect("top dialog has focus");
     pane.update_in(cx, |pane, window, cx| {
+        // Even a late focus transfer must not authorize a buried decision.
+        pane.cancel_focus.focus(window, cx);
+        assert!(pane.cancel_focus.is_focused(window));
         for accepted in [true, false] {
             pane.answer_rendered(review_id, accepted, window, cx);
             assert_eq!(
@@ -298,9 +310,13 @@ fn buried_same_domain_review_cannot_answer_until_it_owns_focus(cx: &mut TestAppC
             assert_eq!(pane.selected.as_deref(), Some("Original profile"));
             assert!(pane.is_dirty());
         }
+        overlay_focus.focus(window, cx);
     });
     cx.run_until_parked();
-    assert_eq!(cx.update(|window, app| window.focused(app)), overlay_focus);
+    assert_eq!(
+        cx.update(|window, app| window.focused(app)),
+        Some(overlay_focus)
+    );
     cx.update(|window, app| window.close_dialog_by_id(overlay, app));
     cx.run_until_parked();
     click_album_action(cx, "album-confirm").expect("active review confirmation");

@@ -440,7 +440,7 @@ impl Notice {
             NoticeSource::Photos | NoticeSource::Sync => Anchor::RightCenter,
             _ => Anchor::BottomLeft,
         })
-        .autohide(false)
+        .timeout(None)
         .closable(false)
         .content(move |note, window, cx| {
             let _locale = super::theme::paint_scope(cx);

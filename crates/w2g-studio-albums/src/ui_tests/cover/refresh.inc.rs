@@ -225,6 +225,8 @@ fn pending_cover_tiles_keep_reviewed_identity_without_activation(cx: &mut TestAp
 #[gpui::test]
 fn loaded_cover_sheet_retains_second_page_through_refresh(cx: &mut TestAppContext) {
     const ALBUM: &str = "Cover refresh fixture";
+    // Kit's localized pager shares a row with the measured destination status.
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
     let clock = cx.executor();
     let (_home, db_path, albums, cx) =
         open_cover_fixture(cx, &[(ALBUM, "222222")]).expect("open Cover");
@@ -236,10 +238,16 @@ fn loaded_cover_sheet_retains_second_page_through_refresh(cx: &mut TestAppContex
     drop(db);
     albums.update_in(cx, AlbumsPane::refresh);
     cx.run_until_parked();
-    click_cover_control(cx, "cover-page-next");
+    click_cover_page(cx, "next");
     let db_token = w2g_db::db_version_token(&db_path);
 
-    for (width, height, must_scroll) in [(960., 560., true), (1440., 900., false)] {
+    // Only the constrained work-area fallback should need to scroll.
+    for (width, height, must_scroll) in [
+        (640., 360., true),
+        (960., 560., false),
+        (1280., 720., false),
+        (1600., 900., false),
+    ] {
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
         let scroll = albums.read_with(cx, |pane, _| pane.stage_scroll.clone());
@@ -247,9 +255,7 @@ fn loaded_cover_sheet_retains_second_page_through_refresh(cx: &mut TestAppContex
         draw_album_frame(cx);
         let before = cover_geometry(&albums, cx).expect("loaded second-page geometry");
         assert_eq!(before.2, 1);
-        if must_scroll {
-            assert!(before.1.y < px(0.), "compact scroll fixture");
-        }
+        assert_eq!(before.1.y < px(0.), must_scroll, "{width}x{height}");
         let thumbnail_generation = albums.read_with(cx, |pane, _| pane.covers.tile_generation);
         let saved_cover = cx.debug_bounds("cover-jump-saved").expect("off-page cover");
         check_cover_refresh_interval(&albums, cx, &clock, |cx| {
@@ -266,11 +272,9 @@ fn loaded_cover_sheet_retains_second_page_through_refresh(cx: &mut TestAppContex
                     Some("cover-pid-01")
                 );
                 let (_, _, visible) = pane.covers.page_slice(current);
-                assert_eq!(visible.len(), COVER_PAGE_SIZE);
-                assert_eq!(
-                    visible.first().map(|cell| cell.pid.as_str()),
-                    Some("cover-pid-19")
-                );
+                let page_size = pane.covers.page_size;
+                assert_eq!(visible.len(), page_size);
+                assert_eq!(visible[0].pid, format!("cover-pid-{:02}", page_size + 1));
                 assert!(visible.iter().all(|cell| {
                     pane.covers
                         .thumbnails

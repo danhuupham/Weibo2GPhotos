@@ -196,7 +196,7 @@ cover selection, search, restore, and shard repair separately.
 - Every crate except [`w2g-platform`](../../crates/w2g-platform/Cargo.toml) and
   the guarded single-call Windows time leaf forbids unsafe code (`#![forbid(unsafe_code)]`).
   `w2g-platform` owns all non-time OS FFI behind safe Rust APIs.
-- GPUI crates (`gpui`, `gpui-component`, `gpui_platform`, `gpui-kit-assets`)
+- GPUI crates (`gpui`, `gpui-base`, `gpui-component`, `gpui_platform`, `gpui-kit-assets`)
   are confined to the Studio layers (`w2g-studio*`). Headless layers (`0`
   through `3`, including `w2g-desktop`) and the CLI host (`weibo2gphotos`)
   never depend directly on GPUI crates.

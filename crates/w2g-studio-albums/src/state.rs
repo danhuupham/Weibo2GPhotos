@@ -20,7 +20,6 @@ pub(super) enum RailFilter {
     #[default]
     All,
     NeedsCover,
-    Overrides,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -472,7 +471,6 @@ impl AlbumsPane {
                 let visible = match self.filter {
                     RailFilter::All => true,
                     RailFilter::NeedsCover => needs_cover != Some(false),
-                    RailFilter::Overrides => album.overrides.has_overrides(),
                 };
                 visible.then_some((index, needs_cover))
             })

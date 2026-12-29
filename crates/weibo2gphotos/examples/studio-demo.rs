@@ -36,7 +36,7 @@ struct Args {
     #[arg(value_enum, default_value = "normal")]
     library: Library,
     /// Window size in logical pixels.
-    #[arg(long, default_value = "1600x900", value_parser = ["960x560", "1440x900", "1600x900"])]
+    #[arg(long, default_value = "1600x900", value_parser = ["960x560", "1280x720", "1440x900", "1600x900"])]
     size: String,
     /// Validate the library without opening a window.
     #[arg(long)]
@@ -66,6 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let size = match args.size.as_str() {
         "960x560" => (960., 560.),
+        "1280x720" => (1280., 720.),
         "1440x900" => (1440., 900.),
         _ => (1600., 900.),
     };

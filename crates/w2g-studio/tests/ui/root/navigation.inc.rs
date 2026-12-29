@@ -226,6 +226,18 @@ fn rail_clicks_and_number_chords_follow_the_same_visible_order(cx: &mut TestAppC
         cx.debug_bounds("kbd:Alt+2").is_some(),
         "hover reveals the Photos shortcut"
     );
+    cx.simulate_keystrokes("escape");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update(|window, app| window.draw(app).clear(app));
+    assert!(
+        cx.debug_bounds("kbd:Alt+2").is_none(),
+        "Escape dismisses the stationary tooltip"
+    );
+    cx.simulate_keystrokes("tab end enter");
+    cx.run_until_parked();
+    assert_eq!(studio.read_with(cx, |s, _| s.page), Workspace::Settings);
     cx.simulate_keystrokes("tab home down down down enter");
     cx.run_until_parked();
     assert_eq!(studio.read_with(cx, |s, _| s.page), Workspace::Issues);

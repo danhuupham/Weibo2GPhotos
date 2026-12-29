@@ -9,6 +9,7 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme, IconName, Selectable, Sizable,
+    accordion::Accordion,
     alert::Alert,
     button::{Button, ButtonVariants},
     h_flex,
@@ -28,7 +29,10 @@ use w2g_studio_core::{
     input::number,
     locale::{message, tr},
     route::StudioRoute,
-    theme::{card_surface, empty_state as themed_empty_state, numeric_font_in, paint_scope},
+    theme::{
+        card_hover_surface, card_surface, empty_state as themed_empty_state, numeric_font_in,
+        paint_scope,
+    },
 };
 
 const REFRESH_DURING_JOB: Duration = Duration::from_secs(5);
@@ -369,7 +373,6 @@ impl HistoryPane {
         entity: &Entity<Self>,
         cx: &App,
     ) -> gpui::Stateful<Div> {
-        let open = self.expanded_errors.contains(&entry.key);
         let (status, color) = presentation(entry.status, cx);
         let time = match &entry.duration {
             Some(duration) => format!("{} · {duration}", local_db_stamp(&entry.started_at)),
@@ -473,63 +476,70 @@ impl HistoryPane {
             row = row.child(numeric_font_in(metrics, cx));
         }
         if let Some(error) = &entry.error {
-            row = row.child(Self::entry_error_section(entry, error, open, entity, cx));
+            row = row.child(self.entry_error_section(&entry.key, error, entity, cx));
         }
         row
     }
 
     fn entry_error_section(
-        entry: &HistoryEntry,
+        &self,
+        key: &str,
         error: &str,
-        open: bool,
         entity: &Entity<Self>,
         cx: &App,
-    ) -> Div {
+    ) -> Accordion {
+        let open = self.expanded_errors.contains(key);
+        let label = if open {
+            tr("Hide error details")
+        } else {
+            tr("Show error details")
+        };
+        let selector = format!("history-error-{key}");
+        let title = div()
+            .flex_1()
+            .debug_selector(|| selector.clone())
+            .child(label);
         let entity = entity.clone();
-        let toggle_key = entry.key.clone();
-        let button_key = entry.key.clone();
-        let text_key = entry.key.clone();
-        v_flex()
-            .gap_1()
-            .child(
-                h_flex().child(
-                    Button::new(format!("history-error-{}", entry.key))
-                        .ghost()
-                        .small()
-                        .debug_selector(move || format!("history-error-{button_key}"))
-                        .aria_expanded(open)
-                        .label(if open {
-                            tr("Hide error details")
-                        } else {
-                            tr("Show error details")
-                        })
-                        .icon(if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .on_click(move |_, _, cx| {
-                            entity.update(cx, |pane, cx| {
-                                toggle(&mut pane.expanded_errors, toggle_key.clone());
-                                cx.notify();
-                            });
-                        }),
-                ),
-            )
-            .when(open, |box_el| {
-                // Raw diagnostics appear only after the explicit disclosure.
-                box_el.child(
-                    div()
-                        .debug_selector(move || format!("history-error-text-{text_key}"))
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_sm()
-                        .text_color(cx.theme().foreground)
-                        .child(gpui::Text::new(
-                            "error-detail".into(),
-                            error.to_owned().into(),
-                        )),
-                )
+        let toggle_key = key.to_owned();
+        Accordion::new(selector.clone())
+            .bordered(false)
+            .small()
+            .h_auto()
+            .flex_none()
+            .item(|item| {
+                item.open(open)
+                    .title(title)
+                    .accessibility_label(label)
+                    .accessibility_id(selector)
+                    .bg(card_surface(cx))
+                    .hover(|style| style.bg(card_hover_surface(cx)))
+                    .title_style(gpui::StyleRefinement::default().py_0p5().rounded_md())
+                    .content_style(gpui::StyleRefinement::default().p_0().pt_1())
+                    // Kit can keep a closing panel mounted. Never build a hidden diagnostic.
+                    .when(open, |item| {
+                        item.child(
+                            div()
+                                .debug_selector(|| format!("history-error-text-{key}"))
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_sm()
+                                .text_color(cx.theme().foreground)
+                                .child(gpui::Text::new(
+                                    "error-detail".into(),
+                                    error.to_owned().into(),
+                                )),
+                        )
+                    })
+            })
+            .on_toggle_click(move |indices, _, cx| {
+                entity.update(cx, |pane, cx| {
+                    if indices.is_empty() {
+                        pane.expanded_errors.remove(&toggle_key);
+                    } else {
+                        pane.expanded_errors.insert(toggle_key.clone());
+                    }
+                    cx.notify();
+                });
             })
     }
 
@@ -689,12 +699,6 @@ fn placeholder(id: &'static str, cx: &App) -> gpui::Stateful<Div> {
 
 fn note(text: impl IntoElement) -> Div {
     div().text_sm().child(text)
-}
-
-fn toggle<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, value: T) {
-    if !set.remove(&value) {
-        set.insert(value);
-    }
 }
 
 fn local_db_stamp(raw: &str) -> String {
@@ -878,6 +882,15 @@ mod tests {
                     .values()
                     .any(|node| node["aria"]["value"] == "23 uploaded · 5 filtered · 1 error")
             );
+            let label = if expanded {
+                "Hide error details"
+            } else {
+                "Show error details"
+            };
+            assert!(nodes.values().any(|node| {
+                let aria = &node["aria"];
+                aria["role"] == "Button" && aria["label"] == label && aria["expanded"] == expanded
+            }));
             assert_eq!(
                 nodes.values().any(|node| {
                     node["aria"]["label"] == DIAGNOSTIC || node["aria"]["value"] == DIAGNOSTIC
@@ -898,6 +911,61 @@ mod tests {
             cx.run_until_parked();
             assert_tree(cx, expanded);
         }
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", feature = "studio-demo", debug_assertions))]
+    #[gpui::test]
+    fn history_keyboard_disclosures_keep_errors_scoped_to_each_run(cx: &mut gpui::TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        let runtime = DesktopRuntime::demo(home.path(), w2g_db::demo::Scenario::Errors);
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_reduce_motion(true);
+        });
+        let (pane, cx) = cx.add_window_view(|window, cx| HistoryPane::new(runtime, window, cx));
+        cx.simulate_resize(gpui::size(px(960.), px(560.)));
+        cx.run_until_parked();
+        pane.update(cx, |pane, cx| {
+            let entries = [2, 1]
+                .into_iter()
+                .map(|id| {
+                    let mut run = sync_run(id, "2026-12-23 10:00:00");
+                    run.status = Some(RunStatus::Failed);
+                    run.error_message = Some(format!("Diagnostic for run {id}"));
+                    HistoryEntry::from_sync(&run)
+                })
+                .collect();
+            pane.report = Some(HistoryReport { entries });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let press = |cx: &mut gpui::VisualTestContext, key: &'static str| {
+            let focus = cx
+                .update(|window, app| window.focused(app))
+                .expect("focus a disclosure");
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            assert_eq!(cx.update(|window, app| window.focused(app)), Some(focus));
+        };
+        cx.update(Window::blur);
+        cx.update(Window::focus_next);
+        press(cx, "enter");
+        assert!(cx.debug_bounds("history-error-text-sync-2").is_some());
+        assert!(cx.debug_bounds("history-error-text-sync-1").is_none());
+        cx.update(Window::focus_next);
+        press(cx, "space");
+        assert!(cx.debug_bounds("history-error-text-sync-2").is_some());
+        assert!(cx.debug_bounds("history-error-text-sync-1").is_some());
+        cx.update(Window::focus_prev);
+        press(cx, "space");
+        assert!(cx.debug_bounds("history-error-text-sync-2").is_none());
+        assert!(cx.debug_bounds("history-error-text-sync-1").is_some());
     }
 
     #[test]

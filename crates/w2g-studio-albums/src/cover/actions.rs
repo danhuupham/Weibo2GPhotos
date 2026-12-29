@@ -1,5 +1,5 @@
-use super::{COVER_PAGE_SIZE, CoverNotice, FocusedCovers};
-use crate::{AlbumsPane, Confirmation, RailFilter, Stage, matches_query};
+use super::{CoverNotice, FocusedCovers};
+use crate::{AlbumsPane, Confirmation, Stage, matches_query};
 use gpui::prelude::*;
 use gpui::{Context, Window};
 use std::collections::HashSet;
@@ -8,7 +8,7 @@ use w2g_db::ReadOnlyDb;
 use w2g_db::records::CoverSlotKey;
 use w2g_desktop::types::JobStartReq;
 use w2g_studio_core::thumbnails::load_thumbnail;
-use w2g_sync::maint::cover_picker::PickerCell;
+use w2g_sync::maint::cover_picker::{PickerCell, albums_payload};
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
 impl AlbumsPane {
@@ -22,6 +22,22 @@ impl AlbumsPane {
     fn set_cover_notice(&mut self, result: CoverNotice) {
         self.clear_cover_notice();
         self.covers.notice = Some(result);
+    }
+
+    pub(crate) fn cover_stage_changed(&mut self, cx: &mut Context<'_, Self>) {
+        if self.stage == Stage::Profile {
+            // Keep the binding and page position, not a whole album of ranked photos.
+            self.covers.focused.picker = Default::default();
+            self.queue_thumbnails(cx);
+            if !self.covers.loading && self.covers.focus_error.is_none() {
+                self.check_visible_destination(cx);
+                return;
+            }
+        } else {
+            // Profile's primary binding is not a loaded gallery or a year-slot binding.
+            self.covers.focused = FocusedCovers::default();
+        }
+        self.load_covers(cx);
     }
 
     pub(crate) fn load_covers(&mut self, cx: &mut Context<'_, Self>) {
@@ -40,9 +56,10 @@ impl AlbumsPane {
         self.covers.loading = name.is_some();
         let Some(name) = name else { return };
         let picker = self.runtime.picker();
+        let stage = self.stage;
         let task = cx.background_spawn(async move {
             let focused = if picker.db_path.is_file() {
-                read_focused(&picker, &name)
+                read_focused(&picker, &name, stage)
             } else {
                 Ok(FocusedCovers::default())
             };
@@ -71,6 +88,11 @@ impl AlbumsPane {
     }
 
     fn set_cover_focus(&mut self, focus: FocusedCovers, cx: &mut Context<'_, Self>) {
+        if self.stage == Stage::Profile {
+            self.covers.focused = focus;
+            self.check_visible_destination(cx);
+            return;
+        }
         let previous_target = self.covers.target;
         let target = focus
             .targets()
@@ -81,25 +103,18 @@ impl AlbumsPane {
         let previous_state = self
             .covers
             .current()
-            .map(|album| (&album.cells, &album.cover_cell));
+            .map(|album| (self.covers.page_slice(album).2, &album.cover_cell));
         let current_state = focus
             .targets()
             .find(|album| Some(album.start_year) == target)
-            .map(|album| (&album.cells, &album.cover_cell));
+            .map(|album| (self.covers.page_slice(album).2, &album.cover_cell));
         let changed = previous_state != current_state;
         self.covers.focused = focus;
         self.covers.target = target;
         if target != previous_target {
             self.covers.page = 0;
-        } else if let Some(album) = self.covers.current() {
-            let max_page = album
-                .cells
-                .len()
-                .div_ceil(COVER_PAGE_SIZE)
-                .saturating_sub(1);
-            self.covers.page = self.covers.page.min(max_page);
         } else {
-            self.covers.page = 0;
+            self.covers.page = self.covers.page.min(self.covers.max_page());
         }
         self.check_visible_destination(cx);
         if target != previous_target || changed {
@@ -127,14 +142,7 @@ impl AlbumsPane {
         if self.cover_review_open() {
             return;
         }
-        let max_page = self.covers.current().map_or(0, |album| {
-            album
-                .cells
-                .len()
-                .div_ceil(COVER_PAGE_SIZE)
-                .saturating_sub(1)
-        });
-        let clamped = page.min(max_page);
+        let clamped = page.min(self.covers.max_page());
         if self.covers.page != clamped {
             self.covers.page = clamped;
             self.stage_scroll.set_offset(gpui::Point::default());
@@ -145,20 +153,24 @@ impl AlbumsPane {
 
     pub(crate) fn queue_thumbnails(&mut self, cx: &mut Context<'_, Self>) {
         self.covers.tile_generation = self.covers.tile_generation.wrapping_add(1);
-        let target = self.covers.target;
-        let wanted: HashSet<&str> = self
+        let mut wanted = HashSet::new();
+        self.covers.thumbnail_queue = self
             .covers
-            .focused
-            .targets()
-            .find(|album| Some(album.start_year) == target)
-            .map_or_default(|album| {
-                album
-                    .cells
+            .current()
+            .into_iter()
+            .flat_map(|album| {
+                // The queue pops from the end, so an off-page saved cover loads first.
+                self.covers
+                    .page_slice(album)
+                    .2
                     .iter()
-                    .map(|cell| cell.pid.as_str())
-                    .chain(album.cover_cell.as_ref().map(|cell| cell.pid.as_str()))
-                    .collect()
-            });
+                    .rev()
+                    .chain(&album.cover_cell)
+            })
+            .filter(|cell| wanted.insert(cell.pid.clone()))
+            .filter(|cell| !matches!(self.covers.thumbnails.get(&cell.pid), Some(Some(_))))
+            .cloned()
+            .collect();
         for (_, image) in self
             .covers
             .thumbnails
@@ -168,27 +180,6 @@ impl AlbumsPane {
                 cx.drop_image(image, None);
             }
         }
-        self.covers.thumbnail_queue = self.covers.current().map_or_else(Vec::new, |album| {
-            let (_, _, visible) = self.covers.page_slice(album);
-            let mut queued_pids = HashSet::new();
-            let mut queue: Vec<_> = visible
-                .iter()
-                .rev()
-                .filter(|cell| {
-                    !self.covers.thumbnails.contains_key(&cell.pid)
-                        && queued_pids.insert(cell.pid.as_str())
-                })
-                .cloned()
-                .collect();
-            if let Some(saved) = &album.cover_cell
-                && !self.covers.thumbnails.contains_key(&saved.pid)
-                && queued_pids.insert(saved.pid.as_str())
-            {
-                // Push last so `pop()` loads an off-grid saved cover first.
-                queue.push(saved.clone());
-            }
-            queue
-        });
         self.next_thumbnail(cx);
     }
 
@@ -252,6 +243,8 @@ impl AlbumsPane {
         self.dismiss_review(cx);
         self.clear_cover_notice();
         self.covers.picking = true;
+        let generation_at_pick = self.covers.generation;
+        let workspace_at_pick = self.workspace_generation;
         let focus_at_pick = self.covers.focus_name.clone();
         let target_at_pick = self.covers.target;
         let picker = self.runtime.picker();
@@ -265,7 +258,12 @@ impl AlbumsPane {
                 match result {
                     Ok((target, roster)) => {
                         pane.covers.roster = roster;
-                        if pane.covers.focus_name == focus_at_pick
+                        // The pick is durable, but only its original gallery may advance.
+                        if pane.workspace_active
+                            && pane.workspace_generation == workspace_at_pick
+                            && pane.stage == Stage::Covers
+                            && pane.covers.generation == generation_at_pick
+                            && pane.covers.focus_name == focus_at_pick
                             && pane.covers.target == target_at_pick
                         {
                             pane.advance_cover(window, cx);
@@ -312,10 +310,7 @@ impl AlbumsPane {
             .filter(|album| matches_query(album, &q))
             .skip_while(|album| Some(&album.name) != self.selected.as_ref())
             .skip(1)
-            .find(|album| {
-                (self.filter != RailFilter::Overrides || album.overrides.has_overrides())
-                    && !picked.contains(album.name.as_str())
-            });
+            .find(|album| !picked.contains(album.name.as_str()));
         if let Some(next) = next {
             self.select(Some(next.name.clone()), window, cx);
         }
@@ -418,32 +413,36 @@ impl AlbumsPane {
 fn read_focused(
     picker: &w2g_sync::maint::cover_picker::PickerState,
     name: &str,
+    stage: Stage,
 ) -> Result<FocusedCovers, w2g_sync::maint::cover_picker::CoverError> {
     let db = ReadOnlyDb::open_for(&picker.db_path, "studio-cover-binding")?;
-    let album_num = db.album_num_for_name(name)?;
-    let primary_id = db.get_album_id(name)?.filter(|id| !id.trim().is_empty());
-    let shard_ids = db
-        .get_album_shards(name)?
-        .into_iter()
-        .filter(|s| !s.album_id.trim().is_empty())
-        .map(|s| (s.start_year, s.album_id))
-        .collect();
-    let applied_covers = album_num
-        .map(|num| db.query_album_covers(Some(num)))
-        .transpose()?
-        .unwrap_or_default()
+    let mut focus = FocusedCovers {
+        album_num: db.album_num_for_name(name)?,
+        primary_id: db.get_album_id(name)?.filter(|id| !id.trim().is_empty()),
+        ..Default::default()
+    };
+    let Some(num) = focus.album_num else {
+        return Ok(focus);
+    };
+    let covers = match stage {
+        Stage::Profile => db.query_album_cover(num, i32::MIN)?.into_iter().collect(),
+        Stage::Covers => {
+            focus.shard_ids = db
+                .get_album_shards(name)?
+                .into_iter()
+                .filter(|s| !s.album_id.trim().is_empty())
+                .map(|s| (s.start_year, s.album_id))
+                .collect();
+            focus.picker = albums_payload(&db, Some(name), 0)?;
+            db.query_album_covers(Some(num))?
+        }
+    };
+    focus.applied_covers = covers
         .into_iter()
         .filter_map(|r| {
             let (album, cover) = r.confirmed_cover_receipt()?;
             Some((r.start_year, (album.to_owned(), cover.to_owned())))
         })
         .collect();
-    let picker = picker.albums_blocking(Some(name))?;
-    Ok(FocusedCovers {
-        album_num,
-        primary_id,
-        shard_ids,
-        applied_covers,
-        picker,
-    })
+    Ok(focus)
 }

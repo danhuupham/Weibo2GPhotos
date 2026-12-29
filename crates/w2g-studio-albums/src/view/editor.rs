@@ -3,12 +3,13 @@ use crate::view::{button, segments};
 use crate::{AlbumDraft, AlbumsPane, TriBool};
 use gpui::prelude::*;
 use gpui::{Context, Div, Window, div, rems};
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::accordion::Accordion;
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_component::{ActiveTheme as _, IconName};
 use w2g_studio_core::input::studio_input;
 use w2g_studio_core::locale::tr;
-use w2g_studio_core::theme::{card_surface, empty_state, section_title};
+use w2g_studio_core::theme::{card_hover_surface, card_surface, empty_state, section_title};
 
 fn profile_section(id: &'static str, cx: &gpui::App) -> GroupBox {
     GroupBox::new().id(id).outline().content_style(
@@ -41,28 +42,11 @@ impl AlbumsPane {
             profile_section("album-profile-destination", cx).child(self.render_binding(window, cx))
         });
         let screening_open = self.screening_open;
-        let has_overrides = self.draft.has_screening_overrides();
-        let screening_toggle = div().flex().items_center().child(
-            Button::new("profile-toggle-screening")
-                .ghost()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .icon(if screening_open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .label(if !screening_open && has_overrides {
-                    tr("Screening and favorites · Custom")
-                } else {
-                    tr("Screening and favorites")
-                })
-                .aria_expanded(screening_open)
-                .debug_selector(|| "profile-toggle-screening".into())
-                .on_click(cx.listener(|pane, _, _, cx| {
-                    pane.screening_open = !pane.screening_open;
-                    cx.notify();
-                })),
-        );
+        let screening_title = if !screening_open && self.draft.has_screening_overrides() {
+            tr("Screening and favorites · Custom")
+        } else {
+            tr("Screening and favorites")
+        };
         let profile = profile_section("album-profile-local", cx)
             .child(section_title(if self.creating {
                 tr("Create album profile")
@@ -81,16 +65,40 @@ impl AlbumsPane {
             )
             .child(name_han)
             .child(uids);
-        let screening = profile_section("album-profile-screening", cx)
-            .child(screening_toggle)
-            .when(screening_open, |form| {
+        let screening = Accordion::new("album-profile-screening")
+            .h_auto()
+            .flex_none()
+            .item(|item| {
+                let item = item
+                    .bg(card_surface(cx))
+                    .hover(|style| style.bg(card_hover_surface(cx)))
+                    .open(screening_open)
+                    .accessibility_id("profile-toggle-screening")
+                    .accessibility_label(screening_title)
+                    .title(
+                        div()
+                            .debug_selector(|| "profile-toggle-screening".into())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(screening_title),
+                    );
+                if !screening_open {
+                    return item;
+                }
                 let screening = fields(&[Field::Face, Field::Ratio, Field::Multi], window, cx);
                 let favorites = fields(&[Field::Favorite, Field::Aspects], window, cx);
-                form.child(
+                item.content_style(
+                    gpui::StyleRefinement::default()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .pb_3(),
+                )
+                .child(
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_6()
+                        .gap_3()
                         .child(self.render_choice(
                             "solo",
                             tr("Solo portraits only"),
@@ -108,7 +116,11 @@ impl AlbumsPane {
                 )
                 .child(screening)
                 .child(favorites)
-            });
+            })
+            .on_toggle_click(cx.listener(|pane, open: &[usize], _, cx| {
+                pane.screening_open = !open.is_empty();
+                cx.notify();
+            }));
         div()
             .flex()
             .flex_col()
@@ -203,6 +215,9 @@ impl AlbumsPane {
         div()
             .flex()
             .flex_col()
+            .flex_1()
+            .min_w(rems(14.))
+            .max_w_full()
             .items_start()
             .gap_1()
             .text_sm()
