@@ -65,9 +65,9 @@ impl AlbumsPane {
         );
         let profile = profile_section("album-profile-local", cx)
             .child(section_title(if self.creating {
-                tr("Create local profile")
+                tr("Create album profile")
             } else {
-                tr("Edit local profile")
+                tr("Edit album profile")
             }))
             .child(
                 div()
@@ -76,7 +76,7 @@ impl AlbumsPane {
                     .child(if self.creating {
                         tr("Choose an unused title. Creating this profile does not change Google Photos.")
                     } else {
-                        tr("Saving edits only the local profile. The UID list replaces all current Weibo sources; verify every UID before saving.")
+                        tr("Edits affect only this album profile. The new UID list replaces all of its Weibo sources.")
                     }),
             )
             .child(name_han)
@@ -149,14 +149,14 @@ impl AlbumsPane {
         div().child(
             empty_state(
                 IconName::FolderOpen,
-                tr("No albums yet"),
-                tr("Create a local album profile with a title and Weibo UIDs to get started."),
+                tr("No album profiles yet"),
+                tr("Give the album profile a title and add its Weibo UIDs."),
                 cx,
             )
             .child(
                 button(
                     "empty-create-album",
-                    tr("Create your first album"),
+                    tr("Create your first album profile"),
                     !self.writing,
                     false,
                     cx,
@@ -281,7 +281,7 @@ impl AlbumsPane {
                 this.child(div().flex_1()).child(
                     button(
                         "remove-profile",
-                        tr("Remove local profile…"),
+                        tr("Remove album profile…"),
                         self.can_remove_profile(),
                         false,
                         cx,

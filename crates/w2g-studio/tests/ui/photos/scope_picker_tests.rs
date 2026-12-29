@@ -383,6 +383,6 @@ fn deferred_picker_feedback_uses_the_studio_language(cx: &mut TestAppContext) {
     assert!(!toolbar.contains("Retry choices"));
     open(cx, Picker::Album);
     let failed = tree(cx);
-    assert!(failed.contains("Không tải được lựa chọn."));
-    assert!(!failed.contains("Could not load local choices."));
+    assert!(failed.contains("Không tải được tùy chọn lọc."));
+    assert!(!failed.contains("Could not load filter options."));
 }

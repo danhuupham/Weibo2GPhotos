@@ -7,6 +7,7 @@ struct MockFeedWeibo {
     followed_uids: Mutex<HashSet<String>>,
     wall_uids_called: Mutex<Vec<String>>,
     feed_calls: AtomicUsize,
+    profile_calls: AtomicUsize,
 }
 
 impl MockFeedWeibo {
@@ -24,6 +25,7 @@ impl MockFeedWeibo {
             followed_uids: Mutex::new(followed.into_iter().collect()),
             wall_uids_called: Mutex::new(Vec::new()),
             feed_calls: AtomicUsize::new(0),
+            profile_calls: AtomicUsize::new(0),
         }
     }
 }
@@ -43,6 +45,7 @@ impl WeiboClientOps for MockFeedWeibo {
     }
 
     fn get_user_by_uid(&self, uid: &str) -> Result<User, WeiboError> {
+        self.profile_calls.fetch_add(1, Ordering::SeqCst);
         self.inner.get_user_by_uid(uid)
     }
 
@@ -469,4 +472,47 @@ fn fast_feed_checks_saved_cursors_dirty_and_unfollowed_without_touching_clean_ti
             posted_ts: now - 20,
         })
     );
+}
+
+#[test]
+fn completed_wall_refreshes_old_names_only_from_matching_weibo_accounts() {
+    let now = jiff::Timestamp::now().as_second();
+    let stale = now - 8 * 86_400;
+    let cases = [
+        ("Old name", "100", "Renamed", stale, "Renamed", 1),
+        ("Old name", "200", "Wrong account", stale, "Old name", 1),
+        ("Old name", "100", "", stale, "Old name", 1),
+        ("Old name", "100", "Later", now, "Old name", 0),
+        ("", "100", "", stale, "", 1),
+    ];
+    for (cached, returned_uid, name, last_wall_check, expected, calls) in cases {
+        let dir = TempDir::new().unwrap();
+        let mut seeded = seed_completed_uids(dir.path(), &["100".into()], last_wall_check, 0.0);
+        let db = Arc::clone(&seeded.db);
+        db.discovery.set_user_screen_name("100", cached).unwrap();
+        seeded.tracks[0].screen_name = cached.to_owned();
+        let weibo = Arc::new(MockFeedWeibo::default());
+        weibo.inner.users.lock().unwrap().insert(
+            "100".into(),
+            Ok(User {
+                id: returned_uid.into(),
+                screen_name: name.into(),
+                ..User::default()
+            }),
+        );
+        let (ctx, batches) = build_feed_ctx(
+            seeded,
+            Arc::clone(&weibo),
+            None,
+            true,
+            FeedDiscoveryConfig::default(),
+        );
+        run_discovery_worker(&ctx, 0.0);
+        batches.close(Duration::from_secs(5));
+        assert_eq!(
+            db.discovery.get_user_state("100").unwrap().screen_name,
+            expected
+        );
+        assert_eq!(weibo.profile_calls.load(Ordering::SeqCst), calls);
+    }
 }

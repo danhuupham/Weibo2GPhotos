@@ -84,6 +84,12 @@ pub trait RpcBackend: Send + Sync {
         Err(RpcError::Other("unimplemented in mock".to_owned()))
     }
 
+    /// Observe the exact first collection page without transport retry or token replay.
+    /// Deterministic custom backends may serve the observation from their existing fixture.
+    fn observe_collection(&self, album_id: &str) -> Result<serde_json::Value, RpcError> {
+        self.get_collection_page(album_id, "")
+    }
+
     fn set_collection_cover(
         &self,
         _album_id: &str,
@@ -229,6 +235,10 @@ impl RpcBackend for RpcApi {
         page_token: &str,
     ) -> Result<serde_json::Value, RpcError> {
         Self::get_collection_page(self, album_id, page_token)
+    }
+
+    fn observe_collection(&self, album_id: &str) -> Result<serde_json::Value, RpcError> {
+        Self::observe_collection(self, album_id)
     }
 
     fn set_collection_cover(

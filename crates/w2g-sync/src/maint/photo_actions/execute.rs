@@ -371,12 +371,31 @@ fn execute_live_groups(
                             ("error", LogFieldValue::from(db_err.to_string())),
                         ],
                         &format!(
-                            "Remote {} succeeded for {} photo(s) but state.sqlite3 persistence failed; those rows still look unchanged locally.",
+                            "Google Photos acknowledged a {} batch containing {} key(s), but its local checkpoint failed.",
                             action.as_str(),
                             keys.len()
                         ),
                     );
-                    return Err(MaintError::from(db_err));
+                    // The RPC returned success for the batch, not for each item. Preserve
+                    // earlier committed receipts, distinguish the uncommitted batch, and
+                    // stop here. Do not replay mutations or report unsent groups as applied.
+                    let cause = db_err.to_string();
+                    for (_, indices) in chunk {
+                        for &idx in indices {
+                            let item = &mut prepared.items[idx];
+                            item.outcome = PhotoActionOutcome::AcknowledgedUnrecorded;
+                            item.status = None;
+                            item.reason = Some(cause.clone());
+                        }
+                    }
+                    for (_, indices) in &prepared.eligible_groups[end..] {
+                        for &idx in indices {
+                            let item = &mut prepared.items[idx];
+                            item.outcome = PhotoActionOutcome::Skipped;
+                            item.reason = Some("not_sent_after_checkpoint_failure".to_owned());
+                        }
+                    }
+                    break;
                 }
                 persisted += keys.len();
                 let next_status = match action {
@@ -435,7 +454,7 @@ fn summarize_items(
             PhotoActionOutcome::Applied => applied += 1,
             PhotoActionOutcome::DryRunEligible => {}
             PhotoActionOutcome::Skipped => skipped += 1,
-            PhotoActionOutcome::Failed => failed += 1,
+            PhotoActionOutcome::Failed | PhotoActionOutcome::AcknowledgedUnrecorded => failed += 1,
         }
     }
     PhotoActionSummary {

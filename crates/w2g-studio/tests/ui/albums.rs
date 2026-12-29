@@ -411,7 +411,7 @@ fn first_saved_profile_reviews_binding_and_preview_without_starting_sync(cx: &mu
         .album_num_for_name(FIRST)
         .unwrap()
         .expect("new saved profile");
-    check_album_receipt(cx, Language::En, "Saved local album profile.");
+    check_album_receipt(cx, Language::En, "Album profile saved.");
     let saved = w2g_db::db_version_token(&db.db_path);
     let profiles = [(FIRST, SOURCE), (PEER, PEER_SOURCE)]
         .map(|(name, uid)| w2g_core::config_profiles::AlbumEntry::new(name, vec![uid.to_owned()]));
@@ -422,7 +422,7 @@ fn first_saved_profile_reviews_binding_and_preview_without_starting_sync(cx: &mu
     click_album_action(cx, "album-confirm-cancel").expect("cancel first binding");
     assert!(!pane.read_with(cx, |pane, _| pane.confirmation.is_some() || pane.writing));
     remote.assert_reads(&[]);
-    check_album_receipt(cx, Language::En, "Saved local album profile.");
+    check_album_receipt(cx, Language::En, "Album profile saved.");
     assert!(db.albums.get_album_id(FIRST).unwrap().is_none());
     assert_eq!(w2g_db::db_version_token(&db.db_path), saved);
     assert!(profile_journey_has_no_photo_work(&db, &observed).unwrap());

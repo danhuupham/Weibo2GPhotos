@@ -448,9 +448,17 @@ fn render_action_text(summary: &PhotoActionSummary, out: &mut dyn Write) -> Resu
         summary.skipped,
         summary.failed
     )?;
+    let unrecorded = summary.acknowledged_unrecorded();
+    if unrecorded != 0 {
+        writeln!(
+            out,
+            "Google Photos acknowledged the batch, but the local checkpoint failed. Individual remote changes are unconfirmed. Selected entries in this batch: {unrecorded}. Check Google Photos and the local library before retrying."
+        )?;
+    }
     for item in &summary.items {
         let outcome = match item.outcome {
             PhotoActionOutcome::Applied => "applied",
+            PhotoActionOutcome::AcknowledgedUnrecorded => "acknowledged_unrecorded",
             PhotoActionOutcome::DryRunEligible => "eligible",
             PhotoActionOutcome::Skipped => "skipped",
             PhotoActionOutcome::Failed => "failed",

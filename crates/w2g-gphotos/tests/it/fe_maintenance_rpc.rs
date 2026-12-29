@@ -377,6 +377,165 @@ fn trash_listing_completes_at_page_cap_only_with_a_terminal_page() {
 }
 
 #[test]
+fn inspect_saved_destination_reads_one_exact_page_and_rejects_unknown_shape() {
+    let transport = MockFeTransport::new(|_, url, _, body| {
+        assert_eq!(
+            url, PHOTOS_FE_GET_COLLECTION_URL,
+            "no mutations, account catalog or other endpoints"
+        );
+        let request: Value = serde_json::from_slice(body).unwrap();
+        assert!(request[1].is_null(), "no second page requested");
+        Ok(json_ok(
+            url,
+            &match request[0].as_str().unwrap() {
+                "readable" => {
+                    let mut info = vec![Value::Null; 41];
+                    info[40] = json!("actual-remote-photo-id");
+                    json!([null, [], "a-second-page-exists", info])
+                }
+                "no-cover" => json!([null, []]),
+                "blank-cover" => {
+                    let mut info = vec![Value::Null; 41];
+                    info[40] = json!(" ");
+                    json!([null, [], null, info])
+                }
+                "malformed" => json!([null, null, null, []]),
+                _ => panic!("unexpected destination"),
+            },
+        ))
+    });
+    let client = mock_client(Arc::clone(&transport));
+    assert_eq!(
+        client
+            .inspect_album_destination("readable")
+            .unwrap()
+            .as_deref(),
+        Some("actual-remote-photo-id")
+    );
+    assert_eq!(client.inspect_album_destination("no-cover").unwrap(), None);
+    assert_eq!(
+        client.inspect_album_destination("blank-cover").unwrap(),
+        None
+    );
+    assert!(matches!(
+        client.inspect_album_destination("malformed"),
+        Err(RpcError::WireDecode(_))
+    ));
+    assert_eq!(transport.calls().len(), 4);
+}
+
+#[test]
+fn destination_observation_honors_rate_limits_without_replaying_auth_or_collection() {
+    for (limited_url, status) in [
+        (w2g_gphotos::rpc::transport::AUTH_TOKEN_URL, 429),
+        (PHOTOS_FE_GET_COLLECTION_URL, 429),
+        (w2g_gphotos::rpc::transport::AUTH_TOKEN_URL, 503),
+        (PHOTOS_FE_GET_COLLECTION_URL, 503),
+    ] {
+        let mut attempts = 0;
+        let transport = MockFeTransport::new(move |_, url, _, body| {
+            assert_eq!(url, limited_url);
+            if url == PHOTOS_FE_GET_COLLECTION_URL {
+                let request: Value = serde_json::from_slice(body).unwrap();
+                assert_eq!(request, json!(["saved", null, null, null, 1]));
+            }
+            attempts += 1;
+            Ok(if attempts == 1 {
+                HttpResponse {
+                    status,
+                    url: url.to_owned(),
+                    headers: vec![("Retry-After".into(), "300".into())],
+                    body: Vec::new(),
+                }
+            } else {
+                // A sentinel response must remain unread: a retry could hide the throttle.
+                json_ok(url, &json!([null, []]))
+            })
+        });
+        let client = if limited_url == PHOTOS_FE_GET_COLLECTION_URL {
+            mock_client(Arc::clone(&transport))
+        } else {
+            let pairs: Vec<(&str, &str)> = REQUIRED_AUTH_KEYS.iter().map(|&k| (k, "v")).collect();
+            let auth_data = encode_auth_pairs(&pairs);
+            let api = RpcApi::with_transport(
+                &auth_data,
+                "",
+                "en_US",
+                30,
+                transport.clone(),
+                ApiEndpoints::default(),
+            );
+            Client::with_backend(&auth_data, Arc::new(api))
+        };
+        let error = client.inspect_album_destination("saved").unwrap_err();
+        assert!(
+            matches!(
+                error,
+                RpcError::HttpStatus {
+                    status: actual_status,
+                    retry_after: Some(300.),
+                    ..
+                } if status == actual_status
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            transport.calls().len(),
+            1,
+            "no automatic retry of {status} at {limited_url}"
+        );
+    }
+}
+
+#[test]
+fn destination_observation_does_not_replay_401_but_sync_verification_still_retries() {
+    let transport = MockFeTransport::new(|_, url, _, _| {
+        assert_eq!(
+            url, PHOTOS_FE_GET_COLLECTION_URL,
+            "must not refresh a rejected token automatically"
+        );
+        Ok(HttpResponse {
+            status: 401,
+            url: url.to_owned(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+    });
+    let client = mock_client(Arc::clone(&transport));
+    assert!(matches!(
+        client.inspect_album_destination("saved"),
+        Err(RpcError::GoogleAuthExpired {
+            status_code: Some(401),
+            ..
+        })
+    ));
+    assert_eq!(transport.calls().len(), 1);
+
+    let mut attempts = 0;
+    let transport = MockFeTransport::new(move |_, url, _, _| {
+        assert_eq!(url, PHOTOS_FE_GET_COLLECTION_URL);
+        attempts += 1;
+        Ok(if attempts == 1 {
+            HttpResponse {
+                status: 429,
+                url: url.to_owned(),
+                headers: vec![("Retry-After".into(), "0".into())],
+                body: Vec::new(),
+            }
+        } else {
+            json_ok(url, &json!([null, []]))
+        })
+    });
+    let client = mock_client(Arc::clone(&transport));
+    client.verify_album_destination("saved").unwrap();
+    assert_eq!(
+        transport.calls().len(),
+        2,
+        "existing sync verification retains transport retry"
+    );
+}
+
+#[test]
 fn collections_cover_lookup_update_and_sort_order() {
     let transport = MockFeTransport::new(|_m, url, _h, body| {
         let v: Value = serde_json::from_slice(body).unwrap();

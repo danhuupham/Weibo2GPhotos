@@ -99,6 +99,13 @@ pub enum NoticeText {
     CredentialSaved(&'static str),
     CredentialCleared(&'static str),
     SyncAccepted(SyncAck),
+    PhotoCheckpointFailure {
+        recorded: usize,
+        unrecorded: usize,
+        failed_other: usize,
+        skipped: usize,
+        detail: Option<String>,
+    },
     PhotoAction {
         kind: w2g_sync::maint::photo_actions::PhotoActionKind,
         applied: usize,
@@ -130,6 +137,23 @@ impl NoticeText {
                 message("Cleared {} credential from this computer.", &[service])
             }
             Self::SyncAccepted(ack) => ack.label().to_owned(),
+            Self::PhotoCheckpointFailure {
+                recorded,
+                unrecorded,
+                failed_other,
+                skipped,
+                detail,
+            } => {
+                let mut text = message(
+                    "Google Photos acknowledged the batch, but the local checkpoint failed. Individual remote changes are unconfirmed. Selected entries in this batch: {}; recorded earlier: {}; other failures: {}; skipped: {}. Check Google Photos and the local library before retrying.",
+                    &[unrecorded, recorded, failed_other, skipped],
+                );
+                if let Some(detail) = detail {
+                    text.push_str(" • ");
+                    text.push_str(detail);
+                }
+                text
+            }
             Self::PhotoAction {
                 kind,
                 applied,

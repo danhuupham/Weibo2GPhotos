@@ -60,7 +60,7 @@ async fn check_cancel_pending_preview(
     cx.run_until_parked();
     window.update(&mut cx, |pane, window, cx| {
         pane.show_album("Fixture".to_owned(), window, cx);
-        pane.notice = Some(Ok(AlbumReceipt::Label("Saved local album profile.")));
+        pane.notice = Some(Ok(AlbumReceipt::Label("Album profile saved.")));
     })?;
     click_album_action(&mut cx, "preview-selected-album")?;
     assert!(window.read_with(&cx, |pane, _| pane.notice.is_none()
@@ -180,8 +180,8 @@ fn saved_album_and_raw_command_failures_survive_language_changes(cx: &mut TestAp
         pane.set_field(Field::Uids, "654321", window, cx);
     });
     click_album_action(cx, "save-profile").expect("save the valid local profile");
-    check_album_receipt(cx, Language::En, "Saved local album profile.");
-    check_album_receipt(cx, Language::Vi, "Đã lưu hồ sơ album trên máy.");
+    check_album_receipt(cx, Language::En, "Album profile saved.");
+    check_album_receipt(cx, Language::Vi, "Đã lưu hồ sơ album.");
 
     albums.update(cx, |pane, _| {
         pane.preview = Arc::new(|_, _, _, cx| {
@@ -211,15 +211,14 @@ fn saved_album_and_raw_command_failures_survive_language_changes(cx: &mut TestAp
         pane.preview = Arc::new(|_, _, _, cx| {
             cx.background_spawn(async { Err(BackendError::internal("Check cancelled.")) })
         });
-        pane.start_sync =
-            Arc::new(|_, _| Err(BackendError::unavailable("Saved local album profile.")));
+        pane.start_sync = Arc::new(|_, _| Err(BackendError::unavailable("Album profile saved.")));
     });
     click_album_action(cx, "preview-selected-album").expect("review saved profile");
     check_album_receipt(cx, Language::Vi, "Check cancelled.");
     check_album_receipt(cx, Language::En, "Check cancelled.");
     click_album_action(cx, "sync-selected-album").expect("request scoped sync once");
-    check_album_receipt(cx, Language::Vi, "Saved local album profile.");
-    check_album_receipt(cx, Language::En, "Saved local album profile.");
+    check_album_receipt(cx, Language::Vi, "Album profile saved.");
+    check_album_receipt(cx, Language::En, "Album profile saved.");
 }
 
 #[gpui::test]

@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(details.kind, JobOutcomeKind::ApplyIncomplete);
         assert_eq!(
             summary,
-            "Search: search was stopped; no search-driven changes were made. 3 matches observed in scanned sources. Unavailable: search was stopped.; Archive: Trashed 2 of 2 uploaded Archive item(s) (10 total remote)"
+            "Search: search was stopped; no search-driven changes were made. 3 matches observed in scanned sources. Unavailable: search was stopped.; Archive: Trashed 2 of 2 uploaded Archive item(s) (10 listed in Google Photos Archive)"
         );
         let display = local_summary.0.render(|key| match key {
             "Search: {}; Archive: {}" => "S: {}; A: {}",
@@ -350,7 +350,9 @@ mod tests {
                 "NO WRITES ({})."
             }
             "Unavailable: {}." => "MISSING: {}.",
-            "Trashed {} of {} uploaded Archive item(s) ({} total remote)" => "TRASH {}/{}/{}",
+            "Trashed {} of {} uploaded Archive item(s) ({} listed in Google Photos Archive)" => {
+                "TRASH {}/{}/{}"
+            }
             _ => key,
         });
         assert_eq!(

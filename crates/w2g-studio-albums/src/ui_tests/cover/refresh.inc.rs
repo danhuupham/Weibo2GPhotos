@@ -192,8 +192,8 @@ fn pending_cover_tiles_keep_reviewed_identity_without_activation(cx: &mut TestAp
     let tree: serde_json::Value = serde_json::from_str(&tree).expect("parse cover tree");
     let nodes = tree["nodes"].as_object().expect("nodes");
     for (label, toggled) in [
-        ("Cover candidate 1: local pick", "True"),
-        ("Cover candidate 2: pick locally", "False"),
+        ("Cover candidate 1: selected", "True"),
+        ("Cover candidate 2: select as cover", "False"),
     ] {
         let mut matches = nodes
             .values()
@@ -354,7 +354,7 @@ fn album_skeletons_only_replace_missing_content_and_leave_controls_in_place(
     for (id, label) in [
         ("album-roster-loading", "Loading albums…"),
         ("cover-candidates-loading", "Loading cover candidates…"),
-        ("cover-binding-loading", "Checking saved destination…"),
+        ("cover-binding-loading", "Reading saved destination…"),
     ] {
         let element = format!("{:?}", ElementId::from(id));
         assert!(

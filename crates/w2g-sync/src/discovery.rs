@@ -62,6 +62,7 @@ pub struct DiscoveryState {
     pub seen_pids: HashSet<String>,
     pub initial_discovery_completed: bool,
     pub resume_cursor: Option<String>,
+    pub(crate) previous_wall_check: Option<i64>,
     pub total_pages_fetched: u64,
     pub total_new_posts: usize,
     pub total_new_photos: usize,

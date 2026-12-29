@@ -59,6 +59,7 @@ pub fn open_discovery_state(
         seen_pids,
         initial_discovery_completed,
         resume_cursor: user_state.discovery_cursor,
+        previous_wall_check: user_state.last_checked_ts,
         total_pages_fetched: 0,
         total_new_posts: 0,
         total_new_photos: 0,
@@ -134,8 +135,24 @@ pub(crate) fn fetch_post_detail_with_client(
     .map_err(|err| map_weibo_retry_err(err, "Post fetch interrupted"))
 }
 
-fn fetch_post_detail_retried(env: &DiscoveryEnv<'_>, post_id: &str) -> Result<Post, SyncError> {
-    fetch_post_detail_with_client(env.weibo, post_id, env.stop_event, env.sleep_enabled)
+fn fetch_wall_post(env: &DiscoveryEnv<'_>, uid: &str, post_id: &str) -> Result<Post, SyncError> {
+    let post =
+        fetch_post_detail_with_client(env.weibo, post_id, env.stop_event, env.sleep_enabled)?;
+    // A wall can omit the author; an explicit, contradictory author is not this UID's post.
+    if !post.user_id.is_empty() && post.user_id != uid {
+        return Err(SyncError::Validation(format!(
+            "Post {post_id} belongs to UID {}, not requested UID {uid}",
+            post.user_id
+        )));
+    }
+    // The wall may name a post by its numeric MID or its case-sensitive base62 mblogid.
+    if post.id != post_id && (post.bid.is_empty() || post.bid != post_id) {
+        return Err(SyncError::Validation(format!(
+            "Post detail for {post_id} returned a different post ({})",
+            post.id
+        )));
+    }
+    Ok(post)
 }
 
 /// Retry previously failed discovery post IDs before paging the wall.
@@ -167,7 +184,7 @@ pub fn retry_discovery_failures(
             state.status = DiscoveryStatus::Interrupted;
             break;
         }
-        match fetch_post_detail_retried(env, &post_id) {
+        match fetch_wall_post(env, &state.uid, &post_id) {
             Ok(post) => {
                 let pending = collect_unseen_pending(env.db, &post, state, &mut batch_seen_pids)?;
                 let rec = post_record_from_post(&post, PostStatus::Pending);
@@ -328,7 +345,7 @@ fn hydrate_wall_page(
             }
         }
 
-        match fetch_post_detail_retried(env, pid_id) {
+        match fetch_wall_post(env, &progress.uid, pid_id) {
             Ok(post) => {
                 let unseen = collect_unseen_pending(env.db, &post, progress, &mut page_seen_pids)?;
                 stats.posts_checked += 1;

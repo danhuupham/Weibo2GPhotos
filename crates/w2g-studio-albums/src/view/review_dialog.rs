@@ -139,7 +139,7 @@ impl AlbumsPane {
             ),
             Confirmation::Discard { .. } => tr("Discard unsaved profile changes?").to_owned(),
             Confirmation::Remove { name, .. } => message(
-                "Remove local profile “{}”? Uploaded history and Google Photos items stay unchanged.",
+                "Remove album profile “{}”? Upload history and photos on Google Photos will be kept.",
                 &[&name],
             ),
             Confirmation::ApplyCovers { scope, force, .. } => {
@@ -148,14 +148,11 @@ impl AlbumsPane {
                     |scope| message("to saved Google Photos destinations for “{}”, including its year collections", &[&scope.name()]),
                 );
                 let force_note = if *force {
-                    tr(" This includes picks that were already applied.")
+                    tr(" This includes covers already applied.")
                 } else {
                     ""
                 };
-                message(
-                    "Apply queued cover picks {}?{}",
-                    &[&destination, &force_note],
-                )
+                message("Apply selected covers {}?{}", &[&destination, &force_note])
             }
         }
     }
@@ -190,15 +187,15 @@ impl AlbumsPane {
         };
         opener.focus(window, cx);
         let commit_label = match &confirmation {
-            Confirmation::ApplyCovers { .. } => tr("Apply Covers"),
-            Confirmation::Remove { .. } => tr("Remove local profile"),
+            Confirmation::ApplyCovers { .. } => tr("Apply to Google Photos"),
+            Confirmation::Remove { .. } => tr("Remove album profile"),
             _ => tr("Confirm"),
         };
         let title = match confirmation {
             Confirmation::Bind { .. } => tr("Review destination…"),
             Confirmation::Discard { .. } => tr("Discard unsaved changes?"),
-            Confirmation::Remove { .. } => tr("Remove local profile"),
-            Confirmation::ApplyCovers { .. } => tr("Apply covers…"),
+            Confirmation::Remove { .. } => tr("Remove album profile"),
+            Confirmation::ApplyCovers { .. } => tr("Apply to Google Photos…"),
         };
         let detail = self.review_detail(&confirmation);
         let destructive = matches!(

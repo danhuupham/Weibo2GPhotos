@@ -40,6 +40,15 @@ fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAp
         let last = cx
             .debug_bounds("cover-candidate-18")
             .expect("last tile on page 1");
+        assert_eq!(outside_first.size.width, outside_first.size.height);
+        assert_eq!(outside_first.size, last.size);
+        let image = cx
+            .debug_bounds(COVER_PREVIEW_IMAGE_SELECTOR)
+            .expect("painted image");
+        assert_eq!(
+            image.size.width, image.size.height,
+            "{width}x{height}: image well"
+        );
         if must_fit {
             assert!(
                 last.bottom() <= stage.bottom(),
@@ -49,14 +58,12 @@ fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAp
                 last.right() <= stage.right(),
                 "{width}x{height}: last {last:?} overflows stage right {stage:?}"
             );
+            // Square tiles can fill either axis, but need not fill both.
             assert!(
                 stage.bottom() - last.bottom() < px(COVER_GRID_GAP)
+                    || outside_first.left() - stage.left() < px(COVER_GRID_GAP)
                     || last.size.height == px(MAX_COVER_TILE),
-                "{width}x{height}: unused space below {last:?} in stage {stage:?}"
-            );
-            assert!(
-                outside_first.left() - stage.left() < px(COVER_GRID_GAP),
-                "{width}x{height}: unused space beside {outside_first:?} in stage {stage:?}"
+                "{width}x{height}: unused space on both axes"
             );
             // Switching to page 2 keeps the exact same grid origin and tile size.
             let next = cx.debug_bounds("cover-page-next").expect("Next page");
@@ -78,6 +85,36 @@ fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAp
         }
     }
 
+    // A magnified preview is useful for the saved image outside the sheet,
+    // but dwelling on an ordinary candidate must not cover adjacent photos.
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    for (selector, shows_hint) in [("cover-page-next", true), ("cover-candidate-1", false)] {
+        let target = cx.debug_bounds(selector).expect("visible hover target");
+        cx.simulate_mouse_move(target.center(), None, Modifiers::none());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        let raw = cx.update(|window, app| {
+            window.draw(app).clear(app);
+            window
+                .debug_a11y_tree_json()
+                .expect("active accessibility tree")
+        });
+        let tree: serde_json::Value = serde_json::from_str(&raw).expect("valid accessibility tree");
+        let nodes = tree["nodes"].as_object().expect("painted nodes");
+        assert_eq!(
+            nodes.values().any(|node| node["aria"]["role"] == "Tooltip"),
+            shows_hint,
+            "{selector}: keep the icon-only control hint, not a hover label on photos"
+        );
+        assert!(
+            nodes
+                .values()
+                .any(|node| node["aria"]["label"] == "Cover candidate 1: select as cover")
+        );
+    }
     // Switching from a page-1 cover (pill hidden) to page 2 (pill visible) causes zero layout shift.
     cx.simulate_resize(size(px(1600.), px(900.)));
     cx.run_until_parked();
@@ -156,8 +193,8 @@ fn saved_cover_matches_exact_source_photo_when_media_key_is_shared(cx: &mut Test
         );
     });
     let a11y = cx.update(|window, _| window.debug_a11y_tree_json().expect("a11y tree"));
-    assert!(a11y.contains("Cover candidate 1: pick locally"));
-    assert!(!a11y.contains("Cover candidate 1: local pick"));
+    assert!(a11y.contains("Cover candidate 1: select as cover"));
+    assert!(!a11y.contains("Cover candidate 1: selected"));
 
     // Page 2 must also keep rank-40 in Current cover and not badge rank 25.
     click_cover_control(cx, "cover-page-next");
@@ -345,4 +382,30 @@ fn cover_binding_status_renders_untruncated_at_18px_serif_in_english_and_vietnam
             );
         }
     }
+}
+
+#[gpui::test]
+fn saved_primary_destination_is_actually_probed_when_the_albums_pane_opens(
+    cx: &mut TestAppContext,
+) {
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    let (_home, path, pane, cx) = open_cover_fixture(cx, &[("Synthetic", "810003")]).unwrap();
+    let db = w2g_db::SyncDatabase::open(&path).unwrap();
+    db.albums
+        .set_album_id("Synthetic", "fixture-read-only")
+        .unwrap();
+    // This real DesktopRuntime has an empty in-memory credential store. It must check the
+    // selected saved ID, report that access is unknown, and never contact Google or rebind.
+    let version = w2g_db::db_version_token(&path);
+    pane.update_in(cx, |pane, window, cx| pane.refresh(window, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        pane.read_with(cx, |pane, _| pane.cover_binding_label()),
+        w2g_studio_core::locale::tr("Check Google Photos sign-in")
+    );
+    assert_eq!(
+        db.albums.get_album_id("Synthetic").unwrap().as_deref(),
+        Some("fixture-read-only")
+    );
+    assert_eq!(version, w2g_db::db_version_token(&path));
 }

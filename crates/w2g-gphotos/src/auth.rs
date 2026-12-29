@@ -52,30 +52,45 @@ pub fn extract_gp_auth_email(raw: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// The result of inspecting the required fields on this device, not a provider login.
+pub enum LocalTokenStatus {
+    NotConfigured,
+    MissingFields(Vec<&'static str>),
+    Configured { email: Option<String> },
+}
+
+/// Inspect the saved token without contacting Google or exposing credential values.
+/// Only the optional account identifier and the names of missing fields are returned.
+#[must_use]
+pub fn inspect_gp_auth_locally(raw: &str) -> LocalTokenStatus {
+    if raw.trim().is_empty() {
+        return LocalTokenStatus::NotConfigured;
+    }
+    let mut fields = parse_auth_data_map(raw.trim());
+    let missing = missing_auth_keys(&fields);
+    if missing.is_empty() {
+        LocalTokenStatus::Configured {
+            email: fields.remove("Email").filter(|v| !v.trim().is_empty()),
+        }
+    } else {
+        LocalTokenStatus::MissingFields(missing)
+    }
+}
+
 /// Validate `GP_AUTH_DATA` form-encoded key completeness without making network calls.
 #[must_use]
 pub fn validate_gp_auth_locally(raw: &str) -> (bool, String) {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return (false, "GP_AUTH_DATA not configured".to_owned());
-    }
-    let auth_map = parse_auth_data_map(trimmed);
-    let missing = missing_auth_keys(&auth_map);
-    let email = auth_map
-        .get("Email")
-        .filter(|v| !v.trim().is_empty())
-        .cloned();
-    if missing.is_empty() {
-        let detail = match email {
-            Some(addr) => format!("Token configured ({addr})"),
-            None => "Mobile auth token configured".to_owned(),
-        };
-        (true, detail)
-    } else {
-        (
-            false,
-            format!("GP_AUTH_DATA missing: {}", missing.join(", ")),
-        )
+    match inspect_gp_auth_locally(raw) {
+        LocalTokenStatus::NotConfigured => (false, "GP_AUTH_DATA not configured".to_owned()),
+        LocalTokenStatus::MissingFields(keys) => {
+            (false, format!("GP_AUTH_DATA missing: {}", keys.join(", ")))
+        }
+        LocalTokenStatus::Configured { email: Some(addr) } => {
+            (true, format!("Token configured ({addr})"))
+        }
+        LocalTokenStatus::Configured { email: None } => {
+            (true, "Mobile auth token configured".to_owned())
+        }
     }
 }
 

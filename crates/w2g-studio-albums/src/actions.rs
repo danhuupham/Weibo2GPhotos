@@ -97,7 +97,7 @@ impl AlbumsPane {
                     Ok(view) => {
                         pane.revert(window, cx);
                         pane.set_roster(view, Some(name), window, cx);
-                        pane.notice = Some(Ok(AlbumReceipt::Label("Saved local album profile.")));
+                        pane.notice = Some(Ok(AlbumReceipt::Label("Album profile saved.")));
                         pane.refresh(window, cx);
                     }
                     Err(err) => pane.notice = Some(Err(AlbumProblem::Verbatim(err.message))),
@@ -122,7 +122,7 @@ impl AlbumsPane {
                         pane.revert(window, cx);
                         pane.set_roster(view, None, window, cx);
                         pane.notice = Some(Ok(AlbumReceipt::Label(
-                            "Removed local profile. Google Photos was not changed.",
+                            "Album profile removed. Google Photos was not changed.",
                         )));
                         pane.refresh(window, cx);
                     }

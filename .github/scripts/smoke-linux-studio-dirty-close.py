@@ -22,18 +22,18 @@ PROFILE_LABELS = {
     "en": (
         "Cover",
         "Profile",
-        "Remove local profile…",
-        f"Remove local profile “{ALBUM}”? Uploaded history and Google Photos items stay unchanged.",
+        "Remove album profile…",
+        f"Remove album profile “{ALBUM}”? Upload history and photos on Google Photos will be kept.",
         "Cancel",
-        "Remove local profile",
+        "Remove album profile",
     ),
     "vi": (
         "Ảnh bìa",
         "Hồ sơ",
-        "Xóa hồ sơ trên máy…",
-        f"Xóa hồ sơ “{ALBUM}” trên máy? Lịch sử tải lên và ảnh trên Google Photos vẫn giữ nguyên.",
+        "Xóa hồ sơ album…",
+        f"Xóa hồ sơ album “{ALBUM}”? Lịch sử tải lên và ảnh trên Google Photos sẽ được giữ lại.",
         "Hủy",
-        "Xóa hồ sơ trên máy",
+        "Xóa hồ sơ album",
     ),
 }
 LABELS = {

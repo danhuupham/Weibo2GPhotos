@@ -108,7 +108,7 @@ impl AlbumStatusPane {
         let (title, body) = if self.error.is_some() {
             (
                 tr("Album status unavailable"),
-                tr("Try Refresh to read the local library again."),
+                tr("Select Refresh to read the library database again."),
             )
         } else {
             (
@@ -149,13 +149,20 @@ impl AlbumStatusPane {
             Detail::Closed => return None,
             Detail::Loading => None,
             Detail::Ready(SavedDestination::Unbound) => Some(
-                tr("No Google Photos destination is selected. Choose a destination before uploading.").to_owned(),
+                tr("No Google Photos destination saved in this library.").to_owned(),
+            ),
+            Detail::Ready(SavedDestination::YearsOnly { shard_count }) => Some(message(
+                "Saved year albums: {}. Select a main Google Photos destination before syncing.",
+                &[&shard_count],
+            )),
+            Detail::Ready(SavedDestination::Conflicting) => Some(
+                tr("Conflicting Google Photos destinations in the library database. Review their IDs before syncing.").to_owned(),
             ),
             Detail::Ready(SavedDestination::Saved { shard_count: 0 }) => Some(
-                tr("Destination saved locally. Access is checked before a live sync.").to_owned(),
+                tr("Main Google Photos destination saved in this library.").to_owned(),
             ),
             Detail::Ready(SavedDestination::Saved { shard_count }) => Some(message(
-                "Destination saved locally. Year partitions: {}. Access is checked before a live sync.",
+                "Main Google Photos destination saved in this library. Saved year albums: {}.",
                 &[&shard_count],
             )),
             Detail::Error(err) => Some(message("Could not read the destination: {}", &[&err])),

@@ -280,7 +280,7 @@ impl PhotosPane {
             .pr_4()
             .pt_1()
             .pb_3()
-            .child(eyebrow(tr("LOCAL RECORD"), cx));
+            .child(eyebrow(tr("LIBRARY RECORD"), cx));
         let Some(detail) = detail else {
             return if let Some(error) = &self.loupe.error {
                 panel.child(
@@ -335,7 +335,9 @@ impl PhotosPane {
                             } else {
                                 tr("Set as cover")
                             })
-                            .tooltip(tr("Saves locally and updates Google Photos."))
+                            .tooltip(tr(
+                                "Saves this selection and requests a Google Photos cover update.",
+                            ))
                             .disabled(!can_pick)
                             .track_focus(&scroll.actions[0])
                             .tab_stop(can_pick)
@@ -471,7 +473,7 @@ fn ledger_metadata(detail: &PhotoDetail, cx: &App) -> DescriptionList {
                 .unwrap_or_else(|| none.to_owned()),
         ),
         (
-            tr("Uploaded (local)"),
+            tr("Upload time (device time zone)"),
             p.uploaded_at
                 .as_deref()
                 .and_then(parse_stored_datetime)

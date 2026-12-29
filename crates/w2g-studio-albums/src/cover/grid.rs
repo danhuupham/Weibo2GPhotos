@@ -188,7 +188,6 @@ impl AlbumsPane {
         let unavailable = matches!(thumbnail, Some(None));
         let (pill_label, caption) =
             current_cover_pill_labels(album.cells.len(), &saved.pid, saved_rank, unavailable);
-        let tooltip_caption = SharedString::from(caption.clone());
         let tooltip_image = thumbnail.and_then(|entry| entry.as_ref().map(Arc::clone));
         let content = div()
             .flex()
@@ -261,13 +260,10 @@ impl AlbumsPane {
                 .when(jump_page.is_some(), |wrap| {
                     wrap.debug_selector(|| "cover-current-saved".to_owned())
                 })
-                .tooltip(move |window, cx| {
-                    current_cover_tooltip(
-                        tooltip_image.clone(),
-                        tooltip_caption.clone(),
-                        window,
-                        cx,
-                    )
+                .when_some(tooltip_image, |host, image| {
+                    host.tooltip(move |window, cx| {
+                        current_cover_tooltip(Arc::clone(&image), window, cx)
+                    })
                 })
                 .child(pill),
         )
@@ -298,8 +294,9 @@ impl AlbumsPane {
                         } else {
                             format!("{year}–{}", entry.end_year)
                         };
-                        let picked_label =
-                            entry.picked.then(|| message("{} · local pick", &[&label]));
+                        let picked_label = entry
+                            .picked
+                            .then(|| message("{} · cover selected", &[&label]));
                         let active = self.covers.target == Some(year);
                         button(
                             ("cover-target", idx),
@@ -412,9 +409,8 @@ impl AlbumsPane {
             album_num: album.album_num,
             start_year: album.start_year,
         };
-        let (cols, tile_size) = cover_grid_metrics(available.0, available.1, visible_cells.len());
-        let grid_width =
-            cols as f32 * tile_size.width + cols.saturating_sub(1) as f32 * COVER_GRID_GAP;
+        let (cols, tile_edge) = cover_grid_metrics(available.0, available.1, visible_cells.len());
+        let grid_width = cols as f32 * tile_edge + cols.saturating_sub(1) as f32 * COVER_GRID_GAP;
         let pending = visible_cells
             .iter()
             .position(|cell| !self.covers.thumbnails.contains_key(&cell.pid));
@@ -442,7 +438,7 @@ impl AlbumsPane {
                             album,
                             cell,
                             expected_slot,
-                            tile_size,
+                            tile_edge,
                             pending == Some(idx),
                             cx,
                         )
@@ -455,7 +451,7 @@ impl AlbumsPane {
         album: &PickerAlbum,
         cell: &PickerCell,
         expected_slot: CoverSlotKey,
-        tile_size: gpui::Size<f32>,
+        tile_edge: f32,
         pulse: bool,
         cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
@@ -472,9 +468,9 @@ impl AlbumsPane {
         let tile_id = cover_tile_id(expected_slot, cell);
         let focus = self.covers.tile_focus.get(&tile_id);
         let label = if picked {
-            message("Cover candidate {}: local pick", &[&cell_num])
+            message("Cover candidate {}: selected", &[&cell_num])
         } else {
-            message("Cover candidate {}: pick locally", &[&cell_num])
+            message("Cover candidate {}: select as cover", &[&cell_num])
         };
         let tile = div()
             .relative()
@@ -508,8 +504,7 @@ impl AlbumsPane {
             return div()
                 .id(tile_id)
                 .debug_selector(move || format!("cover-candidate-{cell_num}"))
-                .w(px(tile_size.width))
-                .h(px(tile_size.height))
+                .size(px(tile_edge))
                 .flex_none()
                 .child(tile)
                 .into_any_element();
@@ -523,13 +518,11 @@ impl AlbumsPane {
             .disabled(!can_pick || focus.is_none())
             .ghost()
             .rounded_lg()
-            .w(px(tile_size.width))
-            .h(px(tile_size.height))
+            .size(px(tile_edge))
             .p_0()
             .flex_none()
             .toggled(picked)
-            .accessibility_label(label.clone())
-            .tooltip(label)
+            .accessibility_label(label)
             .debug_selector(move || format!("cover-candidate-{cell_num}"))
             .child(tile)
             .on_click(cx.listener(move |pane, _, window, cx| {
@@ -579,80 +572,57 @@ pub(crate) fn cell_matches_saved_cover(album: &PickerAlbum, cell: &PickerCell) -
 }
 
 fn current_cover_tooltip(
-    image: Option<Arc<RenderImage>>,
-    caption: SharedString,
+    image: Arc<RenderImage>,
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> gpui::AnyView {
     Tooltip::element(move |_, cx| {
         let _palette = paint_scope(cx);
         div()
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .p_1()
-            .max_w(px(220.))
-            .when_some(image.as_ref(), |el, image| {
-                el.child(
-                    div()
-                        .size(px(140.))
-                        .self_center()
-                        .overflow_hidden()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            img(Arc::clone(image))
-                                .size_full()
-                                .aspect_square()
-                                .object_fit(ObjectFit::Cover),
-                        ),
-                )
-            })
+            .size(px(140.))
+            .overflow_hidden()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border)
             .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().popover_foreground)
-                    .whitespace_normal()
-                    .child(caption.clone()),
+                img(Arc::clone(&image))
+                    .size_full()
+                    .aspect_square()
+                    .object_fit(ObjectFit::Cover),
             )
     })
     .build(window, cx)
 }
 
-pub(crate) fn cover_grid_metrics(
-    width: f32,
-    height: f32,
-    count: usize,
-) -> (usize, gpui::Size<f32>) {
+/// Maximize a single square edge for the whole page. If 72px targets cannot
+/// fit vertically, let the stage scroll rather than stretching or shrinking them.
+pub(crate) fn cover_grid_metrics(width: f32, height: f32, count: usize) -> (usize, f32) {
     let count = count.max(1);
     let max_cols = count.min(MAX_COVER_COLUMNS);
-    let mut best: Option<(usize, gpui::Size<f32>)> = None;
+    let track = |available: f32, tracks: usize| {
+        ((available - COVER_GRID_GAP * (tracks - 1) as f32) / tracks as f32).floor()
+    };
+    let mut best = (0, 0.);
     for cols in 1..=max_cols {
-        let rows = count.div_ceil(cols);
-        let tile_w = ((width - COVER_GRID_GAP * (cols - 1) as f32) / cols as f32).floor();
-        let tile_h = ((height - COVER_GRID_GAP * (rows - 1) as f32) / rows as f32).floor();
-        let short = tile_w.min(tile_h);
-        if short < MIN_COVER_TILE {
-            continue;
-        }
-        // Maximize preview area, but keep center crops between 3:4 and 4:3.
-        let long = (short * 4. / 3.).floor().min(MAX_COVER_TILE);
-        let tile = size(tile_w.min(long), tile_h.min(long));
-        if best.is_none_or(|(_, prior)| tile.width * tile.height >= prior.width * prior.height) {
-            best = Some((cols, tile));
+        let edge = track(width, cols)
+            .min(track(height, count.div_ceil(cols)))
+            .min(MAX_COVER_TILE);
+        if edge >= MIN_COVER_TILE && edge >= best.1 {
+            best = (cols, edge);
         }
     }
-    if let Some(found) = best {
-        return found;
+    if best.0 != 0 {
+        return best;
     }
+    let min_cols = if width >= 2. * MIN_COVER_TILE + COVER_GRID_GAP {
+        2.min(max_cols)
+    } else {
+        1
+    };
     let cols = (((width + COVER_GRID_GAP) / (FALLBACK_COVER_TILE + COVER_GRID_GAP)).floor()
         as usize)
-        .clamp(2.min(max_cols), max_cols);
-    let tile = ((width - COVER_GRID_GAP * (cols - 1) as f32) / cols as f32)
-        .floor()
-        .clamp(MIN_COVER_TILE, MAX_COVER_TILE);
-    (cols, size(tile, tile))
+        .clamp(min_cols, max_cols);
+    (cols, track(width, cols).clamp(0., MAX_COVER_TILE))
 }
 
 pub(crate) const COVER_PREVIEW_IMAGE_SELECTOR: &str = "cover-preview-image";
@@ -665,24 +635,24 @@ fn current_cover_pill_labels(
 ) -> (String, String) {
     let pill_label = match saved_rank {
         Some(rank_idx) => message(
-            "Current cover · Page {}",
+            "Selected cover · Page {}",
             &[&(rank_idx / COVER_PAGE_SIZE + 1)],
         ),
         None if cell_count >= COVER_CELL_LIMIT => {
-            message("Current cover · outside top {}", &[&COVER_CELL_LIMIT])
+            message("Selected cover · outside top {}", &[&COVER_CELL_LIMIT])
         }
-        None => tr("Current cover · saved").to_owned(),
+        None => tr("Selected cover").to_owned(),
     };
     let mut caption = match saved_rank {
         Some(rank_idx) => message(
-            "Current cover · Rank #{} on page {} (click to view)",
+            "Selected cover · Rank #{} on page {} (show page)",
             &[&(rank_idx + 1), &(rank_idx / COVER_PAGE_SIZE + 1)],
         ),
         None if cell_count >= COVER_CELL_LIMIT => message(
-            "Current cover · outside top {} · {}",
+            "Selected cover · outside top {} · {}",
             &[&COVER_CELL_LIMIT, &saved_pid],
         ),
-        None => message("Current cover · {}", &[&saved_pid]),
+        None => message("Selected cover · {}", &[&saved_pid]),
     };
     if unavailable {
         caption.push_str(tr(" · preview unavailable"));
@@ -712,7 +682,7 @@ fn current_cover_thumbnail(thumbnail: Option<&Option<Arc<RenderImage>>>, cx: &gp
 }
 
 fn cover_grid_placeholder(available: (f32, f32), cx: &gpui::App) -> Div {
-    let (columns, tile) = cover_grid_metrics(available.0, available.1, COVER_PAGE_SIZE);
+    let (columns, tile_edge) = cover_grid_metrics(available.0, available.1, COVER_PAGE_SIZE);
     let color = cx.theme().skeleton;
     div().w_full().child(
         album_read_status("cover-candidates-loading", tr("Loading cover candidates…"))
@@ -724,8 +694,7 @@ fn cover_grid_placeholder(available: (f32, f32), cx: &gpui::App) -> Div {
             .children((0..columns).map(|column| {
                 div()
                     .flex_none()
-                    .w(px(tile.width))
-                    .h(px(tile.height))
+                    .size(px(tile_edge))
                     .rounded_lg()
                     .overflow_hidden()
                     .when_else(
@@ -743,18 +712,14 @@ pub(crate) fn cover_candidate_preview(
     cx: &gpui::App,
 ) -> Div {
     let content = match thumbnail {
-        Some(Some(image)) => {
-            let image = Arc::clone(image);
-            // Resolve the well before GPUI applies the image's intrinsic aspect ratio.
-            div().child(gpui::container_query(move |well, _, _| {
-                img(image)
-                    .size_full()
-                    .aspect_ratio(well.width / well.height)
-                    .object_fit(ObjectFit::Cover)
-                    .rounded_md()
-                    .debug_selector(|| COVER_PREVIEW_IMAGE_SELECTOR.to_owned())
-            }))
-        }
+        Some(Some(image)) => div().child(
+            img(Arc::clone(image))
+                .size_full()
+                .aspect_square()
+                .object_fit(ObjectFit::Cover)
+                .rounded_md()
+                .debug_selector(|| COVER_PREVIEW_IMAGE_SELECTOR.to_owned()),
+        ),
         Some(None) => div()
             .flex()
             .items_center()

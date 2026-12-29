@@ -63,7 +63,7 @@ impl DashboardPane {
             .ghost()
             .xsmall()
             .disabled(blocked)
-            .tooltip(tr("Accounts"))
+            .tooltip(tr("Credential status on this device"))
             .on_click(on_open_accounts);
         if let Some(app) = &self.app {
             let mut services = h_flex()
@@ -101,9 +101,15 @@ impl DashboardPane {
             }
             let summary = connection_summary(app);
             accounts = accounts
-                .accessibility_label(format!("{}: {summary}", tr("Accounts")))
+                .accessibility_label(format!(
+                    "{}: {summary}",
+                    tr("Credential status on this device")
+                ))
                 .when(tiny, |button| {
-                    button.tooltip(format!("{}\n{summary}", tr("Accounts")))
+                    button.tooltip(format!(
+                        "{}\n{summary}",
+                        tr("Credential status on this device")
+                    ))
                 })
                 .child(services)
                 .child(Icon::new(IconName::ChevronRight).size_3());
@@ -386,8 +392,8 @@ fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) ->
                 .child(library_setup_step(
                     "2",
                     albums_ready,
-                    tr("Create an album"),
-                    tr("Add a local title and Weibo UIDs in Albums.").to_owned(),
+                    tr("Create an album profile"),
+                    tr("Add an album profile with its Weibo UIDs in Albums.").to_owned(),
                     cx,
                 ))
                 .child(library_setup_step(

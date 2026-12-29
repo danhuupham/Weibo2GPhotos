@@ -385,7 +385,7 @@ mod tests {
                 album = "example",
                 detail = "offline"
             ),
-            "Cover picked for example; apply could not start: offline"
+            "Saved cover selection for example. Could not start the Google Photos cover update: offline"
         );
     }
 
@@ -607,12 +607,12 @@ mod tests {
     #[test]
     fn job_text_renders_localized_vietnamese_receipts() {
         let text = w2g_desktop::types::JobText::new(
-            "Local Restore candidates for '{}': {} unique keys. Google Photos Trash was not checked and no restore requests were sent.",
+            "Restore candidates in the library database for '{}': {} unique keys. Google Photos Trash was not checked and no restore requests were sent.",
             ["fixture {}".to_owned(), "2".to_owned()],
         );
         assert_eq!(
             text.render(|key| Language::Vi.translate(key)),
-            "Ứng viên khôi phục cục bộ cho 'fixture {}': 2 khóa duy nhất. Chưa kiểm tra Thùng rác Google Photos và chưa gửi yêu cầu khôi phục."
+            "Mục có thể khôi phục theo cơ sở dữ liệu thư viện cho 'fixture {}': 2 khóa duy nhất. Chưa kiểm tra Thùng rác Google Photos và chưa gửi yêu cầu khôi phục."
         );
     }
 }

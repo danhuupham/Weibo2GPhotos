@@ -563,8 +563,8 @@ impl PhotosPane {
             .map_or(self.picker_choices, |snapshot| snapshot.choices);
         // Kit builds this popup after the Photos paint scope has ended.
         let empty_label = match choices {
-            PickerChoices::Loading => tr("Loading local choices…"),
-            PickerChoices::Unavailable => tr("Could not load local choices."),
+            PickerChoices::Loading => tr("Loading filter options…"),
+            PickerChoices::Unavailable => tr("Could not load filter options."),
             PickerChoices::Ready => tr("No matching choices."),
         };
         let id = picker.id();

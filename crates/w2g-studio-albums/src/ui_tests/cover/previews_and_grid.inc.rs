@@ -5,8 +5,7 @@ const PREVIEW_SELECTORS: [&str; 3] = [
 ];
 
 struct CandidatePreviews {
-    width: f32,
-    height: f32,
+    edge: f32,
     image_width: u32,
     image_height: u32,
 }
@@ -35,7 +34,7 @@ impl Render for CandidatePreviews {
         ];
         div()
             .debug_selector(|| "cover-tile-fixture".to_owned())
-            .w(px(self.width))
+            .w(px(self.edge))
             .flex()
             .flex_col()
             .children(
@@ -43,7 +42,7 @@ impl Render for CandidatePreviews {
                     .into_iter()
                     .zip(thumbnails)
                     .map(|(selector, thumbnail)| {
-                        div().w_full().h(px(self.height)).child(
+                        div().w_full().h(px(self.edge)).child(
                             cover_candidate_preview(thumbnail.as_ref(), true, cx)
                                 .debug_selector(|| selector.to_owned()),
                         )
@@ -60,11 +59,10 @@ fn cover_previews_fill_their_tracks_for_both_image_orientations(cx: &mut TestApp
         }
         cx.set_reduce_motion(true);
     });
-    for (width, height) in [(76., 76.), (128., 104.), (186., 221.), (240., 240.)] {
+    for edge in [72., 104., 128., 186., 240., 300.] {
         for (image_width, image_height) in [(24, 48), (48, 24)] {
             let (_, cx) = cx.add_window_view(move |_, _| CandidatePreviews {
-                width,
-                height,
+                edge,
                 image_width,
                 image_height,
             });
@@ -78,13 +76,13 @@ fn cover_previews_fill_their_tracks_for_both_image_orientations(cx: &mut TestApp
                     .expect("paint the candidate preview");
                 assert_eq!(
                     preview.size,
-                    size(px(width), px(height)),
-                    "tile width {width}, {selector}"
+                    size(px(edge), px(edge)),
+                    "tile edge {edge}, {selector}"
                 );
                 assert_eq!(
                     preview.center().x,
                     tile.center().x,
-                    "tile width {width}, {selector}"
+                    "tile edge {edge}, {selector}"
                 );
             }
             assert_eq!(
@@ -99,7 +97,7 @@ fn cover_previews_fill_their_tracks_for_both_image_orientations(cx: &mut TestApp
                 .expect("paint the ready preview image");
             assert_eq!(
                 img, well,
-                "{image_width}×{image_height} image in a {width}px track must crop inside the well"
+                "{image_width}×{image_height} image in a {edge}px square must crop inside the well"
             );
         }
     }
@@ -157,8 +155,9 @@ fn seed_cover_sheet_candidates(
 }
 
 #[test]
-fn cover_grid_metrics_fit_the_stage_and_limit_the_crop() {
-    for (width, height, count, must_fit_height) in [
+fn cover_grid_metrics_fit_the_largest_square_or_scroll_vertically() {
+    for (width, height, count, fits) in [
+        (900., 400., 18, true),
         (1132., 564., 18, true),
         (972., 564., 18, true),
         (828., 412., 18, true),
@@ -166,27 +165,30 @@ fn cover_grid_metrics_fit_the_stage_and_limit_the_crop() {
         (1132., 564., 12, true),
         (1132., 564., 3, true),
         (594., 140., 18, false),
+        (148., 160., 18, false),
         (60., 60., 1, false),
         (60., 60., 0, false),
     ] {
-        let (cols, tile) = cover_grid_metrics(width, height, count);
-        assert!((1..=MAX_COVER_COLUMNS).contains(&cols));
-        let short = tile.width.min(tile.height);
-        let long = tile.width.max(tile.height);
-        assert!(short >= MIN_COVER_TILE && long <= MAX_COVER_TILE);
-        assert!(long * 3. <= short * 4., "excessive crop: {tile:?}");
-        let grid_w = cols as f32 * tile.width + cols.saturating_sub(1) as f32 * COVER_GRID_GAP;
-        assert!(
-            width < MIN_COVER_TILE || grid_w <= width + 0.01,
-            "{width}x{height} ({count}): grid width {grid_w} exceeds {width}"
-        );
-        if must_fit_height {
-            let rows = count.div_ceil(cols);
-            let grid_h = rows as f32 * tile.height + rows.saturating_sub(1) as f32 * COVER_GRID_GAP;
+        let (cols, edge) = cover_grid_metrics(width, height, count);
+        let count = count.max(1);
+        assert!((1..=MAX_COVER_COLUMNS.min(count)).contains(&cols));
+        assert!((width.min(MIN_COVER_TILE)..=MAX_COVER_TILE).contains(&edge));
+        let span = |n: usize| n as f32 * edge + (n - 1) as f32 * COVER_GRID_GAP;
+        assert!(span(cols) <= width, "{width}x{height}: horizontal overflow");
+        let capacity = |side: f32| {
+            let slots = |available: f32| {
+                ((available + COVER_GRID_GAP) / (side + COVER_GRID_GAP)).floor() as usize
+            };
+            slots(width).min(MAX_COVER_COLUMNS) * slots(height)
+        };
+        if fits {
+            assert!(span(count.div_ceil(cols)) <= height);
             assert!(
-                grid_h <= height + 0.01,
-                "{width}x{height} ({count}): grid height {grid_h} exceeds {height}"
+                edge == MAX_COVER_TILE || capacity(edge + 1.) < count,
+                "{width}x{height}: a larger square fits all {count} candidates"
             );
+        } else {
+            assert!(capacity(MIN_COVER_TILE) < count);
         }
     }
 }
@@ -279,8 +281,8 @@ fn focus_control_without_click(cx: &mut VisualTestContext, selector: &'static st
                 let _palette = paint_scope(app);
                 let label = node["aria"]["label"].as_str()?;
                 return Some(
-                    label == message("Cover candidate {}: pick locally", &[&number])
-                        || label == message("Cover candidate {}: local pick", &[&number]),
+                    label == message("Cover candidate {}: select as cover", &[&number])
+                        || label == message("Cover candidate {}: selected", &[&number]),
                 );
             }
             let element_id = node["element_id"].as_str()?;

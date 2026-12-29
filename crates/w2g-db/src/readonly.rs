@@ -330,6 +330,54 @@ impl ReadOnlyDb {
         self.with_read(|conn| crate::plan_inventory::read(conn, count_pending, watch))
     }
 
+    /// Read an exclusively owned configured slot and its confirmed cover receipt together.
+    /// A stale selection or duplicate binding does not identify an authoritative target.
+    pub fn destination_probe_snapshot(
+        &self,
+        album: &str,
+        number: u32,
+        slot: Option<i32>,
+        remote_id: &str,
+    ) -> Result<Option<crate::records::DestinationProbeSnapshot>, DbError> {
+        self.with_read(|conn| {
+            let Some(row) = crate::rows::get_album_by_num(conn, number)? else {
+                return Ok(None);
+            };
+            if !row.configured
+                || row.name != album
+                || remote_id.trim().is_empty()
+                || slot == Some(PRIMARY_START_YEAR)
+                || conflicting_album_binding_tx(conn, remote_id, Some((album, slot)))?.is_some()
+            {
+                return Ok(None);
+            }
+            let end_year = match slot {
+                None if row.album_id == remote_id => None,
+                Some(start) => {
+                    let shards = get_album_shards_tx(conn, album)?;
+                    let Some(shard) = shards
+                        .iter()
+                        .find(|s| s.start_year == start && s.album_id == remote_id)
+                    else {
+                        return Ok(None);
+                    };
+                    Some(shard.end_year)
+                }
+                None => return Ok(None),
+            };
+            let receipt = get_cover_tx(conn, number, slot.unwrap_or(PRIMARY_START_YEAR))?;
+            let applied_cover_id = receipt
+                .as_ref()
+                .and_then(AlbumCoverRecord::confirmed_cover_receipt)
+                .filter(|(album_id, _)| *album_id == remote_id)
+                .map(|(_, cover_id)| cover_id.to_owned());
+            Ok(Some(crate::records::DestinationProbeSnapshot {
+                end_year,
+                applied_cover_id,
+            }))
+        })
+    }
+
     /// Read the clicked photo only if the pick and its exclusive binding still match.
     pub fn pinned_cover_detail(
         &self,
@@ -449,6 +497,14 @@ impl ReadOnlyDb {
     ) -> Result<Vec<crate::PhotoCleanupRow>, DbError> {
         self.handle
             .with_read(|conn| crate::photo_cleanup::query_rows(conn, targets))
+    }
+
+    /// Read the saved primary and year destinations and any ownership conflicts in one snapshot.
+    pub fn run_binding(
+        &self,
+        name: &str,
+    ) -> Result<Option<crate::plan_inventory::PlanAlbumRecord>, DbError> {
+        self.albums.run_binding(name)
     }
 
     /// Find a conflicting binding across all saved album and shard slots.

@@ -240,20 +240,24 @@ pub fn fetch_watch_posts_details(
         }
 
         match fetch_post_detail_with_client(weibo, &item.post_id, stop_event, sleep_enabled) {
-            Ok(mut post) => {
+            Ok(post) => {
+                if post.id != item.post_id || (!post.user_id.is_empty() && post.user_id != item.uid)
+                {
+                    // Leave the watermark in place until this feed event is actually resolved.
+                    out.had_transient_failure = true;
+                    log_warn(
+                        "discovery.watch",
+                        Some("watch_post_identity_mismatch"),
+                        &[],
+                        &format!(
+                            "Deferring mismatched detail for Watch post {}",
+                            item.post_id
+                        ),
+                    );
+                    continue;
+                }
                 if !post.is_original {
                     continue;
-                }
-                let resolved_uid = if post.user_id.trim().is_empty() {
-                    item.uid.clone()
-                } else {
-                    post.user_id.clone()
-                };
-                if resolved_uid != item.uid {
-                    continue;
-                }
-                if post.id.trim().is_empty() {
-                    post.id.clone_from(&item.post_id);
                 }
                 let record = post_record_from_post(&post, PostStatus::Pending);
                 let photos = pending_from_post(&post);

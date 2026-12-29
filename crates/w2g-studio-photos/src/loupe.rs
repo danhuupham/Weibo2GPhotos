@@ -84,20 +84,23 @@ impl CoverPickResult {
     pub(super) fn text(&self) -> String {
         match self {
             Self::Moved => {
-                tr("The photo moved to another album. No remote cover change was started.")
+                tr("The photo moved to another album. No Google Photos cover update was started.")
                     .to_owned()
             }
             Self::NoDestination(album) => message(
-                "Cover picked for {}; no Google Photos destination was saved when opened.",
+                "Saved cover selection for {}. No Google Photos destination was saved when the photo was opened.",
                 &[album],
             ),
             Self::NoMatch(album) => message(
-                "Cover picked for {}; the photo has no saved Google Photos match key.",
+                "Saved cover selection for {}. No saved match key for this photo on Google Photos.",
                 &[album],
             ),
-            Self::Applying(album) => message("Cover picked for {}; applying", &[album]),
+            Self::Applying(album) => message(
+                "Saved cover selection for {}. Google Photos cover update started.",
+                &[album],
+            ),
             Self::ApplyFailed { album, detail } => cover_apply_failed(album, detail),
-            Self::PickFailed(detail) => message("Could not pick this cover: {}", &[detail]),
+            Self::PickFailed(detail) => message("Could not save cover selection: {}", &[detail]),
         }
     }
 }
@@ -331,7 +334,8 @@ impl PhotosPane {
                         this.loupe.cover_slot = cover_slot;
                     }
                     Ok(None) => {
-                        this.loupe.error = Some(tr("Photo not found in local state.").to_owned());
+                        this.loupe.error =
+                            Some(tr("No record of this photo in the library database.").to_owned());
                     }
                     Err(error) => this.loupe.error = Some(error),
                 }

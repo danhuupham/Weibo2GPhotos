@@ -75,6 +75,8 @@ pub enum DetailKind {
     Closed,
     Loading,
     Saved { shard_count: usize },
+    YearsOnly { shard_count: usize },
+    Conflicting,
     Unbound,
     Error,
 }
@@ -111,6 +113,10 @@ impl AlbumStatusPane {
             Detail::Ready(SavedDestination::Saved { shard_count }) => DetailKind::Saved {
                 shard_count: *shard_count,
             },
+            Detail::Ready(SavedDestination::YearsOnly { shard_count }) => DetailKind::YearsOnly {
+                shard_count: *shard_count,
+            },
+            Detail::Ready(SavedDestination::Conflicting) => DetailKind::Conflicting,
             Detail::Ready(SavedDestination::Unbound) => DetailKind::Unbound,
             Detail::Error(_) => DetailKind::Error,
         };

@@ -4,9 +4,10 @@ mod actions;
 mod binding;
 mod feedback;
 pub(crate) mod grid;
+mod probe;
 
 use feedback::cover_feedback_line;
-use gpui::{Div, ElementId, RenderImage, Stateful};
+use gpui::{Div, ElementId, RenderImage, Stateful, StatefulInteractiveElement as _};
 use gpui_component::ActiveTheme as _;
 use grid::cover_tile_id;
 use std::collections::{HashMap, HashSet};
@@ -26,6 +27,8 @@ pub struct FocusedCovers {
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     album_num: Option<u32>,
     pub(crate) primary_id: Option<String>,
+    shard_ids: HashMap<i32, String>,
+    applied_covers: HashMap<i32, (String, String)>,
     pub(crate) picker: PickerAlbumsPayload,
 }
 
@@ -53,13 +56,20 @@ impl CoverNotice {
         let (color, text) = match self {
             Self::Picked(title) => (
                 cx.theme().success,
-                message("Picked a cover locally for {}.", &[title]),
+                message("Saved cover selection for {}.", &[title]),
             ),
             Self::AlbumRequired => (
                 cx.theme().danger,
                 tr("Select a loaded album before applying its covers.").to_owned(),
             ),
-            Self::UpdateStarted => (cx.theme().success, tr("Cover update started.").to_owned()),
+            Self::UpdateStarted => {
+                return cover_feedback_line(
+                    "cover-job-notice",
+                    cx.theme().success,
+                    tr("Cover update started.").to_owned(),
+                )
+                .aria_label(tr("Google Photos cover update started."));
+            }
             Self::Failure(detail) => (cx.theme().danger, detail.clone()),
         };
         cover_feedback_line("cover-job-notice", color, text)
@@ -69,6 +79,7 @@ impl CoverNotice {
 pub struct CoverSheet {
     pub(super) roster: PickerAlbumsPayload,
     dashboard: DashboardState,
+    probe: probe::Probe,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub focused: FocusedCovers,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
@@ -112,6 +123,7 @@ impl CoverSheet {
     pub(super) fn new(runtime: &w2g_desktop::runtime::DesktopRuntime) -> Self {
         Self {
             roster: PickerAlbumsPayload::default(),
+            probe: probe::Probe::default(),
             dashboard: DashboardState::new(runtime.db_path().to_path_buf(), cdn_fetcher(runtime)),
             focused: FocusedCovers::default(),
             focus_name: None,

@@ -142,7 +142,7 @@ impl SettingsPane {
             Section::Library(group) => self.library_page(page, group, cx),
             Section::Storage => page
                 .icon(IconName::HardDrive)
-                .description(tr("Local database, configuration file and diagnostics."))
+                .description(tr("Library database, configuration file and diagnostics."))
                 .group(group.item(custom("diagnostics", |pane, _, cx| {
                     pane.storage_diagnostics(cx)
                 }))),

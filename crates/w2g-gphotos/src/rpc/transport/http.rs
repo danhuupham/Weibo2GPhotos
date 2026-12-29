@@ -48,13 +48,20 @@ impl HttpResponse {
     }
 
     pub fn raise_for_status(&self) -> Result<(), RpcError> {
+        self.raise_for_status_with_retry_limit(MAX_RETRY_AFTER_SECONDS)
+    }
+
+    pub(super) fn raise_for_status_with_retry_limit(
+        &self,
+        max_seconds: f64,
+    ) -> Result<(), RpcError> {
         if (200..300).contains(&self.status) {
             return Ok(());
         }
         let body = self.text_lossy();
         let retry_after = self
             .header("retry-after")
-            .and_then(|raw| parse_retry_after(raw, MAX_RETRY_AFTER_SECONDS));
+            .and_then(|raw| parse_retry_after(raw, max_seconds));
         Err(RpcError::HttpStatus {
             status: self.status,
             url: self.url.clone(),
@@ -485,6 +492,22 @@ impl RpcApi {
         let body = serde_json::to_vec(args)
             .map_err(|err| RpcError::Other(format!("Failed to serialize JSPB request: {err}")))?;
         let resp = self.post_rpc(url, JSPB_CONTENT_TYPE, &body, true, allow_retry)?;
+        serde_json::from_slice(&resp.body)
+            .map_err(|err| RpcError::WireDecode(format!("Failed to parse JSPB response: {err}")))
+    }
+
+    /// Background observation: attempt auth exchange and RPC once each; never refresh/replay a
+    /// rejected token. Preserve the provider's full cooldown rather than capping a retry sleep.
+    pub(super) fn post_jspb_once(
+        &self,
+        url: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, RpcError> {
+        let body = serde_json::to_vec(args)
+            .map_err(|err| RpcError::Other(format!("Failed to serialize JSPB request: {err}")))?;
+        let token = self.bearer_token_with_retry(false)?;
+        let resp = self.post_rpc_with_token(url, JSPB_CONTENT_TYPE, &body, true, false, &token)?;
+        resp.raise_for_status_with_retry_limit(f64::MAX)?;
         serde_json::from_slice(&resp.body)
             .map_err(|err| RpcError::WireDecode(format!("Failed to parse JSPB response: {err}")))
     }

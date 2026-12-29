@@ -101,6 +101,7 @@ impl AlbumsPane {
         } else {
             self.covers.page = 0;
         }
+        self.check_visible_destination(cx);
         if target != previous_target || changed {
             self.queue_thumbnails(cx);
         }
@@ -115,6 +116,7 @@ impl AlbumsPane {
             return;
         }
         self.covers.target = Some(year);
+        self.check_visible_destination(cx);
         self.covers.page = 0;
         self.stage_scroll.set_offset(gpui::Point::default());
         self.queue_thumbnails(cx);
@@ -294,6 +296,7 @@ impl AlbumsPane {
             .or_else(|| siblings().next());
         if let Some(next) = next {
             self.covers.target = Some(next.start_year);
+            self.check_visible_destination(cx);
             self.covers.page = 0;
             self.queue_thumbnails(cx);
             return;
@@ -419,10 +422,28 @@ fn read_focused(
     let db = ReadOnlyDb::open_for(&picker.db_path, "studio-cover-binding")?;
     let album_num = db.album_num_for_name(name)?;
     let primary_id = db.get_album_id(name)?.filter(|id| !id.trim().is_empty());
+    let shard_ids = db
+        .get_album_shards(name)?
+        .into_iter()
+        .filter(|s| !s.album_id.trim().is_empty())
+        .map(|s| (s.start_year, s.album_id))
+        .collect();
+    let applied_covers = album_num
+        .map(|num| db.query_album_covers(Some(num)))
+        .transpose()?
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| {
+            let (album, cover) = r.confirmed_cover_receipt()?;
+            Some((r.start_year, (album.to_owned(), cover.to_owned())))
+        })
+        .collect();
     let picker = picker.albums_blocking(Some(name))?;
     Ok(FocusedCovers {
         album_num,
         primary_id,
+        shard_ids,
+        applied_covers,
         picker,
     })
 }

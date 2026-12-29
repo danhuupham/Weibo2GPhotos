@@ -21,9 +21,13 @@ impl SettingsPane {
                 tr("Mounted credentials")
             });
         if self.runtime.is_demo() {
-            tr("Offline demo. Credentials and online actions are disabled.").to_owned()
+            tr("Offline demo. Studio does not use credentials or contact Weibo or Google Photos.")
+                .to_owned()
         } else {
-            message("{} · Credential readiness checked locally", &[&backend])
+            message(
+                "{} · Credentials on this device; service access is not tested here",
+                &[&backend],
+            )
         }
     }
 
@@ -78,7 +82,7 @@ impl SettingsPane {
                         note(
                             gpui::text!(
                                 id = ("settings-connection-detail", service.index()),
-                                tr(status.detail).to_owned()
+                                status.rendered_detail(tr)
                             ),
                             cx,
                         )

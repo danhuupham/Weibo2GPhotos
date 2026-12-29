@@ -359,8 +359,11 @@ stopped run from losing work or re-crawling from page 1.
 - `AlbumHashIndex` instances load lazily from the uploaded-phash index into a
   bounded LRU cache, evicting the least-recently-used album index so startup
   stays fast and memory remains bounded.
-- The profile of an account is fetched once and the stored name reused
-  afterwards.
+- Discovery looks up a missing account name. After a completed wall check
+  crosses the account's weekly refresh boundary, it rechecks the name.
+  This does not scan inactive accounts or verify individual photos. An empty,
+  unavailable, or mismatched profile never replaces a saved name; a numeric
+  UID shown as a fallback is not saved as a verified name.
 - Pending posts load on demand. During [watch runs](#two-phase-live-feed-watch),
   ranking and batch selection use the same attempt range for each post from
   `SyncRunOptions.pending_attempts_by_uid`.

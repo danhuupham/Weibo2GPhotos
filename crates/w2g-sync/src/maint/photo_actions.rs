@@ -71,6 +71,9 @@ impl PhotoTargetSpec {
 pub enum PhotoActionOutcome {
     Applied,
     DryRunEligible,
+    /// Google acknowledged the batch request; SQLite did not commit the checkpoint.
+    /// This is not independent confirmation of an individual photo's remote state.
+    AcknowledgedUnrecorded,
     Skipped,
     Failed,
 }
@@ -104,7 +107,17 @@ pub struct PhotoActionSummary {
 }
 
 impl PhotoActionSummary {
-    /// Return `true` when any requested target failed to resolve or execute remotely.
+    /// Selected local entries in acknowledged batches whose local transaction failed.
+    /// Count entries, not distinct Google Photos items (several entries may share one key).
+    #[must_use]
+    pub fn acknowledged_unrecorded(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|i| i.outcome == PhotoActionOutcome::AcknowledgedUnrecorded)
+            .count()
+    }
+
+    /// Return `true` when any requested target failed to resolve or its operation could not be recorded as complete.
     #[must_use]
     pub const fn has_failures(&self) -> bool {
         self.failed > 0

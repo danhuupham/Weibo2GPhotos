@@ -80,7 +80,7 @@ fn saved_profile_keeps_destination_draft_and_focus_through_refresh(cx: &mut Test
             nodes.values().any(|node| {
                 node["element_id"] == status_id
                     && node["aria"]["role"] == "Status"
-                    && node["aria"]["label"] == "Checking local binding…"
+                    && node["aria"]["label"] == "Reading saved destination…"
             }),
             refreshing,
             "announce the local read without moving controls"
@@ -260,6 +260,24 @@ fn check_cover_apply_geometry(cx: &mut TestAppContext, text_size: u8) -> Option<
         ],
     )?;
     let footer_focus = cover_test_focus(cx, &["cover-force", "apply-covers"])?;
+    // Keep the destination-specific accessible name even with the compact label.
+    let expected = cx.update(|_, app| {
+        w2g_studio_core::preferences::Style::current(app)
+            .language
+            .translate("Apply to Google Photos…")
+    });
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json())?;
+    let tree: serde_json::Value = serde_json::from_str(&tree).ok()?;
+    assert!(
+        tree["nodes"].as_object()?.values().any(|node| {
+            node["aria"]["role"] == "Button"
+                && node["aria"]["label"] == expected
+                && node["element_id"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("apply-covers"))
+        }),
+        "the Apply button names its Google Photos destination"
+    );
     assert!(accessibility_gallery_buttons(cx)? >= 4);
     let scroll = albums.read_with(cx, |pane, _| pane.stage_scroll.clone());
     scroll.set_offset(point(px(0.), -scroll.max_offset().y.min(px(12.))));
@@ -528,9 +546,9 @@ fn check_cover_receipt_languages(
         });
         draw_album_frame(cx);
         let expected = diagnostic.unwrap_or(if language == Language::Vi {
-            "Đã bắt đầu cập nhật ảnh bìa."
+            "Đã bắt đầu tác vụ cập nhật ảnh bìa trên Google Photos."
         } else {
-            "Cover update started."
+            "Google Photos cover update started."
         });
         check_cover_feedback_announcement(cx, expected)?;
     }

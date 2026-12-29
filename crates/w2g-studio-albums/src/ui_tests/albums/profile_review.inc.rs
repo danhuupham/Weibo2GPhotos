@@ -44,7 +44,7 @@ fn check_plan_source_label(cx: &mut VisualTestContext) -> Result<(), Box<dyn std
         window.refresh();
         window.draw(app).clear(app);
         let expected = [
-            message("Source UIDs: {}", &[&"123456"]),
+            message("Weibo source UIDs: {}", &[&"123456"]),
             tr("No saved destination.").to_owned(),
             message("Excluded Weibo UIDs: {}", &[&"123457, 123458"]),
         ];
