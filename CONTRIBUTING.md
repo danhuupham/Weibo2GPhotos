@@ -162,11 +162,14 @@ incompatible change, use `!` before the colon in the PR title because the
 squash commit body defaults to empty. Individual commits can use `!` or a
 `BREAKING CHANGE:` footer explaining the impact.
 
-Review the diff and any outgoing commits, messages or screenshots for
-[private data](SECURITY.md). A later deletion leaves previous commits public.
+Review the outgoing diff once. Check new attachments and imported data for
+[private information](SECURITY.md) before sharing them.
 
-Run the [full gate](docs/design/architecture.md#quality-gate), push the topic
-branch and open a pull request against `main`. Use the
+Run the [full gate](docs/design/architecture.md#quality-gate) before pushing.
+For docs-only changes, including follow-ups to code that already passed the
+full gate, use `cargo gate --docs-only` instead.
+
+Push the topic branch and open a pull request against `main`. Use the
 [PR template](.github/pull_request_template.md) to describe the change, related
 issues, risk to local or remote data, and actual verification results.
 
