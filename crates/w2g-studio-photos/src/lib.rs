@@ -90,6 +90,9 @@ pub struct PhotosPane {
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     query_id: u64,
     search_id: u64,
+    page_epoch: u64,
+    loaded_filters: Option<Filters>,
+    hovered_photo: Option<PhotoKey>,
     visible_columns: usize,
     prefetched_query: Option<(u64, usize)>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]

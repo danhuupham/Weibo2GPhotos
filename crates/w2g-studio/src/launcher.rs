@@ -6,7 +6,7 @@ use w2g_studio_core::locale::{message, tr};
 use gpui::{
     Action, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _,
     IntoElement, KeyBinding, KeyDownEvent, Render, Role, ScrollHandle, SharedString, Task, Window,
-    actions, div, prelude::*, px,
+    actions, div, point, prelude::*, px, rems,
 };
 use gpui_component::{
     ActiveTheme, Icon, IconName, IndexPath, Sizable,
@@ -25,6 +25,7 @@ use w2g_core::text::vietnamese_fold;
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_desktop::types::{AlbumConfigDto, HanMode, SinoLookupReq, SinoLookupRespDto};
 use w2g_studio_core::input::content_viewport;
+use w2g_studio_core::motion::{self, MotionOffset, STAGGER_CAP_LAUNCHER, SlideFadeSample};
 use w2g_studio_core::route::{LauncherJob, StudioRoute, Workspace};
 use w2g_studio_core::theme::shortcut_hint;
 
@@ -171,6 +172,7 @@ actions!(studio_launcher, [MoveUp, MoveDown, Close]);
 #[derive(Action, Clone, PartialEq)]
 #[action(namespace = studio_launcher, no_json, no_register)]
 struct ChooseEntry {
+    open_epoch: gpui::EntityId,
     generation: usize,
     action: LauncherAction,
 }
@@ -187,6 +189,8 @@ enum Lookup {
 pub(super) struct Launcher {
     runtime: DesktopRuntime,
     command: Entity<CommandState>,
+    entering: bool,
+    dismissed: bool,
     entries: Vec<Entry>,
     albums: Vec<AlbumConfigDto>,
     job: Option<LauncherJob>,
@@ -233,6 +237,9 @@ impl Launcher {
         cx.spawn_in(window, async move |this, cx| {
             let config = read.await;
             let _ = this.update_in(cx, |launcher, _, cx| {
+                if launcher.dismissed {
+                    return;
+                }
                 launcher.loading_albums = false;
                 launcher.albums = config.albums;
                 launcher.config_warning = config.error;
@@ -246,6 +253,8 @@ impl Launcher {
         Self {
             runtime,
             command,
+            entering: !cx.reduce_motion(),
+            dismissed: false,
             entries: matching_entries("", None, job),
             albums: Vec::new(),
             job,
@@ -266,6 +275,12 @@ impl Launcher {
         self.command.focus_handle(cx).focus(window, cx);
     }
 
+    pub(super) fn dismiss(&mut self) {
+        // The dialog still owns this view during its exit, but no longer owns a lookup.
+        self.dismissed = true;
+        self.translation_task = None;
+    }
+
     fn refresh_entries(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.entries = if is_lookup_query(&self.query) {
@@ -282,7 +297,10 @@ impl Launcher {
     fn update_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
         // Kit reports edits after releasing its command-state borrow. Ignore an
         // older notification if the field has already changed again.
-        if self.command.read(cx).query(cx).as_ref() != query || self.query.as_ref() == query {
+        if self.dismissed
+            || self.command.read(cx).query(cx).as_ref() != query
+            || self.query.as_ref() == query
+        {
             return;
         }
         self.query = query.into();
@@ -346,7 +364,9 @@ impl Launcher {
     }
 
     fn choose(&self, choice: &ChooseEntry, cx: &mut Context<'_, Self>) {
-        if choice.generation == self.generation
+        if !self.dismissed
+            && choice.open_epoch == cx.entity_id()
+            && choice.generation == self.generation
             && self.command.read(cx).query(cx) == self.query
             && self
                 .entries
@@ -357,7 +377,31 @@ impl Launcher {
         }
     }
 
-    fn command(&self, window: &Window, cx: &Context<'_, Self>) -> Command {
+    fn command(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> Command {
+        // Each opening creates a new Launcher. Sample before Kit measures or recycles rows,
+        // outside the results generation that changes on config reads and query edits.
+        let open_epoch = cx.entity_id();
+        let mut entrance = [SlideFadeSample::default(); STAGGER_CAP_LAUNCHER];
+        if self.entering {
+            for (ix, slot) in entrance.iter_mut().enumerate().take(self.entries.len()) {
+                *slot = motion::stagger_enter(
+                    format!("launcher-row-{}-{ix}", open_epoch.as_u64()),
+                    ix,
+                    STAGGER_CAP_LAUNCHER,
+                    Duration::from_millis(14),
+                    point(Default::default(), window.rem_size() * 0.2),
+                    motion::fast_enter_transition(cx),
+                    window,
+                    cx,
+                );
+            }
+            self.entering = entrance.iter().any(|slot| !slot.settled);
+        }
+        let selected_ix = self
+            .command
+            .read(cx)
+            .selected_index()
+            .map_or(0, |path| path.row);
         let target = cx.weak_entity();
         let generation = self.generation;
         // Kit caps the results list, not the dialog. Reserve its frame and title,
@@ -377,7 +421,7 @@ impl Launcher {
             .bordered(true)
             .line_height(line)
             .max_h(row * rows + insets)
-            .items(self.entries.iter().map(|entry| {
+            .items(self.entries.iter().enumerate().map(|(ix, entry)| {
                 let icon = match &entry.action {
                     LauncherAction::Navigate(route) => Icon::new(route.workspace().icon()),
                     LauncherAction::Sync(_) | LauncherAction::Refresh => {
@@ -391,30 +435,37 @@ impl Launcher {
                 let item = CommandItem::new()
                     .label(entry.text.clone())
                     .action(Box::new(ChooseEntry {
+                        open_epoch,
                         generation,
                         action: entry.action.clone(),
                     }));
-                // Show the shell accelerators on the initial list. Let Kit draw
-                // filtered rows so it retains its native match highlighting.
-                if self.query.is_empty()
-                    && let Some(hint) = entry.shell_shortcut()
-                {
-                    let label = entry.text.clone();
-                    item.child(move |_, cx| {
-                        h_flex()
-                            .flex_1()
-                            .gap_2()
-                            .child(
-                                icon.clone()
-                                    .size_4()
-                                    .text_color(cx.theme().muted_foreground),
-                            )
-                            .child(div().flex_1().min_w_0().truncate().child(label.clone()))
-                            .child(Kbd::label(hint.clone()).outline())
-                    })
-                } else {
-                    item.icon(icon)
-                }
+                let label = entry.text.clone();
+                let hint = self
+                    .query
+                    .is_empty()
+                    .then(|| entry.shell_shortcut())
+                    .flatten();
+                let sample = entrance.get(ix).copied().unwrap_or_default();
+                item.child(move |window, cx| {
+                    let selected = ix == selected_ix;
+                    let content = h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .child(icon.clone().size_4().text_color(if selected {
+                            cx.theme().accent_foreground
+                        } else {
+                            cx.theme().muted_foreground
+                        }))
+                        .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                        .when_some(hint.clone(), |row, hint| {
+                            row.child(Kbd::label(hint).outline())
+                        });
+                    result_surface(ix, selected, window, cx).child(MotionOffset::new(
+                        content.opacity(sample.opacity),
+                        sample.offset,
+                    ))
+                })
             }))
             .on_query(move |query, window, cx| {
                 let _ = target.update(cx, |launcher, cx| launcher.update_query(query, window, cx));
@@ -422,6 +473,41 @@ impl Launcher {
             // The reserved status slot owns the loading and no-match messages.
             .empty(|_, _, _| gpui::Empty.into_any_element())
     }
+}
+
+// Kit selects on both pointer hover and keyboard navigation, painting its accent
+// immediately. Cover just that fill during the glide; keep Kit's hit target and role.
+fn result_surface(ix: usize, selected: bool, window: &mut Window, cx: &mut App) -> Div {
+    let row = h_flex().relative().flex_1().min_w_0();
+    if cx.reduce_motion() {
+        return row;
+    }
+    let target = if selected {
+        cx.theme().accent
+    } else {
+        cx.theme().popover
+    };
+    let fill = motion::transition(
+        gpui::ElementId::from(("launcher-highlight", ix)),
+        target,
+        motion::fast_enter_transition(cx),
+        window,
+        cx,
+    );
+    row.when(fill != target, |row| {
+        // Match Command's px_2 / py_1p5 row and the inset of the bordered list.
+        let radius = (cx.theme().radius_lg - window.rem_size() * 0.25 - px(1.)).max(px(0.));
+        row.child(
+            div()
+                .absolute()
+                .left(rems(-0.5))
+                .right(rems(-0.5))
+                .top(rems(-0.375))
+                .bottom(rems(-0.375))
+                .rounded(radius)
+                .bg(fill),
+        )
+    })
 }
 
 impl EventEmitter<LauncherAction> for Launcher {}

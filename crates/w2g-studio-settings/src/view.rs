@@ -4,19 +4,18 @@ mod general;
 pub(super) mod schedule;
 mod widgets;
 
-pub(super) use widgets::{button, note, pending_line, title, warning};
+pub(super) use widgets::{button, feedback, note, pending_line, signin_body, title, warning};
 
 use crate::SettingsPane;
 use crate::search::SectionExt;
 use gpui::prelude::*;
-use gpui::{Context, Div, IntoElement, Render, Window, div};
-use gpui_component::button::ButtonVariants;
+use gpui::{Context, Div, ElementId, IntoElement, Render, Window, div, point};
 use gpui_component::live_region::LiveRegion;
 use gpui_component::setting::Settings;
-use gpui_component::{ActiveTheme, IconName, h_flex, v_flex};
+use gpui_component::{ActiveTheme, ElementExt as _, IconName, h_flex, v_flex};
 use std::rc::Rc;
 use w2g_studio_core::input::{inert_text_mirror, modal_open};
-use w2g_studio_core::locale::tr;
+use w2g_studio_core::motion::{self, RailIndicator};
 use w2g_studio_core::preferences::Style;
 use w2g_studio_core::route::SettingsSection as Section;
 use w2g_studio_core::theme::{card_surface, paint_scope, rail_surface};
@@ -105,10 +104,26 @@ impl Render for SettingsPane {
             sidebar_style.margin.top = Some(gpui::rems(2.75).into());
             sidebar_style.size.height = Some(gpui::Length::Auto);
         }
-        let editing_appearance =
-            self.settings.read(cx).selected_index().page_ix == Section::Appearance.index().page_ix;
+        let active_ix = self.settings.read(cx).selected_index().page_ix;
+        let slots = self.sidebar_slots.clone();
+        let sidebar_page = visible.clone();
+        let state = self.settings.clone();
+        if self.section_epoch != 0 && self.section_direction != 0 {
+            let dy =
+                window.rem_size() * motion::SUBTAB_SLIDE_REM * f32::from(self.section_direction);
+            self.section_slide = motion::enter_slide_fade(
+                ElementId::from(("settings-section", self.section_epoch)),
+                point(Default::default(), dy),
+                motion::fast_enter_transition(cx),
+                window,
+                cx,
+            );
+            if self.section_slide.settled {
+                self.section_direction = 0;
+            }
+        }
         let draft_footer = self.draft_footer(modal_inert, cx);
-        let preview_primary = draft_footer.is_none();
+        let preview = self.preview_actions(modal_inert, draft_footer.is_none(), window, cx);
         let settings = Settings::new(SETTINGS_ID)
             .state(&self.settings)
             .searchable(!modal_inert)
@@ -125,6 +140,24 @@ impl Render for SettingsPane {
                     .min_h_0()
                     .debug_selector(|| "settings-form-viewport".into())
                     .child(settings)
+                    .on_prepaint(move |bounds, window, cx| {
+                        slots.record_container(bounds);
+                        if let Some(page) = sidebar_page.get() {
+                            widgets::record_sidebar_item(
+                                &slots,
+                                page,
+                                state.read(cx).query(cx),
+                                window,
+                                cx,
+                            );
+                        }
+                    })
+                    .child(RailIndicator::new(
+                        "settings-rail-indicator",
+                        self.sidebar_slots.clone(),
+                        active_ix,
+                        cx.theme().primary,
+                    ))
                     .when(modal_inert, |viewport| {
                         let query = self.settings.read(cx).query(cx);
                         let placeholder = gpui_component::_rust_i18n_translate(
@@ -185,40 +218,6 @@ impl Render for SettingsPane {
                     ),
             )
             .children(draft_footer)
-            .when(self.previewing(), |pane| {
-                pane.child(
-                    h_flex()
-                        .flex_none()
-                        .flex_wrap()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .bg(card_surface(cx))
-                        .gap_2()
-                        .px_4()
-                        .py_2()
-                        .child(
-                            button(
-                                "apply-style",
-                                tr("Apply appearance and language"),
-                                !modal_inert,
-                                cx.listener(|this, _, _, cx| {
-                                    this.apply_style(Style::current(cx), cx);
-                                }),
-                            )
-                            .when(preview_primary, ButtonVariants::primary)
-                            .when(editing_appearance, w2g_studio_core::theme::save_shortcut)
-                            .debug_selector(|| "apply-style".into()),
-                        )
-                        .child(
-                            button(
-                                "cancel-style",
-                                tr("Cancel preview"),
-                                !modal_inert,
-                                cx.listener(|this, _, _, cx| this.cancel_style(cx)),
-                            )
-                            .debug_selector(|| "cancel-style".into()),
-                        ),
-                )
-            })
+            .children(preview)
     }
 }

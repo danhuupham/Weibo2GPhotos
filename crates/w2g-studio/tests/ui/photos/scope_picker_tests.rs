@@ -318,6 +318,7 @@ fn retry_choices_uses_one_stable_control_for_keyboard_and_pointer(cx: &mut TestA
         app.refresh_windows();
     });
     cx.run_until_parked();
+    crate::advance_motion(cx, 180);
     let bounds = |cx: &mut VisualTestContext| {
         ["photos-album", "photos-account", "photos-picker-retry-slot"]
             .map(|id| cx.debug_bounds(id).expect("stable filter geometry"))

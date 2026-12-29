@@ -322,6 +322,7 @@ fn check_cover_apply_geometry(cx: &mut TestAppContext, text_size: u8) -> Option<
     );
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
+    settle_closed_review(cx);
     assert!(cx.debug_bounds("album-confirm").is_none());
     assert!(
         cx.update(|window, _| apply.is_focused(window)),
@@ -455,6 +456,12 @@ fn reject_stale_gallery_actions(
     })
 }
 
+fn settle_closed_review(cx: &mut VisualTestContext) {
+    use gpui_component::WindowExt as _;
+    assert!(!cx.update(|window, app| window.has_active_dialog(app)));
+    motion::tick(cx, 220);
+}
+
 fn click_under_cover_review(cx: &mut VisualTestContext) -> Option<()> {
     let dialog = cx.debug_bounds("dialog-0")?;
     let stage = cx.debug_bounds("album-stage-content")?;
@@ -470,6 +477,7 @@ fn click_under_cover_review(cx: &mut VisualTestContext) -> Option<()> {
     let position = points.find(|point| stage.contains(point) && !dialog.contains(point))?;
     cx.simulate_click(position, Modifiers::none());
     cx.run_until_parked();
+    settle_closed_review(cx);
     assert!(
         cx.debug_bounds("album-confirm").is_none(),
         "the backdrop cancels Apply without picking the underlying tile"

@@ -1,16 +1,17 @@
 //! Shared job-activity and outcome row presentation for Dashboard, History, and the Activity sheet.
 
 use gpui::{Div, div, prelude::*};
-use gpui_component::{ActiveTheme, v_flex};
+use gpui_component::{ActiveTheme, h_flex, v_flex};
 use w2g_desktop::types::{ActiveJobDto, JobKind, JobOutcomeKind, JobText, LastJobOutcomeDto};
 use w2g_studio_core::diagnostics::known_counts;
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion;
 
 use crate::dashboard::job_phase;
 
 /// Render one active sync or maintenance job row.
 #[must_use]
-pub fn active_job_row(job: &ActiveJobDto) -> gpui::Stateful<Div> {
+pub fn active_job_row(job: &ActiveJobDto, cx: &gpui::App) -> gpui::Stateful<Div> {
     let p = &job.progress;
     let heading = format!(
         "{} · {}{}",
@@ -22,7 +23,16 @@ pub fn active_job_row(job: &ActiveJobDto) -> gpui::Stateful<Div> {
         .id(("activity-job", job.id))
         .gap_1()
         .child(
-            div()
+            h_flex()
+                .gap_1p5()
+                .when(!cx.reduce_motion(), |row| {
+                    row.child(motion::live_pulse_dot(
+                        ("activity-job-pulse", job.id),
+                        true,
+                        cx.theme().primary,
+                        cx,
+                    ))
+                })
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(gpui::Text::new("phase".into(), heading.into())),
         )

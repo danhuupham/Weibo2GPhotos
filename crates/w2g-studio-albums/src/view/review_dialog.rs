@@ -244,7 +244,7 @@ impl AlbumsPane {
                 .width(px(520.))
                 .close_button(false)
                 .overlay_closable(true)
-                .entrance(DialogEntrance::None)
+                .entrance(DialogEntrance::FadeSlide)
                 // A bare Enter on the dialog shell is not an approval.
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, window, cx| {

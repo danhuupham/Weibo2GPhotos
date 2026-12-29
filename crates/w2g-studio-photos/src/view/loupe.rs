@@ -1,22 +1,26 @@
 use super::{photo_status_label, row};
 use crate::PhotosPane;
+use crate::loupe::{Loupe, LoupeSnapshot};
 use gpui::prelude::*;
 use gpui::{
     App, ClickEvent, ClipboardItem, Context, Div, FocusHandle, FontWeight, KeyDownEvent, ObjectFit,
-    Role, SharedString, Stateful, Window, div, img, px,
+    Role, ScrollHandle, SharedString, Stateful, Window, div, img, point, px,
 };
 use gpui_component::alert::Alert;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::description_list::{DescriptionItem, DescriptionList};
-use gpui_component::dialog::{Dialog, DialogEntrance};
+use gpui_component::dialog::{Dialog, DialogEntrance, DialogId};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::skeleton::Skeleton;
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 use w2g_db::queries::PhotoDetail;
 use w2g_studio_core::input::{content_viewport, number};
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion::{self, MotionOffset, SlideFadeSample};
 use w2g_studio_core::theme::{eyebrow, paint_scope, recessed_well_surface};
 
 pub(super) const LOUPE_IMAGE_FIT: ObjectFit = ObjectFit::Contain;
@@ -38,21 +42,12 @@ impl PhotosPane {
     pub(crate) fn loupe_dialog(
         &self,
         dialog: Dialog,
+        id: DialogId,
+        exit_snapshot: Rc<RefCell<Option<LoupeSnapshot>>>,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Dialog {
         let _palette = paint_scope(cx);
-        let Some((uid, pid)) = self.loupe.target.as_ref() else {
-            return dialog;
-        };
-        let title: SharedString = self
-            .loupe
-            .detail
-            .as_ref()
-            .and_then(|detail| detail.item.filename.as_deref())
-            .filter(|filename| !filename.trim().is_empty())
-            .map_or_else(|| format!("{uid} / {pid}"), str::to_owned)
-            .into();
         let pane = cx.weak_entity();
         let viewport = content_viewport(window);
         let dialog_width = (viewport.width - window.rem_size() * 3.).min(px(1100.));
@@ -62,11 +57,15 @@ impl PhotosPane {
             .h(viewport.height * 0.8)
             .p_4()
             .centered()
-            .entrance(DialogEntrance::None)
+            .entrance(DialogEntrance::FadeSlide)
             .close_button(false)
             .on_ok(|_, _, _| false)
             .on_cancel({
-                let cancel = cx.listener(Self::close_active_loupe);
+                let cancel = cx.listener(move |pane, event, window, cx| {
+                    if pane.owns_loupe(id) {
+                        pane.close_active_loupe(event, window, cx);
+                    }
+                });
                 move |event, window, cx| {
                     cancel(event, window, cx);
                     false
@@ -74,28 +73,51 @@ impl PhotosPane {
             })
             // Kit derives the dialog name from a plain title. Fill the
             // title and body slots together so the filename is the sole visible heading.
-            .content(move |content, _, app| {
+            .content(move |content, window, app| {
                 let Some(pane) = pane.upgrade() else {
                     return content;
                 };
                 let _palette = paint_scope(app);
-                content
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .py_1()
-                    .bg(app.theme().background)
-                    .child(pane.update(app, |pane, cx| pane.loupe_content(title.clone(), cx)))
+                pane.update(app, |pane, cx| {
+                    let snapshot = exit_snapshot.borrow();
+                    let exiting = !pane.owns_loupe(id);
+                    if exiting && snapshot.is_none() {
+                        return content;
+                    }
+                    content
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .py_1()
+                        .bg(cx.theme().background)
+                        .child(pane.loupe_content(snapshot.as_ref(), window, cx))
+                })
             })
     }
 
-    fn loupe_content(&self, title: SharedString, cx: &mut Context<'_, Self>) -> Stateful<Div> {
+    fn owns_loupe(&self, id: DialogId) -> bool {
+        self.loupe_surface
+            .as_ref()
+            .is_some_and(|surface| surface.id == id)
+            && self.loupe.target.is_some()
+    }
+
+    fn loupe_content(
+        &self,
+        snapshot: Option<&LoupeSnapshot>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Stateful<Div> {
+        let active = snapshot.is_none();
+        let title = snapshot.map_or_else(|| self.loupe.title(), |snapshot| snapshot.title.clone());
         let nav = [(-1, tr("Previous"), "←"), (1, tr("Next"), "→")];
         div()
             .id("photo-loupe")
-            .track_focus(&self.loupe_focus)
-            .key_context("StudioPhotoDialog")
-            .on_key_down(cx.listener(Self::loupe_key))
+            .when(active, |body| {
+                body.track_focus(&self.loupe_focus)
+                    .key_context("StudioPhotoDialog")
+                    .on_key_down(cx.listener(Self::loupe_key))
+            })
             .flex()
             .flex_col()
             .gap_2()
@@ -112,12 +134,14 @@ impl PhotosPane {
                             .debug_selector(|| "photos-loupe-title".to_owned())
                             .role(Role::Heading)
                             .aria_label(title.clone())
-                            .tooltip({
-                                let title = title.clone();
-                                move |window, cx| {
-                                    gpui_component::tooltip::Tooltip::new(title.clone())
-                                        .build(window, cx)
-                                }
+                            .when(active, |heading| {
+                                heading.tooltip({
+                                    let title = title.clone();
+                                    move |window, cx| {
+                                        gpui_component::tooltip::Tooltip::new(title.clone())
+                                            .build(window, cx)
+                                    }
+                                })
                             })
                             .flex_1()
                             .min_w_0()
@@ -131,7 +155,7 @@ impl PhotosPane {
                         nav.into_iter()
                             .enumerate()
                             .map(|(index, (delta, label, key))| {
-                                let enabled = self.neighbour(delta).is_some();
+                                let enabled = active && self.neighbour(delta).is_some();
                                 Button::new(("photos-loupe-nav", index))
                                     .label(label)
                                     .accessibility_label(format!("{label} ({key})"))
@@ -156,10 +180,13 @@ impl PhotosPane {
                             .icon(IconName::Close)
                             .label(tr("Close"))
                             .debug_selector(|| "photos-loupe-close".to_owned())
-                            .on_click(cx.listener(Self::close_active_loupe)),
+                            .disabled(!active)
+                            .when(active, |button| {
+                                button.on_click(cx.listener(Self::close_active_loupe))
+                            }),
                     ),
             )
-            .child(self.loupe_body(cx))
+            .child(self.loupe_body(snapshot, window, cx))
     }
 
     fn close_active_loupe(
@@ -185,22 +212,45 @@ impl PhotosPane {
         }
     }
 
-    fn loupe_body(&self, cx: &mut Context<'_, Self>) -> Div {
-        let detail = self.loupe.detail.as_ref();
-        let thumbnail = self
-            .loupe
-            .target
-            .as_ref()
-            .and_then(|key| self.thumbnails.get(key))
-            .and_then(|result| result.as_ref().ok());
-        let preview = self
-            .loupe
+    fn loupe_body(
+        &self,
+        snapshot: Option<&LoupeSnapshot>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        let active = snapshot.is_none();
+        let (photo, thumbnail, scroll) = match snapshot {
+            Some(snapshot) => (
+                &snapshot.photo,
+                snapshot.thumbnail.as_ref(),
+                &snapshot.scroll,
+            ),
+            None => (
+                &self.loupe,
+                self.loupe_thumbnail(),
+                &self.loupe_details_scroll.handle,
+            ),
+        };
+        let step = if photo.step_epoch == 0 || photo.pending_offset.is_some() {
+            SlideFadeSample::default()
+        } else {
+            motion::enter_slide_fade(
+                gpui::ElementId::from(("loupe-step", photo.step_epoch)),
+                point(
+                    window.rem_size() * motion::LOUPE_SLIDE_REM * f32::from(photo.step_direction),
+                    px(0.),
+                ),
+                motion::enter_transition(cx),
+                window,
+                cx,
+            )
+        };
+        let preview = photo
             .preview
             .as_ref()
-            .and_then(|result| result.as_ref().ok())
-            .or(thumbnail);
-        let (loading_label, preview_error) = match (detail, &self.loupe.preview) {
-            (None, _) if self.loupe.error.is_none() => (Some(tr("Loading photo details…")), None),
+            .and_then(|result| result.as_ref().ok());
+        let (loading_label, preview_error) = match (&photo.detail, &photo.preview) {
+            (None, _) if photo.error.is_none() => (Some(tr("Loading photo details…")), None),
             (Some(_), None) => (Some(tr("Loading preview…")), None),
             (Some(_), Some(Err(_))) => (None, Some(tr("Full preview unavailable from Sina CDN"))),
             _ => (None, None),
@@ -220,8 +270,11 @@ impl PhotosPane {
                     .flex_col()
                     .child(loupe_media_well(
                         preview,
-                        self.loupe.version,
+                        thumbnail,
+                        photo.version,
                         loading_label.is_some(),
+                        step,
+                        window,
                         cx,
                     ))
                     .child(
@@ -235,7 +288,7 @@ impl PhotosPane {
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .when_some(loading_label, StatefulInteractiveElement::aria_label)
-                            .when(loading_label.is_some() && preview.is_some(), |slot| {
+                            .when(loading_label.is_some() && thumbnail.is_some(), |slot| {
                                 slot.child(
                                     div()
                                         .id(LOUPE_PREVIEW_LOADING_SELECTOR)
@@ -257,24 +310,27 @@ impl PhotosPane {
                             }),
                     ),
             )
-            .child(
+            .child(MotionOffset::new(
                 div()
                     .relative()
                     .w(gpui::rems(20.))
                     .max_w(gpui::relative(0.58))
                     .h_full()
                     .flex_none()
-                    .child(self.loupe_details(detail, cx))
-                    .vertical_scrollbar(&self.loupe_details_scroll.handle),
-            )
+                    .opacity(0.25 + 0.75 * step.opacity)
+                    .child(self.loupe_details(photo, scroll, active, cx))
+                    .when(active, |panel| panel.vertical_scrollbar(scroll)),
+                step.offset * (motion::SUBTAB_SLIDE_REM / motion::LOUPE_SLIDE_REM),
+            ))
     }
 
     fn loupe_details(
         &self,
-        detail: Option<&PhotoDetail>,
+        loupe: &Loupe,
+        scroll: &ScrollHandle,
+        active: bool,
         cx: &mut Context<'_, Self>,
     ) -> Stateful<Div> {
-        let scroll = &self.loupe_details_scroll;
         let panel = div()
             .id(LOUPE_DETAILS_SELECTOR)
             .debug_selector(|| LOUPE_DETAILS_SELECTOR.to_owned())
@@ -282,15 +338,15 @@ impl PhotosPane {
             .flex_col()
             .gap_1p5()
             .overflow_y_scroll()
-            .track_scroll(&scroll.handle)
+            .track_scroll(scroll)
             .size_full()
             .pl_2()
             .pr_4()
             .pt_1()
             .pb_3()
             .child(eyebrow(tr("LIBRARY RECORD"), cx));
-        let Some(detail) = detail else {
-            return if let Some(error) = &self.loupe.error {
+        let Some(detail) = &loupe.detail else {
+            return if let Some(error) = &loupe.error {
                 panel.child(
                     Alert::error("photos-loupe-details-error", error.clone())
                         .title(tr("Photo details unavailable"))
@@ -317,7 +373,7 @@ impl PhotosPane {
             };
         };
         let photo = &detail.item;
-        let can_pick = !self.loupe.cover_busy && self.loupe.cover_slot.is_some();
+        let can_pick = active && !loupe.cover_busy && loupe.cover_slot.is_some();
         let weibo_url = w2g_desktop::formatting::format_weibo_url(detail);
         panel
             .child(
@@ -338,7 +394,7 @@ impl PhotosPane {
                     .debug_selector(|| LOUPE_DETAILS_ACTIONS_SELECTOR.to_owned())
                     .child(
                         Button::new("photos-loupe-cover")
-                            .label(if self.loupe.cover_busy {
+                            .label(if loupe.cover_busy {
                                 tr("Setting cover…")
                             } else {
                                 tr("Set as cover")
@@ -347,7 +403,9 @@ impl PhotosPane {
                                 "Saves this selection and requests a Google Photos cover update.",
                             ))
                             .disabled(!can_pick)
-                            .track_focus(&scroll.actions[0])
+                            .when(active, |button| {
+                                button.track_focus(&self.loupe_details_scroll.actions[0])
+                            })
                             .tab_stop(can_pick)
                             .when(can_pick, |el| {
                                 el.on_click(cx.listener(|this, _, window, cx| {
@@ -362,8 +420,12 @@ impl PhotosPane {
                             Button::new("photos-loupe-weibo")
                                 .icon(IconName::ExternalLink)
                                 .label(tr("Open on Weibo"))
-                                .track_focus(&scroll.actions[1])
-                                .on_click(move |_, _, cx| cx.open_url(&weibo_url)),
+                                .disabled(!active)
+                                .when(active, |button| {
+                                    button
+                                        .track_focus(&self.loupe_details_scroll.actions[1])
+                                        .on_click(move |_, _, cx| cx.open_url(&weibo_url))
+                                }),
                         )
                     }),
             )
@@ -373,26 +435,39 @@ impl PhotosPane {
                     .flex_col()
                     .flex_none()
                     .gap_2()
-                    .when_some(self.loupe.cover_result.as_ref(), |row, outcome| {
+                    .when_some(loupe.cover_result.as_ref(), |row, outcome| {
                         row.child(gpui::text!(outcome.text()))
                     })
                     .child(ledger_metadata(detail, cx)),
             )
-            .children(ledger_copy_rows(detail, &scroll.copies, cx))
+            .children(ledger_copy_rows(
+                detail,
+                active.then_some(&self.loupe_details_scroll.copies),
+                cx,
+            ))
             .children(ledger_tail(detail, cx))
     }
 }
 
 fn loupe_media_well(
     preview: Option<&Arc<gpui::RenderImage>>,
+    thumbnail: Option<&Arc<gpui::RenderImage>>,
     version: u64,
     loading: bool,
-    cx: &App,
+    step: SlideFadeSample,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Div {
-    let image = preview.map(|image| {
+    let opacity = if preview.is_some() {
+        motion::thumb_fade_opacity(gpui::ElementId::from(("loupe-hi-res", version)), window, cx)
+    } else {
+        1.
+    };
+    let image = preview.or(thumbnail).map(|image| {
+        let underlay = thumbnail.filter(|_| opacity < 1.).cloned();
         let image = Arc::clone(image);
         let source = image.size(0);
-        gpui::container_query(move |well, window, cx| {
+        let frame = gpui::container_query(move |well, window, cx| {
             // Keep the first displayed ratio in either load order, but only for
             // differences within a single pixel of the smaller raster.
             let first = *window
@@ -407,24 +482,44 @@ fn loupe_media_well(
             };
             let frame =
                 LOUPE_IMAGE_FIT.get_bounds(gpui::Bounds::new(Default::default(), well), reference);
+            let ratio = reference.width.0 as f32 / reference.height.0 as f32;
             div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
+                .opacity((0.25 + 0.75 * step.opacity).min(1.))
                 .child(
-                    img(image)
+                    div()
+                        .relative()
                         .flex_none()
                         .w(frame.size.width)
                         .h(frame.size.height)
-                        .aspect_ratio(reference.width.0 as f32 / reference.height.0 as f32)
-                        .object_fit(ObjectFit::Fill)
-                        .debug_selector(|| LOUPE_IMAGE_SELECTOR.to_owned()),
+                        .when_some(underlay, |frame, thumb| {
+                            frame.child(
+                                img(thumb)
+                                    .debug_selector(|| "photos-loupe-underlay".to_owned())
+                                    .absolute()
+                                    .inset_0()
+                                    .size_full()
+                                    .aspect_ratio(ratio)
+                                    .object_fit(ObjectFit::Fill),
+                            )
+                        })
+                        .child(
+                            img(image)
+                                .size_full()
+                                .aspect_ratio(ratio)
+                                .object_fit(ObjectFit::Fill)
+                                .opacity(opacity)
+                                .debug_selector(|| LOUPE_IMAGE_SELECTOR.to_owned()),
+                        ),
                 )
         })
         .absolute()
         .inset_0()
-        .size_full()
+        .size_full();
+        MotionOffset::new(frame, step.offset)
     });
     div()
         .relative()
@@ -437,17 +532,20 @@ fn loupe_media_well(
         .bg(recessed_well_surface(cx))
         .debug_selector(|| LOUPE_WELL_SELECTOR.to_owned())
         .children(image)
-        .when(loading && preview.is_none(), |well| {
-            well.child(
-                div()
-                    .id(LOUPE_WELL_LOADING_SELECTOR)
-                    .debug_selector(|| LOUPE_WELL_LOADING_SELECTOR.to_owned())
-                    .absolute()
-                    .inset_0()
-                    .p_3()
-                    .child(Skeleton::new().secondary().size_full().rounded_md()),
-            )
-        })
+        .when(
+            loading && preview.is_none() && thumbnail.is_none(),
+            |well| {
+                well.child(
+                    div()
+                        .id(LOUPE_WELL_LOADING_SELECTOR)
+                        .debug_selector(|| LOUPE_WELL_LOADING_SELECTOR.to_owned())
+                        .absolute()
+                        .inset_0()
+                        .p_3()
+                        .child(Skeleton::new().secondary().size_full().rounded_md()),
+                )
+            },
+        )
 }
 
 fn ledger_metadata(detail: &PhotoDetail, cx: &App) -> DescriptionList {
@@ -556,7 +654,7 @@ fn ledger_metadata(detail: &PhotoDetail, cx: &App) -> DescriptionList {
 
 fn ledger_copy_rows(
     detail: &PhotoDetail,
-    handles: &[FocusHandle; 3],
+    handles: Option<&[FocusHandle; 3]>,
     cx: &App,
 ) -> impl Iterator<Item = Button> {
     let muted = cx.theme().muted_foreground;
@@ -567,9 +665,9 @@ fn ledger_copy_rows(
         (tr("Media key"), detail.media_key.as_ref()),
     ]
     .into_iter()
-    .zip(handles)
     .zip(LOUPE_COPY_SELECTORS)
-    .filter_map(move |(((label, value), handle), selector)| {
+    .enumerate()
+    .filter_map(move |(ix, ((label, value), selector))| {
         let value = value?.clone();
         Some(
             Button::new(SharedString::from(format!("photos-copy-{label}")))
@@ -577,7 +675,8 @@ fn ledger_copy_rows(
                 .ghost()
                 .w_full()
                 .icon(IconName::Copy)
-                .track_focus(handle)
+                .disabled(handles.is_none())
+                .when_some(handles, |button, handles| button.track_focus(&handles[ix]))
                 .debug_selector(move || selector.to_owned())
                 .accessibility_label(message("Copy {}: {}", &[&label, &value]))
                 .label(message("Copy {}", &[&label]))
@@ -590,8 +689,10 @@ fn ledger_copy_rows(
                         .text_color(muted)
                         .child(value.clone()),
                 )
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                .when(handles.is_some(), |button| {
+                    button.on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                    })
                 }),
         )
     })

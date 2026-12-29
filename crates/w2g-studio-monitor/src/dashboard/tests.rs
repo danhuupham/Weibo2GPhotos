@@ -6,6 +6,113 @@ use w2g_desktop::types::{ActiveJobDto, JobKind};
 use w2g_desktop::types::{AuthStatusDto, JobProgressDto, LiveWatchStatusDto, ScheduleDto};
 use w2g_studio_core::input::number;
 
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+#[gpui::test]
+fn dashboard_hydrates_once_and_replays_only_bars_for_a_new_range(cx: &mut gpui::TestAppContext) {
+    use crate::ui_tests::{runtime, tick};
+    use gpui::VisualTestContext;
+    use gpui_component::ActiveTheme as _;
+    use w2g_db::{ReadOnlyDb, SyncDatabase};
+
+    let home = tempfile::tempdir().unwrap();
+    let runtime = runtime(home.path());
+    let path = home.path().join("fixture.sqlite3");
+    SyncDatabase::open(&path).unwrap().close();
+    let db = ReadOnlyDb::open(&path).unwrap();
+    let mut data = OverviewPayload {
+        summary: db.query_overview_summary().unwrap(),
+        series: db
+            .query_upload_series(DEFAULT_RANGE.1, DEFAULT_RANGE.2)
+            .unwrap(),
+        db_path: String::new(),
+        db_size_bytes: None,
+    };
+    data.summary.photos_total = 12;
+    data.summary.photos_by_status.insert("uploaded".into(), 12);
+    data.series.uploads_per_day[0].count = 12;
+    cx.update(gpui_component::init);
+    let (pane, cx) = cx.add_window_view(|_, cx| DashboardPane::new(runtime, cx));
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.simulate_accessibility_activation();
+    let bars = |cx: &mut VisualTestContext| {
+        let plot = cx.debug_bounds("dashboard-upload-plot").unwrap();
+        cx.update(|window, app| {
+            let plot = plot.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .iter()
+                .filter(|q| {
+                    plot.contains(&q.bounds.center())
+                        && q.background.as_solid() == Some(app.theme().blue)
+                })
+                .map(|q| q.bounds.size.height.0)
+                .fold(0., f32::max)
+        })
+    };
+    let cards = |cx: &mut VisualTestContext| {
+        ["dashboard-metric-0", "dashboard-metric-3"].map(|id| cx.debug_bounds(id).unwrap().top())
+    };
+    pane.update(cx, |pane, cx| {
+        pane.hydrate(Arc::new(data.clone()));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let start = cards(cx);
+    assert!(tick(cx, 45) > 0);
+    let mid = cards(cx);
+    assert!(mid[0] < start[0] && mid[1] == start[1]);
+    assert!(tick(cx, 260) > 0);
+    let rising = bars(cx);
+    assert!(tick(cx, 850) > 0);
+    let settled = cards(cx);
+    let full = bars(cx);
+    assert!(settled[1] < mid[1] && rising > 0. && rising < full);
+    assert_eq!(tick(cx, 500), 0);
+    let target = cx.debug_bounds("dashboard-metric-0").unwrap();
+    cx.simulate_mouse_move(target.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(tick(cx, 150) > 0);
+    assert!(cards(cx)[0] < settled[0]);
+    assert_eq!(cards(cx)[1], settled[1]);
+    cx.simulate_mouse_move(gpui::Point::default(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(tick(cx, 150) > 0);
+    assert_eq!(cards(cx), settled);
+    pane.update(cx, |pane, cx| {
+        data.summary
+            .photos_by_status
+            .insert("uploaded".into(), 1234);
+        pane.hydrate(Arc::new(data));
+        assert_eq!(pane.hydrated_epoch, 1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(cards(cx), settled);
+    assert_eq!(bars(cx), full);
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("Uploaded total: 1,234."));
+    assert!(tick(cx, 300) > 0);
+    assert_eq!(tick(cx, 500), 0);
+    // Keep the exact same mounted plot and buckets to isolate the range key.
+    pane.update(cx, |pane, cx| {
+        pane.range = RANGES[3];
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(bars(cx) < full);
+    assert_eq!(cards(cx), settled);
+    assert!(tick(cx, 1100) > 0);
+    assert_eq!(bars(cx), full);
+    cx.update(|_, app| app.set_reduce_motion(true));
+    pane.update(cx, |pane, cx| {
+        pane.range = RANGES[1];
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(bars(cx), full);
+    assert_eq!(tick(cx, 500), 0);
+}
+
 #[test]
 fn library_figures_keep_grouping_and_scale_to_terabytes() {
     assert_eq!(backlog_eta(0.0001), "ETA 1 min");

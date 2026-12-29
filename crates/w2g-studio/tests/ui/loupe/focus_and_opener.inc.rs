@@ -248,6 +248,7 @@ fn loupe_traps_real_tab_and_restores_the_original_tile_after_reorder(cx: &mut Te
     cx.run_until_parked();
     assert!(!pane.read_with(cx, |pane, _| pane.dialog_is_open()));
     assert_eq!(focused(cx).as_ref(), Some(&opener));
+    crate::settle_dialog_motion(cx);
     open_first_tile(cx).expect("reopen from the same tile");
     // The reserved title-bar strip must not pass through to the theme button.
     let theme = cx

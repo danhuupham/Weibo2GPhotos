@@ -30,7 +30,7 @@ use w2g_studio_core::route::{
     FocusNext, FocusPrev, RefreshStudio, SaveWorkspace, StudioRoute, ToggleActivity,
     ToggleLauncher, Workspace, bind_workspace_keys,
 };
-use w2g_studio_core::{preferences, theme};
+use w2g_studio_core::{motion, preferences, theme};
 use w2g_studio_monitor::album_status::AlbumStatusPane;
 use w2g_studio_monitor::dashboard::DashboardPane;
 use w2g_studio_monitor::history::HistoryPane;
@@ -96,6 +96,9 @@ pub struct StudioRoot {
     pub(crate) focus: FocusHandle,
     logo: Option<(u32, Arc<gpui::RenderImage>)>,
     navigation_cue: Entity<navigation_cue::NavigationCue>,
+    workspace_epoch: u64,
+    workspace_direction: i8,
+    rail_slots: motion::RailSlots,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     #[doc(hidden)]
     pub page: Workspace,
@@ -117,7 +120,6 @@ pub struct StudioRoot {
     pub discard_keep_focus: FocusHandle,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) discard_keep_focus: FocusHandle,
-    pub(crate) discard_action_focus: FocusHandle,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     #[doc(hidden)]
     pub dashboard: Entity<DashboardPane>,
@@ -163,6 +165,7 @@ pub struct StudioRoot {
     pub activity_open: bool,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) activity_open: bool,
+    pub(crate) activity_open_epoch: u64,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     #[doc(hidden)]
     pub activity_button_focus: FocusHandle,
@@ -210,6 +213,13 @@ impl std::fmt::Debug for StudioRoot {
 }
 
 impl StudioRoot {
+    fn rail_index(page: Workspace) -> usize {
+        Workspace::MAIN
+            .iter()
+            .position(|tab| *tab == page.tab())
+            .unwrap_or_default()
+    }
+
     pub fn init_kit(cx: &mut App) {
         theme::init_kit(cx);
     }
@@ -289,12 +299,14 @@ impl StudioRoot {
             focus: focus.clone(),
             logo: None,
             navigation_cue: cx.new(|_| navigation_cue::NavigationCue::default()),
+            workspace_epoch: 0,
+            workspace_direction: 0,
+            rail_slots: motion::RailSlots::default(),
             page: Workspace::Dashboard,
             pending_route: None,
             close_review: None,
             discard_dialog: None,
             discard_keep_focus: cx.focus_handle().tab_stop(true),
-            discard_action_focus: cx.focus_handle().tab_stop(true),
             dashboard,
             notices: cx.new(|_| Notices::new(focus)),
             albums: None,
@@ -308,6 +320,7 @@ impl StudioRoot {
             launcher_dialog: None,
             launcher_button_focus: cx.focus_handle().tab_stop(true),
             activity_open: false,
+            activity_open_epoch: 0,
             activity_button_focus: cx.focus_handle().tab_stop(true),
             copied_activity: false,
             activity_panel_focus: cx.focus_handle(),

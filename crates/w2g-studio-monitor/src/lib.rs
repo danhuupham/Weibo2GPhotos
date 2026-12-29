@@ -7,6 +7,7 @@
 pub mod activity;
 pub mod album_status;
 pub mod dashboard;
+mod entrance;
 pub mod history;
 pub mod issues;
 #[cfg(test)]

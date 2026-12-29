@@ -166,6 +166,12 @@ pub struct AlbumsPane {
     roster: gpui::Entity<ListState<AlbumRoster>>,
     workspace_active: bool,
     workspace_generation: u64,
+    roster_epoch: u64,
+    stage_epoch: u64,
+    stage_direction: i8,
+    cover_page_epoch: u64,
+    cover_pick_pulse: Option<(String, u64)>,
+    hovered_cover: Option<gpui::ElementId>,
     filter: RailFilter,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub stage: Stage,

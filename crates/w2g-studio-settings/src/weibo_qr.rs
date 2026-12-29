@@ -9,7 +9,7 @@ use gpui::{App, ClickEvent, Div, ObjectFit, RenderImage, Window, div, img, prelu
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable,
     button::Button,
-    dialog::{Dialog, DialogFooter, DialogId},
+    dialog::{Dialog, DialogEntrance, DialogFooter, DialogId},
     h_flex,
     spinner::Spinner,
     v_flex,
@@ -21,6 +21,7 @@ use w2g_weibo::models::WeiboError;
 use w2g_weibo::qr_login::{DEFAULT_QR_POLL_INTERVAL, QrLoginResult, QrPollOutcome, WeiboQrSession};
 
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion;
 
 const QR_MAX_EDGE: u32 = 512;
 const QR_DISPLAY_SIZE: f32 = 180.;
@@ -224,42 +225,50 @@ pub(super) type DialogAction = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// Render the Weibo QR sign-in modal for the active [`QrDialogPhase`].
 pub(super) fn render_qr_dialog(
     dialog: Dialog,
-    phase: Option<&QrDialogPhase>,
+    phase: &QrDialogPhase,
+    generation: Option<u64>,
     on_refresh: DialogAction,
     on_cancel: DialogAction,
     on_close: DialogAction,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Dialog {
     let _palette = w2g_studio_core::theme::paint_scope(cx);
-    let phase = phase.unwrap_or(&QrDialogPhase::Loading);
+    let polling = generation.is_some()
+        && matches!(phase, QrDialogPhase::Waiting(_) | QrDialogPhase::Scanned(_));
     let busy = matches!(phase, QrDialogPhase::Loading | QrDialogPhase::Saving);
     let refresh_label = match phase {
         QrDialogPhase::Failed(_) => tr("Try Again"),
         _ => tr("Refresh QR"),
     };
 
-    let (status_text, status_color) = match phase {
+    let (key, status_text, status_color) = match phase {
         QrDialogPhase::Loading => (
+            "weibo-qr-loading",
             tr("Requesting Weibo QR code…").to_owned(),
             cx.theme().muted_foreground,
         ),
         QrDialogPhase::Waiting(_) => (
+            "weibo-qr-waiting",
             tr("Open the Weibo mobile app and scan this QR code to sign in.").to_owned(),
             cx.theme().muted_foreground,
         ),
         QrDialogPhase::Scanned(_) => (
+            "weibo-qr-scanned",
             tr("Scanned. Confirm sign-in on your phone.").to_owned(),
             cx.theme().success,
         ),
         QrDialogPhase::Saving => (
+            "weibo-qr-saving",
             tr("Saving Weibo session…").to_owned(),
             cx.theme().muted_foreground,
         ),
         QrDialogPhase::Expired => (
+            "weibo-qr-expired",
             tr("QR code expired. Select Refresh QR for a new code.").to_owned(),
             cx.theme().warning,
         ),
-        QrDialogPhase::Failed(err) => (err.display(), cx.theme().danger),
+        QrDialogPhase::Failed(err) => ("weibo-qr-error", err.display(), cx.theme().danger),
     };
 
     let frame = render_qr_frame(phase, cx);
@@ -271,7 +280,9 @@ pub(super) fn render_qr_dialog(
         .py_2()
         .child(frame)
         .child(
-            div()
+            h_flex()
+                .gap_2()
+                .justify_center()
                 .id("weibo-qr-status")
                 .debug_selector(|| "weibo-qr-status".to_owned())
                 .role(gpui::Role::Status)
@@ -281,7 +292,15 @@ pub(super) fn render_qr_dialog(
                 .text_sm()
                 .text_color(status_color)
                 .whitespace_normal()
-                .child(status_text),
+                .when(polling, |row| {
+                    row.child(motion::live_pulse_dot(
+                        "weibo-qr-pulse",
+                        true,
+                        cx.theme().primary,
+                        cx,
+                    ))
+                })
+                .child(div().min_w_0().child(status_text)),
         );
 
     let refresh_btn = Button::new("weibo-qr-refresh")
@@ -297,6 +316,7 @@ pub(super) fn render_qr_dialog(
         .on_click(move |event, window, cx| on_cancel(event, window, cx));
 
     dialog
+        .entrance(DialogEntrance::FadeSlide)
         .title(tr("Sign in to Weibo"))
         .centered()
         .w(px(380.))
@@ -305,7 +325,7 @@ pub(super) fn render_qr_dialog(
         .close_button(true)
         .on_ok(|_, _, _| false)
         .on_close(move |event, window, cx| on_close(event, window, cx))
-        .child(body)
+        .child(crate::view::signin_body(key, generation, body, window, cx))
         .footer(
             DialogFooter::new().child(
                 h_flex()

@@ -5,13 +5,17 @@ use crate::credentials::Service;
 use crate::search::SectionExt;
 use crate::view::FORM_WIDTH;
 use gpui::prelude::*;
-use gpui::{App, ClickEvent, Context, Div, Entity, IntoElement, Window, div, px};
+use gpui::{
+    App, ClickEvent, Context, Div, ElementId, Entity, IntoElement, ListState, Window, div, point,
+    px,
+};
 use gpui_component::button::Button;
 use gpui_component::setting::{SettingGroup, SettingItem, SettingPage, Settings};
 use gpui_component::skeleton::Skeleton;
 use gpui_component::{ActiveTheme, Disableable, IconName};
 use std::rc::Rc;
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion::{self, MotionOffset, RailSlots};
 use w2g_studio_core::preferences::Style;
 use w2g_studio_core::route::SettingsSection as Section;
 use w2g_studio_core::theme::paint_scope;
@@ -28,12 +32,14 @@ impl SettingsPane {
         let reveal = id.clone();
         let owner = cx.entity();
         let settings = self.settings.clone();
+        let slide = self.section_slide;
         SettingItem::render(move |_, window, cx| {
             let _palette = paint_scope(cx);
             let settings = settings.clone();
             let id = reveal.clone();
-            owner
+            let item = owner
                 .update(cx, |this, cx| render(this, window, cx))
+                .opacity(slide.opacity)
                 .on_children_prepainted(move |_, window, cx| {
                     // GPUI 0.3's List retries autoscroll in the same frame,
                     // duplicating accessibility nodes. Let Kit reveal the field.
@@ -48,7 +54,8 @@ impl SettingsPane {
                             settings.update(cx, |state, cx| state.reveal_item(id, cx));
                         });
                     }
-                })
+                });
+            MotionOffset::new(item, slide.offset)
         })
         .id(id)
         .keywords(section.keywords())
@@ -131,9 +138,7 @@ impl SettingsPane {
                             pane.schedule_rule(None, window, cx)
                         }))
                         .item(custom("cleanup", Self::cleanup))
-                        .item(custom("schedule-actions", |pane, _, cx| {
-                            pane.schedule_feedback(cx)
-                        })),
+                        .item(custom("schedule-actions", Self::schedule_feedback)),
                 ),
             Section::Appearance => page
                 .icon(IconName::Palette)
@@ -143,9 +148,7 @@ impl SettingsPane {
             Section::Storage => page
                 .icon(IconName::HardDrive)
                 .description(tr("Library database, configuration file and diagnostics."))
-                .group(group.item(custom("diagnostics", |pane, _, cx| {
-                    pane.storage_diagnostics(cx)
-                }))),
+                .group(group.item(custom("diagnostics", Self::storage_diagnostics))),
         }
     }
 }
@@ -182,20 +185,112 @@ pub(super) fn settings_sidebar_width(
     }
 }
 
+fn with_settings_panels<T>(window: &mut Window, read: impl FnOnce(&mut Window) -> T) -> T {
+    window.with_id(std::any::type_name::<Settings>(), |window| {
+        window.with_id(
+            std::any::type_name::<gpui_component::resizable::ResizablePanelGroup>(),
+            read,
+        )
+    })
+}
+
 pub(super) fn settings_resizable_state(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<gpui_component::resizable::ResizableState> {
-    window.with_id(std::any::type_name::<Settings>(), |window| {
-        window.with_id(
-            std::any::type_name::<gpui_component::resizable::ResizablePanelGroup>(),
-            |window| {
-                window.use_keyed_state(SETTINGS_ID, cx, |_, _| {
-                    gpui_component::resizable::ResizableState::default()
-                })
-            },
-        )
+    with_settings_panels(window, |window| {
+        window.use_keyed_state(SETTINGS_ID, cx, |_, _| Default::default())
     })
+}
+
+/// Kit 1.2 builds the menu privately, with a single flat list item. Follow
+/// its measured, scrolled origin rather than overlaying another interactive menu.
+pub(super) fn record_sidebar_item(
+    slots: &RailSlots,
+    page: Section,
+    query: gpui::SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use gpui_component::resizable::ResizablePanel;
+    // Same component stack as settings_resizable_state, through the first panel.
+    const SIDEBAR: &str =
+        "gpui_component::sidebar::Sidebar<gpui_component::setting::settings::SidebarSection>";
+    let list = with_settings_panels(window, |window| {
+        window.with_id(SETTINGS_ID, |window| {
+            window.with_id(std::any::type_name::<ResizablePanel>(), |window| {
+                window.with_id(("resizable-panel", 0usize), |window| {
+                    window.with_id(SIDEBAR, |window| {
+                        window.use_keyed_state("settings-sidebar-list-state", cx, |_, _| {
+                            ListState::new(0, gpui::ListAlignment::Top, Default::default())
+                        })
+                    })
+                })
+            })
+        })
+    });
+    let list = list.read(cx);
+    let Some(mut row) = list.bounds_for_item(0) else {
+        return;
+    };
+    let ix = page.index().page_ix;
+    let query = query.trim().to_lowercase();
+    let position = Section::ALL[..ix]
+        .iter()
+        .filter(|section| {
+            query.is_empty()
+                || section
+                    .keywords()
+                    .iter()
+                    .any(|key| key.to_lowercase().contains(&query))
+        })
+        .count();
+    // Sidebar's pt_3, SidebarMenu's gap_2 and SidebarMenuItem's h_7.
+    let rem = window.rem_size();
+    row.origin.y += rem * (0.75 + position as f32 * 2.25);
+    row.size.height = rem * 1.75;
+    if list.viewport_bounds().contains(&row.center()) {
+        slots.record_item(ix, row);
+    }
+}
+
+/// Removed commands and stale messages never linger in the accessibility tree.
+pub(crate) fn feedback(
+    id: impl Into<motion::TransitionId>,
+    child: Option<Div>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<MotionOffset> {
+    let sample = motion::presence_slide_fade(
+        id,
+        child.is_some(),
+        point(Default::default(), -window.rem_size() * 0.25),
+        window,
+        cx,
+    )?;
+    Some(MotionOffset::new(
+        child?.opacity(sample.opacity),
+        sample.offset,
+    ))
+}
+
+pub(crate) fn signin_body(
+    phase: &'static str,
+    generation: Option<u64>,
+    body: gpui::Stateful<Div>,
+    window: &mut Window,
+    cx: &mut App,
+) -> MotionOffset {
+    let sample = generation.map_or_else(Default::default, |generation| {
+        motion::enter_slide_fade(
+            ElementId::from((phase, generation)),
+            point(Default::default(), window.rem_size() * 0.25),
+            motion::fast_enter_transition(cx),
+            window,
+            cx,
+        )
+    });
+    MotionOffset::new(body.opacity(sample.opacity), sample.offset)
 }
 
 pub(crate) fn title(text: &str) -> gpui::Stateful<Div> {

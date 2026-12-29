@@ -22,6 +22,8 @@ use w2g_studio_core::locale::message;
 use w2g_studio_core::theme::paint_scope;
 use w2g_sync::maint::cover_picker::{PickerAlbum, PickerCell};
 
+mod motion;
+
 include!("cover/profile_and_feedback.inc.rs");
 
 include!("cover/previews_and_grid.inc.rs");

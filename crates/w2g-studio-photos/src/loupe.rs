@@ -1,9 +1,12 @@
 use crate::{PhotoDialogChanged, PhotoKey, PhotosPane, ThumbResult, photo_key};
 use gpui::{
-    AppContext as _, Context, FocusHandle, ScrollHandle, Subscription, WeakFocusHandle, Window,
+    AppContext as _, Context, FocusHandle, RenderImage, ScrollHandle, SharedString, Subscription,
+    WeakFocusHandle, Window,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogId;
+use std::cell::{OnceCell, RefCell};
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_db::queries::{PhotoDetail, PhotoItem};
@@ -105,6 +108,14 @@ impl CoverPickResult {
     }
 }
 
+/// The leaving dialog owns the whole former photo, including detail, preview and version.
+pub(super) struct LoupeSnapshot {
+    pub(super) title: SharedString,
+    pub(super) photo: Loupe,
+    pub(super) thumbnail: Option<Arc<RenderImage>>,
+    pub(super) scroll: ScrollHandle,
+}
+
 #[doc(hidden)]
 pub struct LoupeSurface {
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
@@ -116,6 +127,7 @@ pub struct LoupeSurface {
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(super) host_focus: Option<FocusHandle>,
     _host_redirect: Option<Subscription>,
+    exit_snapshot: Weak<RefCell<Option<LoupeSnapshot>>>,
 }
 
 impl std::fmt::Debug for LoupeSurface {
@@ -155,6 +167,25 @@ pub struct Loupe {
     // A turn belongs to this Loupe version, not to any one gallery read.
     pub(super) pending_offset: Option<i64>,
     pub(super) version: u64,
+    pub(super) step_epoch: u64,
+    pub(super) step_direction: i8,
+}
+
+impl Loupe {
+    pub(super) fn title(&self) -> SharedString {
+        if let Some(filename) = self
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.item.filename.as_deref())
+            .filter(|filename| !filename.trim().is_empty())
+        {
+            filename.to_owned().into()
+        } else if let Some((uid, pid)) = &self.target {
+            format!("{uid} / {pid}").into()
+        } else {
+            tr("Photo preview").into()
+        }
+    }
 }
 
 impl std::fmt::Debug for Loupe {
@@ -198,6 +229,8 @@ impl PhotosPane {
             self.refresh(window, cx);
         }
         self.loupe_opener = None;
+        self.loupe.step_epoch = 0;
+        self.loupe.step_direction = 0;
         self.load_loupe_photo(uid, pid, cx);
         self.open_loupe_dialog(window, cx);
     }
@@ -207,14 +240,33 @@ impl PhotosPane {
             self.loupe_details_scroll.handle = ScrollHandle::new();
             let pane = cx.weak_entity();
             let previous_focus = window.focused(cx);
-            let id = window.open_dialog(cx, move |dialog, window, app| {
-                if let Some(pane) = pane.upgrade() {
-                    // Observe live pane state: a single dialog survives detail/preview loading.
-                    pane.update(app, |pane, cx| pane.loupe_dialog(dialog, window, cx))
-                } else {
-                    dialog
-                }
+            let dialog_id = Rc::new(OnceCell::<DialogId>::new());
+            let builder_id = Rc::clone(&dialog_id);
+            let exit_snapshot = Rc::new(RefCell::new(None::<LoupeSnapshot>));
+            let snapshot_handle = Rc::downgrade(&exit_snapshot);
+            // Kit's on_close runs at dismissal, not after FadeSlide. The builder is
+            // released at actual unmount, including a reversed or instant exit.
+            let snapshot_owner = cx.new(|cx| {
+                cx.on_release(|snapshot: &mut Rc<RefCell<Option<LoupeSnapshot>>>, cx| {
+                    if let Some(snapshot) = snapshot.borrow_mut().take()
+                        && let Some(Ok(image)) = snapshot.photo.preview
+                    {
+                        cx.drop_image(image, None);
+                    }
+                })
+                .detach();
+                exit_snapshot
             });
+            let id = window.open_dialog(cx, move |dialog, window, app| {
+                let (Some(pane), Some(&id)) = (pane.upgrade(), builder_id.get()) else {
+                    return dialog;
+                };
+                let snapshot = Rc::clone(snapshot_owner.read(app));
+                pane.update(app, |pane, cx| {
+                    pane.loupe_dialog(dialog, id, snapshot, window, cx)
+                })
+            });
+            let _ = dialog_id.set(id);
             // Kit can focus its native host on open or a title-bar click.
             // Keep the Loupe's arrow-key context live when that exact host has
             // focus, without affecting other stacked dialogs or their controls.
@@ -236,6 +288,7 @@ impl PhotosPane {
                 id,
                 host_focus,
                 _host_redirect: host_redirect,
+                exit_snapshot: snapshot_handle,
             });
             cx.emit(PhotoDialogChanged);
         }
@@ -283,6 +336,8 @@ impl PhotosPane {
             return;
         }
         if let Some(step) = self.neighbour(delta) {
+            self.loupe.step_epoch = self.loupe.step_epoch.wrapping_add(1);
+            self.loupe.step_direction = if delta < 0 { -1 } else { 1 };
             // The loaded controls unmount while the detail changes. Keep the key
             // dispatch path in the modal without disturbing the persistent header.
             if matches!(step, LoupeStep::Page(_))
@@ -317,7 +372,12 @@ impl PhotosPane {
         pid: String,
         cx: &mut Context<'_, Self>,
     ) {
-        self.clear_loupe_photo(cx);
+        let previous = self.take_loupe_photo();
+        if let Some(Ok(image)) = previous.preview {
+            cx.drop_image(image, None);
+        }
+        self.loupe.step_epoch = previous.step_epoch;
+        self.loupe.step_direction = previous.step_direction;
         self.loupe.target = Some((uid.clone(), pid.clone()));
         let version = self.loupe.version;
         let reader = self.loupe_reader.clone();
@@ -386,15 +446,23 @@ impl PhotosPane {
         .detach();
     }
 
-    fn clear_loupe_photo(&mut self, cx: &mut Context<'_, Self>) {
+    fn take_loupe_photo(&mut self) -> Loupe {
         self.preview_pending = None;
-        if let Some(Ok(image)) = self.loupe.preview.take() {
-            cx.drop_image(image, None);
-        }
-        self.loupe = Loupe {
-            version: self.loupe.version.wrapping_add(1),
-            ..Loupe::default()
-        };
+        let version = self.loupe.version.wrapping_add(1);
+        std::mem::replace(
+            &mut self.loupe,
+            Loupe {
+                version,
+                ..Loupe::default()
+            },
+        )
+    }
+
+    pub(super) fn loupe_thumbnail(&self) -> Option<&Arc<RenderImage>> {
+        self.thumbnails
+            .get(self.loupe.target.as_ref()?)?
+            .as_ref()
+            .ok()
     }
 
     pub(super) fn dismiss_loupe(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -409,8 +477,19 @@ impl PhotosPane {
                     .as_ref()
                     .is_some_and(|host| host.is_focused(window)));
         let id = surface.id;
+        let thumbnail = self.loupe_thumbnail().cloned();
+        let photo = self.take_loupe_photo();
+        if let Some(snapshot) = surface.exit_snapshot.upgrade() {
+            *snapshot.borrow_mut() = Some(LoupeSnapshot {
+                title: photo.title(),
+                photo,
+                thumbnail,
+                scroll: self.loupe_details_scroll.handle.clone(),
+            });
+        } else if let Some(Ok(image)) = photo.preview {
+            cx.drop_image(image, None);
+        }
         drop(surface);
-        self.clear_loupe_photo(cx);
         window.close_dialog_by_id(id, cx);
         // Closing a buried dialog must not steal focus from the surface above it.
         if owned_focus {

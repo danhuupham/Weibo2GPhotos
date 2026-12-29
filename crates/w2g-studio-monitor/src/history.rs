@@ -28,6 +28,7 @@ use w2g_desktop::types::{JobKind, JobOutcomeKind, JobText};
 use w2g_studio_core::{
     input::number,
     locale::{message, tr},
+    motion,
     route::StudioRoute,
     theme::{
         card_hover_surface, card_surface, empty_state as themed_empty_state, numeric_font_in,
@@ -269,6 +270,8 @@ pub struct HistoryPane {
     loaded_version: Option<String>,
     last_read: Option<Instant>,
     report: Option<HistoryReport>,
+    entrance: crate::entrance::ListEntrance,
+    running_key: Option<String>,
     error: Option<String>,
     task: Option<Task<()>>,
     pending: bool,
@@ -292,6 +295,8 @@ impl HistoryPane {
             loaded_version: None,
             last_read: None,
             report: None,
+            entrance: Default::default(),
+            running_key: None,
             error: None,
             task: None,
             pending: false,
@@ -354,12 +359,33 @@ impl HistoryPane {
                     {
                         self.filter = None;
                     }
+                    self.entrance.loaded(report.entries.len());
                     self.report = Some(report);
                     self.error = None;
                 }
                 Err(error) => self.error = Some(error.to_string()),
             }
         }
+        // Unfinished audit rows can outlive a crash. Only a current worker can
+        // make its latest run live; the worker's start stamp is in local time.
+        self.running_key = app
+            .activity_jobs()
+            .find(|job| job.kind == JobKind::Sync)
+            .and_then(|job| {
+                let run = self
+                    .report
+                    .as_ref()?
+                    .entries
+                    .iter()
+                    .find(|entry| entry.kind == JobKind::Sync)?;
+                if !matches!(run.status, HistoryStatus::Unfinished) || job.started_at.is_empty() {
+                    return None;
+                }
+                let (_, local_start) = parse_stored_datetime(&run.started_at)?
+                    .in_local_zone()?
+                    .date_and_tooltip();
+                (local_start >= job.started_at).then(|| run.key.clone())
+            });
         self.task = None;
         if std::mem::take(&mut self.pending) {
             self.refresh(cx);
@@ -373,7 +399,12 @@ impl HistoryPane {
         entity: &Entity<Self>,
         cx: &App,
     ) -> gpui::Stateful<Div> {
-        let (status, color) = presentation(entry.status, cx);
+        let running = self.running_key.as_ref() == Some(&entry.key);
+        let (status, color) = if running {
+            (tr("Running"), cx.theme().info)
+        } else {
+            presentation(entry.status, cx)
+        };
         let time = match &entry.duration {
             Some(duration) => format!("{} · {duration}", local_db_stamp(&entry.started_at)),
             None => local_db_stamp(&entry.started_at),
@@ -431,7 +462,20 @@ impl HistoryPane {
                             .text_xs()
                             .whitespace_nowrap()
                             .gap_1p5()
-                            .child(div().flex_none().size_2().rounded_full().bg(color))
+                            .when_else(
+                                running && !cx.reduce_motion(),
+                                |pill| {
+                                    pill.child(motion::live_pulse_dot(
+                                        format!("history-pulse-{}", entry.key),
+                                        true,
+                                        color,
+                                        cx,
+                                    ))
+                                },
+                                |pill| {
+                                    pill.child(div().flex_none().size_2().rounded_full().bg(color))
+                                },
+                            )
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(status),
                     )
@@ -602,15 +646,20 @@ impl HistoryPane {
                     .entries
                     .iter()
                     .filter(|entry| self.filter.is_none_or(|kind| entry.kind == kind));
-                surface.children(visible.map(|entry| self.entry_row(entry, entity, cx)))
+                surface.children(
+                    visible.enumerate().map(|(ix, entry)| {
+                        self.entrance.row(ix, self.entry_row(entry, entity, cx))
+                    }),
+                )
             }
         }
     }
 }
 
 impl Render for HistoryPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
+        self.entrance.sample("history-row", window, cx);
         let entity = cx.entity();
         let filters = self
             .report
@@ -833,6 +882,51 @@ mod tests {
             Some("Trashed 2 items")
         );
         assert_eq!(visible_summary("done", None), Some("done"));
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[gpui::test]
+    fn history_never_pulses_an_abandoned_sync(cx: &mut gpui::TestAppContext) {
+        use crate::ui_tests::{runtime, tick};
+        use w2g_desktop::types::ActiveJobDto;
+
+        let home = tempfile::tempdir().unwrap();
+        let runtime = runtime(home.path());
+        let mut app = runtime.app_state_sync();
+        let mut run = sync_run(1, "2026-06-01 12:34:56");
+        run.status = None;
+        let report = HistoryReport {
+            entries: vec![HistoryEntry::from_sync(&run)],
+        };
+        cx.update(gpui_component::init);
+        let (pane, cx) = cx.add_window_view(|window, cx| HistoryPane::new(runtime, window, cx));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        tick(cx, 500); // Drain the initial loading skeleton's frame.
+        let is_running = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.debug_a11y_tree_json().unwrap().contains("Running"))
+        };
+        app.active_job = Some(ActiveJobDto {
+            id: 9,
+            kind: JobKind::Sync,
+            started_at: "2026-06-03 00:00:00".into(),
+            stop_requested: false,
+            dry_run: false,
+            scope: None,
+            progress: Default::default(),
+        });
+        pane.update(cx, |pane, cx| {
+            pane.update_report(&app, Some(Ok(report)), cx)
+        });
+        assert!(!is_running(cx));
+        app.active_job.as_mut().unwrap().started_at = "2026-05-31 00:00:00".into();
+        pane.update(cx, |pane, cx| pane.update_report(&app, None, cx));
+        assert!(is_running(cx));
+        app.active_job = None;
+        pane.update(cx, |pane, cx| pane.update_report(&app, None, cx));
+        assert!(!is_running(cx));
+        assert_eq!(tick(cx, 500), 0);
     }
 
     #[cfg(all(feature = "gpui-ui-test", feature = "studio-demo", debug_assertions))]

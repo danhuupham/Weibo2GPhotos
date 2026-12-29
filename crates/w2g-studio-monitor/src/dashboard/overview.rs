@@ -4,7 +4,7 @@ use gpui::Context;
 use gpui::prelude::*;
 use std::sync::Arc;
 use w2g_core::net::sina_cdn::CdnClient;
-use w2g_db::queries::upload_window_minutes;
+use w2g_db::queries::{OverviewPayload, upload_window_minutes};
 use w2g_desktop::dashboard_cache::{DashboardState, cached_overview, remember_overview};
 use w2g_desktop::types::AppStateDto;
 
@@ -66,6 +66,13 @@ impl DashboardPane {
         self.load_overview(true, cx);
     }
 
+    pub(super) fn hydrate(&mut self, overview: Arc<OverviewPayload>) {
+        if self.overview.is_none() {
+            self.hydrated_epoch = self.hydrated_epoch.wrapping_add(1);
+        }
+        self.overview = Some(overview);
+    }
+
     pub(super) fn load_overview(&mut self, force: bool, cx: &mut Context<'_, Self>) {
         if self.overview_task.is_some() {
             self.pending_overview = Some(force || self.pending_overview == Some(true));
@@ -77,10 +84,14 @@ impl DashboardPane {
         let (_, days, hours) = range;
         let db = self.runtime.db_path().to_path_buf();
         let cache_path = self.runtime.dashboard_cache_path();
-        if !force && self.overview.is_none() {
+        if !force
+            && self.overview.is_none()
+            && let Some(cached) =
+                cached_overview(&cache_path, &db, upload_window_minutes(days, hours))
+        {
             // Paint the previous payload instead of a skeleton; the fresh query
             // below always replaces it.
-            self.overview = cached_overview(&cache_path, &db, upload_window_minutes(days, hours));
+            self.hydrate(cached);
         }
         let existing = self.cache.clone();
         let task = cx.background_spawn(async move {
@@ -110,7 +121,7 @@ impl DashboardPane {
                 if pane.range == range {
                     match data {
                         Ok(overview) => {
-                            pane.overview = Some(overview);
+                            pane.hydrate(overview);
                             pane.overview_error = None;
                         }
                         Err(error) => pane.overview_error = Some(error),

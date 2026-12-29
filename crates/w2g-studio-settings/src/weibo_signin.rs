@@ -32,19 +32,19 @@ impl SettingsPane {
         let dialog_cell = Rc::new(std::cell::Cell::new(None));
         let id_cell = Rc::clone(&dialog_cell);
         let last_phase = Rc::new(std::cell::RefCell::new(QrDialogPhase::Loading));
-        let dialog_id = window.open_dialog(cx, move |dialog, _, cx| {
+        let dialog_id = window.open_dialog(cx, move |dialog, window, cx| {
             let current_id = id_cell.get();
-            if let Some(live_phase) = pane.upgrade().and_then(|entity| {
+            let generation = pane.upgrade().and_then(|entity| {
                 entity
                     .read(cx)
                     .qr_signin
                     .as_ref()
                     .filter(|flow| current_id.is_none_or(|id| flow.dialog_id == id))
-                    .map(|flow| flow.phase.clone())
-            }) {
-                *last_phase.borrow_mut() = live_phase;
-            }
-            let rendered_phase = last_phase.borrow().clone();
+                    .map(|flow| {
+                        *last_phase.borrow_mut() = flow.phase.clone();
+                        flow.generation
+                    })
+            });
             let on_refresh: DialogAction = {
                 let pane = pane.clone();
                 let id_cell = Rc::clone(&id_cell);
@@ -74,10 +74,12 @@ impl SettingsPane {
             };
             render_qr_dialog(
                 dialog,
-                Some(&rendered_phase),
+                &last_phase.borrow(),
+                generation,
                 on_refresh,
                 on_cancel,
                 on_close,
+                window,
                 cx,
             )
         });

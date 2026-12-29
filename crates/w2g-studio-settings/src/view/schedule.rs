@@ -1,5 +1,5 @@
 use crate::state::{SettingsFlags, TimerField, Toggle};
-use crate::view::{button, note, pending_line, warning};
+use crate::view::{button, feedback, note, pending_line, warning};
 use crate::{ARCHIVE_WARNING, CLEANUP_MODE_LABEL, SettingsPane, WATCH_CHECK_LABEL};
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Window, div, px};
@@ -18,6 +18,7 @@ use w2g_desktop::types::{
 };
 use w2g_studio_core::input::{modal_open, studio_input};
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion;
 use w2g_studio_core::route::SettingsSection as Section;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -192,21 +193,32 @@ pub(crate) fn watch_can_check(status: Option<&LiveWatchStatusDto>) -> bool {
 
 fn schedule_status_slot(
     id: &'static str,
+    phase: &'static str,
     text: String,
     color: gpui::Hsla,
     scroll: &gpui::ScrollHandle,
     focus: &gpui::FocusHandle,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Div {
     let keyboard = scroll.clone();
+    let sample = motion::presence_slide_fade(
+        (id, phase),
+        !text.is_empty(),
+        gpui::point(Default::default(), -window.rem_size() * 0.25),
+        window,
+        cx,
+    )
+    .unwrap_or_default();
     let focus_accent = cx.theme().primary;
     div()
         .relative()
         .when_else(text.is_empty(), |slot| slot.h_1(), |slot| slot.h_12())
         .min_w_0()
-        .child(
+        .child(motion::MotionOffset::new(
             div()
                 .id(id)
+                .opacity(sample.opacity)
                 .debug_selector(move || id.to_owned())
                 .when(!text.is_empty(), |slot| {
                     slot.role(gpui::Role::Status)
@@ -243,7 +255,8 @@ fn schedule_status_slot(
                     cx.stop_propagation();
                 })
                 .when(!text.is_empty(), |slot| slot.child(text)),
-        )
+            sample.offset,
+        ))
         // Own a wheel step only when this nested status can actually move.
         // The Kit capture mask bubbles at either edge and for short content.
         .child(ScrollableMask::new(gpui::Axis::Vertical, scroll).id(id))
@@ -308,7 +321,11 @@ impl SettingsPane {
             }))
     }
 
-    fn watch_status(&self, watch: Option<&LiveWatchStatusDto>, cx: &App) -> (String, gpui::Hsla) {
+    fn watch_status(
+        &self,
+        watch: Option<&LiveWatchStatusDto>,
+        cx: &App,
+    ) -> (&'static str, String, gpui::Hsla) {
         let mut lines = Vec::new();
         if let Some(error) = &self.watch_error {
             lines.push(error.clone());
@@ -318,10 +335,12 @@ impl SettingsPane {
         {
             lines.push(error.clone());
         }
-        let color = if lines.is_empty() {
-            cx.theme().muted_foreground
+        let (phase, color) = if !lines.is_empty() {
+            ("error", cx.theme().warning)
+        } else if self.checking {
+            ("checking", cx.theme().muted_foreground)
         } else {
-            cx.theme().warning
+            ("status", cx.theme().muted_foreground)
         };
         if self.checking {
             lines.push(tr("Checking…").to_owned());
@@ -336,12 +355,19 @@ impl SettingsPane {
             }
             Some(_) => {}
         }
-        (lines.join("\n"), color)
+        (phase, lines.join("\n"), color)
     }
 
     pub(crate) fn watch_settings(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let watch = self.app.as_ref().map(|a| &a.live_watch);
-        let (status, color) = self.watch_status(watch, cx);
+        let (phase, status, color) = self.watch_status(watch, cx);
+        let active = watch.is_some_and(|watch| {
+            watch.enabled
+                && matches!(
+                    watch.state,
+                    LiveWatchState::Watching | LiveWatchState::Polling | LiveWatchState::Syncing
+                )
+        });
         v_flex()
             .gap_2()
             .child(
@@ -379,14 +405,32 @@ impl SettingsPane {
                         .debug_selector(|| "watch-check".into()),
                     ),
             )
-            .child(schedule_status_slot(
-                "settings-watch-status",
-                status,
-                color,
-                &self.watch_status_scroll,
-                &self.watch_status_focus,
-                cx,
-            ))
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_1()
+                    .when(active, |row| {
+                        row.child(div().mt_1().child(motion::live_pulse_dot(
+                            "settings-watch-pulse",
+                            true,
+                            cx.theme().primary,
+                            cx,
+                        )))
+                    })
+                    .child(
+                        schedule_status_slot(
+                            "settings-watch-status",
+                            phase,
+                            status,
+                            color,
+                            &self.watch_status_scroll,
+                            &self.watch_status_focus,
+                            window,
+                            cx,
+                        )
+                        .flex_1(),
+                    ),
+            )
     }
 
     pub(crate) fn schedule_rule(
@@ -445,7 +489,12 @@ impl SettingsPane {
                             .debug_selector(|| "edit-trash-rules".into()),
                         )
                     })
-                    .children(next.map(|s| note(message("Next {}", &[&display_stamp(s)]), cx))),
+                    .children(feedback(
+                        (id, "next-run"),
+                        next.map(|s| note(message("Next {}", &[&display_stamp(s)]), cx)),
+                        window,
+                        cx,
+                    )),
             )
             .child(
                 h_flex()
@@ -490,7 +539,12 @@ impl SettingsPane {
                 } else {
                     note(gpui::text!(view.state), cx)
                 };
-                rule.child(status.debug_selector(|| "settings-cleanup-effective-scope".into()))
+                rule.children(feedback(
+                    "cleanup-scope",
+                    Some(status.debug_selector(|| "settings-cleanup-effective-scope".into())),
+                    window,
+                    cx,
+                ))
             } else {
                 rule.child(pending_line(
                     "settings-cleanup-scope-pending",
@@ -503,17 +557,18 @@ impl SettingsPane {
                 .library
                 .iter()
                 .any(|d| d.group == ConfigGroup::Search && d.dirty);
-            if unsaved {
+            let rules_warning = unsaved.then(|| {
                 let text =
                     tr("This schedule uses saved rules. You have unsaved changes in Trash rules.");
-                rule = rule.child(warning(gpui::text!(text), cx));
-            }
-            if view.archive_warning {
-                rule = rule.child(
-                    warning(gpui::text!(tr(ARCHIVE_WARNING)), cx)
-                        .debug_selector(|| "settings-cleanup-archive-warning".into()),
-                );
-            }
+                warning(gpui::text!(text), cx)
+            });
+            let archive_warning = view.archive_warning.then(|| {
+                warning(gpui::text!(tr(ARCHIVE_WARNING)), cx)
+                    .debug_selector(|| "settings-cleanup-archive-warning".into())
+            });
+            rule = rule
+                .children(feedback("cleanup-unsaved", rules_warning, window, cx))
+                .children(feedback("cleanup-archive", archive_warning, window, cx));
         }
         rule
     }
@@ -529,35 +584,44 @@ impl SettingsPane {
         self.schedule_rule(Some(cleanup), window, cx)
     }
 
-    pub(super) fn schedule_feedback(&self, cx: &Context<'_, Self>) -> Div {
-        let (status, color) = if let Some(error) = &self.schedule_error {
-            (error.display(), cx.theme().warning)
+    pub(super) fn schedule_feedback(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
+        let (phase, status, color) = if let Some(error) = &self.schedule_error {
+            ("error", error.display(), cx.theme().warning)
         } else if self.saving_settings == Some(Section::Schedule) {
-            (tr("Saving…").to_owned(), cx.theme().muted_foreground)
+            (
+                "saving",
+                tr("Saving…").to_owned(),
+                cx.theme().muted_foreground,
+            )
         } else if self.cleanup_schedule_dirty(cx) {
             (
+                "cleanup-dirty",
                 tr("Unsaved cleanup changes. Select Save Schedule to apply.").to_owned(),
                 cx.theme().warning,
             )
         } else if self.schedule_dirty {
             (
+                "dirty",
                 tr("Unsaved preferences").to_owned(),
                 cx.theme().muted_foreground,
             )
         } else if self.app.is_none() {
             (
+                "pending",
                 tr("Checking Studio status…").to_owned(),
                 cx.theme().muted_foreground,
             )
         } else {
-            (String::new(), cx.theme().muted_foreground)
+            ("idle", String::new(), cx.theme().muted_foreground)
         };
         schedule_status_slot(
             "settings-schedule-status",
+            phase,
             status,
             color,
             &self.schedule_status_scroll,
             &self.schedule_status_focus,
+            window,
             cx,
         )
     }

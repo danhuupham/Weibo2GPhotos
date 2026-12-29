@@ -7,11 +7,12 @@ use gpui::{
     Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::dialog::{DialogFooter, DialogId};
+use gpui_component::dialog::{DialogEntrance, DialogFooter, DialogId};
 use gpui_component::{ActiveTheme, Disableable, IconName, WindowExt as _, h_flex};
 use std::rc::Rc;
 use w2g_desktop::types::{ActiveJobDto, AppStateDto, JobKind, SyncStartReq, SyncStopReq};
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion;
 use w2g_studio_core::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText, SyncAck};
 use w2g_studio_core::route::LauncherJob;
 
@@ -166,6 +167,7 @@ impl DashboardPane {
             let confirm_pane = pane.clone();
             let confirm_dialog = Rc::clone(&id);
             alert
+                .entrance(DialogEntrance::FadeSlide)
                 .title(tr("Force stop this sync job?"))
                 .description(tr(
                     "The in-flight batch is aborted and stays unuploaded. Use Stop to finish it safely.",
@@ -402,6 +404,14 @@ fn stop_control(
     };
     h_flex()
         .gap_2()
+        .when(!compact && !cx.reduce_motion(), |row| {
+            row.child(motion::live_pulse_dot(
+                ("dashboard-job-pulse", job.id),
+                true,
+                cx.theme().primary,
+                cx,
+            ))
+        })
         .when(!compact, |row| {
             row.child(
                 div()

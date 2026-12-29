@@ -7,7 +7,7 @@ use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
     alert::Alert,
     button::Button,
-    dialog::{Dialog, DialogFooter, DialogId},
+    dialog::{Dialog, DialogEntrance, DialogFooter, DialogId},
     h_flex,
     input::InputState,
     link::Link,
@@ -24,6 +24,7 @@ use w2g_gphotos::error::RpcError;
 use w2g_desktop::runtime::GoogleAccountDecision;
 use w2g_studio_core::input::secret_input;
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion;
 
 /// Exchange and verification abstraction so UI integration tests can drive every state offline.
 pub(super) trait GoogleAuthDriver: Send + Sync {
@@ -95,6 +96,7 @@ pub(super) struct GoogleDialogActions {
 pub(super) fn render_google_auth_dialog(
     dialog: Dialog,
     phase: &GoogleAuthDialogPhase,
+    generation: Option<u64>,
     token_input: &Entity<InputState>,
     actions: GoogleDialogActions,
     window: &mut Window,
@@ -108,22 +110,39 @@ pub(super) fn render_google_auth_dialog(
     let saving = matches!(phase, GoogleAuthDialogPhase::Saving);
     let has_token = !token_input.read(cx).value().trim().is_empty();
 
-    let body = match phase {
-        GoogleAuthDialogPhase::Input { error } => {
-            render_input_body(token_input, busy, error.as_deref(), window, cx)
-        }
-        GoogleAuthDialogPhase::Verifying => render_working_body(
-            "google-auth-verifying-frame",
-            tr("Exchanging token and verifying Google Photos access…").to_owned(),
-            cx,
+    let (key, body) = match phase {
+        GoogleAuthDialogPhase::Input { error } => (
+            "google-auth-input",
+            render_input_body(token_input, busy, error.as_deref(), window, cx),
+        ),
+        GoogleAuthDialogPhase::Verifying => (
+            "google-auth-verifying",
+            render_working_body(
+                "google-auth-verifying-frame",
+                tr("Exchanging token and verifying Google Photos access…").to_owned(),
+                motion::live_pulse_dot(
+                    "google-auth-pulse",
+                    generation.is_some(),
+                    cx.theme().primary,
+                    cx,
+                ),
+                cx,
+            ),
         ),
         GoogleAuthDialogPhase::Confirming {
             verified, decision, ..
-        } => render_confirm_body(verified.email(), decision, cx),
-        GoogleAuthDialogPhase::Saving => render_working_body(
-            "google-auth-saving-frame",
-            tr("Saving Google Photos connection… Wait for this step to finish.").to_owned(),
-            cx,
+        } => (
+            "google-auth-confirming",
+            render_confirm_body(verified.email(), decision, cx),
+        ),
+        GoogleAuthDialogPhase::Saving => (
+            "google-auth-saving",
+            render_working_body(
+                "google-auth-saving-frame",
+                tr("Saving Google Photos connection… Wait for this step to finish.").to_owned(),
+                Spinner::new().large(),
+                cx,
+            ),
         ),
     };
 
@@ -186,6 +205,7 @@ pub(super) fn render_google_auth_dialog(
     };
 
     dialog
+        .entrance(DialogEntrance::FadeSlide)
         .title(tr("Connect Google Photos"))
         .centered()
         .w(rems(30.).to_pixels(window.rem_size()))
@@ -195,7 +215,7 @@ pub(super) fn render_google_auth_dialog(
         .on_ok(|_, _, _| false)
         .on_cancel(move |_, _, _| !saving)
         .on_close(move |event, window, cx| (actions.close)(event, window, cx))
-        .child(body)
+        .child(crate::view::signin_body(key, generation, body, window, cx))
         .footer(footer)
 }
 
@@ -297,19 +317,21 @@ fn render_input_body(
                         .child(token_field),
                 ),
         )
-        .when_some(error, |body, err| {
-            body.child(
-                div()
-                    .debug_selector(|| "google-auth-error".to_owned())
-                    .w_full()
-                    .child(Alert::error("google-auth-error", err.to_owned()).small()),
-            )
-        })
+        .children(crate::view::feedback(
+            "google-auth-validation",
+            error.map(|err| div()
+                .debug_selector(|| "google-auth-error".to_owned())
+                .w_full()
+                .child(Alert::error("google-auth-error", err.to_owned()).small())),
+            window,
+            cx,
+        ))
 }
 
 fn render_working_body(
     frame_id: &'static str,
     status_text: String,
+    indicator: impl IntoElement,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     v_flex()
@@ -328,7 +350,7 @@ fn render_working_body(
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().secondary)
-                .child(Spinner::new().large()),
+                .child(indicator),
         )
         .child(
             div()

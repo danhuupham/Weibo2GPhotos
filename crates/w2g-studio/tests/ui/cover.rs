@@ -19,6 +19,8 @@ use w2g_sync::maint::set_covers::ExactCoverScope;
 
 use w2g_studio::StudioRoot;
 
+include!("cover/motion.inc.rs");
+
 fn click_cover_control(cx: &mut VisualTestContext, selector: &'static str) {
     let clicked = cx
         .debug_bounds(selector)
@@ -185,6 +187,7 @@ fn cover_apply_requires_a_fresh_review_of_the_current_scope(cx: &mut TestAppCont
     cx.simulate_keystrokes("2");
     cx.run_until_parked();
     assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Photos));
+    assert_review_closed(cx);
     cx.simulate_keystrokes("3");
     cx.run_until_parked();
     assert!(
@@ -206,6 +209,7 @@ fn cover_apply_requires_a_fresh_review_of_the_current_scope(cx: &mut TestAppCont
 
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
+    assert_review_closed(cx);
     click_cover_control(cx, "cover-this-album");
     click_cover_control(cx, "apply-covers");
     click_cover_control(cx, "album-confirm");
@@ -403,6 +407,7 @@ fn cover_sheet_fits_square_candidates_without_clipping(cx: &mut TestAppContext) 
     ] {
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
+        crate::advance_motion(cx, 500);
         let stage = cx
             .debug_bounds("album-stage-content")
             .expect("visible album stage content");
@@ -444,6 +449,7 @@ fn cover_sheet_fits_square_candidates_without_clipping(cx: &mut TestAppContext) 
 
     cx.simulate_resize(size(px(1600.), px(900.)));
     cx.run_until_parked();
+    crate::advance_motion(cx, 500);
     let before_size = cx
         .debug_bounds("cover-candidate-1")
         .expect("first cover tile")
@@ -519,6 +525,14 @@ fn cover_pager_reaches_and_saves_the_last_photo_in_a_large_album(cx: &mut TestAp
     );
 }
 
+#[track_caller]
+fn assert_review_closed(cx: &mut VisualTestContext) {
+    use gpui_component::WindowExt as _;
+    assert!(!cx.update(|window, app| window.has_active_dialog(app)));
+    crate::settle_dialog_motion(cx);
+    assert!(cx.debug_bounds("album-confirm").is_none());
+}
+
 fn exercise_cover_review_scope(
     cx: &mut VisualTestContext,
     albums: &gpui::Entity<AlbumsPane>,
@@ -528,7 +542,7 @@ fn exercise_cover_review_scope(
     }
     for selector in ["cover-all-albums", "cover-this-album", "cover-force"] {
         click_cover_control(cx, selector);
-        assert!(cx.debug_bounds("album-confirm").is_none());
+        assert_review_closed(cx);
         click_cover_control(cx, "apply-covers");
         assert!(
             albums.read_with(cx, |pane, _| matches!(
@@ -544,18 +558,12 @@ fn exercise_cover_review_scope(
     }
     albums.update(cx, |pane, cx| pane.change_cover_scope_for_test(false, cx));
     cx.run_until_parked();
-    assert!(
-        cx.debug_bounds("album-confirm").is_none(),
-        "changed scope invalidates review"
-    );
+    assert_review_closed(cx);
     click_cover_control(cx, "apply-covers");
     assert!(cx.debug_bounds("album-confirm").is_some());
     albums.update(cx, |pane, cx| pane.change_cover_force_for_test(false, cx));
     cx.run_until_parked();
-    assert!(
-        cx.debug_bounds("album-confirm").is_none(),
-        "changed force invalidates review"
-    );
+    assert_review_closed(cx);
     click_cover_control(cx, "apply-covers");
     check_stage_scroll(cx, albums);
     let enter = Keystroke::parse("enter").ok()?;
@@ -564,7 +572,7 @@ fn exercise_cover_review_scope(
 
 fn check_stage_scroll(cx: &mut VisualTestContext, albums: &gpui::Entity<AlbumsPane>) {
     click_cover_control(cx, "album-stage-1");
-    assert!(cx.debug_bounds("album-confirm").is_none());
+    assert_review_closed(cx);
     assert!(albums.read_with(cx, |pane, _| pane.stage == Stage::Covers));
     click_cover_control(cx, "apply-covers");
     assert!(cx.debug_bounds("album-confirm").is_some());
@@ -572,7 +580,7 @@ fn check_stage_scroll(cx: &mut VisualTestContext, albums: &gpui::Entity<AlbumsPa
         pane.change_stage_for_test(Stage::Profile, window, cx);
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("album-confirm").is_none(), "left Cover");
+    assert_review_closed(cx);
     cx.simulate_resize(size(px(960.), px(560.)));
     cx.run_until_parked();
     let scroll = albums.read_with(cx, |pane, _| pane.stage_scroll.clone());
@@ -606,10 +614,7 @@ fn cancel_cover_review_by_keyboard(
     cx.simulate_keystrokes("shift-tab");
     cx.update(|window, _| assert!(cancel.is_focused(window), "Shift+Tab returns to Cancel"));
     press_enter(cx, enter);
-    assert!(
-        cx.debug_bounds("album-confirm").is_none(),
-        "keyboard Cancel closed review"
-    );
+    assert_review_closed(cx);
     assert!(
         cx.update(|window, _| apply.is_focused(window)),
         "Cancel returns to Apply"

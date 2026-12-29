@@ -59,17 +59,17 @@ impl SettingsPane {
         }));
         let dialog_id = window.open_dialog(cx, move |dialog, window, cx| {
             let current_id = id_cell.get();
-            if let Some(live_phase) = pane.upgrade().and_then(|entity| {
+            let generation = pane.upgrade().and_then(|entity| {
                 entity
                     .read(cx)
                     .google_signin
                     .as_ref()
                     .filter(|flow| current_id.is_none_or(|id| flow.dialog_id == id))
-                    .map(|flow| flow.phase.clone())
-            }) {
-                *last_phase.borrow_mut() = live_phase;
-            }
-            let rendered_phase = last_phase.borrow().clone();
+                    .map(|flow| {
+                        *last_phase.borrow_mut() = flow.phase.clone();
+                        flow.generation
+                    })
+            });
             let make_action = |f: fn(&mut Self, DialogId, &mut Window, &mut Context<'_, Self>)| {
                 let pane = pane.clone();
                 let id_cell = Rc::clone(&id_cell);
@@ -86,7 +86,15 @@ impl SettingsPane {
                 cancel: make_action(Self::close_google_signin),
                 close: make_action(Self::dismiss_google_signin),
             };
-            render_google_auth_dialog(dialog, &rendered_phase, &render_input, actions, window, cx)
+            render_google_auth_dialog(
+                dialog,
+                &last_phase.borrow(),
+                generation,
+                &render_input,
+                actions,
+                window,
+                cx,
+            )
         });
         dialog_cell.set(Some(dialog_id));
         self.google_generation = self.google_generation.wrapping_add(1);

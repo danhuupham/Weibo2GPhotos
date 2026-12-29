@@ -5,13 +5,17 @@ use gpui::{Context, Div, Role, Stateful, Window, div, px, rems};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::skeleton::Skeleton;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion;
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
 impl AlbumsPane {
-    pub(crate) fn render_cover_feedback(&self, cx: &mut Context<'_, Self>) -> Div {
+    pub(crate) fn render_cover_feedback(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
         let cached_error = self.covers.focus_error.as_deref().filter(|_| {
             self.covers
                 .current()
@@ -23,11 +27,9 @@ impl AlbumsPane {
         if !busy && !has_text {
             return div().h_0();
         }
-        div()
+        let body = div()
             .debug_selector(|| "cover-feedback-body".into())
-            .h(rems(2.75))
-            .w_full()
-            .flex_none()
+            .size_full()
             .flex()
             .items_center()
             .gap_1()
@@ -46,7 +48,17 @@ impl AlbumsPane {
                                 .h_3()
                                 .flex()
                                 .items_center()
-                                .child(Skeleton::new().h_2().w_20().max_w_full().rounded_full()),
+                                .gap_1()
+                                .text_xs()
+                                .line_height(gpui::relative(1.))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(motion::live_pulse_dot(
+                                    "cover-working",
+                                    busy,
+                                    cx.theme().primary,
+                                    cx,
+                                ))
+                                .child(tr("Working…")),
                         )
                     })
                     .when(has_text, |body| {
@@ -76,7 +88,17 @@ impl AlbumsPane {
                             pane.pane_focus.focus(window, cx);
                         })),
                 )
-            })
+            });
+        div()
+            .h(rems(2.75))
+            .w_full()
+            .flex_none()
+            .child(crate::view::notice_entrance(
+                "cover-feedback-body",
+                body,
+                window,
+                cx,
+            ))
     }
 
     fn cover_feedback_text(&self, cached_error: Option<&str>, cx: &gpui::App) -> Stateful<Div> {
@@ -209,7 +231,7 @@ impl AlbumsPane {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(self.render_cover_feedback(cx)),
+                                    .child(self.render_cover_feedback(window, cx)),
                             )
                             .child(
                                 button(

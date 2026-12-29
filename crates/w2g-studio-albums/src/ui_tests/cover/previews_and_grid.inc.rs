@@ -43,7 +43,7 @@ impl Render for CandidatePreviews {
                     .zip(thumbnails)
                     .map(|(selector, thumbnail)| {
                         div().w_full().h(px(self.edge)).child(
-                            cover_candidate_preview(thumbnail.as_ref(), true, cx)
+                            cover_candidate_preview(thumbnail.as_ref(), true, 1., cx)
                                 .debug_selector(|| selector.to_owned()),
                         )
                     }),

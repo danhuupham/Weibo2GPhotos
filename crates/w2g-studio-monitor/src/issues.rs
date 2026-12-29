@@ -1,5 +1,6 @@
 //! Retry and failure triage. Run history lives in History; recovery lives in Photos.
 
+use crate::entrance::{Banner, ListEntrance};
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -22,6 +23,7 @@ use w2g_db::{DbError, FailureClass, FailuresPayload, ReadOnlyDb};
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_desktop::types::{ActiveJobDto, AppStateDto, JobKind};
 use w2g_studio_core::{
+    motion,
     route::StudioRoute,
     theme::{card_surface, empty_state as themed_empty_state, paint_scope},
 };
@@ -51,6 +53,7 @@ pub struct IssuesPane {
     loaded_version: Option<String>,
     last_read: Option<Instant>,
     report: Option<IssuesReport>,
+    entrance: ListEntrance,
     error: Option<String>,
     retry_result: Option<Result<(), String>>,
     task: Option<Task<()>>,
@@ -76,6 +79,7 @@ impl IssuesPane {
             loaded_version: None,
             last_read: None,
             report: None,
+            entrance: ListEntrance::default(),
             error: None,
             retry_result: None,
             task: None,
@@ -130,6 +134,8 @@ impl IssuesPane {
             self.last_read = Some(Instant::now());
             match report {
                 Ok(report) => {
+                    self.entrance
+                        .loaded(report.failures.as_ref().map_or(0, |f| f.classes.len()));
                     self.report = Some(report);
                     self.error = None;
                 }
@@ -144,7 +150,7 @@ impl IssuesPane {
         cx.notify();
     }
 
-    fn failure_groups(&self, entity: &Entity<Self>, cx: &App) -> GroupBox {
+    fn failure_groups(&self, entity: &Entity<Self>, window: &mut Window, cx: &mut App) -> GroupBox {
         let mut column = GroupBox::new()
             .id("issues-failure-groups")
             .content_style(gpui::StyleRefinement::default().gap_2())
@@ -208,19 +214,18 @@ impl IssuesPane {
                     row.child(note(tr("Showing a sample")))
                 }),
         );
-        column.children(
-            failures
-                .classes
-                .iter()
-                .map(|group| self.failure_group(group, entity, cx)),
-        )
+        column.children(failures.classes.iter().enumerate().map(|(ix, group)| {
+            self.entrance
+                .row(ix, self.failure_group(group, entity, window, cx))
+        }))
     }
 
     fn failure_group(
         &self,
         group: &FailureClass,
         entity: &Entity<Self>,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> gpui::Stateful<Div> {
         let counts = message("{} retrying · {} failed", &[&group.retrying, &group.dead]);
         let label = format!("{} · {counts}", group.class);
@@ -239,16 +244,18 @@ impl IssuesPane {
         } else {
             category.truncate()
         };
-        let mut row = v_flex()
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        v_flex()
             .id(format!("issue-category-{}", group.class))
+            .debug_selector(|| format!("issue-category-{}", group.class))
             .min_w_0()
             .p_1()
             .rounded_lg()
             .border_1()
-            .border_color(cx.theme().border)
+            .border_color(border)
             .bg(card_surface(cx))
             .child(
-                // Open photo and Retry must be reachable immediately, not behind a moving clip.
                 Button::new(selector.clone())
                     .ghost()
                     .aria_expanded(open)
@@ -269,34 +276,38 @@ impl IssuesPane {
                             cx.notify();
                         });
                     }),
-            );
-        if open {
-            row = row.child(
-                v_flex()
-                    .id("failure-photo-examples")
-                    .min_w_0()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(tr("Photo examples")),
-                    )
-                    .children(
-                        group
-                            .examples
-                            .iter()
-                            .map(|photo| Self::photo_example(photo, entity, cx)),
-                    )
-                    .when(group.examples.is_empty(), |detail| {
-                        detail.child(note(tr("No photo examples in this group.")))
-                    }),
-            );
-        }
-        row
+            )
+            .child(motion::reveal_vertical(
+                format!("issue-details-reveal-{}", group.class),
+                open,
+                || {
+                    v_flex()
+                        .id("failure-photo-examples")
+                        .min_w_0()
+                        .px_3()
+                        .py_2()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(muted)
+                                .child(tr("Photo examples")),
+                        )
+                        .children(
+                            group
+                                .examples
+                                .iter()
+                                .map(|photo| Self::photo_example(photo, entity, muted, border)),
+                        )
+                        .when(group.examples.is_empty(), |detail| {
+                            detail.child(note(tr("No photo examples in this group.")))
+                        })
+                        .into_any_element()
+                },
+                window,
+                cx,
+            ))
     }
 
     fn retry_button(photo: &w2g_db::FailureExample, entity: &Entity<Self>) -> Button {
@@ -346,7 +357,12 @@ impl IssuesPane {
             })
     }
 
-    fn photo_example(photo: &w2g_db::FailureExample, entity: &Entity<Self>, cx: &App) -> Div {
+    fn photo_example(
+        photo: &w2g_db::FailureExample,
+        entity: &Entity<Self>,
+        muted: gpui::Hsla,
+        border: gpui::Hsla,
+    ) -> Div {
         let filename = photo.filename.as_deref().unwrap_or(&photo.pid);
         let attempts = message(
             if photo.attempts == 1 {
@@ -380,12 +396,7 @@ impl IssuesPane {
                             .min_w_0()
                             .font_weight(gpui::FontWeight::SEMIBOLD),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(metadata),
-                    ),
+                    .child(div().text_xs().text_color(muted).child(metadata)),
             )
             .children(photo.last_error.as_ref().map(|error| {
                 h_flex()
@@ -395,7 +406,7 @@ impl IssuesPane {
                         div()
                             .flex_none()
                             .text_xs()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(muted)
                             .child(gpui::text!(tr("Source error"))),
                     )
                     .child(
@@ -426,24 +437,20 @@ impl IssuesPane {
             .gap_x_3()
             .gap_y_2()
             .border_t_1()
-            .border_color(cx.theme().border)
+            .border_color(border)
             .pt_2()
             .child(details)
             .child(actions)
     }
 
-    fn status_banners(&self, entity: &Entity<Self>) -> Vec<gpui::AnyElement> {
+    fn status_banners(&self, entity: &Entity<Self>) -> Vec<Banner> {
         let mut banners = Vec::new();
         if let Some(result) = &self.retry_result {
             let banner = match result {
-                Ok(()) => Alert::success("retry-result", tr("Photo queued for the next sync."))
-                    .small()
-                    .into_any_element(),
-                Err(message) => Alert::error("retry-result", message.clone())
-                    .small()
-                    .into_any_element(),
+                Ok(()) => Alert::success("retry-result", tr("Photo queued for the next sync.")),
+                Err(message) => Alert::error("retry-result", message.clone()),
             };
-            banners.push(banner);
+            banners.push(Banner::new("issues-retry-presence", banner.small()));
         }
         if let Some(app) = &self.app {
             if let Some(job) = app
@@ -451,29 +458,30 @@ impl IssuesPane {
                 .as_ref()
                 .filter(|job| job.kind == JobKind::Sync)
             {
-                banners.push(live_sync(job).into_any_element());
+                banners.push(Banner::new("issues-sync-presence", live_sync(job)));
             }
             if let Some(config_error) = &app.config_error {
-                banners.push(
+                banners.push(Banner::new(
+                    "issues-config-presence",
                     Alert::warning("issues-config-warning", config_error.clone())
-                        .title(tr("Configuration parse warning"))
-                        .into_any_element(),
-                );
+                        .title(tr("Configuration parse warning")),
+                ));
             }
             if !app.db_exists {
-                banners.push(
+                banners.push(Banner::new(
+                    "issues-new-presence",
                     Alert::info(
                         "issues-new-library",
                         tr("Add an album and run a sync to start tracking issues."),
                     )
-                    .title(tr("New workspace"))
-                    .into_any_element(),
-                );
+                    .title(tr("New workspace")),
+                ));
             }
         }
         if let Some(error) = &self.error {
             let retry = entity.clone();
-            banners.push(
+            banners.push(Banner::new(
+                "issues-read-presence",
                 v_flex()
                     .gap_2()
                     .child(
@@ -493,17 +501,17 @@ impl IssuesPane {
                                 });
                             },
                         ),
-                    ))
-                    .into_any_element(),
-            );
+                    )),
+            ));
         }
         banners
     }
 }
 
 impl Render for IssuesPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
+        self.entrance.sample("issues-group", window, cx);
         let entity = cx.entity();
         let banners = self.status_banners(&entity);
         let content = v_flex()
@@ -515,7 +523,7 @@ impl Render for IssuesPane {
             .pt_4()
             .pb_5()
             .children(banners)
-            .child(self.failure_groups(&entity, cx));
+            .child(self.failure_groups(&entity, window, cx));
         div()
             .id("issues-scroll")
             .size_full()
@@ -654,6 +662,65 @@ mod tests {
             failure_example_route(example),
             StudioRoute::OpenPhoto { uid, pid } if uid == "fixture-user" && pid == "fixture-photo"
         ));
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn issue_disclosure_reverses_without_jumping_and_reduces_to_no_frames(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui_tests::{runtime, tick};
+        let home = tempfile::tempdir().unwrap();
+        let runtime = runtime(home.path());
+        seed_failed_photo(runtime.db_path());
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|window, cx| IssuesPane::new(runtime, window, cx));
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        tick(cx, 550);
+        let height = |cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds("issue-category-http 503")
+                .unwrap()
+                .size
+                .height
+        };
+        let click = |cx: &mut gpui::VisualTestContext| {
+            let trigger = cx.debug_bounds("issue-group-http 503").unwrap();
+            cx.simulate_click(trigger.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let retry = "retry-failed-fixture-user-fixture-photo";
+        let closed = height(cx);
+        assert!(cx.debug_bounds(retry).is_none());
+        click(cx);
+        let first = cx.debug_bounds(retry).expect("first-frame action geometry");
+        assert!(tick(cx, 50) > 0);
+        let opening = height(cx);
+        assert!(opening > closed);
+        click(cx);
+        assert_eq!(height(cx), opening);
+        assert!(tick(cx, 60) > 0);
+        let closing = height(cx);
+        assert!(closing > closed && closing < opening);
+        click(cx);
+        assert_eq!(height(cx), closing);
+        assert!(tick(cx, 600) > 0);
+        let open = height(cx);
+        assert!(open > opening);
+        assert_eq!(cx.debug_bounds(retry).unwrap().left(), first.left());
+        assert_eq!(tick(cx, 500), 0);
+        click(cx);
+        assert!(tick(cx, 600) > 0);
+        assert_eq!(height(cx), closed);
+        assert!(cx.debug_bounds(retry).is_none());
+        cx.update(|_, app| app.set_reduce_motion(true));
+        cx.run_until_parked();
+        click(cx);
+        assert_eq!(height(cx), open);
+        assert_eq!(tick(cx, 500), 0);
+        click(cx);
+        assert!(cx.debug_bounds(retry).is_none());
+        assert_eq!(tick(cx, 500), 0);
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]

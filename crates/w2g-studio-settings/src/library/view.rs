@@ -1,5 +1,5 @@
 use super::*;
-use crate::view::{FORM_WIDTH, button, note, title, warning};
+use crate::view::{FORM_WIDTH, button, feedback, note, title, warning};
 use gpui::{Div, div};
 use gpui_component::{
     Disableable, IconName, Size,
@@ -13,6 +13,7 @@ use gpui_component::{
 };
 use w2g_core::config_profiles::{MetadataMode, ScreeningMode};
 use w2g_studio_core::input::{inert_text_mirror, modal_open, studio_input};
+use w2g_studio_core::motion;
 
 const NUMERIC_WIDTH: gpui::Rems = gpui::rems(15.);
 
@@ -48,6 +49,9 @@ impl Scope {
         window: &mut Window,
         cx: &mut Context<'_, SettingsPane>,
     ) -> Div {
+        let include = self
+            .limited
+            .then(|| self.include.render(disabled, window, cx));
         v_flex()
             .gap_2()
             .child(
@@ -73,9 +77,13 @@ impl Scope {
                         );
                     })),
             )
-            .when(self.limited, |el| {
-                el.child(self.include.render(disabled, window, cx))
-            })
+            .child(motion::reveal_vertical(
+                &self.include.input.focus_handle(cx),
+                self.limited,
+                || div().children(include).into_any_element(),
+                window,
+                cx,
+            ))
             .child(self.exclude.render(disabled, window, cx))
     }
 }
@@ -158,7 +166,7 @@ impl SettingsPane {
                 };
                 let disabled = !pane.library_editable(group) || modal_open(window, cx);
                 match part {
-                    Part::Actions => pane.library_feedback(draft, cx),
+                    Part::Actions => pane.library_feedback(draft, window, cx),
                     Part::Permissions => pane.trash_schedule(draft, disabled, window, cx),
                     _ => draft.render_part(part, disabled, window, cx),
                 }
@@ -168,22 +176,29 @@ impl SettingsPane {
         page.icon(icon).description(desc).group(items)
     }
 
-    fn library_feedback(&self, d: &Draft, cx: &Context<'_, Self>) -> Div {
-        if let Some(err) = &d.error {
-            warning(err.clone(), cx).child(
-                gpui_component::live_region::LiveRegion::new("library-error", err.clone())
-                    .size_0()
-                    .overflow_hidden(),
+    fn library_feedback(&self, d: &Draft, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
+        let (id, message) = if let Some(err) = &d.error {
+            (
+                "library-error",
+                warning(err.clone(), cx).child(
+                    gpui_component::live_region::LiveRegion::new("library-error", err.clone())
+                        .size_0()
+                        .overflow_hidden(),
+                ),
             )
         } else if self.saving_settings == Some(Section::Library(d.group)) {
-            note(gpui::text!(tr("Saving…")), cx)
+            ("library-saving", note(gpui::text!(tr("Saving…")), cx))
         } else if d.just_saved {
-            note(gpui::text!(tr("Changes saved")), cx)
+            ("library-saved", note(gpui::text!(tr("Changes saved")), cx))
         } else if d.dirty {
-            note(gpui::text!(tr("Unsaved changes")), cx)
+            (
+                "library-dirty",
+                note(gpui::text!(tr("Unsaved changes")), cx),
+            )
         } else {
-            div()
-        }
+            return div();
+        };
+        div().children(feedback(id, Some(message), window, cx))
     }
 
     pub(crate) fn library_actions(
@@ -394,7 +409,7 @@ impl Draft {
                         }),
                     ).self_start())
             }
-            (ConfigGroup::Search, Part::Main) => self.collections(disabled, cx),
+            (ConfigGroup::Search, Part::Main) => self.collections(disabled, window, cx),
             (ConfigGroup::Search, Part::More) => self.album_limits(disabled, window, cx),
             (_, Part::Keyword(i)) => self.keyword_row(i, disabled, window, cx),
             (_, Part::Add) => panel.child(

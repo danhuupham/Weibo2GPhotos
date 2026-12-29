@@ -1,10 +1,11 @@
 use super::metrics::{photo_status, storage_size, summary_cards};
 use super::{CHART_PLOT_HEIGHT, DashboardPane};
 use crate::activity::{active_job_row, last_job_row};
+use crate::entrance::Banner;
 use gpui::prelude::*;
 use gpui::{
     App, Context, Div, Entity, IntoElement, ParentElement, Render, Role, SharedString, Stateful,
-    Styled, Window, div, px,
+    Styled, Window, div, point, px,
 };
 use gpui_component::alert::Alert;
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
@@ -12,9 +13,11 @@ use gpui_component::group_box::{GroupBox, GroupBoxVariants};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::status_bar::StatusBar;
 use gpui_component::{ActiveTheme, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
-use w2g_desktop::types::{AppStateDto, ConnectionStatus};
+use std::time::Duration;
+use w2g_desktop::types::{AppStateDto, ConnectionStatus, LiveWatchState};
 use w2g_studio_core::input::{content_viewport, number};
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion::{self, MotionOffset};
 use w2g_studio_core::route::{SettingsSection as Section, StudioRoute, Workspace};
 use w2g_studio_core::theme::{
     card_hover_surface, card_surface, eyebrow, muted_on_tint, numeric_font_in, paint_scope,
@@ -136,6 +139,33 @@ fn connection_summary(app: &AppStateDto) -> String {
     )
 }
 
+impl DashboardPane {
+    fn enter_panel(
+        &self,
+        ix: usize,
+        panel: Stateful<Div>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::AnyElement {
+        if self.overview.is_none() || cx.reduce_motion() {
+            return panel.into_any_element();
+        }
+        let sample = motion::stagger_enter(
+            format!("dash-panel-{}-{ix}", self.hydrated_epoch),
+            ix,
+            4,
+            Duration::from_millis(36),
+            point(gpui::Pixels::default(), window.rem_size() * 0.45),
+            motion::enter_transition(cx),
+            window,
+            cx,
+        );
+        // Keep the selected range fully visible while the chart's bars rise.
+        let panel = panel.when(ix != 0, |panel| panel.opacity(sample.opacity));
+        MotionOffset::new(panel, sample.offset).into_any_element()
+    }
+}
+
 impl Render for DashboardPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
@@ -171,10 +201,11 @@ impl Render for DashboardPane {
             .when(compact, |body| body.px_3().py_1p5().gap_2());
         if let Some(app) = &self.app {
             if let Some(error) = &app.config_error {
-                body = body.child(
+                body = body.child(Banner::new(
+                    "dashboard-config-presence",
                     Alert::warning("dashboard-config-warning", error.clone())
                         .title(tr("Configuration parse warning")),
-                );
+                ));
             }
             if is_new || empty_library {
                 body = body.child(library_setup(&entity, app, cx));
@@ -182,7 +213,8 @@ impl Render for DashboardPane {
         }
         if let Some(error) = &self.overview_error {
             let entity = entity.clone();
-            body = body.child(
+            body = body.child(Banner::new(
+                "dashboard-read-presence",
                 v_flex()
                     .id("dashboard-overview-error")
                     .gap_2()
@@ -200,19 +232,12 @@ impl Render for DashboardPane {
                                 }),
                         ),
                     ),
-            );
+            ));
         }
         body.when(!is_new, |body| {
             body.child(
-                summary_cards(
-                    overview,
-                    self.app.as_ref(),
-                    loading.then_some(placeholder),
-                    compact,
-                    &entity,
-                    cx,
-                )
-                .when(empty_library, |cards| cards.text_color(muted_on_tint(cx))),
+                summary_cards(self, loading.then_some(placeholder), compact, window, cx)
+                    .when(empty_library, |cards| cards.text_color(muted_on_tint(cx))),
             )
             .child(
                 div()
@@ -222,17 +247,35 @@ impl Render for DashboardPane {
                     .when(!wide, Styled::flex_col)
                     .when(wide && compact && !empty_library, Styled::flex_grow_1)
                     .child(
-                        self.chart(&entity, plot_height, compact, cx)
-                            .when(wide, Styled::flex_1),
+                        self.enter_panel(
+                            0,
+                            self.chart(&entity, plot_height, compact, cx)
+                                .when(wide, Styled::flex_1),
+                            window,
+                            cx,
+                        ),
                     )
                     .child(
-                        photo_status(overview, loading, placeholder, compact, &entity, window, cx)
+                        self.enter_panel(
+                            1,
+                            photo_status(
+                                overview,
+                                loading,
+                                placeholder,
+                                compact,
+                                &entity,
+                                window,
+                                cx,
+                            )
                             .when(wide, |status| {
                                 status
                                     .w(gpui::relative(0.34))
                                     .min_w(gpui::rems(22.))
                                     .flex_none()
                             }),
+                            window,
+                            cx,
+                        ),
                     ),
             )
         })
@@ -425,7 +468,8 @@ pub fn render_activity(app: &AppStateDto, cx: &App) -> Div {
             } else {
                 (tr("No active jobs"), cx.theme().muted_foreground)
             };
-            panel.child(
+            panel.child(Banner::new(
+                "activity-status-presence",
                 div()
                     .id("activity-job-status")
                     .debug_selector(|| "activity-job-status".into())
@@ -433,9 +477,9 @@ pub fn render_activity(app: &AppStateDto, cx: &App) -> Div {
                     .aria_label(label)
                     .text_color(color)
                     .child(label),
-            )
+            ))
         })
-        .children(jobs.map(active_job_row))
+        .children(jobs.map(|job| active_job_row(job, cx)))
         .children(app.last_outcome.as_ref().map(|last| last_job_row(last, cx)));
     v_flex()
         .gap_3()
@@ -484,7 +528,13 @@ fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
         _ => unavailable,
     };
     let warning = cx.theme().warning;
-    let line = |id: &'static str, label: &'static str, value: &str| {
+    let watch_live = config_valid
+        && watch.enabled
+        && matches!(
+            watch.state,
+            LiveWatchState::Watching | LiveWatchState::Polling | LiveWatchState::Syncing
+        );
+    let line = |id: &'static str, label: &'static str, value: &str, live: bool| {
         h_flex()
             .id(id)
             .debug_selector(move || id.to_owned())
@@ -493,9 +543,18 @@ fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
             .gap_3()
             .justify_between()
             .child(
-                div()
+                h_flex()
                     .flex_none()
+                    .gap_1p5()
                     .text_color(cx.theme().muted_foreground)
+                    .when(live && !cx.reduce_motion(), |label| {
+                        label.child(motion::live_pulse_dot(
+                            "dashboard-watch-pulse",
+                            true,
+                            cx.theme().primary,
+                            cx,
+                        ))
+                    })
                     .child(label),
             )
             .child(numeric_font_in(
@@ -518,25 +577,28 @@ fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
             "dashboard-watch-status",
             tr("Live Feed Watch"),
             &watch_status,
+            watch_live,
         ))
         .when(config_valid && watch.enabled, |rows| {
             rows.when_some(watch.next_check_at.as_deref(), |rows, due| {
-                rows.child(line("dashboard-watch-next", tr("Next check"), due))
+                rows.child(line("dashboard-watch-next", tr("Next check"), due, false))
             })
             .when_some(watch.last_error.as_ref(), |rows, error| {
-                rows.child(
+                rows.child(Banner::new(
+                    "dashboard-watch-presence",
                     div()
                         .id("dashboard-watch-error")
                         .text_color(warning)
                         .child(gpui::Text::new("error".into(), error.clone().into())),
-                )
+                ))
             })
         })
-        .child(line("dashboard-sync-status", tr("Next sync"), sync))
+        .child(line("dashboard-sync-status", tr("Next sync"), sync, false))
         .child(line(
             "dashboard-cleanup-status",
             tr("Next cleanup"),
             cleanup,
+            false,
         ))
 }
 

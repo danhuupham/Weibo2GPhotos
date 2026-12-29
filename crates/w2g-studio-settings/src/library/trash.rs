@@ -1,16 +1,22 @@
 //! Manual searches and scheduled cleanup have different permission checks.
 use super::*;
-use crate::view::{button, note, title, warning};
+use crate::view::{button, feedback, note, title, warning};
 use gpui::{Div, div};
 use gpui_component::{Disableable, checkbox::Checkbox, h_flex, v_flex};
 use w2g_core::config_profiles::{
     COLLECTION_CHOICES, ScheduledCleanup, SearchTrashConfig, collection_choice, validate_config_doc,
 };
+use w2g_studio_core::motion;
 
 const SEARCH: ConfigGroup = ConfigGroup::Search;
 
 impl Draft {
-    pub(super) fn collections(&self, disabled: bool, cx: &Context<'_, SettingsPane>) -> Div {
+    pub(super) fn collections(
+        &self,
+        disabled: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, SettingsPane>,
+    ) -> Div {
         let selections = &self.values.search_trash.collections;
         let mut panel = v_flex()
             .gap_3()
@@ -23,27 +29,34 @@ impl Draft {
             let text = tr(
                 "Some saved collections are unsupported. Remove them and check the selection before saving.",
             );
-            panel = panel.child(warning(gpui::text!(text), cx)).child(
-                button(
-                    "remove-unsupported",
-                    tr("Remove unsupported collections"),
-                    !disabled,
-                    cx.listener(|pane, _, _, cx| {
-                        pane.edit_library(
-                            SEARCH,
-                            |d| {
-                                d.values
-                                    .search_trash
-                                    .collections
-                                    .retain(|s| collection_choice(s).is_some());
-                            },
-                            cx,
-                        )
-                    }),
-                )
-                .self_start()
-                .debug_selector(|| "remove-unsupported".into()),
-            );
+            panel = panel
+                .children(feedback(
+                    "collections-unsupported",
+                    Some(warning(gpui::text!(text), cx)),
+                    window,
+                    cx,
+                ))
+                .child(
+                    button(
+                        "remove-unsupported",
+                        tr("Remove unsupported collections"),
+                        !disabled,
+                        cx.listener(|pane, _, _, cx| {
+                            pane.edit_library(
+                                SEARCH,
+                                |d| {
+                                    d.values
+                                        .search_trash
+                                        .collections
+                                        .retain(|s| collection_choice(s).is_some());
+                                },
+                                cx,
+                            )
+                        }),
+                    )
+                    .self_start()
+                    .debug_selector(|| "remove-unsupported".into()),
+                );
         }
         let options = COLLECTION_CHOICES.map(|choice| {
             div().w(gpui::rems(15.)).max_w_full().child(
@@ -76,6 +89,12 @@ impl Draft {
         } else {
             tr("Edit keywords")
         };
+        let help = note(
+            gpui::text!(tr(
+                "Keywords run in order. Each keyword can narrow the shared album filters."
+            )),
+            cx,
+        );
         panel
             .child(h_flex().w_full().flex_wrap().gap_2().children(options))
             .child(
@@ -105,14 +124,13 @@ impl Draft {
                         )
                     }),
             )
-            .when(self.keywords_open, |panel| {
-                panel.child(note(
-                    gpui::text!(tr(
-                        "Keywords run in order. Each keyword can narrow the shared album filters."
-                    )),
-                    cx,
-                ))
-            })
+            .child(motion::reveal_vertical(
+                "trash-keyword-help",
+                self.keywords_open,
+                || help.into_any_element(),
+                window,
+                cx,
+            ))
     }
 
     pub(super) fn keyword_row(
@@ -158,13 +176,20 @@ impl Draft {
                     )
                 }),
             ));
+        let scope = row
+            .expanded
+            .then(|| row.scope.render(Some(i), disabled, window, cx));
         v_flex()
             .gap_2()
             .child(row.query.render(disabled, window, cx))
             .child(controls)
-            .when(row.expanded, |panel| {
-                panel.child(row.scope.render(Some(i), disabled, window, cx))
-            })
+            .child(motion::reveal_vertical(
+                &row.query.input.focus_handle(cx),
+                row.expanded,
+                || div().children(scope).into_any_element(),
+                window,
+                cx,
+            ))
     }
 
     pub(super) fn album_limits(
@@ -239,14 +264,19 @@ impl SettingsPane {
                         .debug_selector(|| "edit-schedule".into()),
                     ),
             )
-            .when(self.cleanup_schedule_dirty(cx), |el| {
-                el.child(warning(
-                    gpui::text!(tr(
-                        "Save your schedule changes separately in Sync & schedules."
-                    )),
-                    cx,
-                ))
-            })
+            .children(feedback(
+                "trash-schedule-dirty",
+                self.cleanup_schedule_dirty(cx).then(|| {
+                    warning(
+                        gpui::text!(tr(
+                            "Save your schedule changes separately in Sync & schedules."
+                        )),
+                        cx,
+                    )
+                }),
+                window,
+                cx,
+            ))
             .child(
                 Checkbox::new("allow-scheduled-search")
                     .label(tr("Allow scheduled searches without an include list"))
@@ -268,19 +298,23 @@ impl SettingsPane {
                 .map(|checked| checked.search_trash)
                 .map_err(|err| err.to_string())
         });
-        panel = panel.child(match rules {
+        let (id, summary) = match rules {
             Ok(mut search) => {
                 search.scheduled_cleanup = mode;
-                search_summary(&search, cx)
+                ("trash-scope-summary", search_summary(&search, cx))
             }
-            Err(err) => warning(gpui::text!(err), cx),
-        });
+            Err(err) => ("trash-scope-error", warning(gpui::text!(err), cx)),
+        };
+        panel = panel.children(feedback(id, Some(summary), window, cx));
         panel = panel
             .child(title(tr("Archive to Trash")))
-            .when(
-                mode.includes_archive() || search.scheduled_archive_allow_all_albums,
-                |el| el.child(warning(gpui::text!(tr(crate::ARCHIVE_WARNING)), cx)),
-            )
+            .children(feedback(
+                "trash-archive-warning",
+                (mode.includes_archive() || search.scheduled_archive_allow_all_albums)
+                    .then(|| warning(gpui::text!(tr(crate::ARCHIVE_WARNING)), cx)),
+                window,
+                cx,
+            ))
             .when(!mode.includes_archive(), |el| {
                 el.child(note(
                     gpui::text!(tr("Archive is off in the saved schedule.")),
@@ -302,13 +336,17 @@ impl SettingsPane {
                         )
                     })),
             );
-        if enabled && d.dirty {
-            panel = panel.child(warning(
-                gpui::text!(tr("Saving changes affects the next scheduled cleanup.")),
-                cx,
-            ));
-        }
-        panel
+        panel.children(feedback(
+            "trash-affects-schedule",
+            (enabled && d.dirty).then(|| {
+                warning(
+                    gpui::text!(tr("Saving changes affects the next scheduled cleanup.")),
+                    cx,
+                )
+            }),
+            window,
+            cx,
+        ))
     }
 }
 

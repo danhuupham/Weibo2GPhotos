@@ -1,6 +1,10 @@
 //! Studio activity uses the same job snapshot as the toolbar.
 
-use gpui::{Context, Div, Render, Role, Subscription, WeakEntity, Window, div, prelude::*, px};
+use std::time::Duration;
+
+use gpui::{
+    App, Context, Div, Render, Role, Subscription, WeakEntity, Window, div, point, prelude::*, px,
+};
 use gpui_component::{
     ActiveTheme, Icon, IconName, WindowExt, button::Button, h_flex, skeleton::Skeleton, v_flex,
 };
@@ -8,6 +12,7 @@ use w2g_studio_core::{
     diagnostics::{DIAGNOSTICS_DISCLOSURE, copy_diagnostics_button, diagnostics_clipboard},
     input::content_viewport,
     locale::tr,
+    motion,
     route::{SettingsSection as Section, StudioRoute, Workspace},
     theme,
 };
@@ -34,14 +39,15 @@ struct ActivityView {
 }
 
 impl Render for ActivityView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _locale = theme::paint_scope(cx);
         self.owner
             .update(cx, |root, cx| {
                 if self.footer {
-                    root.activity_diagnostics(cx).into_any_element()
+                    root.activity_section(2, root.activity_diagnostics(cx), window, cx)
+                        .into_any_element()
                 } else {
-                    root.activity_panel(cx).into_any_element()
+                    root.activity_panel(window, cx).into_any_element()
                 }
             })
             .unwrap_or_else(|_| gpui::Empty.into_any_element())
@@ -75,6 +81,7 @@ impl StudioRoot {
         self.return_focus = previous;
         self.invalidate_workspace_actions(cx);
         self.activity_open = true;
+        self.activity_open_epoch = self.activity_open_epoch.wrapping_add(1);
         self.copied_activity = false;
         let owner = cx.entity();
         let view = cx.new(|cx| ActivityView {
@@ -132,11 +139,31 @@ impl StudioRoot {
         cx.notify();
     }
 
-    pub(crate) fn activity_panel(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn activity_section(
+        &self,
+        ix: usize,
+        section: Div,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> motion::MotionOffset {
+        let sample = motion::stagger_enter(
+            format!("activity-section-{}-{ix}", self.activity_open_epoch),
+            ix,
+            8,
+            Duration::from_millis(24),
+            point(Default::default(), window.rem_size() * 0.25),
+            motion::enter_transition(cx),
+            window,
+            cx,
+        );
+        motion::MotionOffset::new(section.opacity(sample.opacity), sample.offset)
+    }
+
+    fn activity_panel(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let app = self.dashboard.read(cx).app.as_ref();
         let mut panel = v_flex().w_full().gap_3().py_2();
         if let Some(app) = app {
-            panel = panel.child(render_activity(app, cx));
+            let summary = render_activity(app, cx);
             let links = [
                 (
                     "History",
@@ -161,25 +188,26 @@ impl StudioRoot {
             ]
             .into_iter()
             .map(|(label, icon, route)| Self::activity_route_button(label, icon, route, cx));
-            panel = panel.child(
-                v_flex()
-                    .gap_2()
-                    .rounded_lg()
-                    .bg(theme::card_surface(cx))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .p_3()
-                    .child(theme::eyebrow(tr("Quick actions"), cx))
-                    .when(!app.auth.gp_auth_ok, |actions| {
-                        actions.child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().warning)
-                                .child(tr("Check your Google Photos connection before uploading.")),
-                        )
-                    })
-                    .child(h_flex().gap_2().flex_wrap().children(links)),
-            );
+            let actions = v_flex()
+                .gap_2()
+                .rounded_lg()
+                .bg(theme::card_surface(cx))
+                .border_1()
+                .border_color(cx.theme().border)
+                .p_3()
+                .child(theme::eyebrow(tr("Quick actions"), cx))
+                .when(!app.auth.gp_auth_ok, |actions| {
+                    actions.child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().warning)
+                            .child(tr("Check your Google Photos connection before uploading.")),
+                    )
+                })
+                .child(h_flex().gap_2().flex_wrap().children(links));
+            panel = panel
+                .child(self.activity_section(0, summary, window, cx))
+                .child(self.activity_section(1, actions, window, cx));
         } else {
             panel = panel.child(activity_status_placeholder(cx.theme().skeleton));
         }

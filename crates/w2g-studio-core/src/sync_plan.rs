@@ -1,6 +1,8 @@
 //! Read-only Sync Run Plan inspector shared by the launcher and a saved album.
 use gpui::{App, Context, Div, IntoElement, Render, Role, Stateful, Window, div, prelude::*, px};
-use gpui_component::{WindowExt as _, label::Label, skeleton::Skeleton, v_flex};
+use gpui_component::{
+    WindowExt as _, dialog::DialogEntrance, label::Label, skeleton::Skeleton, v_flex,
+};
 use w2g_sync::run_plan::{DiscoveryForecast, PlanSelection, PlannedAlbum, SyncRunPlan};
 
 use crate::locale::{Language, message, tr};
@@ -33,6 +35,7 @@ pub fn open(
         let _palette = crate::theme::paint_scope(cx);
         let on_close = on_close.clone();
         dialog
+            .entrance(DialogEntrance::FadeSlide)
             .title(tr("Inspect sync plan"))
             .centered()
             .width(px(560.))

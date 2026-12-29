@@ -41,6 +41,7 @@ impl AlbumStatusPane {
             table,
             _table_events: table_events,
             value: Snapshot::default(),
+            entrance: Default::default(),
             loading: false,
             error: None,
             selected: 0,
@@ -87,6 +88,7 @@ impl AlbumStatusPane {
             self.close_details();
         }
         self.selected = retained.unwrap_or_default();
+        self.entrance.loaded(snapshot.rows.len());
         self.value = snapshot;
         if self.detail != Detail::Closed {
             // The album is still selected. Cancel the old request, not its
