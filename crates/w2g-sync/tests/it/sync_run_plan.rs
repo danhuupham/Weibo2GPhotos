@@ -118,7 +118,8 @@ mod tests {
         weibo: Arc<MockWeibo>,
     ) -> Result<SyncStats, SyncError> {
         let roster = db.albums.list_configured_albums().unwrap();
-        let settings = load_sync_policy_settings(args, home, &roster).unwrap();
+        let mut settings = load_sync_policy_settings(args, home, &roster).unwrap();
+        settings.discovery.wall_page_delay = 0.0;
         run_sync_with_deps_options(
             &settings,
             SyncDeps {
