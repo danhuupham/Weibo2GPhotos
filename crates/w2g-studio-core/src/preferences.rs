@@ -43,7 +43,7 @@ impl FontName {
         (!name.is_empty()
             && name.len() <= MAX_FONT_FAMILY_BYTES
             && name.trim() == name
-            && name != SYSTEM_FONT_FAMILY
+            && !name.eq_ignore_ascii_case(SYSTEM_FONT_FAMILY)
             && !name.chars().any(char::is_control))
         .then_some(Self(value))
     }
@@ -87,12 +87,14 @@ impl Typeface {
 
     #[must_use]
     pub fn unavailable(&self, catalog: &FontCatalog) -> bool {
-        matches!(self, Self::Family(name) if !catalog.contains(name))
+        matches!(self, Self::Family(name) if catalog.find(name).is_none())
     }
 
     pub fn effective(&self, cx: &mut App) -> SharedString {
         match self {
-            Self::Family(name) if !FontCatalog::get(cx).contains(name) => Self::System.family(),
+            Self::Family(name) => FontCatalog::get(cx)
+                .find(name)
+                .map_or_else(|| Self::System.family(), |name| name.0.clone()),
             _ => self.family(),
         }
     }
@@ -118,31 +120,52 @@ impl FontCatalog {
     }
 
     fn from_names(names: Vec<String>) -> Self {
-        let mut names = names
-            .into_iter()
-            .filter_map(|name| FontName::new(name.into()))
+        // Some native backends only enumerate installed fonts, not registered app fonts.
+        // Prefer the shipped spelling when both lists describe the same family.
+        let mut names = crate::assets::BUNDLED_FONTS
+            .iter()
+            .map(|&(name, _)| FontName(name.into()))
+            .chain(
+                names
+                    .into_iter()
+                    .filter_map(|name| FontName::new(name.into())),
+            )
             .collect::<Vec<_>>();
-        names.sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-        names.dedup();
+        names.sort_by_cached_key(|name| Self::folded(&name.0).collect::<String>());
+        names.dedup_by(|a, b| Self::folded(&a.0).eq(Self::folded(&b.0)));
         Self(names)
     }
 
-    fn contains(&self, name: &FontName) -> bool {
+    fn folded(name: &str) -> impl Iterator<Item = char> {
+        name.chars().flat_map(char::to_lowercase)
+    }
+
+    fn find(&self, name: &FontName) -> Option<&FontName> {
         self.0
-            .binary_search_by(|family| family.0.as_str().cmp(name.0.as_str()))
-            .is_ok()
+            .binary_search_by(|family| Self::folded(&family.0).cmp(Self::folded(&name.0)))
+            .ok()
+            .map(|i| &self.0[i])
+    }
+
+    /// Match a persisted name to the actual picker row without rewriting the preference.
+    pub fn selected(&self, value: &Typeface) -> Typeface {
+        match value {
+            Typeface::Family(name) => self
+                .find(name)
+                .cloned()
+                .map(Typeface::Family)
+                .map_or_else(|| value.clone(), Typeface::canonical),
+            _ => value.clone(),
+        }
     }
 
     pub fn choices(&self) -> impl Iterator<Item = Typeface> + '_ {
-        [Typeface::System, Typeface::Sans, Typeface::Serif]
-            .into_iter()
-            .chain(
-                self.0
-                    .iter()
-                    .filter(|name| !matches!(name.0.as_str(), PLEX_SANS | PLEX_SERIF))
-                    .cloned()
-                    .map(Typeface::Family),
-            )
+        std::iter::once(Typeface::System).chain(
+            self.0
+                .iter()
+                .cloned()
+                .map(|name| Typeface::Family(name).canonical()),
+        )
     }
 }
 
@@ -404,6 +427,56 @@ mod tests {
         assert!(Style::parse(&serde_json::to_vec(&invalid).unwrap()).is_none());
     }
 
+    #[test]
+    fn system_is_pinned_above_one_sorted_list_of_bundled_and_installed_families() {
+        let saved_alias: Typeface =
+            serde_json::from_value(serde_json::json!({"family":"LEXEND"})).unwrap();
+        let catalog = FontCatalog::from_names(
+            [
+                "zulu",
+                "Alpha",
+                "beta",
+                "aLPHa",
+                "LEXEND",
+                PLEX_SANS,
+                "ibm plex serif",
+                "",
+                SYSTEM_FONT_FAMILY,
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        );
+        let choices: Vec<_> = catalog.choices().collect();
+        assert_eq!(choices[0], Typeface::System);
+        assert_eq!(
+            choices
+                .iter()
+                .skip(1)
+                .map(|f| f.family().to_string())
+                .collect::<Vec<_>>(),
+            [
+                "Alpha",
+                "Be Vietnam Pro",
+                "beta",
+                "Crimson Pro",
+                "IBM Plex Mono",
+                PLEX_SANS,
+                PLEX_SERIF,
+                "Lexend",
+                "Lora",
+                "Space Mono",
+                "zulu"
+            ]
+        );
+        assert!(choices.contains(&Typeface::Sans) && choices.contains(&Typeface::Serif));
+        assert!(!saved_alias.unavailable(&catalog));
+        assert_eq!(catalog.selected(&saved_alias).family(), "Lexend");
+        assert_eq!(
+            serde_json::to_value(saved_alias).unwrap(),
+            serde_json::json!({"family":"LEXEND"})
+        );
+    }
+
     #[cfg(feature = "gpui-ui-test")]
     #[gpui::test]
     fn cached_catalog_keeps_unavailable_preferences_and_never_serializes_unselected_names(
@@ -415,7 +488,10 @@ mod tests {
                     .map(str::to_owned)
                     .to_vec()
             });
-            assert_eq!(catalog.choices().count(), 4);
+            assert_eq!(
+                catalog.choices().count(),
+                crate::assets::BUNDLED_FONTS.len() + 2
+            );
             let font = Typeface::Family(FontName::new("Not installed Ảnh".into()).unwrap());
             assert!(font.unavailable(catalog));
             FontCatalog::get_or_load(cx, |_| panic!("must reuse the first catalog"));

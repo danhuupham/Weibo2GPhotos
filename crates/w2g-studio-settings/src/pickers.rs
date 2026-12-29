@@ -153,13 +153,13 @@ pub(super) struct FontPicker {
 
 impl FontPicker {
     fn new(style: &Style, window: &mut Window, cx: &mut Context<'_, SettingsPane>) -> Self {
-        let current = &style.font;
         let catalog = FontCatalog::get(cx);
-        let missing = missing_font(catalog, current);
+        let current = catalog.selected(&style.font);
+        let missing = missing_font(catalog, &current);
         let items = font_items(style.language.resolved(), catalog, missing.as_ref());
         let state = cx.new(|cx| {
             let mut state = SelectState::new(items, None, window, cx).searchable(true);
-            state.set_selected_value(current, window, cx);
+            state.set_selected_value(&current, window, cx);
             state
         });
         Self { state, missing }
@@ -172,9 +172,9 @@ impl FontPicker {
         window: &mut Window,
         cx: &mut Context<'_, SettingsPane>,
     ) {
-        let current = &style.font;
         let catalog = FontCatalog::get(cx);
-        let missing = missing_font(catalog, current);
+        let current = catalog.selected(&style.font);
+        let missing = missing_font(catalog, &current);
         if language_changed || self.missing != missing {
             let items = font_items(style.language.resolved(), catalog, missing.as_ref());
             self.missing = missing;
@@ -182,9 +182,9 @@ impl FontPicker {
                 .update(cx, |state, cx| state.set_items(items, window, cx));
         }
         // Kit clears the search query on programmatic selection, so leave it alone unless changed.
-        if self.state.read(cx).selected_value() != Some(current) {
+        if self.state.read(cx).selected_value() != Some(&current) {
             self.state.update(cx, |state, cx| {
-                state.set_selected_value(current, window, cx);
+                state.set_selected_value(&current, window, cx);
             });
         }
     }

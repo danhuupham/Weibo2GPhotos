@@ -261,24 +261,24 @@ fn localized_preferences_preview_cancel_and_apply_without_saving_jobs(cx: &mut T
         }
     }
     click(cx, "style-light-theme-picker");
-    cx.simulate_input("Aurora Light");
+    cx.simulate_input("Flexoki Light");
     cx.run_until_parked();
     assert!(cx.debug_bounds("style-option-Solarized Light").is_none());
-    click(cx, "style-option-Aurora Light");
-    cx.update(|_, app| assert_eq!(theme::active_palette(app), "Aurora Light"));
+    click(cx, "style-option-Flexoki Light");
+    cx.update(|_, app| assert_eq!(theme::active_palette(app), "Flexoki Light"));
     click(cx, "style-dark-theme-picker");
-    cx.simulate_input("Solarized Dark");
+    cx.simulate_input("Tokyo Night");
     cx.run_until_parked();
     assert!(cx.debug_bounds("style-option-Ayu Dark").is_none());
-    click(cx, "style-option-Solarized Dark");
-    // Changing Dark theme while Color scheme is Light preserves Aurora Light immediately.
-    cx.update(|_, app| assert_eq!(theme::active_palette(app), "Aurora Light"));
+    click(cx, "style-option-Tokyo Night");
+    // Changing Dark theme while Color scheme is Light preserves Flexoki Light immediately.
+    cx.update(|_, app| assert_eq!(theme::active_palette(app), "Flexoki Light"));
     click(cx, "apply-style");
     let saved = Style::parse(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved.language, Language::Vi);
     assert_eq!(saved.color_scheme, theme::Preference::Light);
-    assert_eq!(saved.light_theme, appearance::LightTheme::AuroraLight);
-    assert_eq!(saved.dark_theme, appearance::DarkTheme::SolarizedDark);
+    assert_eq!(saved.light_theme, appearance::LightTheme::FlexokiLight);
+    assert_eq!(saved.dark_theme, appearance::DarkTheme::TokyoNight);
     assert_eq!(saved.size, 18);
     assert!(!temp.path().join("config.toml").exists());
     assert!(!temp.path().join("state.sqlite3").exists());
@@ -317,20 +317,19 @@ fn searched_font_previews_cancels_and_applies_without_changing_colors(cx: &mut T
     cx.simulate_keystrokes("6");
     super::settings::select_page(cx, Section::Appearance);
     let original = cx.update(|_, cx| (Style::current(cx), cx.theme().background));
-    let select_font = |cx: &mut gpui::VisualTestContext| {
+    let select_font = |cx: &mut gpui::VisualTestContext, query: &str| {
         click(cx, "style-font-picker");
-        cx.simulate_input("Typographic Family");
+        cx.simulate_input(query);
         cx.run_until_parked();
         cx.simulate_keystrokes("down enter");
         cx.run_until_parked();
     };
-    select_font(cx);
-    let previewed = cx.update(|_, cx| {
+    select_font(cx, "Typographic Family");
+    cx.update(|_, cx| {
         let style = Style::current(cx);
         assert_eq!(style.font.family(), CHOSEN);
         assert_eq!(cx.theme().font_family, CHOSEN);
         assert_eq!(cx.theme().background, original.1);
-        style
     });
     assert!(!path.exists());
 
@@ -341,11 +340,13 @@ fn searched_font_previews_cancels_and_applies_without_changing_colors(cx: &mut T
     );
     assert!(!path.exists());
 
-    select_font(cx);
+    select_font(cx, "Be Vietnam Pro");
+    let bundled = cx.update(|_, app| Style::current(app));
+    assert_eq!(bundled.font.family(), "Be Vietnam Pro");
     click(cx, "apply-style");
     let saved = std::fs::read_to_string(path).unwrap();
     assert!(!saved.contains(UNCHOSEN));
-    assert_eq!(Style::parse(saved.as_bytes()), Some(previewed));
+    assert_eq!(Style::parse(saved.as_bytes()), Some(bundled));
 }
 
 #[cfg(debug_assertions)]

@@ -12,6 +12,30 @@ pub const DISPLAY_FONT_TTF: &[u8] = include_bytes!("../assets/fonts/IBMPlexSerif
 /// Bundled IBM Plex Mono font for numbers, IDs, and chart labels.
 pub const MONO_FONT_TTF: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");
 
+/// Family names and unchanged font files for both registration and the Settings catalogue.
+pub const BUNDLED_FONTS: &[(&str, &[u8])] = &[
+    (
+        "Be Vietnam Pro",
+        include_bytes!("../assets/fonts/BeVietnamPro-Regular.ttf"),
+    ),
+    (
+        "Crimson Pro",
+        include_bytes!("../assets/fonts/CrimsonPro-Variable.ttf"),
+    ),
+    ("IBM Plex Mono", MONO_FONT_TTF),
+    ("IBM Plex Sans", UI_FONT_TTF),
+    ("IBM Plex Serif", DISPLAY_FONT_TTF),
+    (
+        "Lexend",
+        include_bytes!("../assets/fonts/Lexend-Variable.ttf"),
+    ),
+    ("Lora", include_bytes!("../assets/fonts/Lora-Variable.ttf")),
+    (
+        "Space Mono",
+        include_bytes!("../assets/fonts/SpaceMono-Regular.ttf"),
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::W2G_LOGO_PNG;
