@@ -310,6 +310,29 @@ pub struct AlbumCoverRecord {
 }
 
 impl AlbumCoverRecord {
+    /// Return the complete, error-free remote receipt (album ID, photo ID) for a cover apply.
+    /// A local pick alone is not evidence of the remote cover, and neither is a partial receipt.
+    #[must_use]
+    pub fn confirmed_cover_receipt(&self) -> Option<(&str, &str)> {
+        if self.last_error.is_some()
+            || self
+                .applied_at
+                .as_deref()
+                .is_none_or(|at| at.trim().is_empty())
+        {
+            return None;
+        }
+        let album_id = self
+            .applied_album_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())?;
+        let cover_id = self
+            .applied_cover_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())?;
+        Some((album_id, cover_id))
+    }
+
     /// Return the pick's state for `target_album_id`; a confirmed apply outranks a failure.
     #[must_use]
     pub fn status(&self, target_album_id: &str) -> CoverPickStatus {
@@ -323,6 +346,15 @@ impl AlbumCoverRecord {
             CoverPickStatus::Pending
         }
     }
+}
+
+/// Local snapshot to compare against a read-only Google Photos collection observation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DestinationProbeSnapshot {
+    /// None for the primary destination. A resized shard invalidates an in-flight check.
+    pub end_year: Option<i32>,
+    /// Remote photo ID previously confirmed as the cover of this exact destination.
+    pub applied_cover_id: Option<String>,
 }
 
 /// Account progress summary returned by `DiscoveryStore::summarize_account`.

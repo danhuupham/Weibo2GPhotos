@@ -53,6 +53,8 @@ pub(crate) struct Snapshot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SavedDestination {
     Unbound,
+    YearsOnly { shard_count: usize },
+    Conflicting,
     Saved { shard_count: usize },
 }
 
@@ -123,19 +125,18 @@ impl StatusReader for DesktopRuntime {
     fn destination(&self, album: &str) -> Result<SavedDestination, String> {
         let db =
             ReadOnlyDb::open_for(self.db_path(), "album-status").map_err(|err| err.to_string())?;
-        if db
-            .get_album_id(album)
-            .map_err(|err| err.to_string())?
-            .is_none()
-        {
-            Ok(SavedDestination::Unbound)
-        } else {
-            let shard_count = db
-                .get_album_shards(album)
-                .map_err(|err| err.to_string())?
-                .len();
-            Ok(SavedDestination::Saved { shard_count })
+        let Some(binding) = db.run_binding(album).map_err(|err| err.to_string())? else {
+            return Ok(SavedDestination::Unbound);
+        };
+        if binding.ambiguous() {
+            return Ok(SavedDestination::Conflicting);
         }
+        let shard_count = binding.shards.len();
+        Ok(match (binding.primary.is_some(), shard_count) {
+            (true, _) => SavedDestination::Saved { shard_count },
+            (false, 0) => SavedDestination::Unbound,
+            (false, _) => SavedDestination::YearsOnly { shard_count },
+        })
     }
 }
 
@@ -235,11 +236,27 @@ mod tests {
             SavedDestination::Unbound
         );
         db.albums
+            .upsert_album_shard(name, 2020, 2021, "saved-year-fixture", false)
+            .unwrap();
+        assert_eq!(
+            runtime.destination(name).unwrap(),
+            SavedDestination::YearsOnly { shard_count: 1 },
+            "a saved year destination must not disappear when the main slot is empty"
+        );
+        db.albums
             .set_album_id(name, "saved-offline-fixture")
             .unwrap();
         assert_eq!(
             runtime.destination(name).unwrap(),
-            SavedDestination::Saved { shard_count: 0 }
+            SavedDestination::Saved { shard_count: 1 }
+        );
+        db.albums
+            .set_album_id("Another profile", "saved-year-fixture")
+            .unwrap();
+        assert_eq!(
+            runtime.destination(name).unwrap(),
+            SavedDestination::Conflicting,
+            "a year destination shared with another primary is unsafe to use"
         );
     }
 }

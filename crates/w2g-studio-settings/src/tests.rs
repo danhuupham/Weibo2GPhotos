@@ -10,6 +10,62 @@ use w2g_studio_core::appearance::all_variant_names;
 use w2g_studio_core::route::SettingsSection as Section;
 
 #[test]
+fn saved_credential_details_localize_field_names_without_claiming_service_access() {
+    use std::sync::Arc;
+    use w2g_core::credentials::{CredentialKey, CredentialStore, MemoryCredentialStore};
+    use w2g_desktop::auth_probe::AuthProbe;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(MemoryCredentialStore::new());
+    store
+        .set(CredentialKey::WeiboCookie, "SUB=test-only-secret")
+        .unwrap();
+    let token = w2g_gphotos::auth::REQUIRED_AUTH_KEYS
+        .map(|key| match key {
+            "Email" => "Email=fixture%7B%7D%40example.invalid".to_owned(),
+            _ => format!("{key}=test-only-secret"),
+        })
+        .join("&");
+    store.set(CredentialKey::GpAuthData, &token).unwrap();
+    let probe = AuthProbe::with_credential_store(dir.path().to_path_buf(), store.clone());
+    let auth = probe.check_cached();
+    for (service, expected) in [
+        (
+            Service::Weibo,
+            "Đã thiết lập cookie cá nhân trên thiết bị này (SUB).",
+        ),
+        (
+            Service::GooglePhotos,
+            "Đã thiết lập mã xác thực trên thiết bị này (fixture{}@example.invalid).",
+        ),
+    ] {
+        let view = service.state(Some(&auth));
+        assert_eq!(
+            view.rendered_detail(|key| Language::Vi.translate(key)),
+            expected
+        );
+        assert!(view.rendered_detail(|key| key).contains("on this device"));
+    }
+    let ipc = serde_json::to_value(&auth).unwrap();
+    assert_eq!(
+        ipc["gp_auth_detail"],
+        "Token configured (fixture{}@example.invalid). Checked locally."
+    );
+    assert!(!ipc.to_string().contains("test-only-secret"));
+    assert!(ipc.get("gp_auth_local_detail").is_none());
+    store
+        .set(CredentialKey::GpAuthData, "Token=test-only-secret")
+        .unwrap();
+    probe.invalidate();
+    let invalid = probe.check_cached();
+    let detail = Service::GooglePhotos
+        .state(Some(&invalid))
+        .rendered_detail(|key| Language::Vi.translate(key));
+    assert!(detail.starts_with("GP_AUTH_DATA thiếu các trường: androidId, "));
+    assert!(detail.contains("Email"));
+    assert!(!detail.contains("test-only-secret"));
+}
+
+#[test]
 fn search_finds_group_titles_and_controls_in_either_language() {
     for (section, terms) in [
         (
@@ -58,7 +114,7 @@ fn search_finds_group_titles_and_controls_in_either_language() {
             Section::Storage,
             &[
                 "Storage & diagnostics",
-                "Dữ liệu trên máy",
+                "Cơ sở dữ liệu thư viện",
                 "chan doan",
                 "Advanced",
                 "Nâng cao",
@@ -81,9 +137,10 @@ fn storage_advanced_and_accounts_search_are_distinct() {
     for (query, expected) in [
         ("storage & diagnostics", "Storage & diagnostics"),
         ("local database", "Storage & diagnostics"),
+        ("Dữ liệu trên máy", "Storage & diagnostics"),
         ("SQLite", "Storage & diagnostics"),
         ("chan doan", "Storage & diagnostics"),
-        ("Dữ liệu trên máy", "Storage & diagnostics"),
+        ("Cơ sở dữ liệu thư viện", "Storage & diagnostics"),
         ("Lưu trữ và chẩn đoán", "Storage & diagnostics"),
         ("Copy diagnostics", "Storage & diagnostics"),
         ("configuration file", "Storage & diagnostics"),
@@ -248,11 +305,12 @@ fn cleanup_view_reports_mode_sources_and_blockers() {
     assert!(!preview.state.contains("blocked"));
 
     app.db_exists = false;
-    assert!(
-        cleanup_view(Some(&app), ScheduledCleanup::Both, true, false)
-            .state
-            .contains("no local library")
+    let missing_db = cleanup_view(Some(&app), ScheduledCleanup::Both, true, false);
+    assert_eq!(
+        missing_db.state,
+        "Cleanup blocked: no library database found. Archive to Trash is blocked. Select an Archive mode and save to allow it."
     );
+    assert!(missing_db.state_warning);
 }
 
 #[test]

@@ -16,7 +16,7 @@ impl SettingsPane {
             .gap_4()
             .debug_selector(|| "settings-storage-content".to_owned())
             .child(local_path(
-                tr("Local database"),
+                tr("Library database"),
                 "settings-db-path-pending",
                 self.app.as_ref().map(|app| app.db_path.as_str()),
                 cx,

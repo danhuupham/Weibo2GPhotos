@@ -87,39 +87,40 @@ pub fn should_skip_fresh_uid(
     now_secs - last_checked < ttl
 }
 
-/// Fetch and persist the Weibo display name for `uid` when absent from `state.sqlite3`.
-pub fn fetch_screen_name(
+// Spread the weekly profile reads across accounts. Wall checkpoints bound the
+// cadence without an extra request per tile, a timer, or a schema migration.
+fn profile_week(uid: &str, timestamp: i64) -> i64 {
+    const WEEK: i64 = 7 * 86_400;
+    let offset = uid.parse::<i64>().unwrap_or_default().rem_euclid(WEEK);
+    timestamp.saturating_sub(offset).div_euclid(WEEK)
+}
+
+fn fetch_screen_name(
     db: &SyncDatabase,
     weibo: &dyn WeiboClientOps,
     uid: &str,
+    cached: &str,
 ) -> Result<String, SyncError> {
-    if let Ok(state) = db.discovery.get_user_state(uid)
-        && !state.screen_name.is_empty()
-    {
-        return Ok(state.screen_name);
-    }
-
-    match weibo.get_user_by_uid(uid) {
-        Ok(user) => {
-            let name = if user.screen_name.trim().is_empty() {
-                uid.to_owned()
-            } else {
-                user.screen_name
-            };
-            let _ = db.discovery.set_user_screen_name(uid, &name);
-            Ok(name)
+    let error = match weibo.get_user_by_uid(uid) {
+        Ok(user) if user.id == uid && !user.screen_name.trim().is_empty() => {
+            if user.screen_name != cached {
+                db.discovery.set_user_screen_name(uid, &user.screen_name)?;
+            }
+            return Ok(user.screen_name);
         }
-        Err(err) if err.is_login_required() => Err(SyncError::LoginRequired(err.to_string())),
-        Err(err) => {
-            log_warn(
-                "scheduler.rotation",
-                None,
-                &[("uid", LogFieldValue::Str(uid.to_owned()))],
-                &format!("Could not fetch profile info for UID {uid}: {err}"),
-            );
-            Ok(uid.to_owned())
+        Ok(_) => "response had no matching account and nonempty display name".to_owned(),
+        Err(err) if err.is_login_required() && cached.is_empty() => {
+            return Err(SyncError::LoginRequired(err.to_string()));
         }
-    }
+        Err(err) => err.to_string(),
+    };
+    log_warn(
+        "scheduler.rotation",
+        None,
+        &[("uid", LogFieldValue::Str(uid.to_owned()))],
+        &format!("Could not verify profile name for UID {uid}: {error}"),
+    );
+    Ok(if cached.is_empty() { uid } else { cached }.to_owned())
 }
 
 /// Inputs evaluated to decide whether an account may switch to incremental catch-up.
@@ -359,8 +360,8 @@ fn discover_uid_slice(
             ("album", LogFieldValue::Str(album_name)),
         ],
         || {
-            let resolved_name = if screen_name.is_empty() {
-                fetch_screen_name(&ctx.db, ctx.weibo.as_ref(), &uid)?
+            let mut resolved_name = if screen_name.is_empty() {
+                fetch_screen_name(&ctx.db, ctx.weibo.as_ref(), &uid, "")?
             } else {
                 screen_name.clone()
             };
@@ -374,6 +375,20 @@ fn discover_uid_slice(
                 max_pages,
                 retry_failures,
             )?;
+            if !screen_name.is_empty()
+                && discovered.is_exhausted()
+                && discovered.previous_wall_check.is_some_and(|last| {
+                    profile_week(&uid, last)
+                        < profile_week(&uid, jiff::Timestamp::now().as_second())
+                })
+                && !ctx.abort.should_abort()
+            {
+                pacer.wait("Weibo profile");
+                if !ctx.abort.should_abort() {
+                    resolved_name =
+                        fetch_screen_name(&ctx.db, ctx.weibo.as_ref(), &uid, &screen_name)?;
+                }
+            }
             Ok::<_, SyncError>((discovered, uid_stats, resolved_name))
         },
     );

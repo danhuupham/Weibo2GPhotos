@@ -264,3 +264,71 @@ fn discovery_defers_visitor_restricted_posts_to_failures_and_recovers_after_logi
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn discovery_does_not_file_another_authors_photo_under_the_selected_uid() {
+    let dir = TempDir::new().unwrap();
+    let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+    let weibo = MockWeibo::default();
+    let detail = |uid: &str, pid: &str| Post {
+        id: "post".into(),
+        user_id: uid.into(),
+        pic_urls: vec![format!("https://example.test/photos/{pid}.jpg")],
+        is_original: true,
+        ..Post::default()
+    };
+    weibo
+        .wall_pages
+        .lock()
+        .unwrap()
+        .insert("100".into(), vec![(None, vec![wall_item("post")], None)]);
+    weibo
+        .posts
+        .lock()
+        .unwrap()
+        .insert("post".into(), Ok(detail("200", "foreign")));
+    let env = DiscoveryEnv {
+        db: &db,
+        weibo: &weibo,
+        stop_event: None,
+        on_page_committed: None,
+        sleep_enabled: false,
+    };
+    let _ = discover_uid(&env, "100", "A", &mut SyncStats::default(), None, None).unwrap();
+    assert!(
+        !db.discovery.is_pid_known("100", "foreign").unwrap(),
+        "wall assigned foreign photo to selected UID"
+    );
+    assert_eq!(
+        db.discovery.get_discovery_failure_ids("100").unwrap(),
+        ["post"]
+    );
+    let mut state = open_discovery_state(&db, "100", "A").unwrap();
+    retry_discovery_failures(&env, &mut state).unwrap();
+    assert_eq!(
+        db.discovery.get_discovery_failure_ids("100").unwrap(),
+        ["post"]
+    );
+    assert!(
+        !db.discovery.is_pid_known("100", "foreign").unwrap(),
+        "retry assigned foreign photo to selected UID"
+    );
+    assert!(
+        !db.discovery.is_pid_known("200", "foreign").unwrap(),
+        "out-of-scope owner was indexed"
+    );
+    weibo
+        .posts
+        .lock()
+        .unwrap()
+        .insert("post".into(), Ok(detail("100", "correct")));
+    retry_discovery_failures(&env, &mut state).unwrap();
+    assert!(
+        db.discovery
+            .get_discovery_failure_ids("100")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(db.discovery.is_pid_known("100", "correct").unwrap());
+    assert_eq!(db.discovery.count_pending_photos(Some("100")).unwrap(), 1);
+}

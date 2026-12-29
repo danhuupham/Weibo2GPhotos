@@ -77,7 +77,7 @@ impl Render for PlanView {
                 content
                     .child(Label::new(tr(plan.selection.label())))
                     .child(Label::new(tr(
-                        "Local snapshot only. No discovery or access checks were run; future photos and uploads are unknown.",
+                        "Based on saved settings and library records. Weibo was not scanned and Google Photos access was not checked. Future photos and uploads are unknown.",
                     )))
                     .child(Label::new(discovery_limit(plan)))
                     .when(plan.scoped && plan.selection == PlanSelection::AllConfigured, |body| {
@@ -105,19 +105,22 @@ fn album_section(index: usize, album: &PlannedAlbum) -> Stateful<Div> {
         .gap_1()
         .child(Label::new(album.local_name.clone()))
         .when_some(album.local_number, |body, number| {
-            body.child(Label::new(message("Local album number: {}", &[&number])))
+            body.child(Label::new(message("Album profile number: {}", &[&number])))
         })
         .child(Label::new(message(
-            "Source UIDs: {}",
+            "Weibo source UIDs: {}",
             &[&album.uids.join(", ")],
         )))
         .child(Label::new(tr(destination.status.label())))
         .when_some(destination.primary_id.as_ref(), |body, id| {
-            body.child(Label::new(message("Primary Google album ID: {}", &[id])))
+            body.child(Label::new(message(
+                "Primary Google Photos album ID: {}",
+                &[id],
+            )))
         })
         .children(destination.shards.iter().enumerate().map(|(index, shard)| {
             Label::new(message(
-                "Google album ID for {}–{}: {}",
+                "Google Photos album ID for {}–{}: {}",
                 &[&shard.start_year, &shard.end_year, &shard.remote_id],
             ))
             .id(("sync-plan-shard", index))

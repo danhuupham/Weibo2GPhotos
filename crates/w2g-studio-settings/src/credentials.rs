@@ -4,6 +4,7 @@ use gpui::{Context, Entity, Window};
 use gpui_component::input::InputState;
 use w2g_desktop::types::{
     AuthStatusDto, ConnectionStatus, CredentialSource, CredentialsUpdateReq, CredentialsUpdateResp,
+    JobText,
 };
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText};
@@ -64,7 +65,8 @@ impl Service {
             return ConnectionView {
                 status: ConnectionStatus::Checking,
                 source: CredentialSource::Unset,
-                detail: tr("Checking local settings…"),
+                detail: tr("Reading saved credentials…"),
+                local_detail: None,
                 has_keyring_entry: false,
             };
         };
@@ -73,12 +75,14 @@ impl Service {
                 status: auth.weibo_status,
                 source: auth.weibo_source,
                 detail: &auth.weibo_detail,
+                local_detail: auth.weibo_local_detail.as_ref(),
                 has_keyring_entry: auth.weibo_keyring_configured,
             },
             Self::GooglePhotos => ConnectionView {
                 status: auth.gp_auth_status,
                 source: auth.gp_auth_source,
                 detail: &auth.gp_auth_detail,
+                local_detail: auth.gp_auth_local_detail.as_ref(),
                 has_keyring_entry: auth.gp_auth_keyring_configured,
             },
         }
@@ -89,7 +93,17 @@ pub(super) struct ConnectionView<'a> {
     pub(super) status: ConnectionStatus,
     pub(super) source: CredentialSource,
     pub(super) detail: &'a str,
+    local_detail: Option<&'a JobText>,
     pub(super) has_keyring_entry: bool,
+}
+
+impl ConnectionView<'_> {
+    pub(super) fn rendered_detail(&self, lookup: fn(&str) -> &str) -> String {
+        self.local_detail.map_or_else(
+            || lookup(self.detail).to_owned(),
+            |text| text.render(lookup),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,7 +229,7 @@ impl SettingsPane {
             gpui::PromptLevel::Warning,
             &question,
             Some(tr(
-                "Only the local credential is removed. Reverting a draft cannot restore it.",
+                "This removes the saved credential from this device. Reverting a draft cannot restore it.",
             )),
             &[
                 gpui::PromptButton::cancel(tr("Cancel")),

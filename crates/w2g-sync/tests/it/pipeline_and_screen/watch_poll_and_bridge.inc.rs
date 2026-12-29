@@ -367,3 +367,38 @@ fn active_sync_bridge_rejects_after_shutdown_stop_without_committing() {
     assert_eq!(outcome.stats.uploaded, 0);
     assert_eq!(backend.stage_upload_calls.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn watch_defers_mismatched_details_without_advancing_past_the_feed_event() {
+    use w2g_sync::discovery::watch::{WatchPollPost, fetch_watch_posts_details};
+
+    let weibo = MockWeibo::default();
+    let event = WatchPollPost {
+        uid: "100".into(),
+        post_id: "501".into(),
+    };
+    for (id, owner, defer) in [
+        ("502", "100", true),
+        ("501", "200", true),
+        ("501", "100", false),
+    ] {
+        weibo.posts.lock().unwrap().insert(
+            "501".into(),
+            Ok(Post {
+                id: id.into(),
+                user_id: owner.into(),
+                is_original: true,
+                pic_urls: vec![format!("https://example.test/photos/{id}.jpg")],
+                ..Post::default()
+            }),
+        );
+        let fetched =
+            fetch_watch_posts_details(&weibo, std::slice::from_ref(&event), None, false).unwrap();
+        assert_eq!(
+            fetched.posts.is_empty(),
+            defer,
+            "returned post={id} uid={owner}"
+        );
+        assert_eq!(fetched.had_transient_failure, defer);
+    }
+}

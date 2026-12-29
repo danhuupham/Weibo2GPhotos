@@ -125,8 +125,8 @@ fn focus_control_without_click(cx: &mut VisualTestContext, selector: &'static st
                 let _palette = paint_scope(app);
                 let label = node["aria"]["label"].as_str()?;
                 return Some(
-                    label == message("Cover candidate {}: pick locally", &[&number])
-                        || label == message("Cover candidate {}: local pick", &[&number]),
+                    label == message("Cover candidate {}: select as cover", &[&number])
+                        || label == message("Cover candidate {}: selected", &[&number]),
                 );
             }
             let element_id = node["element_id"].as_str()?;
@@ -349,7 +349,7 @@ fn open_full_cover_sheet(
 }
 
 #[gpui::test]
-fn cover_sheet_fills_the_stage_without_clipping_candidates(cx: &mut TestAppContext) {
+fn cover_sheet_fits_square_candidates_without_clipping(cx: &mut TestAppContext) {
     const ALBUM: &str = "Full cover sheet";
     let (_home, db_path, _albums, cx) = open_full_cover_sheet(cx);
     assert_eq!(COVER_CELL_LIMIT, 36);
@@ -381,6 +381,7 @@ fn cover_sheet_fills_the_stage_without_clipping_candidates(cx: &mut TestAppConte
             "{width}x{height}: 36 candidates should show Next"
         );
         assert_eq!(first.size, last.size);
+        assert_eq!(first.size.width, first.size.height);
         assert!(
             first.size.width.min(first.size.height) >= px(min_tile),
             "{width}x{height}: tile {:?} smaller than {min_tile}",
@@ -396,12 +397,8 @@ fn cover_sheet_fills_the_stage_without_clipping_candidates(cx: &mut TestAppConte
                 "{width}x{height}: last {last:?} overflows stage right {stage:?}"
             );
             assert!(
-                first.left() - stage.left() < px(4.) && stage.right() - last.right() < px(4.),
-                "{width}x{height}: a full page should span the stage width"
-            );
-            assert!(
-                stage.bottom() - last.bottom() < (stage.bottom() - first.top()) * 0.05,
-                "{width}x{height}: unused space below {last:?} in stage {stage:?}"
+                first.left() - stage.left() < px(4.) || stage.bottom() - last.bottom() < px(8.),
+                "{width}x{height}: squares should use the limiting axis"
             );
         }
     }
@@ -424,6 +421,13 @@ fn cover_sheet_fills_the_stage_without_clipping_candidates(cx: &mut TestAppConte
         .debug_bounds("cover-candidate-18")
         .expect("last cover tile after pick");
     assert_eq!(after_first.size, before_size);
+    assert_eq!(
+        cx.debug_bounds("cover-candidate-5")
+            .expect("picked candidate")
+            .size,
+        before_size,
+        "selection must preserve the square slot"
+    );
     assert!(
         after_last.bottom() <= stage.bottom(),
         "after pick: last {after_last:?} overflows stage {stage:?}"

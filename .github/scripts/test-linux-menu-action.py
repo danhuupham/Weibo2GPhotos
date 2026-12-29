@@ -236,10 +236,10 @@ class ExactReviewDetailTests(unittest.TestCase):
 
 
     def test_removal_requires_only_visible_scoped_detail_and_focused_action(self):
-        dialog = (2, "Remove local profile")
+        dialog = (2, "Remove album profile")
         detail = (4, "Exact local removal scope")
         cancel = (1, "Cancel")
-        commit = (1, "Remove local profile")
+        commit = (1, "Remove album profile")
         rows = [(detail, False), (cancel, True), (commit, False)]
 
         def ready(scopes, focus_count=1):

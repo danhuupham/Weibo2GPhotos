@@ -296,9 +296,9 @@ pane. The Kit pager offers page buttons and ellipsis menus when space allows.
 Compact layouts keep previous/next controls and the page field for direct
 navigation. Selection commands switch to labeled icons with tooltips when
 there is not enough room for text. In the viewer, **Set as
-cover** saves a local pick and requests an update to its exact Google Photos
-collection. In **Albums** → **Library** → **Cover**, picking only saves
-locally until you apply it.
+cover** saves the selection in the library and requests an update to its exact
+Google Photos destination. In **Albums** → **Library** → **Cover**, selecting
+a photo saves the choice without starting that update.
 
 **Unarchive** and **Restore** act on eligible selections across pages. Their
 counts include eligible photos on other pages. Use **Open trash** in Activity
@@ -337,10 +337,11 @@ the opener when it is available, otherwise to the Albums pane. The review
 names the exact saved scope. Long details scroll inside the dialog without
 moving its actions; workspace or stage changes invalidate the review.
 Use the top bar to refresh the library. In **Cover**, click or activate any
-candidate to save it as the local cover. The grid fills the space below the
-target, binding and page controls with centered crops between 3:4 and 4:3,
-capped at the 300-pixel thumbnail edge. The local pick uses the same round
-corner checkmark as Photos. Progress and results share
+candidate to save the selected cover in the library. This does not update
+Google Photos. The grid fits the largest square (1:1) center crops below the
+target, destination and page controls, up to the 300-pixel thumbnail edge.
+Hovering over a candidate does not add a text label. The selected cover uses
+the same round corner checkmark as Photos. Progress and results share
 the action bar, so they do not move the tiles. Standard desktop windows fit
 each page of candidates on one screen. **Next** appears only when a second
 page exists. Changing albums or year slots resets to page 1. A saved cover
@@ -348,14 +349,14 @@ stays visible even outside the current page or ranked shortlist.
 Refresh keeps the loaded
 gallery (including an empty result), target and page visible until the focused
 read finishes. Select one album or all albums, choose whether to force a
-re-apply, and select **Apply covers…** to review the exact scope before
-starting the job. An open Apply review blocks
-background actions; cancel it before making another local pick or editing
-scope. A scope or force change from a refreshed state, or
-leaving Cover, invalidates an open review. Select **Apply covers…** again to
-review the current choice. **Sync Album** uses the saved
-selected album, not the current draft name. **Check Weibo photos** reads up to one
-Weibo wall page per saved source. It compares the photo IDs shown on those pages
+re-apply, and select **Apply…** to review the exact scope. Confirm **Apply to
+Google Photos** to start the job. An open Apply review blocks background actions;
+cancel it before selecting another cover or editing the scope. A scope or
+force change from a refreshed state, or leaving Cover, invalidates an open
+review. Select **Apply…** again to review the current choice. **Sync Album**
+uses the saved selected album, not the current draft name. **Check Weibo
+photos** reads up to one Weibo wall page per saved source. It compares the photo
+IDs shown on those pages
 with the local library, without queuing pending items, advancing discovery, or
 opening Google Photos. Entries without a photo ID are reported separately. No
 readable entries does not prove that a source has no photos, and the totals are

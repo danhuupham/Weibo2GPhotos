@@ -7,8 +7,8 @@ app:
       en: "%{action}: %{applied} applied, %{skipped} skipped, %{failed} failed"
       vi: "%{action}: đã áp dụng %{applied}, bỏ qua %{skipped}, lỗi %{failed}"
     cover_apply_failed:
-      en: "Cover picked for %{album}; apply could not start: %{detail}"
-      vi: "Đã chọn ảnh bìa cho %{album}; không thể bắt đầu áp dụng: %{detail}"
+      en: "Saved cover selection for %{album}. Could not start the Google Photos cover update: %{detail}"
+      vi: "Đã lưu lựa chọn ảnh bìa cho %{album}. Không thể bắt đầu cập nhật ảnh bìa trên Google Photos: %{detail}"
 gpui_component:
   Attachment:
     Remove:

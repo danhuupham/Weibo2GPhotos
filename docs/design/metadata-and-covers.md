@@ -262,7 +262,7 @@ sticker, so the owner picks the cover visually in Desktop Studio.
   unresolved or shared binding cannot be applied. Automatic updates match the
   approved photo key only; unlike explicit Apply, they never fall back to a
   collection photo ID. A Cover Sheet pick only updates the database and waits
-  for **Apply Covers**.
+  for **Apply…** and confirmation of **Apply to Google Photos**.
 - The automatic job checks the saved pick and binding under the run and
   maintenance locks. If a direct database writer changes local state after that
   check, the already-approved request can still reach the original destination;

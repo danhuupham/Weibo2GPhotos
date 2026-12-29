@@ -43,6 +43,9 @@ pub struct AuthStatusDto {
     pub weibo_personal: bool,
     #[serde(default)]
     pub weibo_detail: String,
+    /// Presentation for Studio; retain the original English detail over IPC.
+    #[serde(skip)]
+    pub weibo_local_detail: Option<super::JobText>,
     #[serde(default)]
     pub weibo_source: CredentialSource,
     #[serde(default)]
@@ -51,6 +54,9 @@ pub struct AuthStatusDto {
     pub gp_auth_ok: bool,
     #[serde(default)]
     pub gp_auth_detail: String,
+    /// Presentation for Studio; retain the original English detail over IPC.
+    #[serde(skip)]
+    pub gp_auth_local_detail: Option<super::JobText>,
     #[serde(default)]
     pub gp_auth_source: CredentialSource,
     #[serde(default)]

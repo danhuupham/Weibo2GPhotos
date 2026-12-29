@@ -65,7 +65,7 @@ fn pending_local_settings_only_replace_unknown_values(cx: &mut gpui::TestAppCont
         (
             Section::Connections,
             "settings-weibo-pending",
-            "Checking local settings…",
+            "Reading saved credentials…",
             "Fixture Weibo connection error",
         ),
         (

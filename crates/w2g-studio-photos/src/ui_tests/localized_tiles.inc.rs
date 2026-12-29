@@ -148,7 +148,7 @@ fn photos_tiles_and_loupe_localize_status_without_changing_photo_keys(cx: &mut T
         let (cover, label, caption) = if language == Language::Vi {
             (
                 format!(
-                    "Đã chọn ảnh bìa cho {ALBUM_CANARY}; không thể bắt đầu áp dụng: {PROVIDER_CANARY}"
+                    "Đã lưu lựa chọn ảnh bìa cho {ALBUM_CANARY}. Không thể bắt đầu cập nhật ảnh bìa trên Google Photos: {PROVIDER_CANARY}"
                 ),
                 "Chú thích",
                 "Đã áp dụng (1 lần thử)",
@@ -156,7 +156,7 @@ fn photos_tiles_and_loupe_localize_status_without_changing_photo_keys(cx: &mut T
         } else {
             (
                 format!(
-                    "Cover picked for {ALBUM_CANARY}; apply could not start: {PROVIDER_CANARY}"
+                    "Saved cover selection for {ALBUM_CANARY}. Could not start the Google Photos cover update: {PROVIDER_CANARY}"
                 ),
                 "Caption",
                 "Applied (1 attempt)",

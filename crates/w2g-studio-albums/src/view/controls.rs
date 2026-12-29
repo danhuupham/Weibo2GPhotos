@@ -213,6 +213,7 @@ impl AlbumsPane {
         if self.stage != stage {
             self.stage_scroll.set_offset(gpui::Point::default());
             self.stage = stage;
+            self.check_visible_destination(cx);
             self.dismiss_review(cx);
         }
         if reviewing && self.confirmation.is_none() {

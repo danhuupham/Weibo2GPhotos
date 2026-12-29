@@ -63,7 +63,7 @@ pub(crate) fn cleanup_view(
         (tr("Saved schedule: Off").to_owned(), false)
     } else if !app.db_exists {
         (
-            tr("Cleanup blocked: no local library database.").to_owned(),
+            tr("Cleanup blocked: no library database found.").to_owned(),
             true,
         )
     } else if selected_mode.includes_search() {

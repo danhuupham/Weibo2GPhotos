@@ -83,7 +83,7 @@ def cover_page(labels, roles, first):
     # Kit calls .toggled(picked) for both states; AccessKit exports these as
     # AT-SPI toggle buttons even when unpressed, unlike gallery Inspect.
     ranks = {int(match[1]) for role, name in labels if role == roles.TOGGLE_BUTTON
-             and (match := re.fullmatch(r"Cover candidate ([0-9]+): (?:local pick|pick locally)", name))}
+             and (match := re.fullmatch(r"Cover candidate ([0-9]+): (?:selected|select as cover)", name))}
     # The rendered 18-cell page might be clipped, but a stale or mixed page
     # cannot satisfy the exact first rank plus the exclusive range.
     return first in ranks and ranks <= set(range(first, first + 18))

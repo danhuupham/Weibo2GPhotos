@@ -106,8 +106,8 @@ Launch Desktop Studio (`./target/release/weibo2gphotos.exe` or
   [cover review](../../../docs/design/metadata-and-covers.md#the-cover-review).
   Each target has its own shortlist and pick. Use Refresh to retry failed
   previews.
-- Picking a tile saves the selection locally. Use **Apply covers…** to review
-  the exact scope and confirm **Apply Covers** to publish picks.
+- Selecting a tile saves the choice in the library. Use **Apply…** to review
+  the exact scope, then confirm **Apply to Google Photos** to start the update.
 - **Set as cover** in **Photo Loupe** selects an uploaded photo, resolves the
   target by
   [Weibo calendar year](../../../docs/design/uploading-and-albums.md#year-sharded-overflow-albums)

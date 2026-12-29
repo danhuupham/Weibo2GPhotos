@@ -46,7 +46,7 @@ fn tiny_status_bar_fits_and_opens_accounts(cx: &mut gpui::TestAppContext) {
             assert_eq!(app.theme().font_family, MONO);
         });
         let tree = studio_loader_labels(cx).unwrap();
-        let accounts = Language::Vi.translate("Accounts");
+        let accounts = Language::Vi.translate("Credential status on this device");
         let summary = format!(
             "Weibo: {} · Google Photos: {}",
             Language::Vi.translate(weibo.label()),

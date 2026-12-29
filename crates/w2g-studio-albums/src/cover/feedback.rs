@@ -8,7 +8,6 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::skeleton::Skeleton;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use w2g_studio_core::locale::{message, tr};
-use w2g_studio_core::theme::eyebrow;
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
 impl AlbumsPane {
@@ -194,7 +193,6 @@ impl AlbumsPane {
                     .items_center()
                     .when(narrow, Styled::flex_wrap)
                     .gap_2()
-                    .when(!compact, |row| row.child(eyebrow(tr("Apply"), cx)))
                     .child(self.render_cover_scope(compact, modal_inert, cx))
                     .child(
                         // Wrap the receipt and Apply together: a settling receipt
@@ -216,13 +214,14 @@ impl AlbumsPane {
                             .child(
                                 button(
                                     "apply-covers",
-                                    tr("Apply covers…"),
+                                    tr("Apply…"),
                                     scope_ready,
                                     false,
                                     cx,
                                     |pane, _, cx| pane.plan_cover_job(cx),
                                 )
                                 .primary()
+                                .accessibility_label(tr("Apply to Google Photos…"))
                                 .when(scope_ready, |apply| {
                                     apply.track_focus(&self.apply_cover_focus)
                                 })

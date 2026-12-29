@@ -112,7 +112,7 @@ impl AlbumsPane {
                     roster
                         .when(visible == 0, |roster| {
                             let message = if self.albums.is_empty() {
-                                tr("No albums yet. Select New to add your first local profile.")
+                                tr("No album profiles yet. Select New to add one.")
                             } else {
                                 tr("No matching albums. Try a different search or filter.")
                             };
@@ -174,9 +174,9 @@ impl AlbumsPane {
             ))
             .child(message(
                 if self.covers.roster.total == 1 {
-                    "{} of {} cover picked"
+                    "{} of {} cover selected"
                 } else {
-                    "{} of {} covers picked"
+                    "{} of {} covers selected"
                 },
                 &[
                     &number(i64::try_from(self.covers.roster.picked).unwrap_or_default()),

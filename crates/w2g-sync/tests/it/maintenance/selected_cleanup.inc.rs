@@ -324,3 +324,116 @@ fn selected_cleanup_checks_the_effective_binding_even_without_other_album_photos
         "unexpected Google Photos Trash RPCs"
     );
 }
+
+#[test]
+fn selected_cleanup_preserves_remote_acknowledgement_when_a_local_checkpoint_fails() {
+    use w2g_sync::maint::photo_actions::{
+        PHOTO_ACTION_BATCH_SIZE, PhotoActionKind, apply_photo_cleanup_preview,
+        preview_photo_cleanup,
+    };
+
+    let batch = PHOTO_ACTION_BATCH_SIZE;
+    for action in [PhotoActionKind::Trash, PhotoActionKind::Archive] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("receipt.sqlite3");
+        let db = SyncDatabase::open(&path).unwrap();
+        let album = "Receipt test";
+        let uid = "82100";
+        let entry = w2g_core::config_profiles::AlbumEntry::new(album, vec![uid.to_owned()]);
+        db.albums.upsert_album_entry(None, entry).unwrap();
+        db.albums.set_album_id(album, "fixture-album-id").unwrap();
+        let photos: Vec<_> = (0..=2 * batch)
+            .map(|i| {
+                make_uploaded_dedup_photo(&format!("pid-{i:03}"), "post", &format!("dk-{i:03}"))
+            })
+            .collect();
+        db.photos
+            .record_batch_sync(
+                uid,
+                1,
+                &["post"],
+                &photos,
+                Some(album),
+                &[PostRecord::new("post")],
+            )
+            .unwrap();
+        let keys: Vec<_> = (0..photos.len())
+            .map(|i| (uid.to_owned(), format!("pid-{i:03}")))
+            .collect();
+        let preview = preview_photo_cleanup(&path, action, keys.clone()).unwrap();
+        assert_eq!(preview.actionable_count(), keys.len());
+        let guard = rusqlite::Connection::open(&path).unwrap();
+        guard.execute_batch(&format!(
+            "CREATE TRIGGER synthetic_checkpoint_cut BEFORE INSERT ON photos WHEN NEW.pid='pid-{batch:03}' BEGIN SELECT RAISE(ABORT,'synthetic checkpoint cut'); END"
+        )).unwrap();
+        let backend = Arc::new(MockFeMaintenanceBackend::default());
+        let client = mock_gp_client(&backend);
+        let receipt = apply_photo_cleanup_preview(&path, "", Some(&client), preview, None, false)
+            .expect("remote acknowledgement must survive a failed local checkpoint");
+        assert!(!receipt.is_successful());
+        assert_eq!(
+            (receipt.applied, receipt.failed, receipt.skipped),
+            (batch, batch, 1)
+        );
+        let observed: Vec<_> = match action {
+            PhotoActionKind::Archive => {
+                let calls = backend.archived.lock().unwrap();
+                assert_eq!(calls.len(), 2);
+                assert!(calls.iter().all(|(_, archive)| *archive));
+                assert_eq!(backend.trash_calls.load(Ordering::Relaxed), 0);
+                calls
+                    .iter()
+                    .flat_map(|(keys, _)| keys.iter().cloned())
+                    .collect()
+            }
+            PhotoActionKind::Trash => {
+                assert_eq!(backend.trash_calls.load(Ordering::Relaxed), 2);
+                assert!(backend.archived.lock().unwrap().is_empty());
+                backend.trashed.lock().unwrap().clone()
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            observed,
+            (0..2 * batch)
+                .map(|i| format!("dk-{i:03}"))
+                .collect::<Vec<_>>()
+        );
+        let persisted = w2g_db::ReadOnlyDb::open(&path).unwrap();
+        for (i, (owner, pid)) in keys.iter().enumerate() {
+            let local = persisted
+                .query_photo_detail(owner, pid)
+                .unwrap()
+                .unwrap()
+                .item;
+            match action {
+                PhotoActionKind::Archive => assert_eq!(local.last_error.is_some(), i < batch),
+                PhotoActionKind::Trash => assert_eq!(local.status == "trashed", i < batch),
+                _ => unreachable!(),
+            }
+            let item = &receipt.items[i];
+            let expected = if i < batch {
+                "applied"
+            } else if i < 2 * batch {
+                "acknowledged_unrecorded"
+            } else {
+                "skipped"
+            };
+            assert_eq!(serde_json::to_value(item.outcome).unwrap(), expected);
+            if (batch..2 * batch).contains(&i) {
+                assert!(item.status.is_none());
+                assert!(
+                    item.reason
+                        .as_ref()
+                        .unwrap()
+                        .contains("synthetic checkpoint cut")
+                );
+            } else if i == 2 * batch {
+                assert_eq!(
+                    item.reason.as_deref(),
+                    Some("not_sent_after_checkpoint_failure")
+                );
+            }
+        }
+    }
+}

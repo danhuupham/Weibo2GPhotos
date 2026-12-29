@@ -26,17 +26,16 @@ impl AlbumsPane {
 
     pub(crate) fn render_binding(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let (label, status_color) = if self.covers.focus_error.is_some() {
-            (tr("Local binding status unavailable."), cx.theme().warning)
+            (tr("Saved destination unavailable."), cx.theme().warning)
+        } else if let Some(status) = self.probe_status() {
+            (status, cx.theme().muted_foreground)
         } else if self.covers.focused.primary_id.is_some() {
             (
-                tr("Saved binding (not checked online)."),
+                tr("Main destination saved · access not checked"),
                 cx.theme().success,
             )
         } else {
-            (
-                tr("No saved primary Google Photos binding."),
-                cx.theme().warning,
-            )
+            (tr("No main destination saved."), cx.theme().warning)
         };
         let target = self.unbound_binding_target();
         let refreshing = self.loading || self.covers.loading;
@@ -51,6 +50,7 @@ impl AlbumsPane {
             )
         });
         let destination_nonempty = !self.destination.read(cx).value().trim().is_empty();
+        let recheck = self.probe_button(cx);
         div()
             .relative()
             .flex()
@@ -88,7 +88,7 @@ impl AlbumsPane {
                 |panel| {
                     panel.child(binding_placeholder(
                         "album-binding-loading",
-                        tr("Checking local binding…"),
+                        tr("Reading saved destination…"),
                         cx,
                     ))
                 },
@@ -101,6 +101,7 @@ impl AlbumsPane {
                             .gap_2()
                             .child(div().size_2().rounded_full().flex_none().bg(status_color))
                             .child(div().font_weight(gpui::FontWeight::MEDIUM).child(label))
+                            .when_some(recheck, ParentElement::child)
                             .when_some(
                                 (self.covers.focus_error.is_none()
                                     && self.covers.focus_name == self.selected)
@@ -125,9 +126,12 @@ impl AlbumsPane {
                 refreshing && self.covers.focused.album_num.is_some(),
                 |panel| {
                     panel.child(
-                        album_read_status("album-binding-refresh", tr("Checking local binding…"))
-                            .absolute()
-                            .size_1(),
+                        album_read_status(
+                            "album-binding-refresh",
+                            tr("Reading saved destination…"),
+                        )
+                        .absolute()
+                        .size_1(),
                     )
                 },
             )
@@ -160,9 +164,9 @@ impl AlbumsPane {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(if self.is_dirty() {
-                        tr("Save your profile first. Paste an existing album ID to verify access and link it locally.")
+                        tr("Save your profile first. Then enter a Google Photos album ID to check access and save the destination.")
                     } else {
-                        tr("Paste an existing Google Photos album ID to verify access and link it locally.")
+                        tr("Enter a Google Photos album ID to check access and save the destination.")
                     }),
             )
             .child(
@@ -227,7 +231,7 @@ impl AlbumsPane {
         self.covers.loading && self.covers.focused.album_num.is_none()
     }
 
-    pub(crate) fn render_cover_binding_badge(&self, cx: &gpui::App) -> Div {
+    pub(crate) fn render_cover_binding_badge(&self, cx: &mut Context<'_, Self>) -> Div {
         let label = self.cover_binding_label();
         div()
             .debug_selector(|| "cover-binding".into())
@@ -240,17 +244,24 @@ impl AlbumsPane {
             .child(if self.reading_first_binding() {
                 binding_placeholder(
                     "cover-binding-loading",
-                    tr("Checking saved destination…"),
+                    tr("Reading saved destination…"),
                     cx,
                 )
                 .into_any_element()
             } else {
-                eyebrow(label, cx)
-                    .id("cover-binding")
-                    .role(Role::Status)
-                    .aria_label(label)
-                    .w_full()
-                    .whitespace_normal()
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        eyebrow(label, cx)
+                            .id("cover-binding")
+                            .role(Role::Status)
+                            .aria_label(label)
+                            .min_w_0()
+                            .whitespace_normal(),
+                    )
+                    .when_some(self.probe_button(cx), ParentElement::child)
                     .into_any_element()
             })
     }
@@ -258,10 +269,14 @@ impl AlbumsPane {
     pub(crate) fn cover_binding_label(&self) -> &'static str {
         if self.covers.focus_error.is_some() || self.selected.is_none() {
             tr("Destination not available")
+        } else if let Some(status) = self.probe_status() {
+            status
+        } else if self.covers.target.is_some_and(|year| year != i32::MIN) {
+            tr("No Google Photos destination checked for this year slot")
         } else if self.covers.focused.primary_id.is_some() {
-            tr("Main binding saved · not checked online")
+            tr("Main destination saved · access not checked")
         } else {
-            tr("No main binding saved · year slots are separate")
+            tr("No main destination · year slots are separate")
         }
     }
 }

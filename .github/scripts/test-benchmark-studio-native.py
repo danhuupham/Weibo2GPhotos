@@ -86,12 +86,12 @@ class MountedAlbumControlsTest(unittest.TestCase):
 
     def test_cover_page_requires_exact_native_toggle_controls(self):
         def toggle(rank):
-            return (Role.TOGGLE_BUTTON, f"Cover candidate {rank}: pick locally")
+            return (Role.TOGGLE_BUTTON, f"Cover candidate {rank}: select as cover")
         for transient in (set(), {toggle(1)}, {toggle(1), toggle(19)},
                           {toggle(20), toggle(21)}, {(Role.LANDMARK, "Page 2 of 3")},
-                          {(Role.PUSH_BUTTON, "Cover candidate 19: pick locally")}):
+                          {(Role.PUSH_BUTTON, "Cover candidate 19: select as cover")}):
             self.assertFalse(bench.cover_page(transient, Role, 19))
-        self.assertTrue(bench.cover_page({toggle(19), (Role.TOGGLE_BUTTON, "Cover candidate 20: local pick")}, Role, 19))
+        self.assertTrue(bench.cover_page({toggle(19), (Role.TOGGLE_BUTTON, "Cover candidate 20: selected")}, Role, 19))
 
 
 class ScopedPhotosTest(unittest.TestCase):

@@ -3,6 +3,7 @@
 mod album_preview;
 mod bootstrap;
 mod credentials;
+mod destination;
 mod google_auth;
 mod library;
 mod schedule;
@@ -19,6 +20,7 @@ use crate::types::{
 };
 use crate::watcher::LiveWatchLoop;
 pub use album_preview::AlbumPreview;
+pub use destination::DestinationProbeResult;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

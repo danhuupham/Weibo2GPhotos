@@ -117,7 +117,7 @@ impl SectionExt for Section {
             Self::Library(ConfigGroup::Search) => &w2g_core::config_profiles::COLLECTION_CHOICES,
             Self::Library(_) => &[],
             Self::Storage => &[
-                "Local database",
+                "Library database",
                 "Configuration file",
                 "Diagnostics",
                 "Copy diagnostics",

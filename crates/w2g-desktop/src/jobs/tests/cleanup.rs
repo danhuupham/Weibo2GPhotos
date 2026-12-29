@@ -24,7 +24,7 @@ fn scheduled_archive_keeps_its_kind_counts_and_localized_summary() {
         || {
             Ok(JobCompletion::with_text(
                 JobText::new(
-                    "Trashed {} of {} uploaded Archive item(s) ({} total remote)",
+                    "Trashed {} of {} uploaded Archive item(s) ({} listed in Google Photos Archive)",
                     ["2".into(), "2".into(), "5".into()],
                 ),
                 JobOutcomeKind::Completed,
@@ -46,7 +46,7 @@ fn scheduled_archive_keeps_its_kind_counts_and_localized_summary() {
     let text: JobText = serde_json::from_str(&rows[0].summary).unwrap();
     assert_eq!(
         text.english(),
-        "Trashed 2 of 2 uploaded Archive item(s) (5 total remote)"
+        "Trashed 2 of 2 uploaded Archive item(s) (5 listed in Google Photos Archive)"
     );
 }
 
@@ -170,7 +170,7 @@ fn bulk_restore_receipt_distinguishes_remote_acceptance_local_rows_and_unlisted_
             false,
             JobOutcomeKind::Completed,
             "Restored 2 photo(s) for 'fixture {}'",
-            "Restore for 'fixture {}': 2 unique candidates; 1 not listed in the completed Trash scan (not proof of permanent deletion). Google Photos accepted 1 batch(es) for 1 unique keys; 2 local rows updated. Individual photos were not confirmed.",
+            "Restore for 'fixture {}': 2 unique candidates; 1 not listed in the completed Trash scan (not proof of permanent deletion). Google Photos accepted 1 batch(es) for 1 unique keys; 2 library records updated. Individual photos were not confirmed.",
         ),
         (
             2,
@@ -193,7 +193,7 @@ fn bulk_restore_receipt_distinguishes_remote_acceptance_local_rows_and_unlisted_
             true,
             JobOutcomeKind::Completed,
             "[dry-run] Would restore 2 photo(s) for 'fixture {}'",
-            "Local Restore candidates for 'fixture {}': 2 unique keys. Google Photos Trash was not checked and no restore requests were sent.",
+            "Restore candidates in the library database for 'fixture {}': 2 unique keys. Google Photos Trash was not checked and no restore requests were sent.",
         ),
         (
             4,
@@ -201,7 +201,7 @@ fn bulk_restore_receipt_distinguishes_remote_acceptance_local_rows_and_unlisted_
             false,
             JobOutcomeKind::NoMatches,
             "Restored 0 photo(s) for 'fixture {}'",
-            "Local Restore candidates for 'fixture {}': 0 unique keys. Google Photos Trash was not checked and no restore requests were sent.",
+            "Restore candidates in the library database for 'fixture {}': 0 unique keys. Google Photos Trash was not checked and no restore requests were sent.",
         ),
     ] {
         let last = finish_restore_fixture(&runner, report, keyword, dry_run);

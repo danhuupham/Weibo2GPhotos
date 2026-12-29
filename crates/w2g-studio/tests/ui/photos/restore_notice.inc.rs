@@ -66,8 +66,17 @@ fn selected_restore_notice_distinguishes_request_acceptance_from_photo_confirmat
             "Archive: 1 applied, 1 skipped, 1 failed",
             "Lưu trữ: đã áp dụng 1, bỏ qua 1, lỗi 1",
         ),
+        (
+            PhotoActionKind::Trash,
+            1,
+            "Google Photos acknowledged the batch, but the local checkpoint failed. Individual remote changes are unconfirmed. Selected entries in this batch: 1; recorded earlier: 1; other failures: 0; skipped: 1. Check Google Photos and the local library before retrying.",
+            "Google Photos đã tiếp nhận lô chứa 1 mục đã chọn, nhưng không lưu được trạng thái vào thư viện trên máy. Chưa xác nhận thay đổi của từng ảnh trên Google Photos. Đã ghi nhận trước đó: 1; lỗi khác: 0; bỏ qua: 1. Hãy kiểm tra Google Photos và thư viện trên máy trước khi thử lại.",
+        ),
     ] {
-        let summary = synthetic_restore_summary(action, accepted_entries);
+        let mut summary = synthetic_restore_summary(action, accepted_entries);
+        if action == PhotoActionKind::Trash {
+            summary.items.last_mut().unwrap().outcome = PhotoActionOutcome::AcknowledgedUnrecorded;
+        }
         pane.update_in(cx, |pane, window, cx| {
             pane.run_action_for_test(action, window, cx, move |_, _| Ok(summary));
         });

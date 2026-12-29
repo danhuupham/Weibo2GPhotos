@@ -462,6 +462,14 @@ impl RpcApi {
         )
     }
 
+    /// Observe only the exact first collection page; leave throttling to the caller.
+    pub fn observe_collection(&self, album_id: &str) -> Result<serde_json::Value, RpcError> {
+        self.post_jspb_once(
+            &self.endpoints.get_collection_url,
+            &serde_json::json!([album_id, null, null, null, 1]),
+        )
+    }
+
     /// Set the cover photo of an album via `PhotosSetCollectionCover`.
     pub fn set_collection_cover(
         &self,

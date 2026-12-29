@@ -158,14 +158,31 @@ impl Client {
     ///
     /// This verifies readability, not ongoing write permission on a shared album.
     pub fn verify_album_destination(&self, album_id: &str) -> Result<(), RpcError> {
+        self.read_album_destination(album_id, false).map(drop)
+    }
+
+    /// Observe the first collection page without retry or token replay. Return its cover photo ID
+    /// if supplied. Success proves readability only, not write access or arbitrary membership.
+    pub fn inspect_album_destination(&self, album_id: &str) -> Result<Option<String>, RpcError> {
+        self.read_album_destination(album_id, true)
+    }
+
+    fn read_album_destination(
+        &self,
+        album_id: &str,
+        observe_only: bool,
+    ) -> Result<Option<String>, RpcError> {
         if album_id.trim().is_empty() {
             return Err(RpcError::AlbumBindingBlocked(
                 "The Google Photos album ID is empty.".to_owned(),
             ));
         }
-        let payload = self
-            .get_collection_page(album_id, "")
-            .map_err(normalize_auth_error)?;
+        let payload = if observe_only {
+            self.api.observe_collection(album_id)
+        } else {
+            self.get_collection_page(album_id, "")
+        }
+        .map_err(normalize_auth_error)?;
         let items = payload.get(1);
         if items.is_some_and(serde_json::Value::is_array)
             || (items.is_none_or(serde_json::Value::is_null)
@@ -174,7 +191,10 @@ impl Client {
                     .and_then(serde_json::Value::as_array)
                     .is_some_and(|info| !info.is_empty()))
         {
-            return Ok(());
+            return Ok(payload
+                .as_array()
+                .and_then(|arr| crate::collections::parse_collection_cover(arr))
+                .filter(|id| !observe_only || !id.trim().is_empty()));
         }
         Err(RpcError::WireDecode(
             "Google Photos did not return album data for this ID".to_owned(),

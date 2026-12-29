@@ -104,33 +104,50 @@ impl PhotosPane {
         let (level, message) = match result {
             Ok(summary) => {
                 for item in &summary.items {
-                    if item.outcome == PhotoActionOutcome::Applied
-                        && let (Some(uid), Some(pid)) = (&item.uid, &item.pid)
+                    if matches!(
+                        item.outcome,
+                        PhotoActionOutcome::Applied | PhotoActionOutcome::AcknowledgedUnrecorded
+                    ) && let (Some(uid), Some(pid)) = (&item.uid, &item.pid)
                     {
                         self.selection.selected.remove(&(uid.clone(), pid.clone()));
                     }
                 }
-                let detail = [PhotoActionOutcome::Failed, PhotoActionOutcome::Skipped]
-                    .into_iter()
-                    .find_map(|outcome| {
-                        summary
-                            .items
-                            .iter()
-                            .find(|item| item.outcome == outcome)?
-                            .reason
-                            .as_deref()
-                    });
+                let detail = [
+                    PhotoActionOutcome::AcknowledgedUnrecorded,
+                    PhotoActionOutcome::Failed,
+                    PhotoActionOutcome::Skipped,
+                ]
+                .into_iter()
+                .find_map(|outcome| {
+                    summary
+                        .items
+                        .iter()
+                        .find(|item| item.outcome == outcome)?
+                        .reason
+                        .as_deref()
+                });
                 let level = match (summary.applied, summary.has_failures(), summary.skipped) {
                     (0, true, _) => NoticeLevel::Error,
                     (_, true, _) | (_, _, 1..) => NoticeLevel::Warning,
                     _ => NoticeLevel::Success,
                 };
-                let receipt = NoticeText::PhotoAction {
-                    kind,
-                    applied: summary.applied,
-                    skipped: summary.skipped,
-                    failed: summary.failed,
-                    detail: detail.map(str::to_owned),
+                let unrecorded = summary.acknowledged_unrecorded();
+                let receipt = if unrecorded > 0 {
+                    NoticeText::PhotoCheckpointFailure {
+                        recorded: summary.applied,
+                        unrecorded,
+                        failed_other: summary.failed - unrecorded,
+                        detail: detail.map(str::to_owned),
+                        skipped: summary.skipped,
+                    }
+                } else {
+                    NoticeText::PhotoAction {
+                        kind,
+                        applied: summary.applied,
+                        skipped: summary.skipped,
+                        failed: summary.failed,
+                        detail: detail.map(str::to_owned),
+                    }
                 };
                 (level, receipt)
             }

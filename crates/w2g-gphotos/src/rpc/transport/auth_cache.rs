@@ -32,6 +32,13 @@ impl RpcApi {
 
     /// Validate `GP_AUTH_DATA` and exchange it for a bearer token at `android.googleapis.com/auth`.
     pub fn fetch_auth_token(&self) -> Result<HashMap<String, String>, RpcError> {
+        self.fetch_auth_token_with_retry(true)
+    }
+
+    fn fetch_auth_token_with_retry(
+        &self,
+        allow_retry: bool,
+    ) -> Result<HashMap<String, String>, RpcError> {
         let auth_map = parse_auth_data_map(&self.auth_data);
         let missing = missing_auth_keys(&auth_map);
         if !missing.is_empty() {
@@ -78,9 +85,14 @@ impl RpcApi {
             &self.endpoints.auth_token_url,
             &headers,
             form_body.as_bytes(),
-            true,
+            allow_retry,
         )?;
-        if let Err(err) = resp.raise_for_status() {
+        let status = if allow_retry {
+            resp.raise_for_status()
+        } else {
+            resp.raise_for_status_with_retry_limit(f64::MAX)
+        };
+        if let Err(err) = status {
             if GOOGLE_AUTH_STATUSES.contains(&resp.status) {
                 // 401 always means rejected credentials; 400/403 are definitive
                 // only with a credential-refusal marker in the body. A bare
@@ -114,6 +126,10 @@ impl RpcApi {
     /// exchange; the last store wins), requiring freshness within
     /// `TOKEN_EXPIRY_BUFFER = 60`s.
     pub fn bearer_token(&self) -> Result<String, RpcError> {
+        self.bearer_token_with_retry(true)
+    }
+
+    pub(super) fn bearer_token_with_retry(&self, allow_retry: bool) -> Result<String, RpcError> {
         let now_unix = current_unix_secs();
         let threshold = now_unix + TOKEN_EXPIRY_BUFFER;
         {
@@ -127,7 +143,7 @@ impl RpcApi {
         }
 
         let login = CredentialKey::GpAuthData.login_id(&self.auth_data);
-        let auth_resp = match self.fetch_auth_token() {
+        let auth_resp = match self.fetch_auth_token_with_retry(allow_retry) {
             Ok(resp) => resp,
             Err(err @ RpcError::GoogleAuthExpired { .. }) => {
                 login.set_rejected(true);

@@ -313,7 +313,7 @@ fn archive_trash_summary(sum: &ArchiveTrashSummary, dry_run: bool) -> JobText {
         )
     } else {
         JobText::new(
-            "Trashed {} of {} uploaded Archive item(s) ({} total remote)",
+            "Trashed {} of {} uploaded Archive item(s) ({} listed in Google Photos Archive)",
             [
                 sum.trashed.to_string(),
                 sum.matched_uploaded.to_string(),
@@ -582,7 +582,7 @@ impl JobRunner {
                 )
             } else {
                 JobText::new(
-                    "Restore for '{}': {} unique candidates; {} not listed in the completed Trash scan (not proof of permanent deletion). Google Photos accepted {} batch(es) for {} unique keys; {} local rows updated. Individual photos were not confirmed.",
+                    "Restore for '{}': {} unique candidates; {} not listed in the completed Trash scan (not proof of permanent deletion). Google Photos accepted {} batch(es) for {} unique keys; {} library records updated. Individual photos were not confirmed.",
                     [
                         keyword.to_owned(),
                         report.candidate_keys.to_string(),
@@ -595,7 +595,7 @@ impl JobRunner {
             }
         } else {
             JobText::new(
-                "Local Restore candidates for '{}': {} unique keys. Google Photos Trash was not checked and no restore requests were sent.",
+                "Restore candidates in the library database for '{}': {} unique keys. Google Photos Trash was not checked and no restore requests were sent.",
                 [keyword.to_owned(), report.candidate_keys.to_string()],
             )
         };
