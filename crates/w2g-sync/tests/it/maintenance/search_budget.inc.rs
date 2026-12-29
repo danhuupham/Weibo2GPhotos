@@ -63,9 +63,7 @@ fn search_apply_stop_keeps_committed_batches_and_retries_only_the_remaining_key(
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
         settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         let keys = (0..51).map(bulk_search_key).collect::<Vec<_>>();
-        for key in &keys {
-            record_budget_fixture(&db, key, key);
-        }
+        record_bulk_search_fixture(&db, &keys);
         let (backend, client) = search_fixture_backend(KeywordFixture::BulkMatches);
         let stop = Arc::new(StopEvent::new());
         *backend.stop_on_fixture_event.lock().unwrap() = Some(Arc::clone(&stop));
