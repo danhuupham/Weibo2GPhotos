@@ -5,6 +5,19 @@
 The bundled IBM Plex fonts include their
 [SIL Open Font License](crates/w2g-studio-core/assets/fonts/OFL.txt).
 
+## Additional Studio fonts
+
+These font files are bundled unmodified from the pinned Google Fonts catalogue.
+Each family retains its own copyright notice and SIL Open Font License.
+
+| Family (upstream source) | License notice |
+| --- | --- |
+| [Be Vietnam Pro](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/bevietnampro) | [OFL 1.1](crates/w2g-studio-core/assets/fonts/BeVietnamPro-OFL.txt) |
+| [Crimson Pro](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/crimsonpro) | [OFL 1.1](crates/w2g-studio-core/assets/fonts/CrimsonPro-OFL.txt) |
+| [Lexend](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/lexend) | [OFL 1.1](crates/w2g-studio-core/assets/fonts/Lexend-OFL.txt) |
+| [Lora](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/lora) | [OFL 1.1](crates/w2g-studio-core/assets/fonts/Lora-OFL.txt) |
+| [Space Mono](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/spacemono) | [OFL 1.1](crates/w2g-studio-core/assets/fonts/SpaceMono-OFL.txt) |
+
 ## YuNet
 
 The application [downloads and verifies YuNet](crates/w2g-media/src/yunet.rs)
@@ -22,10 +35,11 @@ They are distributed under the upstream
 
 ## Studio theme palettes
 
-The JSON files in `crates/w2g-studio-core/assets/themes/` are unmodified copies
-from
+The palettes in `crates/w2g-studio-core/assets/themes/` are based on
 [GPUI Kit v1.1.0 at commit `69b14e8f8481e4e675b179c38dfff33e29b304f5`](https://github.com/longbridge/gpui-kit/tree/69b14e8f8481e4e675b179c38dfff33e29b304f5/themes).
-Longbridge's theme files and adaptations are covered by the
+Aurora, Ayu, Catppuccin and Solarized are unmodified. The other four packs
+adapt interface colors for text, focus and status contrast. Mellifluous also
+leaves the Kit shadow setting alone. Syntax colors and attribution are unchanged. Longbridge's theme files and adaptations are covered by the
 [Apache License, Version 2.0](licenses/gpui-kit-APACHE-2.0.txt). The original
 palette authors and their license notices are listed separately below.
 
@@ -35,6 +49,10 @@ palette authors and their license notices are listed separately below.
 | Ayu | [Ayu by Ike Ku](https://github.com/ayu-theme/vscode-ayu/tree/91839e8a9dfa78d61e58dbcf9b52272a01fee66a), [Zed Industries adaptation](https://github.com/zed-industries/zed/tree/e62dd2a0e584154886ff86cc1e9e3e060558b977/assets/themes/ayu) | [Original MIT](licenses/themes/ayu-original-MIT.txt), [Zed's adjacent MIT notice](licenses/themes/ayu-zed-MIT.txt) |
 | Catppuccin | [Catppuccin palette](https://github.com/catppuccin/palette/tree/92708db0a438b0ed16bc48c3be7e74e2e1620aac) | [Catppuccin — MIT](licenses/themes/catppuccin-MIT.txt) |
 | Solarized | [Ethan Schoonover's Solarized](https://github.com/altercation/solarized/tree/36b451b6a3851bc0fe7310c8db5885a6c9949e3a) | [Ethan Schoonover — MIT](licenses/themes/solarized-MIT.txt) |
+| Everforest | [Upstream palette](https://github.com/sainnhe/everforest/tree/755cfac99d7390ca5c23de120a5145267e73f496) | [MIT](licenses/themes/everforest-LICENSE.txt) |
+| Flexoki | [Upstream palette](https://github.com/kepano/flexoki/tree/8d723bac4a9ac46adfdf99d42155286977aac72a) | [MIT](licenses/themes/flexoki-LICENSE.txt) |
+| Mellifluous | [Upstream palette](https://github.com/ramojus/mellifluous.nvim/tree/ec0575bdb63594c5e7fba6eb9607b009aa1fb74e) | [MIT](licenses/themes/mellifluous-LICENSE.txt) |
+| Tokyo Night | [Original VS Code palette](https://github.com/tokyo-night/tokyo-night-vscode-theme/tree/7c0f11eaef322f293621ca7befe462214b7ea468), [Neovim adaptation](https://github.com/folke/tokyonight.nvim/tree/590951094a8f0b422b17c45788500fd719de86aa) | [Enkia — MIT](licenses/themes/tokyonight-original-MIT.txt), [Folke Lemaitre — Apache-2.0](licenses/themes/tokyonight-LICENSE.txt) |
 
-Distributions that bundle these palettes must include the applicable license
+Distributions that bundle these fonts or palettes must include the applicable license
 texts and attribution notices, not only a link to this repository.

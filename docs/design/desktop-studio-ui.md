@@ -443,8 +443,7 @@ live in the app home as `studio-preferences.json`. Normal exit flushes the
 latest applied choice even if a previous write is still running. In
 Settings, **Color scheme** selects System, Light or Dark. **Light theme** and
 **Dark theme** independently choose GPUI Kit's unmodified **Default** theme or
-a bundled GPUI Kit JSON theme (`Aurora Light`, `Ayu`, `Catppuccin`,
-`Solarized`) for each mode; both pickers stay visible and searchable so
+a bundled GPUI Kit palette for each mode; both pickers stay visible and searchable so
 changing Color scheme never shifts layout or overrides the other mode's pick.
 **Default font** searches the system and bundled font families without
 downloading anything. If a chosen family is unavailable, Studio uses the system
@@ -525,9 +524,14 @@ Use the [offline Studio demo](../../CONTRIBUTING.md#offline-studio-demo) to
 exercise the native workspaces with temporary data. Its local image provider
 feeds the same cover, grid and Loupe loaders as a regular session.
 
-Studio defaults to the system font. The shell registers the bundled IBM
-Plex fonts before opening the window. Studio reads the available families
-once per session; restart after installing a font to refresh the list.
+Studio defaults to the system font. Settings pins System first, followed by
+bundled and installed families together in case-insensitive alphabetical order.
+The eight bundled families work offline: Be Vietnam Pro, Crimson Pro, IBM Plex
+Mono, IBM Plex Sans, IBM Plex Serif, Lexend, Lora and Space Mono. Studio reads
+installed families once per session; restart after installing a font.
+Each theme picker pins Default first, then lists mode-appropriate palettes
+by name. Options include Aurora Light; Ayu, Catppuccin, Everforest, Flexoki,
+Mellifluous and Solarized; and Tokyo Moon, Night and Storm (dark). See the [asset notices](../../THIRD_PARTY_NOTICES.md).
 Workspaces run
 blocking queries, thumbnail fetches and cover work on the background
 executor. Photos limits in-flight thumbnail work and drops evicted images

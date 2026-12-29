@@ -239,5 +239,4 @@ session cookies, unredacted logs, or `state.sqlite3` in issues.
 ## License
 
 Weibo2GPhotos is available under the [MIT License](LICENSE). See
-[third-party notices](THIRD_PARTY_NOTICES.md) for the IBM Plex fonts and YuNet
-model.
+[third-party notices](THIRD_PARTY_NOTICES.md) for the bundled Studio fonts, theme palettes and YuNet model.

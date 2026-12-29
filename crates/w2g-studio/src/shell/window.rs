@@ -96,12 +96,12 @@ pub(crate) fn window_options(cx: &App, minimized: bool) -> WindowOptions {
 
 fn window_options_inner(cx: &App, minimized: bool) -> WindowOptions {
     use std::borrow::Cow;
-    use w2g_studio_core::assets::{DISPLAY_FONT_TTF, MONO_FONT_TTF, UI_FONT_TTF};
-    if let Err(err) = cx.text_system().add_fonts(vec![
-        Cow::Borrowed(UI_FONT_TTF),
-        Cow::Borrowed(DISPLAY_FONT_TTF),
-        Cow::Borrowed(MONO_FONT_TTF),
-    ]) {
+    use w2g_studio_core::assets::BUNDLED_FONTS;
+    let fonts = BUNDLED_FONTS
+        .iter()
+        .map(|&(_, bytes)| Cow::Borrowed(bytes))
+        .collect();
+    if let Err(err) = cx.text_system().add_fonts(fonts) {
         log_error(
             "desktop.window",
             Some("studio_fonts_failed"),
