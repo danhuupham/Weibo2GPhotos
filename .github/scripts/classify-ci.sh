@@ -40,7 +40,11 @@ classify() (
       *) return 1 ;;
     esac
     case "$path" in
-      ACCESSIBILITY.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|SECURITY.md) ;;
+      ACCESSIBILITY.md|AGENTS.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|SECURITY.md) ;;
+      .agents/skills/*)
+        # Only project-authored, docs-gate-validated guides; not vendor skills or scripts.
+        [[ $path =~ ^\.agents/skills/((auth-and-verify|dev|library-ops|sync-ops)/SKILL\.md|dev/references/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.md)$ ]] || return 1
+        ;;
       README.md) same_readme_commands "$base" "$head" || return 1 ;;
       crates/*.rs|crates/*/Cargo.toml|Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|clippy.toml) scope=rust ;;
       *) [[ $path =~ ^docs/([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.md$ ]] || return 1 ;;
