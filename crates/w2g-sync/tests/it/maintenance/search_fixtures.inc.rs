@@ -369,27 +369,29 @@ impl RpcBackend for MultiItemSearchBackend {
     }
 }
 
+const OVERLAPPING_SEARCH_ITEMS: [(&str, &str); 4] = [
+    ("kw-item", "dk-a"),
+    ("overlap-item", "dk-overlap"),
+    ("col-only-item", "dk-col-only"),
+    ("second-col-item", "dk-b"),
+];
+
 fn record_budget_fixture(db: &SyncDatabase, pid: &str, key: &str) {
-    db.photos
-        .record_batch_sync(
-            "u1",
-            1,
-            &[pid],
-            &[make_uploaded_dedup_photo(pid, pid, key)],
-            Some("FixtureAlbum"),
-            &[PostRecord::new(pid)],
-        )
-        .unwrap();
+    record_search_items(db, [(pid, key)]);
 }
 
 fn record_bulk_search_fixture(db: &SyncDatabase, keys: &[String]) {
-    let photos: Vec<_> = keys
-        .iter()
-        .map(|key| make_uploaded_dedup_photo(key, key, key))
-        .collect();
-    let posts: Vec<_> = keys.iter().map(PostRecord::new).collect();
+    record_search_items(db, keys.iter().map(|key| (key.as_str(), key.as_str())));
+}
+
+fn record_search_items<'a>(db: &SyncDatabase, items: impl IntoIterator<Item = (&'a str, &'a str)>) {
+    let (ids, photos): (Vec<_>, Vec<_>) = items
+        .into_iter()
+        .map(|(pid, key)| (pid, make_uploaded_dedup_photo(pid, pid, key)))
+        .unzip();
+    let posts: Vec<_> = ids.iter().copied().map(PostRecord::new).collect();
     db.photos
-        .record_batch_sync("u1", 1, keys, &photos, Some("FixtureAlbum"), &posts)
+        .record_batch_sync("u1", 1, &ids, &photos, Some("FixtureAlbum"), &posts)
         .unwrap();
 }
 

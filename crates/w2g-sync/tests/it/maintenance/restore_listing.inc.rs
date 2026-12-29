@@ -62,14 +62,8 @@ const RESTORE_LISTING_PIDS: [&str; 4] = [
 
 fn restore_listing_fixture(dir: &Path) -> Settings {
     let (settings, db) = temp_settings_and_db(dir, vec![]);
-    for (pid, key) in RESTORE_LISTING_PIDS.into_iter().zip([
-        "fixture-a",
-        "fixture-a",
-        "fixture-b",
-        "fixture-peer-key",
-    ]) {
-        record_budget_fixture(&db, pid, key);
-    }
+    let keys = ["fixture-a", "fixture-a", "fixture-b", "fixture-peer-key"];
+    record_search_items(&db, RESTORE_LISTING_PIDS.into_iter().zip(keys));
     let selected = format_trash_note(RESTORE_LISTING_SOURCE);
     assert_eq!(
         db.photos

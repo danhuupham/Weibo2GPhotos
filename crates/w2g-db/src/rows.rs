@@ -4,6 +4,7 @@
 //! the in-memory form of a database row.
 
 use std::str::FromStr;
+use std::sync::LazyLock;
 
 use rusqlite::{Connection, Row, params};
 use w2g_core::config_profiles::{AlbumEntry, AlbumOverrides};
@@ -477,8 +478,11 @@ pub(crate) fn get_photo(
     uid: &str,
     pid: &str,
 ) -> Result<Option<StoredPhoto>, DbError> {
-    let sql = format!("SELECT {PHOTO_COLUMNS} FROM photos WHERE uid = ?1 AND pid = ?2");
-    query_one(conn, &sql, params![uid, pid], photo_from_row)
+    static SQL: LazyLock<String> =
+        LazyLock::new(|| format!("SELECT {PHOTO_COLUMNS} FROM photos WHERE uid = ?1 AND pid = ?2"));
+    let mut stmt = conn.prepare_cached(&SQL)?;
+    let mut rows = stmt.query(params![uid, pid])?;
+    rows.next()?.map(photo_from_row).transpose()
 }
 
 /// Fetch one post row by primary key.
@@ -529,7 +533,7 @@ pub(crate) fn insert_photo(
     p: &StoredPhoto,
 ) -> Result<(), DbError> {
     let face = p.face_box_norm.filter(valid_face_box);
-    conn.execute(
+    let mut stmt = conn.prepare_cached(
         "INSERT INTO photos (uid, pid, post_id, pic_idx, total_pics, ext, status, taken_at, \
          taken_ts, discovered_at, processed_at, uploaded_at, attempts, last_error, phash, width, \
          height, face_count, face_confidence, photo_score, live_video_url, live_embedded, \
@@ -558,52 +562,56 @@ pub(crate) fn insert_photo(
          updated_at = excluded.updated_at, uploaded_ms = excluded.uploaded_ms, \
          processed_ms = excluded.processed_ms, score_sort = excluded.score_sort, \
          note_fold = excluded.note_fold",
-        params![
-            uid,
-            pid,
-            p.post_id,
-            p.pic_idx,
-            p.total_pics,
-            p.ext,
-            p.status.as_str(),
-            p.taken_at,
-            p.taken_ts,
-            p.discovered_at,
-            p.processed_at,
-            p.uploaded_at,
-            p.attempts,
-            p.last_error,
-            // u64 pHash as zero-padded 16-hex text (exceeds SQLite INTEGER).
-            p.phash.map(|h| format!("{h:016x}")),
-            p.width,
-            p.height,
-            p.face_count,
-            p.face_confidence,
-            // SQLite binds NaN as NULL, which would violate the NOT NULL column.
-            if p.photo_score.is_nan() { 0.0 } else { p.photo_score },
-            p.live_video_url,
-            i64::from(p.live_embedded),
-            p.live_bytes,
-            p.final_bytes,
-            p.screen_version.map(i64::from),
-            p.mux_version.map(i64::from),
-            p.media_key,
-            p.filename,
-            p.dedup_key,
-            p.caption_status.as_str(),
-            p.caption_attempts,
-            i64::from(p.is_favorite),
-            p.updated_at,
-            uploaded_ms_of(p),
-            processed_ms_of(p),
-            score_sort_of(p.photo_score),
-            note_fold_of(p.last_error.as_deref()),
-            face.map(|b| b.0),
-            face.map(|b| b.1),
-            face.map(|b| b.2),
-            face.map(|b| b.3),
-        ],
     )?;
+    stmt.execute(params![
+        uid,
+        pid,
+        p.post_id,
+        p.pic_idx,
+        p.total_pics,
+        p.ext,
+        p.status.as_str(),
+        p.taken_at,
+        p.taken_ts,
+        p.discovered_at,
+        p.processed_at,
+        p.uploaded_at,
+        p.attempts,
+        p.last_error,
+        // u64 pHash as zero-padded 16-hex text (exceeds SQLite INTEGER).
+        p.phash.map(|h| format!("{h:016x}")),
+        p.width,
+        p.height,
+        p.face_count,
+        p.face_confidence,
+        // SQLite binds NaN as NULL, which would violate the NOT NULL column.
+        if p.photo_score.is_nan() {
+            0.0
+        } else {
+            p.photo_score
+        },
+        p.live_video_url,
+        i64::from(p.live_embedded),
+        p.live_bytes,
+        p.final_bytes,
+        p.screen_version.map(i64::from),
+        p.mux_version.map(i64::from),
+        p.media_key,
+        p.filename,
+        p.dedup_key,
+        p.caption_status.as_str(),
+        p.caption_attempts,
+        i64::from(p.is_favorite),
+        p.updated_at,
+        uploaded_ms_of(p),
+        processed_ms_of(p),
+        score_sort_of(p.photo_score),
+        note_fold_of(p.last_error.as_deref()),
+        face.map(|b| b.0),
+        face.map(|b| b.1),
+        face.map(|b| b.2),
+        face.map(|b| b.3),
+    ])?;
     Ok(())
 }
 
@@ -779,4 +787,49 @@ pub(crate) fn insert_run(conn: &Connection, run_id: i64, r: &StoredSyncRun) -> R
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use rusqlite::hooks::{AuthContext, Authorization};
+
+    use super::*;
+    use crate::PhotoRecord;
+    use crate::tx_mutations::{put_photo, upsert_photos};
+
+    #[test]
+    fn photo_batches_reuse_statements_without_reusing_values() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::create_fresh(&conn).unwrap();
+        // SQLite invokes the authorizer during preparation, not on every execution.
+        let callbacks = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&callbacks);
+        conn.authorizer(Some(move |_: AuthContext<'_>| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Authorization::Allow
+        }))
+        .unwrap();
+
+        let mut first = PhotoRecord::new("p1", "post", PhotoStatus::Uploaded);
+        first.media_key = Some("original".into());
+        upsert_photos(&conn, "u", std::slice::from_ref(&first)).unwrap();
+        let warmed = callbacks.load(Ordering::Relaxed);
+        assert!(warmed > 0);
+
+        first.media_key = Some("updated".into());
+        let second = PhotoRecord::new("p2", "post", PhotoStatus::Pending);
+        upsert_photos(&conn, "u", &[first, second]).unwrap();
+        let updated = get_photo(&conn, "u", "p1").unwrap().unwrap();
+        assert_eq!(updated.media_key.as_deref(), Some("updated"));
+        let pending = get_photo(&conn, "u", "p2").unwrap().unwrap();
+        assert_eq!(pending.media_key, None);
+        assert!(get_photo(&conn, "other", "p1").unwrap().is_none());
+        let changes = conn.total_changes();
+        put_photo(&conn, "u", "p1", &updated).unwrap();
+        assert_eq!(conn.total_changes(), changes);
+        assert_eq!(callbacks.load(Ordering::Relaxed), warmed);
+    }
 }

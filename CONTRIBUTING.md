@@ -152,6 +152,16 @@ ONNX Runtime setup in the workflow.
 
 ## Publish a pull request
 
+Use [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/)
+for commit subjects and PR titles. The PR title becomes the default squash
+commit subject on `main`. Write `type: short imperative description` or add
+a scope when it clarifies the change, e.g. `fix(sync): retain pending photos`.
+Choose `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `ci`, `build`,
+`chore` or `style`. Add a body only when the reason needs explaining. For an
+incompatible change, use `!` before the colon in the PR title because the
+squash commit body defaults to empty. Individual commits can use `!` or a
+`BREAKING CHANGE:` footer explaining the impact.
+
 Review the diff and any outgoing commits, messages or screenshots for
 [private data](SECURITY.md). A later deletion leaves previous commits public.
 

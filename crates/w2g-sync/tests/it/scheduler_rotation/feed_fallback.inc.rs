@@ -121,8 +121,8 @@ fn fast_feed_reconcile_trickle_respects_budget() {
     let uids: Vec<String> = (1..=30).map(|i| format!("u{i:02}")).collect();
     let seeded = seed_completed_uids(dir.path(), &uids, now - 48 * 3_600, (now - 86_400) as f64);
     let db = Arc::clone(&seeded.db);
-    // Make u01..=u05 slightly older than the rest to check deterministic oldest-first selection.
-    for (idx, u) in uids.iter().enumerate() {
+    // Make the last five older so roster order alone cannot pass the oldest-first check.
+    for (idx, u) in uids[25..].iter().enumerate() {
         db.discovery
             .record_uid_wall_checked(u, now - 100 * 3_600 + (idx as i64 * 10), false)
             .unwrap();
@@ -170,8 +170,9 @@ fn fast_feed_reconcile_trickle_respects_budget() {
 
     let called_pass0 = weibo.wall_uids_called.lock().unwrap().clone();
     assert_eq!(called_pass0.len(), FEED_RECONCILE_BUDGET_PER_PASS);
-    assert_eq!(called_pass0[0], "u01");
-    assert_eq!(called_pass0[24], "u25");
+    assert_eq!(called_pass0[..5], ["u26", "u27", "u28", "u29", "u30"]);
+    assert_eq!(called_pass0[5], "u01");
+    assert_eq!(called_pass0[24], "u20");
     post_batch.close(Duration::from_secs(5));
 }
 

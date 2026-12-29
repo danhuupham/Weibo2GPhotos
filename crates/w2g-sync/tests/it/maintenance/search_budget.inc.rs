@@ -371,8 +371,7 @@ fn required_search_continues_past_duplicate_or_empty_pages_with_a_new_cursor() {
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
         settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         settings.search_trash.include_albums = Some(vec!["FixtureAlbum".to_owned()]);
-        record_budget_fixture(&db, "first", "dk-a");
-        record_budget_fixture(&db, "later", "dk-b");
+        record_search_items(&db, [("first", "dk-a"), ("later", "dk-b")]);
         let (backend, client) = search_fixture_backend(mode);
         let run = || {
             search_and_trash_pass_with_sleep(
@@ -418,10 +417,7 @@ fn sparse_collection_retry_finishes_before_optional_pages_and_keeps_both_sources
         "Screenshots & recordings".to_owned(),
         "Fixture Docs".to_owned(),
     ];
-    record_budget_fixture(&db, "kw-item", "dk-a");
-    record_budget_fixture(&db, "overlap-item", "dk-overlap");
-    record_budget_fixture(&db, "col-only-item", "dk-col-only");
-    record_budget_fixture(&db, "second-col-item", "dk-b");
+    record_search_items(&db, OVERLAPPING_SEARCH_ITEMS);
 
     let (backend, client) = search_fixture_backend(KeywordFixture::EmptyCollectionThenMatch);
 

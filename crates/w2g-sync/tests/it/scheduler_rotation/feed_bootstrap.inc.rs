@@ -119,11 +119,14 @@ fn seed_completed_uids(
         db.discovery
             .record_uid_wall_checked(u, checked_ts, false)
             .unwrap();
-        db.discovery.set_user_screen_name(u, u).unwrap();
     }
     let (filters, profile) = build_run_filters(&settings);
-    let (albums, tracks) =
+    let (albums, mut tracks) =
         build_initial_album_and_discovery_states(&db, &albums_cfg, &album_nums, &filters, &profile);
+    // The mock worker needs a resolved name, not a separate database commit per UID.
+    for track in &mut tracks {
+        track.screen_name.clone_from(&track.uid);
+    }
     SeededFeedEnv {
         db,
         filters,
