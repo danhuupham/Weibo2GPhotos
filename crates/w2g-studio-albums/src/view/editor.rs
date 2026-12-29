@@ -1,60 +1,69 @@
 use crate::state::{Confirmation, Destination, Field, Stage};
-use crate::view::button;
+use crate::view::{button, segments};
 use crate::{AlbumDraft, AlbumsPane, TriBool};
 use gpui::prelude::*;
-use gpui::{Context, Div, Window, div, px};
-use gpui_component::button::Button;
+use gpui::{Context, Div, Window, div, rems};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_component::{ActiveTheme as _, IconName};
 use w2g_studio_core::input::studio_input;
 use w2g_studio_core::locale::tr;
-use w2g_studio_core::theme::{empty_state, section_title};
+use w2g_studio_core::theme::{card_surface, empty_state, section_title};
+
+fn profile_section(id: &'static str, cx: &gpui::App) -> GroupBox {
+    GroupBox::new().id(id).outline().content_style(
+        gpui::StyleRefinement::default()
+            .bg(card_surface(cx))
+            .rounded_lg()
+            .p_3()
+            .gap_3(),
+    )
+}
 
 impl AlbumsPane {
     pub(crate) fn render_profile(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let fields = |items: &[Field], window: &mut Window, cx: &mut Context<'_, Self>| {
-            div().flex().flex_wrap().gap_3().children(
-                items
-                    .iter()
-                    .map(|&kind| self.field(kind, window, cx).flex_1().min_w(px(224.))),
-            )
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .children(items.iter().map(|&kind| {
+                    self.field(kind, window, cx)
+                        .flex_1()
+                        .min_w(rems(14.))
+                        .max_w_full()
+                }))
         };
         let can_edit = self.creating || self.draft.original_name.is_some();
         let name_han = fields(&[Field::Name, Field::Han], window, cx);
         let uids = self.field(Field::Uids, window, cx);
-        let binding =
-            (self.selected.is_some() && !self.creating).then(|| self.render_binding(window, cx));
+        let binding = (self.selected.is_some() && !self.creating).then(|| {
+            profile_section("album-profile-destination", cx).child(self.render_binding(window, cx))
+        });
         let screening_open = self.screening_open;
         let has_overrides = self.draft.has_screening_overrides();
-        let screening_toggle = div()
-            .flex()
-            .items_center()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .pt_3()
-            .child(
-                Button::new("profile-toggle-screening")
-                    .icon(if screening_open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .label(if !screening_open && has_overrides {
-                        tr("Screening and favorites · Custom")
-                    } else {
-                        tr("Screening and favorites")
-                    })
-                    .aria_expanded(screening_open)
-                    .debug_selector(|| "profile-toggle-screening".into())
-                    .on_click(cx.listener(|pane, _, _, cx| {
-                        pane.screening_open = !pane.screening_open;
-                        cx.notify();
-                    })),
-            );
-        let content = div()
-            .track_focus(&self.save_focus.profile_fields)
-            .flex()
-            .flex_col()
-            .gap_3()
+        let screening_toggle = div().flex().items_center().child(
+            Button::new("profile-toggle-screening")
+                .ghost()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .icon(if screening_open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .label(if !screening_open && has_overrides {
+                    tr("Screening and favorites · Custom")
+                } else {
+                    tr("Screening and favorites")
+                })
+                .aria_expanded(screening_open)
+                .debug_selector(|| "profile-toggle-screening".into())
+                .on_click(cx.listener(|pane, _, _, cx| {
+                    pane.screening_open = !pane.screening_open;
+                    cx.notify();
+                })),
+        );
+        let profile = profile_section("album-profile-local", cx)
             .child(section_title(if self.creating {
                 tr("Create local profile")
             } else {
@@ -71,8 +80,8 @@ impl AlbumsPane {
                     }),
             )
             .child(name_han)
-            .child(uids)
-            .children(binding)
+            .child(uids);
+        let screening = profile_section("album-profile-screening", cx)
             .child(screening_toggle)
             .when(screening_open, |form| {
                 let screening = fields(&[Field::Face, Field::Ratio, Field::Multi], window, cx);
@@ -81,7 +90,7 @@ impl AlbumsPane {
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_3()
+                        .gap_6()
                         .child(self.render_choice(
                             "solo",
                             tr("Solo portraits only"),
@@ -104,7 +113,12 @@ impl AlbumsPane {
             .flex()
             .flex_col()
             .gap_4()
-            .when(can_edit, |this| this.child(content))
+            .when(can_edit, |this| {
+                this.track_focus(&self.save_focus.profile_fields)
+                    .child(profile)
+                    .children(binding)
+                    .child(screening)
+            })
             .when(!can_edit, |this| {
                 if self.is_settled_empty_library() {
                     this.child(self.render_empty_library_cta(cx))
@@ -188,30 +202,31 @@ impl AlbumsPane {
     ) -> Div {
         div()
             .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
+            .flex_col()
+            .items_start()
+            .gap_1()
             .text_sm()
-            .flex_1()
-            .min_w(px(310.))
-            .child(div().mr_2().child(label))
-            .children(
-                [TriBool::Inherit, TriBool::True, TriBool::False]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(idx, value)| {
-                        button(
-                            (id, idx),
-                            value.label(),
-                            !self.writing,
-                            current == value,
-                            cx,
-                            move |pane, _, cx| {
-                                update(&mut pane.draft, value);
-                                cx.notify();
-                            },
-                        )
-                    }),
+            .child(label)
+            .child(
+                segments(id, cx).children(
+                    [TriBool::Inherit, TriBool::True, TriBool::False]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, value)| {
+                            button(
+                                (id, idx),
+                                value.label(),
+                                !self.writing,
+                                current == value,
+                                cx,
+                                move |pane, _, cx| {
+                                    update(&mut pane.draft, value);
+                                    cx.notify();
+                                },
+                            )
+                            .debug_selector(move || format!("profile-{id}-{idx}"))
+                        }),
+                ),
             )
     }
 
@@ -232,6 +247,7 @@ impl AlbumsPane {
             cx,
             Self::save,
         )
+        .primary()
         .map(w2g_studio_core::theme::save_shortcut);
         #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
         let save = save.debug_selector(|| "save-profile".into());

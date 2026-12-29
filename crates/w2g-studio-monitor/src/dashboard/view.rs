@@ -16,7 +16,10 @@ use w2g_desktop::types::{AppStateDto, ConnectionStatus};
 use w2g_studio_core::input::{content_viewport, number};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::route::{SettingsSection as Section, StudioRoute, Workspace};
-use w2g_studio_core::theme::{eyebrow, muted_on_tint, numeric_font_in, paint_scope, section_title};
+use w2g_studio_core::theme::{
+    card_hover_surface, card_surface, eyebrow, muted_on_tint, numeric_font_in, paint_scope,
+    section_title,
+};
 
 impl DashboardPane {
     pub fn status_bar(
@@ -35,10 +38,7 @@ impl DashboardPane {
             .whitespace_nowrap()
             .child(
                 div()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .px_1p5()
+                    .text_color(muted_on_tint(cx))
                     .child(concat!("v", env!("CARGO_PKG_VERSION"))),
             );
         let metric = |label: &'static str, value: String| {
@@ -111,6 +111,7 @@ impl DashboardPane {
             accounts = accounts.label(tr("Checking Studio status…"));
         }
         StatusBar::new()
+            .bg(w2g_studio_core::theme::rail_surface(cx))
             .h_6()
             .py_0()
             .px_5()
@@ -138,12 +139,30 @@ impl Render for DashboardPane {
         let placeholder = cx.theme().skeleton;
         let viewport = content_viewport(window);
         let wide = viewport.width >= px(900.);
-        // Reserve room for the summary, wrapped chart heading and window chrome.
-        // A tall status list may stretch the panel, but not the plot past the footer.
         let rem = window.rem_size();
-        let plot_height = (viewport.height - rem * 24.).clamp(rem * 7., CHART_PLOT_HEIGHT);
         let is_new = self.app.as_ref().is_some_and(|app| !app.db_exists);
-        let mut body = v_flex().gap_4().px_5().pt_4().pb_5();
+        let empty_library = self
+            .app
+            .as_ref()
+            .is_some_and(|app| app.album_count == 0 && app.config_error.is_none())
+            && overview.is_some_and(|summary| summary.photos_total == 0);
+        let compact = viewport.height < px(640.).max(rem * 40.) || empty_library;
+        // Reserve space for the KPIs, wrapped controls and window chrome. Keep
+        // the empty library's controls available without competing with setup.
+        let plot_height = if empty_library {
+            rem * 7.
+        } else {
+            (viewport.height - rem * 24.).clamp(rem * 7., CHART_PLOT_HEIGHT)
+        };
+        let mut body = v_flex()
+            .id("dashboard-scroll")
+            .debug_selector(|| "dashboard-workspace".into())
+            .size_full()
+            .gap_4()
+            .px_5()
+            .pt_4()
+            .pb_5()
+            .when(compact, |body| body.px_3().py_1p5().gap_2());
         if let Some(app) = &self.app {
             if let Some(error) = &app.config_error {
                 body = body.child(
@@ -151,11 +170,7 @@ impl Render for DashboardPane {
                         .title(tr("Configuration parse warning")),
                 );
             }
-            if is_new
-                || (app.album_count == 0
-                    && app.config_error.is_none()
-                    && overview.is_some_and(|s| s.photos_total == 0))
-            {
+            if is_new || empty_library {
                 body = body.child(library_setup(&entity, app, cx));
             }
         }
@@ -181,42 +196,43 @@ impl Render for DashboardPane {
                     ),
             );
         }
-        div()
-            .id("dashboard-scroll")
-            .debug_selector(|| "dashboard-workspace".into())
-            .size_full()
-            .child(body.when(!is_new, |body| {
-                body.child(summary_cards(
+        body.when(!is_new, |body| {
+            body.child(
+                summary_cards(
                     overview,
                     self.app.as_ref(),
                     loading.then_some(placeholder),
+                    compact,
                     &entity,
                     cx,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .gap_4()
-                        .items_stretch()
-                        .when(!wide, Styled::flex_col)
-                        .child(
-                            self.chart(&entity, plot_height, cx)
-                                .when(wide, Styled::flex_1),
-                        )
-                        .child(
-                            photo_status(overview, loading, placeholder, &entity, cx).when(
-                                wide,
-                                |status| {
-                                    status
-                                        .w(gpui::relative(0.34))
-                                        .min_w(gpui::rems(18.))
-                                        .flex_none()
-                                },
-                            ),
-                        ),
                 )
-            }))
-            .overflow_y_scrollbar()
+                .when(empty_library, |cards| cards.text_color(muted_on_tint(cx))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_4()
+                    .items_stretch()
+                    .when(!wide, Styled::flex_col)
+                    .when(wide && compact && !empty_library, Styled::flex_grow_1)
+                    .child(
+                        self.chart(&entity, plot_height, compact, cx)
+                            .when(wide, Styled::flex_1),
+                    )
+                    .child(
+                        photo_status(overview, loading, placeholder, compact, &entity, cx).when(
+                            wide,
+                            |status| {
+                                status
+                                    .w(gpui::relative(0.34))
+                                    .min_w(gpui::rems(22.))
+                                    .flex_none()
+                            },
+                        ),
+                    ),
+            )
+        })
+        .overflow_y_scrollbar()
     }
 }
 
@@ -239,10 +255,14 @@ fn library_setup_step(
     };
     h_flex()
         .flex_1()
-        .min_w(px(220.))
+        .min_w(gpui::rems(13.75))
         .items_start()
         .gap_3()
-        .py_2()
+        .p_3()
+        .rounded_lg()
+        .bg(card_surface(cx))
+        .border_1()
+        .border_color(cx.theme().border)
         .child(
             h_flex()
                 .size_6()
@@ -289,6 +309,7 @@ fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) ->
     let entity = entity.clone();
     let accounts_detail = connection_summary(app);
     let albums_btn = Button::new("dashboard-open-album-library")
+        .when(accounts_ready, ButtonVariants::primary)
         .icon(IconName::FolderOpen)
         .label(tr("Open album library"))
         .debug_selector(|| "dashboard-open-album-library".to_owned())
@@ -298,6 +319,7 @@ fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) ->
             });
         });
     let accounts_btn = Button::new("setup-connections")
+        .when(!accounts_ready, ButtonVariants::primary)
         .icon(IconName::Network)
         .label(tr("Check accounts"))
         .debug_selector(|| "dashboard-check-connections".to_owned())
@@ -383,9 +405,16 @@ fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) ->
 pub fn render_activity(app: &AppStateDto, cx: &App) -> Div {
     let locked = app.external_lock_holder.is_some();
     let mut jobs = app.activity_jobs().peekable();
-    v_flex()
-        .gap_4()
-        .text_sm()
+    let panel = || {
+        v_flex()
+            .rounded_lg()
+            .bg(w2g_studio_core::theme::card_surface(cx))
+            .border_1()
+            .border_color(cx.theme().border)
+            .p_3()
+    };
+    let jobs_panel = panel()
+        .gap_3()
         .when(locked || jobs.peek().is_none(), |panel| {
             let (label, color) = if locked {
                 (tr(super::EXTERNAL_LIBRARY_LOCK_REASON), cx.theme().warning)
@@ -403,8 +432,12 @@ pub fn render_activity(app: &AppStateDto, cx: &App) -> Div {
             )
         })
         .children(jobs.map(active_job_row))
-        .children(app.last_outcome.as_ref().map(|last| last_job_row(last, cx)))
-        .child(render_schedules(app, cx))
+        .children(app.last_outcome.as_ref().map(|last| last_job_row(last, cx)));
+    v_flex()
+        .gap_3()
+        .text_sm()
+        .child(jobs_panel)
+        .child(panel().child(render_schedules(app, cx)))
 }
 
 fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
@@ -475,9 +508,6 @@ fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
         .debug_selector(|| "dashboard-schedules".to_owned())
         .role(Role::Group)
         .aria_label(tr("Studio schedules"))
-        .border_t_1()
-        .border_color(cx.theme().border)
-        .pt_4()
         .gap_2()
         .child(eyebrow(tr("Schedule"), cx))
         .child(line(
@@ -514,7 +544,7 @@ pub(super) fn route_control(
     cx: &App,
 ) -> Stateful<Div> {
     let entity = entity.clone();
-    let hover = cx.theme().foreground.opacity(0.065);
+    let hover = card_hover_surface(cx);
     let selected = cx.theme().list_active;
     let accent = cx.theme().primary;
     div()

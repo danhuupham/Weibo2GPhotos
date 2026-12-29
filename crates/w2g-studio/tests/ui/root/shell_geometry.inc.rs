@@ -185,6 +185,9 @@ fn quick_launcher_and_activity_keep_shell_geometry_and_dismiss_on_backdrop(
         let baseline = shell_bounds(cx);
 
         let [rail, toolbar, title, search, pane, status] = baseline;
+        let brand = cx.debug_bounds("studio-brand").unwrap();
+        assert_eq!(brand.bottom(), toolbar.bottom());
+        assert_eq!(brand.right(), toolbar.left());
         assert_eq!(status.left(), toolbar.left());
         assert_eq!(status.right(), toolbar.right());
         assert_eq!(status.top(), pane.bottom());
@@ -212,12 +215,18 @@ fn quick_launcher_and_activity_keep_shell_geometry_and_dismiss_on_backdrop(
             footer.bottom() <= px(height) - px(32.),
             "{width}: {footer:?}"
         );
+        let shortcuts_y = cx.debug_bounds("kbd:Enter").unwrap().center().y;
         for key in ["kbd:↑/↓", "kbd:Enter", "kbd:Esc"] {
             let hint = cx.debug_bounds(key).expect(key);
             assert_eq!(footer.intersect(&hint), hint);
+            assert_eq!(hint.center().y, shortcuts_y);
         }
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
+        assert_eq!(shell_bounds(cx), baseline);
+        click(cx, "studio-search");
+        click(cx, "kbd:Esc");
+        assert!(studio.read_with(cx, |root, _| !root.launcher_open()));
         assert_eq!(shell_bounds(cx), baseline);
 
         // Quick Launcher opens without shifting shell chrome, blocks clicks on background
@@ -267,6 +276,7 @@ fn quick_launcher_and_activity_keep_shell_geometry_and_dismiss_on_backdrop(
         cx.simulate_keystrokes("ctrl-j");
         cx.run_until_parked();
         assert!(studio.read_with(cx, |root, _| root.activity_open));
+        assert!(cx.debug_bounds("kbd:Ctrl+J").is_none());
         assert_eq!(
             shell_bounds(cx),
             baseline,

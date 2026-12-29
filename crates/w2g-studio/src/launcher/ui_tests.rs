@@ -166,6 +166,45 @@ async fn album_keyboard_actions_preserve_exact_title_and_default_to_photos(
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn launcher_fits_whole_result_rows_at_each_text_size(cx: &mut TestAppContext) {
+    let (_temp, launcher, cx) = mount_offline_launcher(cx).expect("mount an offline launcher");
+    launcher.update(cx, |palette, cx| {
+        palette.albums.push(AlbumConfigDto {
+            name: "Fixture album".into(),
+            han: None,
+            uids: Vec::new(),
+            overrides: AlbumOverrides::default(),
+        });
+        palette.refresh_entries();
+        assert!(palette.entries.len() > 11);
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    for scale in [1., 1.25, 1.5] {
+        cx.simulate_scale_factor_change(scale);
+        for rem in [px(14.), px(16.), px(18.)] {
+            cx.update(|window, _| {
+                window.set_rem_size(rem);
+                window.refresh();
+            });
+            cx.run_until_parked();
+            cx.update(|window, app| window.draw(app).clear(app));
+            // Measure the row pitch from rendered shortcuts, not the layout formula.
+            let first = cx.debug_bounds("kbd:Alt+1").unwrap().center().y;
+            let sixth = cx.debug_bounds("kbd:Alt+6").unwrap().center().y;
+            let pitch = (sixth - first) / 5.;
+            let bottom = cx.debug_bounds("launcher-command-box").unwrap().bottom();
+            let inset = bottom - (first + pitch * 10.5);
+            assert!(
+                inset > px(0.) && inset <= rem * 0.5,
+                "{rem:?} at {scale}x: expected only the list inset after 11 rows, got {inset:?} (pitch {pitch:?})"
+            );
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn pending_album_lookup_keeps_static_commands_without_claiming_no_matches(cx: &mut TestAppContext) {
     let (_temp, launcher, cx) = mount_offline_launcher(cx).expect("mount an offline launcher");
     let actions = Rc::new(RefCell::new(Vec::new()));

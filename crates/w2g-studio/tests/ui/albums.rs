@@ -822,6 +822,40 @@ fn profile_journey_has_no_photo_work(
         && app.activity_jobs().count() == 0
         && app.last_outcome.is_none())
 }
+
+#[gpui::test]
+fn screening_choices_form_one_control_and_edit_only_the_draft(cx: &mut TestAppContext) {
+    use w2g_studio_albums::TriBool;
+    let (_home, runtime) = preview_test_runtime(&[("Studio profile", "123456")]).expect("profile");
+    let observed = runtime.clone();
+    let before = observed.get_config_sync();
+    let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    cx.simulate_resize(gpui::size(px(1600.), px(1100.)));
+    cx.run_until_parked();
+    let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).expect("Studio"));
+    cx.simulate_keystrokes("3");
+    cx.run_until_parked();
+    let pane = studio.read_with(cx, |studio, _| studio.albums.clone().expect("Library pane"));
+    click_album_action(cx, "album-stage-1").expect("open Profile");
+    click_album_action(cx, "profile-toggle-screening").expect("show override options");
+    let [inherit, on, off] = ["profile-solo-0", "profile-solo-1", "profile-solo-2"]
+        .map(|id| cx.debug_bounds(id).expect("three-way choice"));
+    assert_eq!(inherit.right(), on.left());
+    assert_eq!(on.right(), off.left());
+    assert_eq!(on.top(), off.top());
+    click_album_action(cx, "profile-solo-1").expect("enable solo portraits");
+    assert!(
+        pane.read_with(cx, |pane, _| pane.draft.solo_only == TriBool::True
+            && pane.is_dirty())
+    );
+    click_album_action(cx, "profile-solo-0").expect("restore inheritance");
+    assert!(
+        pane.read_with(cx, |pane, _| pane.draft.solo_only == TriBool::Inherit
+            && !pane.is_dirty())
+    );
+    assert_eq!(observed.get_config_sync(), before);
+}
+
 #[gpui::test]
 fn roster_first_enter_works_after_pointer_release_while_unmounted(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);

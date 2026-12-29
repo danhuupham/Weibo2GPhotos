@@ -1,0 +1,105 @@
+#[gpui::test]
+fn settings_draft_commands_stay_visible_and_follow_the_filtered_page(cx: &mut TestAppContext) {
+    use w2g_desktop::config_service::ConfigGroup;
+
+    let (studio, cx, home) = compact_settings(cx, Language::En).unwrap();
+    let settings = studio
+        .read_with(cx, |studio, _| studio.settings.clone())
+        .unwrap();
+    let config = home.path().join("config.toml");
+    let original = "[search_trash]\ncollections = ['Receipts']\n";
+    std::fs::write(&config, original).unwrap();
+    settings.update_in(cx, SettingsPane::refresh);
+    redraw(cx);
+    select_page(cx, Section::Library(ConfigGroup::Search));
+    assert!(tree(cx).unwrap().contains("1 source needs included albums"));
+    let form = cx.debug_bounds("settings-form-viewport").unwrap();
+    let workspace = cx.debug_bounds("settings-workspace").unwrap();
+    let commands = ["library-save", "library-revert"].map(|id| cx.debug_bounds(id).unwrap());
+    for command in commands {
+        assert!(command.top() >= form.bottom());
+        assert!(workspace.contains(&command.origin) && workspace.contains(&command.bottom_right()));
+    }
+    let center_control = |cx: &mut VisualTestContext, id: &'static str| {
+        let control = cx.debug_bounds(id).unwrap();
+        scroll_at(
+            cx,
+            form.center(),
+            f32::from(form.center().y - control.center().y),
+        );
+        cx.debug_bounds(id).unwrap()
+    };
+    let limit = center_control(cx, "shared-limit-albums");
+    cx.simulate_click(
+        point(limit.left() + px(8.), limit.center().y),
+        Modifiers::default(),
+    );
+    assert!(
+        tree(cx)
+            .unwrap()
+            .contains("1 source has no eligible albums")
+    );
+    click(cx, "library-revert").unwrap();
+    let add = center_control(cx, "library-add");
+    assert!(add.size.width < form.size.width / 2.);
+    click(cx, "library-add").unwrap();
+    assert!(settings.read_with(cx, |pane, _| pane.is_dirty()));
+    cx.simulate_input("poster");
+    assert!(tree(cx).unwrap().contains("2 sources need included albums"));
+    scroll_at(cx, form.center(), -1_500.);
+    assert_eq!(cx.debug_bounds("library-save"), Some(commands[0]));
+    assert_eq!(cx.debug_bounds("library-revert"), Some(commands[1]));
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+    click(cx, "library-save").unwrap();
+    assert!(!settings.read_with(cx, |pane, _| pane.is_dirty()));
+    let saved = w2g_core::config::load_config_doc(&config).unwrap();
+    assert!(saved.search_trash.keywords.contains_key("poster"));
+    assert_eq!(saved.search_trash.include_albums, None);
+
+    focus_search(cx);
+    cx.simulate_input("no-such-setting");
+    redraw(cx);
+    assert!(cx.debug_bounds("settings-no-results").is_some());
+    assert!(cx.debug_bounds("library-save").is_none());
+    assert!(cx.debug_bounds("library-revert").is_none());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("watch");
+    redraw(cx);
+    assert!(cx.debug_bounds("library-save").is_none());
+    assert!(workspace.contains(&cx.debug_bounds("settings-save-schedule").unwrap().center()));
+}
+
+#[gpui::test]
+fn settings_forms_and_numeric_fields_stop_growing_on_wide_windows(cx: &mut TestAppContext) {
+    use w2g_desktop::config_service::ConfigGroup;
+
+    let (_studio, cx, _home) = compact_settings(cx, Language::Vi).unwrap();
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    redraw(cx);
+    let rem = cx.update(|window, _| window.rem_size());
+    for (page, id) in [
+        (ConfigGroup::Photos, "min_score"),
+        (ConfigGroup::Performance, "wall_page_delay"),
+        (ConfigGroup::Duplicates, "same_uid_threshold"),
+        (ConfigGroup::Duplicates, "cross_uid_threshold"),
+    ] {
+        select_page(cx, Section::Library(page));
+        let field = cx.debug_bounds(id).unwrap();
+        assert!(
+            field.size.width >= rem * 12. && field.size.width <= rem * 16.,
+            "{id}: {field:?}"
+        );
+    }
+    let add = cx.debug_bounds("library-add").unwrap();
+    let first = cx.debug_bounds("same_uid_threshold").unwrap();
+    assert_eq!(add.left(), first.left());
+    assert!(add.size.width < first.size.width);
+    select_page(cx, Section::Storage);
+    assert!(
+        cx.debug_bounds("settings-storage-content")
+            .unwrap()
+            .size
+            .width
+            <= rem * 48.
+    );
+}

@@ -1,8 +1,9 @@
 use super::*;
-use crate::view::{button, note, title, warning};
+use crate::view::{FORM_WIDTH, button, note, title, warning};
 use gpui::{Div, div};
 use gpui_component::{
     Disableable, IconName, Size,
+    button::ButtonVariants,
     checkbox::Checkbox,
     h_flex,
     input::Textarea,
@@ -12,6 +13,8 @@ use gpui_component::{
 };
 use w2g_core::config_profiles::{MetadataMode, ScreeningMode};
 use w2g_studio_core::input::{inert_text_mirror, modal_open, studio_input};
+
+const NUMERIC_WIDTH: gpui::Rems = gpui::rems(15.);
 
 impl Text {
     pub(super) fn render(&self, disabled: bool, window: &mut Window, cx: &mut App) -> Div {
@@ -121,7 +124,7 @@ impl SettingsPane {
                 tr("Choose which tracked photos to find and what cleanup may move to Trash."),
             ),
         };
-        let mut items = SettingGroup::new();
+        let mut items = SettingGroup::new().max_w(FORM_WIDTH);
         let mut parts = vec![Part::Main];
         if let Some(d) = self.library.iter().find(|d| d.group == group) {
             if group == ConfigGroup::Search {
@@ -155,7 +158,7 @@ impl SettingsPane {
                 };
                 let disabled = !pane.library_editable(group) || modal_open(window, cx);
                 match part {
-                    Part::Actions => pane.library_actions(draft, disabled, cx),
+                    Part::Actions => pane.library_feedback(draft, cx),
                     Part::Permissions => pane.trash_schedule(draft, disabled, window, cx),
                     _ => draft.render_part(part, disabled, window, cx),
                 }
@@ -165,15 +168,14 @@ impl SettingsPane {
         page.icon(icon).description(desc).group(items)
     }
 
-    fn library_actions(&self, d: &Draft, disabled: bool, cx: &Context<'_, Self>) -> Div {
-        let group = d.group;
-        let status = if let Some(err) = &d.error {
+    fn library_feedback(&self, d: &Draft, cx: &Context<'_, Self>) -> Div {
+        if let Some(err) = &d.error {
             warning(err.clone(), cx).child(
                 gpui_component::live_region::LiveRegion::new("library-error", err.clone())
                     .size_0()
                     .overflow_hidden(),
             )
-        } else if self.saving_settings == Some(Section::Library(group)) {
+        } else if self.saving_settings == Some(Section::Library(d.group)) {
             note(gpui::text!(tr("Saving…")), cx)
         } else if d.just_saved {
             note(gpui::text!(tr("Changes saved")), cx)
@@ -181,39 +183,45 @@ impl SettingsPane {
             note(gpui::text!(tr("Unsaved changes")), cx)
         } else {
             div()
-        };
-        v_flex().gap_2().child(status).child(
-            h_flex()
-                .flex_wrap()
-                .gap_2()
-                .child(
-                    button(
-                        "library-save",
-                        if group == ConfigGroup::Search {
-                            tr("Save Trash rules")
-                        } else {
-                            tr("Save changes")
-                        },
-                        !disabled && d.dirty,
-                        cx.listener(move |pane, _, window, cx| {
-                            pane.save_library(group, window, cx)
-                        }),
-                    )
-                    .map(w2g_studio_core::theme::save_shortcut)
-                    .debug_selector(|| "library-save".into()),
+        }
+    }
+
+    pub(crate) fn library_actions(
+        &self,
+        draft: &Draft,
+        inert: bool,
+        cx: &Context<'_, Self>,
+    ) -> Div {
+        let group = draft.group;
+        let enabled = !inert && draft.dirty && self.saving_settings.is_none();
+        h_flex()
+            .gap_2()
+            .child(
+                button(
+                    "library-save",
+                    if group == ConfigGroup::Search {
+                        tr("Save Trash rules")
+                    } else {
+                        tr("Save changes")
+                    },
+                    enabled && self.library_editable(group),
+                    cx.listener(move |pane, _, window, cx| pane.save_library(group, window, cx)),
                 )
-                .child(
-                    button(
-                        "library-revert",
-                        tr("Revert Draft"),
-                        d.dirty && self.saving_settings.is_none(),
-                        cx.listener(move |pane, _, window, cx| {
-                            pane.revert_library(Some(group), window, cx)
-                        }),
-                    )
-                    .debug_selector(|| "library-revert".into()),
-                ),
-        )
+                .primary()
+                .map(w2g_studio_core::theme::save_shortcut)
+                .debug_selector(|| "library-save".into()),
+            )
+            .child(
+                button(
+                    "library-revert",
+                    tr("Revert Draft"),
+                    enabled,
+                    cx.listener(move |pane, _, window, cx| {
+                        pane.revert_library(Some(group), window, cx)
+                    }),
+                )
+                .debug_selector(|| "library-revert".into()),
+            )
     }
 }
 
@@ -251,8 +259,11 @@ impl Draft {
                         .text
                         .render(disabled, window, cx)
                         .flex_1()
-                        .flex_basis(gpui::rems(15.))
+                        .flex_basis(NUMERIC_WIDTH)
                         .min_w_0()
+                        .when(!matches!(id, "aspect_ratios" | "feed_group_id"), |field| {
+                            field.max_w(NUMERIC_WIDTH)
+                        })
                         .debug_selector(move || id.into())
                 }))
         };
@@ -366,7 +377,7 @@ impl Draft {
             (_, Part::Override(i)) => {
                 let row = &self.overrides[i];
                 panel
-                    .child(row.threshold.render(disabled, window, cx))
+                    .child(row.threshold.render(disabled, window, cx).max_w(NUMERIC_WIDTH))
                     .child(row.uids.render(disabled, window, cx))
                     .child(button(
                         "remove-override",
@@ -381,7 +392,7 @@ impl Draft {
                                 cx,
                             );
                         }),
-                    ))
+                    ).self_start())
             }
             (ConfigGroup::Search, Part::Main) => self.collections(disabled, cx),
             (ConfigGroup::Search, Part::More) => self.album_limits(disabled, window, cx),
@@ -414,6 +425,8 @@ impl Draft {
                         }
                     }),
                 )
+                .icon(IconName::Plus)
+                .self_start()
                 .debug_selector(|| "library-add".into()),
             ),
             _ => unreachable!(),

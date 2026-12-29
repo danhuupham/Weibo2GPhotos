@@ -9,7 +9,7 @@ use gpui::{
     prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Icon, IconName, Theme, ThemeMode, ThemeRegistry,
+    ActiveTheme as _, Colorize as _, Icon, IconName, Theme, ThemeMode, ThemeRegistry,
     button::Button,
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
     h_flex,
@@ -195,6 +195,67 @@ impl Drop for PaintScope {
     }
 }
 
+// Kit's named and literal colors can resolve to the same pixel via different HSL values.
+fn same_pixel(a: gpui::Hsla, b: gpui::Hsla) -> bool {
+    let (a, b) = (a.to_rgb(), b.to_rgb());
+    [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+        .into_iter()
+        .all(|(x, y)| (x - y).abs() < 1. / 255.)
+}
+
+/// Keep the palette's sidebar unless it is indistinguishable from the canvas.
+#[must_use]
+pub fn rail_surface(cx: &App) -> gpui::Hsla {
+    let theme = cx.theme();
+    if same_pixel(theme.sidebar, theme.background) {
+        theme.background.blend(theme.foreground.opacity(0.03))
+    } else {
+        theme.sidebar
+    }
+}
+
+/// Elevate groups locally without replacing the selected Kit palette.
+#[must_use]
+pub fn card_surface(cx: &App) -> gpui::Hsla {
+    let theme = cx.theme();
+    if same_pixel(theme.group_box, theme.background) {
+        theme.background.blend(theme.secondary.opacity(0.45))
+    } else {
+        theme.group_box
+    }
+}
+
+/// Hover feedback for interactive cards, distinct from a persistent selection.
+#[must_use]
+pub fn card_hover_surface(cx: &App) -> gpui::Hsla {
+    card_surface(cx).blend(cx.theme().foreground.opacity(0.055))
+}
+
+/// A neutral surround for media and empty plots, not the brighter muted fill.
+#[must_use]
+pub fn recessed_well_surface(cx: &App) -> gpui::Hsla {
+    let theme = cx.theme();
+    if theme.is_dark() {
+        theme.background.darken(0.35)
+    } else {
+        theme.background.blend(theme.foreground.opacity(0.045))
+    }
+}
+
+/// Shared inset behind a set of mutually exclusive options.
+#[must_use]
+pub fn segmented_track_surface(cx: &App) -> gpui::Hsla {
+    cx.theme()
+        .background
+        .blend(cx.theme().foreground.opacity(0.06))
+}
+
+/// Selected segment fill paired with the ordinary foreground, not button text.
+#[must_use]
+pub fn segmented_active_surface(cx: &App) -> gpui::Hsla {
+    segmented_track_surface(cx).blend(cx.theme().primary.opacity(0.32))
+}
+
 /// Keep secondary labels legible on the tinted sidebar and dashboard panels.
 #[must_use]
 pub fn muted_on_tint(cx: &App) -> gpui::Hsla {
@@ -205,7 +266,7 @@ pub fn muted_on_tint(cx: &App) -> gpui::Hsla {
 
 /// Keep the keycap and its localized action together when a footer wraps.
 #[must_use]
-pub fn shortcut_hint(key: &'static str, label: &'static str) -> Div {
+pub fn shortcut_hint(key: impl Into<SharedString>, label: &'static str) -> Div {
     h_flex()
         .flex_none()
         .gap_1()
@@ -323,6 +384,14 @@ mod tests {
                 assert_eq!(actual.button_primary, expected.button_primary);
                 assert_eq!(actual.group_box, expected.group_box);
                 assert_eq!(actual.border, expected.border);
+                assert!(!same_pixel(rail_surface(cx), actual.background));
+                assert!(!same_pixel(card_surface(cx), actual.background));
+                assert_ne!(card_hover_surface(cx), card_surface(cx));
+                assert_ne!(recessed_well_surface(cx), card_surface(cx));
+                assert_ne!(segmented_active_surface(cx), segmented_track_surface(cx));
+                if !same_pixel(expected.sidebar, expected.background) {
+                    assert_eq!(rail_surface(cx), expected.sidebar);
+                }
             }
         });
     }

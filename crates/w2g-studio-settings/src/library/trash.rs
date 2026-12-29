@@ -41,11 +41,12 @@ impl Draft {
                         )
                     }),
                 )
+                .self_start()
                 .debug_selector(|| "remove-unsupported".into()),
             );
         }
         let options = COLLECTION_CHOICES.map(|choice| {
-            div().w_64().max_w_full().child(
+            div().w(gpui::rems(15.)).max_w_full().child(
                 Checkbox::new(choice)
                     .label(tr(choice))
                     .disabled(disabled)
@@ -338,13 +339,15 @@ fn search_summary(search: &SearchTrashConfig, cx: &App) -> Div {
         ]
     )));
     if manual.skipped_sources > 0 {
-        result = result.child(warning(
-            gpui::text!(message(
+        let text = if manual.skipped_sources == 1 {
+            tr("1 source has no eligible albums. Check the include and exclude lists.").to_owned()
+        } else {
+            message(
                 "{} sources have no eligible albums. Check the include and exclude lists.",
-                &[&manual.skipped_sources]
-            )),
-            cx,
-        ));
+                &[&manual.skipped_sources],
+            )
+        };
+        result = result.child(warning(gpui::text!(text), cx));
     }
     if !selected {
         return result.child(note(gpui::text!(tr("The current mode only moves archived photos. Search rules apply to manual searches.")),cx));
@@ -353,13 +356,15 @@ fn search_summary(search: &SearchTrashConfig, cx: &App) -> Div {
         .active_sources
         .saturating_sub(scheduled.active_sources);
     if blocked > 0 {
-        result = result.child(warning(
-            gpui::text!(message(
+        let text = if blocked == 1 {
+            tr("1 source needs included albums or permission to search without a list.").to_owned()
+        } else {
+            message(
                 "{} sources need included albums or permission to search without a list.",
-                &[&blocked]
-            )),
-            cx,
-        ));
+                &[&blocked],
+            )
+        };
+        result = result.child(warning(gpui::text!(text), cx));
     }
     if scheduled.unrestricted_search_sources > 0 {
         result = result.child(warning(

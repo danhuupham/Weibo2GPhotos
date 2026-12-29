@@ -238,7 +238,84 @@ fn cover_apply_requires_a_fresh_review_of_the_current_scope(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn cover_sheet_fits_all_square_candidates_on_one_screen(cx: &mut TestAppContext) {
+fn compact_cover_sheet_fits_whole_rows_and_zoomed_roster_filters(cx: &mut TestAppContext) {
+    use w2g_studio_core::preferences::{Language, Style};
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    let (_home, _db, albums, cx) = open_full_cover_sheet(cx);
+    for (language, text_size, expected_width) in
+        [(Language::En, 16, 216.), (Language::Vi, 18, 261.)]
+    {
+        cx.update(|window, app| {
+            let mut style = Style::current(app);
+            style.language = language;
+            style.size = text_size;
+            style.reduce_motion = true;
+            w2g_studio_core::theme::update(app, style, window.appearance());
+            app.refresh_windows();
+        });
+        cx.simulate_resize(size(px(960.), px(560.)));
+        cx.run_until_parked();
+        let roster = cx
+            .debug_bounds("album-roster-surface")
+            .expect("library roster");
+        assert_eq!(roster.size.width, px(expected_width));
+        let filters = ["album-filter-0", "album-filter-1", "album-filter-2"]
+            .map(|id| cx.debug_bounds(id).expect("roster filter"));
+        for filter in filters {
+            assert_eq!(filter.top(), filters[0].top());
+            assert_eq!(filter.intersect(&roster), filter);
+        }
+        let list = cx
+            .debug_bounds("album-roster-list")
+            .expect("roster viewport");
+        let row = cx.debug_bounds("album-roster-row-0").expect("roster row");
+        let footer = cx
+            .debug_bounds("album-roster-footer")
+            .expect("roster totals");
+        assert_eq!(row.intersect(&list), row);
+        assert_eq!(list.size.height % row.size.height, px(0.));
+        assert!(list.bottom() <= footer.top());
+        assert!(cx.debug_bounds("cover-feedback-body").is_none());
+        let stage = cx
+            .debug_bounds("album-stage-content")
+            .expect("cover viewport");
+        for selector in ["cover-candidate-1", "cover-candidate-18"] {
+            let tile = cx.debug_bounds(selector).expect("first page");
+            assert_eq!(
+                tile.intersect(&stage),
+                tile,
+                "{language:?}: {tile:?} in {stage:?}"
+            );
+            assert_eq!(tile.size.width, tile.size.height);
+            assert!(tile.size.width >= px(72.));
+        }
+        click_cover_control(cx, "cover-page-next");
+        let last = cx.debug_bounds("cover-candidate-36").expect("second page");
+        assert_eq!(last.intersect(&stage), last);
+        click_cover_control(cx, "cover-page-prev");
+    }
+    let last = cx.debug_bounds("cover-candidate-18").expect("last tile");
+    click_cover_control(cx, "cover-candidate-18");
+    assert_eq!(cx.debug_bounds("cover-candidate-18"), Some(last));
+    let receipt = cx
+        .debug_bounds("cover-feedback-body")
+        .expect("local pick result");
+    let actions = cx
+        .debug_bounds("album-cover-actions")
+        .expect("pinned actions");
+    assert_eq!(receipt.intersect(&actions), receipt);
+    assert!(albums.read_with(cx, |pane, _| pane.stage == Stage::Covers));
+    assert!(cx.debug_bounds("cover-picked-badge").is_some());
+}
+
+fn open_full_cover_sheet(
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    gpui::Entity<AlbumsPane>,
+    &mut VisualTestContext,
+) {
     const ALBUM: &str = "Full cover sheet";
     let temp = tempfile::tempdir().expect("isolated Studio home");
     let config = temp.path().join("config.toml");
@@ -269,6 +346,13 @@ fn cover_sheet_fits_all_square_candidates_on_one_screen(cx: &mut TestAppContext)
     let albums = studio.read_with(cx, |studio, _| studio.albums.clone().expect("Library pane"));
     seed_cover_sheet_candidates(&db_path, ALBUM, &albums, cx).expect("seed cover sheet");
 
+    (temp, db_path, albums, cx)
+}
+
+#[gpui::test]
+fn cover_sheet_fits_all_square_candidates_on_one_screen(cx: &mut TestAppContext) {
+    const ALBUM: &str = "Full cover sheet";
+    let (_home, db_path, _albums, cx) = open_full_cover_sheet(cx);
     assert_eq!(COVER_CELL_LIMIT, 36);
     assert_eq!(COVER_PAGE_SIZE, 18);
     for (width, height, must_fit_all, min_tile) in [

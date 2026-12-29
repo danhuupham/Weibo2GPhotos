@@ -50,7 +50,14 @@ fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAp
                 "{width}x{height}: last {last:?} overflows stage right {stage:?}"
             );
             // Switching to page 2 keeps the exact same grid origin and tile size.
+            let next = cx.debug_bounds("cover-page-next").expect("Next page");
+            assert_eq!(next.intersect(&stage), next, "{width}x{height}: {stage:?}");
             click_cover_control(cx, "cover-page-next");
+            assert_eq!(
+                albums.read_with(cx, |pane, _| pane.covers.page),
+                1,
+                "{width}x{height}: clicking {next:?} in {stage:?} must advance the page"
+            );
             let page2_first = cx
                 .debug_bounds("cover-candidate-19")
                 .expect("first tile on page 2");

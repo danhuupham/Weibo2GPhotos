@@ -56,7 +56,8 @@ pub use draft::{AlbumDraft, AlbumProblem, TriBool};
 #[doc(hidden)]
 pub use roster::AlbumRoster;
 
-const ROSTER_WIDTH: f32 = 236.;
+const ROSTER_WIDTH: f32 = 216.;
+const ROSTER_ROW_REM: f32 = 3.5;
 
 #[doc(hidden)]
 pub type StartScopedSync =

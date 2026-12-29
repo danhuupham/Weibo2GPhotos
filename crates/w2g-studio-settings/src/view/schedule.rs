@@ -3,6 +3,7 @@ use crate::view::{button, note, pending_line, warning};
 use crate::{ARCHIVE_WARNING, CLEANUP_MODE_LABEL, SettingsPane, WATCH_CHECK_LABEL};
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Window, div, px};
+use gpui_component::button::ButtonVariants;
 use gpui_component::form::{Field, Form};
 use gpui_component::scroll::{ScrollableElement as _, ScrollableMask};
 use gpui_component::select::Select;
@@ -201,19 +202,21 @@ fn schedule_status_slot(
     let focus_accent = cx.theme().primary;
     div()
         .relative()
-        .h(gpui::rems(3.))
+        .when_else(text.is_empty(), |slot| slot.h_1(), |slot| slot.h_12())
         .min_w_0()
         .child(
             div()
                 .id(id)
                 .debug_selector(move || id.to_owned())
-                .role(gpui::Role::Status)
-                .aria_label(text.clone())
-                .track_focus(focus)
+                .when(!text.is_empty(), |slot| {
+                    slot.role(gpui::Role::Status)
+                        .aria_label(text.clone())
+                        .track_focus(focus)
+                })
                 .size_full()
                 .min_w_0()
                 .border_1()
-                .border_color(gpui::transparent_black())
+                .border_color(cx.theme().transparent)
                 .focus_visible(move |style| style.border_color(focus_accent))
                 .pr_3()
                 .text_sm()
@@ -239,7 +242,7 @@ fn schedule_status_slot(
                     }
                     cx.stop_propagation();
                 })
-                .child(text),
+                .when(!text.is_empty(), |slot| slot.child(text)),
         )
         // Own a wheel step only when this nested status can actually move.
         // The Kit capture mask bubbles at either edge and for short content.
@@ -290,14 +293,11 @@ impl SettingsPane {
                 .as_ref()
                 .map(|app| SettingsFlags::from_dto(&app.schedule).selected(toggle))
         };
-        let caption = saved.map_or_else(
-            || label.to_owned(),
-            |saved| {
-                let state = if checked { tr("On") } else { tr("Off") };
-                let suffix = if checked == saved { "" } else { tr(" (draft)") };
-                format!("{label} · {state}{suffix}")
-            },
-        );
+        let caption = if saved.is_some_and(|saved| checked != saved) {
+            format!("{label}{}", tr(" (draft)"))
+        } else {
+            label.to_owned()
+        };
         Switch::new(id)
             .label(caption)
             .accessibility_label(label)
@@ -334,7 +334,7 @@ impl SettingsPane {
                     lines.push(watch_check_summary(status));
                 }
             }
-            Some(_) => lines.push(tr("Live Feed Watch · Off").to_owned()),
+            Some(_) => {}
         }
         (lines.join("\n"), color)
     }
@@ -529,7 +529,7 @@ impl SettingsPane {
         self.schedule_rule(Some(cleanup), window, cx)
     }
 
-    pub(crate) fn schedule_actions(&self, cx: &Context<'_, Self>) -> Div {
+    pub(super) fn schedule_feedback(&self, cx: &Context<'_, Self>) -> Div {
         let (status, color) = if let Some(error) = &self.schedule_error {
             (error.display(), cx.theme().warning)
         } else if self.saving_settings == Some(Section::Schedule) {
@@ -544,30 +544,36 @@ impl SettingsPane {
                 tr("Unsaved preferences").to_owned(),
                 cx.theme().muted_foreground,
             )
-        } else {
+        } else if self.app.is_none() {
             (
-                tr(if self.app.is_some() {
-                    "Ready"
-                } else {
-                    "Checking Studio status…"
-                })
-                .to_owned(),
+                tr("Checking Studio status…").to_owned(),
                 cx.theme().muted_foreground,
             )
+        } else {
+            (String::new(), cx.theme().muted_foreground)
         };
+        schedule_status_slot(
+            "settings-schedule-status",
+            status,
+            color,
+            &self.schedule_status_scroll,
+            &self.schedule_status_focus,
+            cx,
+        )
+    }
+
+    pub(super) fn schedule_actions(&self, inert: bool, cx: &Context<'_, Self>) -> Div {
+        let enabled = !inert && self.schedule_dirty && self.saving_settings.is_none();
         h_flex()
             .gap_2()
-            .flex_wrap()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .pt_3()
             .child(
                 button(
                     "schedule-save",
                     tr("Save Schedule"),
-                    self.schedule_dirty && self.saving_settings.is_none(),
+                    enabled,
                     cx.listener(|this, _, window, cx| this.save_schedule(window, cx)),
                 )
+                .primary()
                 .map(w2g_studio_core::theme::save_shortcut)
                 .debug_selector(|| "settings-save-schedule".into()),
             )
@@ -575,22 +581,10 @@ impl SettingsPane {
                 button(
                     "schedule-revert",
                     tr("Revert Draft"),
-                    self.schedule_dirty && self.saving_settings.is_none(),
+                    enabled,
                     cx.listener(|this, _, window, cx| this.revert_schedule(window, cx)),
                 )
                 .debug_selector(|| "settings-revert-schedule".into()),
-            )
-            .child(
-                schedule_status_slot(
-                    "settings-schedule-status",
-                    status,
-                    color,
-                    &self.schedule_status_scroll,
-                    &self.schedule_status_focus,
-                    cx,
-                )
-                .flex_1()
-                .min_w(px(148.)),
             )
     }
 }

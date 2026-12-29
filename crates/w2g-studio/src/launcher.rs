@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::{
     ActiveTheme, Icon, IconName, IndexPath, Sizable,
     alert::Alert,
-    button::Button,
+    button::{Button, ButtonVariants},
     command::{Command, CommandItem, CommandState},
     empty::{Empty, EmptyDescription, EmptyHeader},
     h_flex,
@@ -362,21 +362,31 @@ impl Launcher {
         let generation = self.generation;
         // Kit caps the results list, not the dialog. Reserve its frame and title,
         // input, status lane and shortcut footer before sizing the scroll region.
-        let list_height = content_viewport(window).height - px(104.) - window.rem_size() * 11.;
+        let rem = window.rem_size();
+        let available = content_viewport(window).height - px(104.) - rem * 11.;
+        // GPUI snaps the line and each py_1p5 edge independently. Kit's virtual
+        // list applies p_1 once around the whole set of rows.
+        let line = window.pixel_snap(rem * 1.25);
+        let row = line + window.pixel_snap(rem * 0.375) * 2.;
+        let insets = rem * 0.5;
+        let rows = ((available - insets) / row).floor().clamp(3., 11.);
         Command::new(&self.command)
             .placeholder(tr("Search Studio, or use hv: for Hán–Việt"))
             .aria_label(tr("Search Studio"))
             .filterable(false)
             .bordered(true)
-            .max_h(list_height.clamp(px(96.), px(364.)))
+            .line_height(line)
+            .max_h(row * rows + insets)
             .items(self.entries.iter().map(|entry| {
                 let icon = match &entry.action {
-                    LauncherAction::Navigate(route) => route.workspace().icon(),
-                    LauncherAction::Sync(_) | LauncherAction::Refresh => IconName::RefreshCw,
-                    LauncherAction::ToggleTheme => IconName::Palette,
-                    LauncherAction::Activity => IconName::Calendar,
-                    LauncherAction::InspectSyncPlan => IconName::Search,
-                    LauncherAction::Close => IconName::Close,
+                    LauncherAction::Navigate(route) => Icon::new(route.workspace().icon()),
+                    LauncherAction::Sync(_) | LauncherAction::Refresh => {
+                        Icon::new(IconName::RefreshCw)
+                    }
+                    LauncherAction::ToggleTheme => Icon::new(IconName::Palette),
+                    LauncherAction::Activity => crate::activity_sheet::activity_icon(),
+                    LauncherAction::InspectSyncPlan => Icon::new(IconName::Search),
+                    LauncherAction::Close => Icon::new(IconName::Close),
                 };
                 let item = CommandItem::new()
                     .label(entry.text.clone())
@@ -395,7 +405,7 @@ impl Launcher {
                             .flex_1()
                             .gap_2()
                             .child(
-                                Icon::new(icon.clone())
+                                icon.clone()
                                     .size_4()
                                     .text_color(cx.theme().muted_foreground),
                             )
@@ -452,38 +462,40 @@ impl Render for Launcher {
                     .child(self.command(window, cx)),
             )
             .when(lookup_mode, |el| el.child(self.render_lookup(compact, cx)))
-            .child(self.render_status(lookup_mode, cx))
+            .when(
+                self.config_warning.is_some()
+                    || (!lookup_mode && (self.loading_albums || self.entries.is_empty())),
+                |view| view.child(self.render_status(lookup_mode, cx)),
+            )
             .child(
-                v_flex()
+                h_flex()
                     .debug_selector(|| "launcher-shortcut-footer".into())
                     .flex_none()
-                    .gap_1p5()
+                    .flex_wrap()
+                    .gap_x_3()
+                    .gap_y_1()
                     .pt_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
+                    .child(shortcut_hint("↑/↓", tr("Navigate")))
+                    .child(shortcut_hint("Enter", tr("Open or run")))
                     .child(
-                        h_flex()
-                            .flex_wrap()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                h_flex()
-                                    .flex_wrap()
-                                    .gap_x_3()
-                                    .gap_y_1()
-                                    .child(shortcut_hint("↑/↓", tr("Navigate")))
-                                    .child(shortcut_hint("Enter", tr("Open or run")))
-                                    .child(shortcut_hint("Esc", tr("Close"))),
-                            )
-                            .child(Button::new("launcher-close").label(tr("Close")).on_click(
-                                cx.listener(|_, _, _, cx| {
-                                    cx.emit(LauncherAction::Close);
-                                }),
-                            )),
+                        Button::new("launcher-close")
+                            .ghost()
+                            .small()
+                            .accessibility_label(tr("Close"))
+                            .child(shortcut_hint("Esc", tr("Close")))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(LauncherAction::Close))),
                     )
-                    .child(tr("hv: sends lookup text to HVDic (hvdic.thivien.net).")),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_40()
+                            .text_right()
+                            .child(tr("hv: sends lookup text to HVDic (hvdic.thivien.net).")),
+                    ),
             )
     }
 }
@@ -511,14 +523,6 @@ impl Launcher {
                     ),
                 )
                 .vertical_scrollbar(&self.config_scroll);
-        }
-        if self.query.is_empty() && !self.loading_albums {
-            return slot
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(tr(
-                    "The shortcuts beside results work when Quick Launcher is closed.",
-                ));
         }
         slot.when(!lookup_mode && self.loading_albums, |slot| {
             slot.child(pending_bar(

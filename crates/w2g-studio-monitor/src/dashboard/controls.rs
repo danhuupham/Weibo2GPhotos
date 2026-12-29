@@ -53,6 +53,7 @@ impl DashboardPane {
                         disabled || !can_start(app),
                         JobAction::Start,
                     )
+                    .primary()
                     .when_else(compact, Styled::px_1p5, |button| {
                         button.icon(IconName::Play)
                     })

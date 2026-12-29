@@ -3,14 +3,16 @@ use crate::PhotosPane;
 use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, Role, div};
 use gpui_component::button::Button;
-use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _};
+use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _};
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::theme::card_surface;
 use w2g_sync::maint::photo_actions::PhotoActionKind;
 
 impl PhotosPane {
     pub(super) fn select_page_button(&self, page_selected: bool, cx: &Context<'_, Self>) -> Button {
         let can_select = !self.loading && !self.busy && !self.page_items().is_empty();
         Button::new("photos-select-page")
+            .debug_selector(|| "photos-select-page".to_owned())
             .label(if page_selected {
                 tr("Deselect page")
             } else {
@@ -28,7 +30,7 @@ impl PhotosPane {
             })
     }
 
-    pub(super) fn selection_bar(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
+    pub(super) fn selection_bar(&self, cx: &mut Context<'_, Self>) -> Div {
         let generation = self.workspace_generation;
         let items = self.page_items();
         let (visible, uploaded) = self.selection.page_counts(items);
@@ -42,6 +44,7 @@ impl PhotosPane {
             message("{} selected", &[&count])
         };
         let clear = Button::new("photos-clear")
+            .small()
             .label(tr("Clear"))
             .accessibility_label(tr("Clear selection"))
             .debug_selector(|| "photos-clear".to_owned())
@@ -58,24 +61,26 @@ impl PhotosPane {
                 }))
             });
         row()
+            .debug_selector(|| "photos-selection-bar".to_owned())
             .flex_none()
-            .max_w_full()
-            .gap_3()
-            .when(compact, |bar| {
-                bar.justify_between()
-                    .px_3()
-                    .py_1p5()
-                    .rounded_lg()
-                    .bg(cx.theme().list_active)
-                    .border_1()
-                    .border_color(cx.theme().primary.opacity(0.35))
-            })
+            .w_full()
+            .justify_between()
+            .gap_x_3()
+            .gap_y_1()
+            .px_3()
+            .py_1p5()
+            .rounded_lg()
+            .bg(card_surface(cx).blend(cx.theme().list_active.opacity(0.45)))
+            .border_1()
+            .border_color(cx.theme().primary.opacity(0.35))
             .child(
                 row()
+                    .min_w_0()
                     .child(
                         div()
                             .id("photos-selection-count")
                             .role(Role::Status)
+                            .aria_label(selected_label.clone())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_sm()
                             .child(selected_label),
@@ -117,7 +122,7 @@ impl PhotosPane {
             (PhotoActionKind::Restore, tr("Restore")),
         ];
         let mut controls = row()
-            .flex_wrap()
+            .min_w_0()
             .gap_1()
             .debug_selector(|| "photos-selection-actions".to_owned())
             .child(hint(tr("This page"), cx).mr_1());
@@ -149,6 +154,7 @@ impl PhotosPane {
             };
             controls = controls.child(
                 Button::new(("photos-action", index))
+                    .small()
                     .label(label)
                     .disabled(!enabled)
                     .debug_selector(move || text.to_owned())

@@ -53,9 +53,6 @@ impl AlbumsPane {
         let destination_nonempty = !self.destination.read(cx).value().trim().is_empty();
         div()
             .relative()
-            .pt_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
             .flex()
             .flex_col()
             .gap_2()
@@ -174,7 +171,7 @@ impl AlbumsPane {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w(px(220.)).child(input))
+                    .child(div().flex_1().min_w(gpui::rems(14.)).max_w_full().child(input))
                     .child(
                         button(
                             "review-binding",
@@ -234,10 +231,10 @@ impl AlbumsPane {
         let label = self.cover_binding_label();
         div()
             .debug_selector(|| "cover-binding".into())
-            .w_full()
-            .min_w_0()
+            .flex_1()
+            .min_w(gpui::rems(20.))
+            .max_w_full()
             .min_h(gpui::rems(1.5))
-            .flex_none()
             .flex()
             .items_center()
             .child(if self.reading_first_binding() {

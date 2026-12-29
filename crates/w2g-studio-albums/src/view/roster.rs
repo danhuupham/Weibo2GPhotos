@@ -1,15 +1,15 @@
 use crate::state::{Destination, RailFilter};
-use crate::view::button;
-use crate::{AlbumsPane, ROSTER_WIDTH, album_read_status};
+use crate::view::{button, segments};
+use crate::{AlbumsPane, ROSTER_ROW_REM, ROSTER_WIDTH, album_read_status};
 use gpui::prelude::*;
-use gpui::{Context, Div, Stateful, Window, div, px};
-use gpui_component::button::ButtonVariants as _;
+use gpui::{Context, Div, Stateful, Window, div, px, rems};
+use gpui_component::button::ButtonGroup;
 use gpui_component::list::List;
 use gpui_component::skeleton::Skeleton;
-use gpui_component::{ActiveTheme as _, IconName};
+use gpui_component::{ActiveTheme as _, IconName, Sizable as _};
 use w2g_studio_core::input::{number, studio_input};
 use w2g_studio_core::locale::{message, tr};
-use w2g_studio_core::theme::section_title;
+use w2g_studio_core::theme::{rail_surface, section_title};
 
 impl AlbumsPane {
     pub(crate) fn render_roster(
@@ -27,6 +27,7 @@ impl AlbumsPane {
             window,
             cx,
         );
+        let roster = self.roster.clone();
         let list = div()
             .track_focus(&self.save_focus.roster_rows)
             // Capture the actual release before Kit's row click handler.
@@ -56,18 +57,24 @@ impl AlbumsPane {
             .w_full()
             .min_w_0()
             .min_h_0()
-            .child(List::new(&self.roster).size_full());
-        div()
-            .debug_selector(|| "album-roster-surface".into())
-            .w(px(ROSTER_WIDTH))
-            .h_full()
-            .min_h_0()
-            .flex_none()
+            .child(gpui::container_query(move |slot, window, _| {
+                // Fit whole Kit rows in the remaining space above the footer.
+                let row = window.pixel_snap(window.rem_size() * ROSTER_ROW_REM);
+                let rows = (slot.height / row).floor().max(1.);
+                div()
+                    .debug_selector(|| "album-roster-list".into())
+                    .w_full()
+                    .h((row * rows).min(slot.height))
+                    .child(List::new(&roster).size_full())
+            }));
+        let roster = div()
+            .size_full()
             .flex()
             .flex_col()
-            .gap_2p5()
-            .p_2p5()
-            .bg(cx.theme().background)
+            .gap_2()
+            .py_2()
+            .px_1p5()
+            .bg(rail_surface(cx))
             .border_r_1()
             .border_color(cx.theme().border)
             .child(
@@ -89,6 +96,7 @@ impl AlbumsPane {
                             },
                         )
                         .icon(IconName::Plus)
+                        .small()
                         .when(!self.writing, |button| {
                             button.track_focus(&self.save_focus.new_profile)
                         })
@@ -118,12 +126,21 @@ impl AlbumsPane {
                         .child(list)
                 },
             )
-            .child(self.roster_footer(visible, initial_load, cx))
+            .child(self.roster_footer(visible, initial_load, cx));
+        div()
+            .debug_selector(|| "album-roster-surface".into())
+            .w(px(ROSTER_WIDTH))
+            .when(window.rem_size() > px(16.), |rail| rail.w(rems(14.5)))
+            .h_full()
+            .flex_none()
+            .bg(cx.theme().background)
+            .child(roster)
     }
 
     pub(crate) fn roster_footer(&self, visible: usize, initial_load: bool, cx: &gpui::App) -> Div {
         let footer = div()
             .debug_selector(|| "album-roster-footer".into())
+            .flex_none()
             .flex()
             .flex_col()
             .gap_1()
@@ -168,32 +185,36 @@ impl AlbumsPane {
             ))
     }
 
-    fn roster_filters(&self, cx: &mut Context<'_, Self>) -> Div {
-        div().flex().flex_wrap().gap_1().children(
-            [
-                (RailFilter::All, tr("All")),
-                (RailFilter::NeedsCover, tr("Needs cover")),
-                (RailFilter::Overrides, tr("Overrides")),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(idx, (filter, label))| {
-                button(
-                    ("album-filter", idx),
-                    label,
-                    true,
-                    self.filter == filter,
-                    cx,
-                    move |pane, _, cx| {
-                        pane.filter = filter;
-                        cx.notify();
-                    },
-                )
-                .ghost()
-                .px_2()
-                .toggled(self.filter == filter)
-            }),
-        )
+    fn roster_filters(&self, cx: &mut Context<'_, Self>) -> ButtonGroup {
+        segments("album-roster-filters", cx)
+            .xsmall()
+            .w_full()
+            .children(
+                [
+                    (RailFilter::All, tr("All")),
+                    (RailFilter::NeedsCover, tr("Needs cover")),
+                    (RailFilter::Overrides, tr("Overrides")),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(idx, (filter, label))| {
+                    button(
+                        ("album-filter", idx),
+                        label,
+                        true,
+                        self.filter == filter,
+                        cx,
+                        move |pane, _, cx| {
+                            pane.filter = filter;
+                            cx.notify();
+                        },
+                    )
+                    .debug_selector(move || format!("album-filter-{idx}"))
+                    .h_6()
+                    .px_0()
+                    .flex_grow_1()
+                }),
+            )
     }
 }
 
@@ -212,13 +233,13 @@ fn roster_placeholder(cx: &gpui::App) -> Stateful<Div> {
                 .enumerate()
                 .map(|(row, width)| {
                     div()
-                        .h(px(58.))
+                        .h(rems(ROSTER_ROW_REM))
                         .flex_none()
-                        .px_2()
+                        .px_1p5()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().size(px(29.)).rounded_md().bg(color))
+                        .child(div().size_8().rounded_md().bg(color))
                         .child(
                             div()
                                 .flex()

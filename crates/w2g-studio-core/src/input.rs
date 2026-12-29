@@ -11,6 +11,9 @@ use crate::locale::tr;
 /// Fixed width of the Studio navigation rail in wide viewports.
 pub const STUDIO_RAIL_WIDTH: f32 = 196.;
 
+/// The brand and workspace share a single title-bar baseline at every text size.
+pub const STUDIO_HEADER_HEIGHT_REM: f32 = 3.;
+
 /// Viewport width threshold below which Studio switches to compact navigation.
 pub const COMPACT_RAIL_BREAKPOINT: f32 = 1100.;
 

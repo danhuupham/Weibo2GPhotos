@@ -8,7 +8,7 @@ use gpui::{
     div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme,
+    ActiveTheme, Size,
     table::{Column, TableDelegate, TableState},
     tooltip::Tooltip,
 };
@@ -25,6 +25,7 @@ use super::{
 };
 
 pub(crate) const ROW_H: f32 = 44.;
+pub(super) const TABLE_SIZE: Size = Size::Size(px(ROW_H));
 
 #[derive(Clone, Copy)]
 enum StatusColumn {
@@ -76,7 +77,10 @@ impl StatusColumn {
     fn kit(self, scale: f32) -> Column {
         let (key, title, width) = self.spec();
         let mut padding = Edges::all(px(4.));
-        if scale > 1.2 && matches!(self, Self::Album | Self::Discovery | Self::Overrides) {
+        if self.numeric() {
+            // Match the inset Kit reserves for header sort icons, even when sorting is off.
+            padding.right = TABLE_SIZE.table_cell_padding().right;
+        } else if scale > 1.2 && matches!(self, Self::Album | Self::Discovery | Self::Overrides) {
             padding.left = px(16.);
         }
         let column = Column::new(key, title)
@@ -275,7 +279,9 @@ impl TableDelegate for StatusTable {
             _ => full_label.clone(),
         };
         with_tooltip(div().id(("status-column", col_ix)), full_label.to_string())
+            .debug_selector(move || format!("status-header-{}", column.spec().0))
             .w_full()
+            .when(column.numeric(), Styled::text_right)
             .min_w_0()
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
@@ -288,13 +294,17 @@ impl TableDelegate for StatusTable {
         &mut self,
         row_ix: usize,
         _: &mut Window,
-        _: &mut Context<'_, TableState<Self>>,
+        cx: &mut Context<'_, TableState<Self>>,
     ) -> Stateful<Div> {
         let pane = self.pane.clone();
         div()
             .id(("status-row", row_ix))
             .debug_selector(move || format!("status-row-{row_ix}"))
             .when(row_ix < self.rows.len(), |row| {
+                // DataTable's own striping also fills the space below the last album.
+                let row = row.when(!row_ix.is_multiple_of(2), |row| {
+                    row.bg(cx.theme().tokens.table_even)
+                });
                 // Preserve single-click inspection. Kit owns row selection and
                 // its keyboard events; moving selection alone must not load details.
                 row.on_click(move |_, _, cx| {
@@ -311,7 +321,10 @@ impl TableDelegate for StatusTable {
         cx: &mut Context<'_, TableState<Self>>,
     ) -> impl IntoElement {
         let _palette = paint_scope(cx);
-        COLUMNS[col_ix].cell(&self.rows[row_ix], cx)
+        let column = COLUMNS[col_ix];
+        column
+            .cell(&self.rows[row_ix], cx)
+            .debug_selector(move || format!("status-cell-{row_ix}-{}", column.spec().0))
     }
 
     fn row_label(&self, row_ix: usize, cx: &App) -> Option<SharedString> {

@@ -3,6 +3,7 @@
 use crate::SettingsPane;
 use crate::credentials::Service;
 use crate::search::SectionExt;
+use crate::view::FORM_WIDTH;
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, Context, Div, Entity, IntoElement, Window, div, px};
 use gpui_component::button::Button;
@@ -79,16 +80,12 @@ impl SettingsPane {
         } else {
             label.to_owned()
         })
-        .header_style(
-            &gpui::StyleRefinement::default()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .bg(cx.theme().sidebar),
-        )
+        .header_style(&gpui::StyleRefinement::default().font_weight(gpui::FontWeight::SEMIBOLD))
         .title_suffix(move |_, _| {
             visible.set(Some(section));
             gpui::Empty
         });
-        let group = SettingGroup::new();
+        let group = SettingGroup::new().max_w(FORM_WIDTH);
         let preview = tr("Preview changes throughout Studio. Apply to keep them on this computer.");
         let custom =
             |id: &'static str, render: fn(&Self, &mut Window, &mut Context<'_, Self>) -> Div| {
@@ -114,7 +111,7 @@ impl SettingsPane {
                 .icon(IconName::Network)
                 .description(self.account_description())
                 .group(
-                    group
+                    SettingGroup::new()
                         .item(custom("weibo", |pane, window, cx| {
                             pane.connection(Service::Weibo, window, cx)
                         }))
@@ -135,7 +132,7 @@ impl SettingsPane {
                         }))
                         .item(custom("cleanup", Self::cleanup))
                         .item(custom("schedule-actions", |pane, _, cx| {
-                            pane.schedule_actions(cx)
+                            pane.schedule_feedback(cx)
                         })),
                 ),
             Section::Appearance => page

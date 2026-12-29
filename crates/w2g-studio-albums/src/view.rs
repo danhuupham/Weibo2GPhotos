@@ -3,42 +3,30 @@ mod editor;
 pub(super) mod review_dialog;
 mod roster;
 
-pub(super) use controls::{album_notice_label, album_read_status, button, source_count};
+pub(super) use controls::{album_notice_label, album_read_status, button, segments, source_count};
 
+use crate::AlbumsPane;
 use crate::state::Stage;
-use crate::{AlbumsPane, ROSTER_WIDTH};
 use gpui::prelude::*;
-use gpui::{Context, Render, Role, Window, div, px};
+use gpui::{Context, Render, Role, Window, div, px, rems};
 use gpui_component::ActiveTheme as _;
-use gpui_component::group_box::GroupBox;
 use gpui_component::scroll::ScrollableElement as _;
-use w2g_studio_core::input::{COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport};
+use w2g_studio_core::input::content_viewport;
 use w2g_studio_core::theme::paint_scope;
 
 impl Render for AlbumsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
         let viewport = content_viewport(window);
-        let compact = viewport.height < px(810.) || viewport.width < px(1160.);
-        let rail = if viewport.width < px(COMPACT_RAIL_BREAKPOINT) {
-            f32::from(gpui_component::sidebar::COLLAPSED_WIDTH)
-        } else {
-            STUDIO_RAIL_WIDTH
-        };
-        let outer_x = if compact { 16. } else { 32. };
-        let cover_width =
-            (f32::from(viewport.width) - rail - ROSTER_WIDTH - outer_x - 4.).max(200.);
-        // Keep the grid budget independent of notices and confirmation.
-        let cover_height =
-            (f32::from(viewport.height) - if compact { 340. } else { 344. }).max(140.);
+        let compact = viewport.height < px(810.) || viewport.width < window.rem_size() * 73.;
         self.covers.sync_tile_focus(self.stage == Stage::Covers, cx);
         let content = match self.stage {
-            Stage::Covers => self
-                .render_covers((cover_width, cover_height), cx)
-                .into_any_element(),
-            Stage::Profile => GroupBox::new()
+            Stage::Covers => self.render_covers(compact, window, cx).into_any_element(),
+            Stage::Profile => div()
                 .id("album-profile-group")
-                .content_style(gpui::StyleRefinement::default().py_3())
+                .w_full()
+                .max_w(rems(52.))
+                .py_1()
                 .child(self.render_profile(window, cx))
                 .into_any_element(),
         };
@@ -110,6 +98,8 @@ impl Render for AlbumsPane {
                         |workspace| {
                             workspace.child(
                                 self.profile_buttons(cx)
+                                    .max_w(rems(52.))
+                                    .flex_none()
                                     .pt_2()
                                     .border_t_1()
                                     .border_color(cx.theme().border),
@@ -122,11 +112,16 @@ impl Render for AlbumsPane {
                                 || self.loading
                                 || self.covers.has_notice()
                                 || self.notice.is_some()),
-                        |workspace| workspace.child(self.render_cover_feedback(cx)),
-                    )
-                    .when(
-                        self.stage == Stage::Covers && (!self.albums.is_empty() || self.loading),
-                        |workspace| workspace.child(self.render_cover_actions(compact, window, cx)),
+                        |workspace| {
+                            if self.albums.is_empty() && !self.loading {
+                                workspace.child(
+                                    self.render_cover_feedback(cx)
+                                        .debug_selector(|| "cover-feedback-zone".into()),
+                                )
+                            } else {
+                                workspace.child(self.render_cover_actions(compact, window, cx))
+                            }
+                        },
                     ),
             )
     }

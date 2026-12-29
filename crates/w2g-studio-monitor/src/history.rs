@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Context, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px,
+    App, Context, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px, rems,
 };
 use gpui_component::{
     ActiveTheme, IconName, Selectable, Sizable,
@@ -14,6 +14,7 @@ use gpui_component::{
     h_flex,
     scroll::ScrollableElement,
     skeleton::Skeleton,
+    tag::Tag,
     v_flex,
 };
 use w2g_core::datetime::parse_stored_datetime;
@@ -27,7 +28,7 @@ use w2g_studio_core::{
     input::number,
     locale::{message, tr},
     route::StudioRoute,
-    theme::{empty_state as themed_empty_state, numeric_font_in, paint_scope},
+    theme::{card_surface, empty_state as themed_empty_state, numeric_font_in, paint_scope},
 };
 
 const REFRESH_DURING_JOB: Duration = Duration::from_secs(5);
@@ -165,19 +166,39 @@ impl HistoryEntry {
             .map_or(0, w2g_core::datetime::ArchiveTimestamp::timestamp_millis)
     }
 
-    fn summary_text(&self) -> String {
-        match &self.summary {
+    fn summary_and_counts(&self) -> (Option<String>, Vec<String>) {
+        let summary = match &self.summary {
             HistorySummary::Sync {
                 uploaded,
                 rejected,
                 failed,
-            } => message(
-                "{} uploaded · {} filtered · {} errors",
-                &[&number(*uploaded), &number(*rejected), &number(*failed)],
-            ),
+            } => {
+                return (
+                    None,
+                    vec![
+                        message("{} uploaded", &[&number(*uploaded)]),
+                        message("{} filtered", &[&number(*rejected)]),
+                        message(
+                            if *failed == 1 {
+                                "{} error"
+                            } else {
+                                "{} errors"
+                            },
+                            &[&number(*failed)],
+                        ),
+                    ],
+                );
+            }
             HistorySummary::Job(text) => text.render(tr),
             HistorySummary::Text(text) => text.clone(),
-        }
+        };
+        let counts = self
+            .counts
+            .into_iter()
+            .zip(COUNT_KEYS)
+            .filter_map(|(value, key)| value.map(|value| message(key, &[&number(value)])))
+            .collect();
+        (Some(summary), counts)
     }
 }
 
@@ -354,14 +375,7 @@ impl HistoryPane {
             Some(duration) => format!("{} · {duration}", local_db_stamp(&entry.started_at)),
             None => local_db_stamp(&entry.started_at),
         };
-        let summary = entry.summary_text();
-        let counts = entry
-            .counts
-            .into_iter()
-            .zip(COUNT_KEYS)
-            .filter_map(|(value, key)| value.map(|value| message(key, &[&number(value)])))
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let (summary, counts) = entry.summary_and_counts();
         let mode = entry.mode.as_deref().and_then(|mode| {
             // Avoid repeating "Sync sync" for standard full sync runs.
             if entry.kind == JobKind::Sync && mode.eq_ignore_ascii_case("sync") {
@@ -376,10 +390,14 @@ impl HistoryPane {
                 let key = entry.key.clone();
                 move || format!("history-run-{key}")
             })
-            .gap_1()
-            .pt_3()
-            .border_t_1()
+            .min_w_0()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .rounded_lg()
+            .border_1()
             .border_color(cx.theme().border)
+            .bg(card_surface(cx))
             .child(
                 h_flex()
                     .flex_wrap()
@@ -393,38 +411,66 @@ impl HistoryPane {
                     .when(entry.dry_run, |row| {
                         row.child(note(tr("Dry run")).font_weight(gpui::FontWeight::SEMIBOLD))
                     })
-                    .children(
-                        entry.scope.as_ref().map(|scope| {
-                            note(scope.clone()).text_color(cx.theme().muted_foreground)
-                        }),
-                    )
+                    .children(entry.scope.as_ref().map(|scope| {
+                        note(scope.clone())
+                            .min_w_0()
+                            .text_color(cx.theme().muted_foreground)
+                    }))
                     .child(
                         h_flex()
                             .id(format!("history-status-{}", entry.key))
                             .role(Role::Status)
                             .aria_label(status)
-                            .text_sm()
+                            .rounded_full()
+                            .bg(color.opacity(0.12))
+                            .px_2()
+                            .py_0p5()
+                            .text_xs()
+                            .whitespace_nowrap()
                             .gap_1p5()
-                            .child(div().size_2().rounded_full().bg(color))
+                            .child(div().flex_none().size_2().rounded_full().bg(color))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(status),
                     )
-                    .child(div().flex_1())
                     .child(numeric_font_in(
-                        note(time).text_color(cx.theme().muted_foreground),
+                        note(time)
+                            .ml_auto()
+                            .whitespace_nowrap()
+                            .text_color(cx.theme().muted_foreground),
                         cx,
                     )),
             )
             .children(
-                visible_summary(&summary, entry.error.as_deref()).map(|summary| {
-                    numeric_font_in(
-                        note(gpui::Text::new("summary".into(), summary.to_owned().into())),
-                        cx,
-                    )
-                }),
+                summary
+                    .as_deref()
+                    .and_then(|text| visible_summary(text, entry.error.as_deref()))
+                    .map(|summary| {
+                        numeric_font_in(
+                            note(gpui::Text::new("summary".into(), summary.to_owned().into())),
+                            cx,
+                        )
+                    }),
             );
         if !counts.is_empty() {
-            row = row.child(note(counts).text_color(cx.theme().muted_foreground));
+            // Present the chips as a single accessible summary, as before.
+            let metrics = h_flex()
+                .id(if summary.is_some() {
+                    "counts"
+                } else {
+                    "summary"
+                })
+                .role(Role::Label)
+                .aria_value(counts.join(" · "))
+                .flex_wrap()
+                .gap_1p5()
+                .children(counts.into_iter().map(|label| {
+                    Tag::secondary()
+                        .px_2()
+                        .py_0p5()
+                        .whitespace_nowrap()
+                        .child(label)
+                }));
+            row = row.child(numeric_font_in(metrics, cx));
         }
         if let Some(error) = &entry.error {
             row = row.child(Self::entry_error_section(entry, error, open, entity, cx));
@@ -582,6 +628,9 @@ impl Render for HistoryPane {
             .child(
                 v_flex()
                     .id("history-content")
+                    .w_full()
+                    .max_w(rems(68.))
+                    .mx_auto()
                     .gap_4()
                     .px_5()
                     .pt_4()
@@ -605,7 +654,11 @@ impl Render for HistoryPane {
                                     div()
                                         .text_sm()
                                         .text_color(cx.theme().muted_foreground)
-                                        .child(message("Last {} runs", &[&n])),
+                                        .child(if n == 1 {
+                                            tr("1 run").to_owned()
+                                        } else {
+                                            message("Last {} runs", &[&n])
+                                        }),
                                     cx,
                                 ))
                             }),
@@ -750,6 +803,24 @@ mod tests {
     }
 
     #[test]
+    fn history_metrics_distinguish_one_error_and_unknown_counts() {
+        let mut sync = sync_run(1, "2026-12-23 10:00:00");
+        sync.photos_uploaded = 1234;
+        for (failed, label) in [(0, "0 errors"), (1, "1 error"), (2, "2 errors")] {
+            sync.photos_failed = failed;
+            let (summary, counts) = HistoryEntry::from_sync(&sync).summary_and_counts();
+            assert!(summary.is_none());
+            assert_eq!(counts, ["1,234 uploaded", "0 filtered", label]);
+        }
+        let mut job = job_run(2, "search_and_trash", "2026-12-23 11:00:00");
+        job.processed = Some(1234);
+        job.failed = Some(0);
+        let (summary, counts) = HistoryEntry::from_job(&job).unwrap().summary_and_counts();
+        assert_eq!(summary.as_deref(), Some("done"));
+        assert_eq!(counts, ["Processed: 1,234", "Failed: 0"]);
+    }
+
+    #[test]
     fn a_summary_that_repeats_the_error_stays_collapsed() {
         let diagnostic = "provider said 403 with a private path";
         assert_eq!(visible_summary(diagnostic, Some(diagnostic)), None);
@@ -802,6 +873,11 @@ mod tests {
             assert!(nodes.values().any(|node| {
                 node["aria"]["role"] == "Heading" && node["aria"]["label"] == "Run history"
             }));
+            assert!(
+                nodes
+                    .values()
+                    .any(|node| node["aria"]["value"] == "23 uploaded · 5 filtered · 1 error")
+            );
             assert_eq!(
                 nodes.values().any(|node| {
                     node["aria"]["label"] == DIAGNOSTIC || node["aria"]["value"] == DIAGNOSTIC
@@ -810,6 +886,10 @@ mod tests {
             );
         };
         assert_tree(cx, false);
+        let run = cx
+            .debug_bounds("history-run-sync-18")
+            .expect("latest run card");
+        assert!(run.size.width <= cx.update(|window, _| window.rem_size() * 68.));
         for expanded in [true, false] {
             let toggle = cx
                 .debug_bounds("history-error-sync-18")

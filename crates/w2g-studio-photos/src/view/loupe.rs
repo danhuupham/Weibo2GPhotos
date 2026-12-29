@@ -6,22 +6,20 @@ use gpui::{
     Role, SharedString, Stateful, Window, div, img, px,
 };
 use gpui_component::alert::Alert;
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::description_list::{DescriptionItem, DescriptionList};
 use gpui_component::dialog::{Dialog, DialogEntrance};
-use gpui_component::kbd::Kbd;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::skeleton::Skeleton;
-use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _};
+use gpui_component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex};
 use std::sync::Arc;
 use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 use w2g_db::queries::PhotoDetail;
 use w2g_studio_core::input::{content_viewport, number};
 use w2g_studio_core::locale::{message, tr};
-use w2g_studio_core::theme::{eyebrow, paint_scope};
+use w2g_studio_core::theme::{eyebrow, paint_scope, recessed_well_surface};
 
 pub(super) const LOUPE_IMAGE_FIT: ObjectFit = ObjectFit::Contain;
-const LOUPE_STATUS_HEIGHT: f32 = 26.;
 pub const LOUPE_WELL_SELECTOR: &str = "photos-loupe-well";
 pub const LOUPE_IMAGE_SELECTOR: &str = "photos-loupe-image";
 pub const LOUPE_WELL_LOADING_SELECTOR: &str = "photos-loupe-well-loading";
@@ -47,19 +45,22 @@ impl PhotosPane {
         let Some((uid, pid)) = self.loupe.target.as_ref() else {
             return dialog;
         };
-        let title = self
+        let title: SharedString = self
             .loupe
             .detail
             .as_ref()
-            .and_then(|detail| detail.item.filename.clone())
-            .unwrap_or_else(|| format!("{uid} / {pid}"));
-        let nav = [(-1, tr("Previous"), "←"), (1, tr("Next"), "→")];
+            .and_then(|detail| detail.item.filename.as_deref())
+            .filter(|filename| !filename.trim().is_empty())
+            .map_or_else(|| format!("{uid} / {pid}"), str::to_owned)
+            .into();
+        let pane = cx.weak_entity();
         let viewport = content_viewport(window);
-        let max_height = (f32::from(viewport.height) * 0.78).max(180.);
-        let dialog_width = (viewport.width - px(48.)).clamp(px(560.), px(1100.));
+        let dialog_width = (viewport.width - window.rem_size() * 3.).min(px(1100.));
         dialog
             .title(tr("Photo preview"))
             .w(dialog_width)
+            .h(viewport.height * 0.8)
+            .p_4()
             .centered()
             .entrance(DialogEntrance::None)
             .close_button(false)
@@ -73,63 +74,96 @@ impl PhotosPane {
                     false
                 }
             })
+            // Kit 1.1 derives the dialog name only from a plain title. Fill the
+            // title and body slots together so the filename is the sole visible heading.
+            .content(move |content, _, app| {
+                let Some(pane) = pane.upgrade() else {
+                    return content;
+                };
+                let _palette = paint_scope(app);
+                content
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .py_1()
+                    .bg(app.theme().background)
+                    .child(pane.update(app, |pane, cx| pane.loupe_content(title.clone(), cx)))
+            })
+    }
+
+    fn loupe_content(&self, title: SharedString, cx: &mut Context<'_, Self>) -> Stateful<Div> {
+        let nav = [(-1, tr("Previous"), "←"), (1, tr("Next"), "→")];
+        div()
+            .id("photo-loupe")
+            .track_focus(&self.loupe_focus)
+            .key_context("StudioPhotoDialog")
+            .on_key_down(cx.listener(Self::loupe_key))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
             .child(
-                div()
-                    .id("photo-loupe")
-                    .track_focus(&self.loupe_focus)
-                    .key_context("StudioPhotoDialog")
-                    .on_key_down(cx.listener(Self::loupe_key))
-                    .flex()
-                    .flex_col()
+                h_flex()
                     .gap_2()
-                    .w_full()
-                    .min_w_0()
+                    .flex_none()
                     .child(
-                        row()
-                            .justify_between()
-                            .child(
-                                div().flex().flex_col().flex_1().min_w_0().gap_1().child(
-                                    div()
-                                        .id("photos-loupe-title")
-                                        .role(Role::Heading)
-                                        .aria_label(title.clone())
-                                        .text_xl()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .truncate()
-                                        .child(title),
-                                ),
-                            )
-                            .child(
-                                row()
-                                    .children(nav.into_iter().enumerate().map(
-                                        |(index, (delta, label, key))| {
-                                            let enabled = self.neighbour(delta).is_some();
-                                            Button::new(("photos-loupe-nav", index))
-                                                .label(label)
-                                                .accessibility_label(format!("{label} ({key})"))
-                                                .child(Kbd::label(key).outline())
-                                                .disabled(!enabled)
-                                                .when(enabled, |el| {
-                                                    el.on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.step_loupe(delta, window, cx);
-                                                        },
-                                                    ))
-                                                })
-                                        },
-                                    ))
-                                    .child(
-                                        Button::new("photos-loupe-close")
-                                            .label(tr("Close"))
-                                            .debug_selector(|| "photos-loupe-close".to_owned())
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.dismiss_loupe(window, cx);
-                                            })),
-                                    ),
-                            ),
+                        div()
+                            .id("photos-loupe-title")
+                            .debug_selector(|| "photos-loupe-title".to_owned())
+                            .role(Role::Heading)
+                            .aria_label(title.clone())
+                            .tooltip({
+                                let title = title.clone();
+                                move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(title.clone())
+                                        .build(window, cx)
+                                }
+                            })
+                            .flex_1()
+                            .min_w_0()
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_height(gpui::relative(1.25))
+                            .truncate()
+                            .child(title),
                     )
-                    .child(self.loupe_body(max_height - 70., cx)),
+                    .children(
+                        nav.into_iter()
+                            .enumerate()
+                            .map(|(index, (delta, label, key))| {
+                                let enabled = self.neighbour(delta).is_some();
+                                Button::new(("photos-loupe-nav", index))
+                                    .label(label)
+                                    .accessibility_label(format!("{label} ({key})"))
+                                    .debug_selector(|| format!("kbd:{key}"))
+                                    .when_else(
+                                        delta < 0,
+                                        |button| button.icon(IconName::ArrowLeft),
+                                        |button| {
+                                            button.child(Icon::new(IconName::ArrowRight).size_4())
+                                        },
+                                    )
+                                    .disabled(!enabled)
+                                    .when(enabled, |el| {
+                                        el.on_click(cx.listener(move |this, _, window, cx| {
+                                            this.step_loupe(delta, window, cx);
+                                        }))
+                                    })
+                            }),
+                    )
+                    .child(
+                        Button::new("photos-loupe-close")
+                            .icon(IconName::Close)
+                            .label(tr("Close"))
+                            .debug_selector(|| "photos-loupe-close".to_owned())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.dismiss_loupe(window, cx);
+                            })),
+                    ),
             )
+            .child(self.loupe_body(cx))
     }
 
     fn loupe_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -144,7 +178,7 @@ impl PhotosPane {
         }
     }
 
-    fn loupe_body(&self, height: f32, cx: &mut Context<'_, Self>) -> Div {
+    fn loupe_body(&self, cx: &mut Context<'_, Self>) -> Div {
         let detail = self.loupe.detail.as_ref();
         let preview = self
             .loupe
@@ -168,24 +202,19 @@ impl PhotosPane {
             .flex()
             .gap_3()
             .min_h_0()
-            .h(px(height))
+            .flex_1()
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(loupe_media_well(
-                        preview,
-                        height - LOUPE_STATUS_HEIGHT,
-                        loading_label.is_some(),
-                        cx,
-                    ))
+                    .child(loupe_media_well(preview, loading_label.is_some(), cx))
                     .child(
                         div()
                             .id("photos-loupe-preview-status")
                             .role(Role::Status)
-                            .h(px(LOUPE_STATUS_HEIGHT))
+                            .h_6()
                             .flex_none()
                             .flex()
                             .items_center()
@@ -217,7 +246,8 @@ impl PhotosPane {
             .child(
                 div()
                     .relative()
-                    .w(px(320.))
+                    .w(gpui::rems(20.))
+                    .max_w(gpui::relative(0.58))
                     .h_full()
                     .flex_none()
                     .child(self.loupe_details(detail, cx))
@@ -242,7 +272,8 @@ impl PhotosPane {
             .size_full()
             .pl_2()
             .pr_4()
-            .py_1()
+            .pt_1()
+            .pb_3()
             .child(eyebrow(tr("LOCAL RECORD"), cx));
         let Some(detail) = detail else {
             return if let Some(error) = &self.loupe.error {
@@ -320,23 +351,19 @@ impl PhotosPane {
                 div()
                     .flex()
                     .flex_col()
+                    .flex_none()
                     .gap_2()
                     .when_some(self.loupe.cover_result.as_ref(), |row, outcome| {
                         row.child(gpui::text!(outcome.text()))
                     })
-                    .child(ledger_metadata(detail)),
+                    .child(ledger_metadata(detail, cx)),
             )
             .children(ledger_copy_rows(detail, &scroll.copies, cx))
             .children(ledger_tail(detail, cx))
     }
 }
 
-fn loupe_media_well(
-    preview: Option<&Arc<gpui::RenderImage>>,
-    height: f32,
-    loading: bool,
-    cx: &App,
-) -> Div {
+fn loupe_media_well(preview: Option<&Arc<gpui::RenderImage>>, loading: bool, cx: &App) -> Div {
     let image = preview.map(|image| {
         // Pin the loaded child to this viewport before Contain uses the source ratio.
         // An in-flow Img can acquire its intrinsic ratio and overflow the well.
@@ -351,12 +378,13 @@ fn loupe_media_well(
     });
     div()
         .relative()
-        .h(px(height))
+        .flex_1()
+        .min_h_0()
         .border_1()
         .border_color(cx.theme().border)
         .rounded_lg()
         .overflow_hidden()
-        .bg(cx.theme().muted)
+        .bg(recessed_well_surface(cx))
         .debug_selector(|| LOUPE_WELL_SELECTOR.to_owned())
         .children(image)
         .when(loading && preview.is_none(), |well| {
@@ -372,7 +400,7 @@ fn loupe_media_well(
         })
 }
 
-fn ledger_metadata(detail: &PhotoDetail) -> DescriptionList {
+fn ledger_metadata(detail: &PhotoDetail, cx: &App) -> DescriptionList {
     let p = &detail.item;
     let none = "—";
     let metadata = vec![
@@ -445,6 +473,7 @@ fn ledger_metadata(detail: &PhotoDetail) -> DescriptionList {
         ),
     ];
     DescriptionList::horizontal()
+        .bordered(false)
         .columns(1)
         .label_width(gpui::relative(0.40))
         .small()
@@ -454,10 +483,22 @@ fn ledger_metadata(detail: &PhotoDetail) -> DescriptionList {
                 .enumerate()
                 .map(|(index, (label, value))| {
                     DescriptionItem::new(
-                        gpui::text!(id = ("loupe-metadata-label", index), label).into_any_element(),
+                        div()
+                            .py_0p5()
+                            .pr_2()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(gpui::text!(id = ("loupe-metadata-label", index), label))
+                            .into_any_element(),
                     )
                     .value(
-                        gpui::text!(id = ("loupe-metadata-value", index), value).into_any_element(),
+                        div()
+                            .py_0p5()
+                            .text_sm()
+                            .when(value == none, |el| {
+                                el.text_color(cx.theme().muted_foreground)
+                            })
+                            .child(gpui::text!(id = ("loupe-metadata-value", index), value))
+                            .into_any_element(),
                     )
                 }),
         )
@@ -482,6 +523,8 @@ fn ledger_copy_rows(
         let value = value?.clone();
         Some(
             Button::new(SharedString::from(format!("photos-copy-{label}")))
+                .small()
+                .ghost()
                 .w_full()
                 .icon(IconName::Copy)
                 .track_focus(handle)

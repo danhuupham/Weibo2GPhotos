@@ -4,6 +4,7 @@ use crate::view::{button, note, warning};
 use crate::{DEFAULT_FONT_LABEL, RESET_STYLE_LABEL, SettingsPane};
 use gpui::prelude::*;
 use gpui::{Context, Div, Entity, Window, div};
+use gpui_component::button::ButtonVariants;
 use gpui_component::select::{Select, SelectState};
 use gpui_component::setting::{SettingField, SettingGroup, SettingItem};
 use gpui_component::{ActiveTheme, h_flex, v_flex};
@@ -42,11 +43,8 @@ impl SettingsPane {
                     cx.theme().muted_foreground,
                 )
             } else {
-                (tr("Ready").to_owned(), cx.theme().muted_foreground)
+                (String::new(), cx.theme().muted_foreground)
             };
-            let can_save = self.general_dirty() && self.general_flags_editable();
-            let can_revert = (self.general_dirty() || self.general_error.is_some())
-                && self.saving_settings.is_none();
             result
                 .child(
                     v_flex().gap_2().items_start()
@@ -71,32 +69,9 @@ impl SettingsPane {
                                 )),
                         ),
                 )
-                .child(
-                    h_flex().gap_2()
-                        .flex_wrap()
-                        .child(
-                            button(
-                                "save-general",
-                                tr("Save General"),
-                                can_save,
-                                cx.listener(|this, _, window, cx| this.save_general(window, cx)),
-                            )
-                            .map(w2g_studio_core::theme::save_shortcut)
-                            .debug_selector(|| "settings-save-general".into()),
-                        )
-                        .child(
-                            button(
-                                "revert-general",
-                                tr("Revert Draft"),
-                                can_revert,
-                                cx.listener(|this, _, _, cx| this.revert_general(cx)),
-                            )
-                            .debug_selector(|| "settings-revert-general".into()),
-                        ),
-                )
-                .child(
-                    note(gpui::text!(id = "settings-general-status", status), cx).text_color(color),
-                )
+                .when(!status.is_empty(), |card| {
+                    card.child(note(gpui::text!(id = "settings-general-status", status), cx).text_color(color))
+                })
                 .when(unavailable && self.general_error.is_some(), |card| {
                     card.child(warning(
                         gpui::text!(
@@ -119,6 +94,35 @@ impl SettingsPane {
 }
 
 impl SettingsPane {
+    pub(super) fn general_actions(&self, inert: bool, cx: &Context<'_, Self>) -> Div {
+        let can_save = !inert && self.general_dirty() && self.general_flags_editable();
+        let can_revert = !inert
+            && (self.general_dirty() || self.general_error.is_some())
+            && self.saving_settings.is_none();
+        h_flex()
+            .gap_2()
+            .child(
+                button(
+                    "save-general",
+                    tr("Save General"),
+                    can_save,
+                    cx.listener(|this, _, window, cx| this.save_general(window, cx)),
+                )
+                .primary()
+                .map(w2g_studio_core::theme::save_shortcut)
+                .debug_selector(|| "settings-save-general".into()),
+            )
+            .child(
+                button(
+                    "revert-general",
+                    tr("Revert Draft"),
+                    can_revert,
+                    cx.listener(|this, _, _, cx| this.revert_general(cx)),
+                )
+                .debug_selector(|| "settings-revert-general".into()),
+            )
+    }
+
     pub(crate) fn appearance(&self, modal_inert: bool, cx: &Context<'_, Self>) -> SettingGroup {
         let pane = cx.entity();
         let reset = pane.clone();
@@ -200,7 +204,9 @@ impl SettingsPane {
             })
             .id("reset"),
         ];
-        SettingGroup::new().items(items.map(|item| item.keywords(Section::Appearance.keywords())))
+        SettingGroup::new()
+            .max_w(gpui::rems(36.))
+            .items(items.map(|item| item.keywords(Section::Appearance.keywords())))
     }
 }
 
@@ -216,7 +222,7 @@ pub(crate) fn picker<D: gpui_component::select::SelectDelegate + 'static>(
         title,
         SettingField::render(move |_, window, cx| {
             div()
-                .w_48()
+                .w(gpui::rems(15.))
                 .max_w_full()
                 .debug_selector(move || id.to_owned())
                 .child(

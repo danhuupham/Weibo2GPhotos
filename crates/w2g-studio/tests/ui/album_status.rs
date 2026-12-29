@@ -57,6 +57,7 @@ fn kit_status_uses_one_virtual_grid_with_full_labels_in_the_compact_studio(
         );
         assert_eq!(snap.horizontal_max_x, px(0.));
     });
+    assert_numeric_column_edges(cx);
     assert!(cx.debug_bounds("status-row-559").is_none());
     let row = cx
         .debug_bounds("status-row-2")
@@ -103,6 +104,7 @@ fn kit_status_uses_one_virtual_grid_with_full_labels_in_the_compact_studio(
     for (width, height) in [(1024., 768.), (1600., 900.), (960., 560.)] {
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
+        assert_numeric_column_edges(cx);
         pane.read_with(cx, |pane, app| {
             let snap = pane.test_snapshot(app);
             assert_eq!(
@@ -118,5 +120,57 @@ fn kit_status_uses_one_virtual_grid_with_full_labels_in_the_compact_studio(
                 snap.col_widths_sum
             );
         });
+    }
+}
+
+#[cfg(feature = "studio-demo")]
+#[gpui::test]
+fn short_status_table_leaves_empty_space_unstriped_and_elevates_the_drawer(
+    cx: &mut TestAppContext,
+) {
+    use w2g_db::demo::{self, Scenario};
+    use w2g_studio_core::theme;
+
+    let temp = tempfile::tempdir().expect("isolated demo home");
+    let path = temp.path().join("demo.sqlite3");
+    demo::create(&path, Scenario::Errors, jiff::Timestamp::now()).expect("seed eight albums");
+    let runtime = DesktopRuntime::demo(temp.path(), Scenario::Errors);
+    cx.update(theme::init_kit);
+    let (_, cx) = cx.add_window_view(|window, cx| AlbumStatusPane::new(runtime, window, cx));
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    cx.run_until_parked();
+    let last = cx.debug_bounds("status-row-7").expect("last album");
+    let grid = cx
+        .debug_bounds("album-status-roster")
+        .expect("table viewport");
+    assert!(last.bottom() + last.size.height < grid.bottom());
+    assert!(cx.debug_bounds("table-filler:8").is_none());
+
+    cx.simulate_click(last.center(), Modifiers::default());
+    cx.run_until_parked();
+    let header = cx
+        .debug_bounds("status-destination-header")
+        .expect("destination drawer");
+    cx.update(|window, app| {
+        let center = header.center().scale(window.scale_factor());
+        assert!(window.painted_quads().iter().any(|quad| {
+            quad.background.as_solid() == Some(theme::card_surface(app))
+                && quad.bounds.contains(&center)
+                && quad.content_mask.bounds.contains(&center)
+        }));
+    });
+}
+
+fn assert_numeric_column_edges(cx: &mut gpui::VisualTestContext) {
+    for (header, value) in [
+        ("status-header-accounts", "status-cell-2-accounts"),
+        ("status-header-uploaded", "status-cell-2-uploaded"),
+        ("status-header-pending", "status-cell-2-pending"),
+        ("status-header-posts", "status-cell-2-posts"),
+        ("status-header-covers", "status-cell-2-covers"),
+    ] {
+        let heading = cx.debug_bounds(header).expect(header);
+        let cell = cx.debug_bounds(value).expect(value);
+        assert_eq!(heading.right(), cell.right(), "{header} and {value}");
     }
 }
