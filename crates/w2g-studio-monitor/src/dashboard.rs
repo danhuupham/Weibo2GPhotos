@@ -99,6 +99,8 @@ pub struct DashboardPane {
     runtime: DesktopRuntime,
     pub app: Option<AppStateDto>,
     cache: Option<DashboardState>,
+    hydrated_epoch: u64,
+    hovered_metric: Option<usize>,
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
     pub overview: Option<Arc<OverviewPayload>>,
     #[cfg(not(all(debug_assertions, feature = "gpui-ui-test")))]
@@ -158,6 +160,8 @@ impl DashboardPane {
             runtime,
             app: None,
             cache,
+            hydrated_epoch: 0,
+            hovered_metric: None,
             overview: None,
             overview_error: None,
             state_task: None,

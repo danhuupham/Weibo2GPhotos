@@ -253,6 +253,32 @@ impl AlbumsPane {
             && self.confirmation.is_none()
     }
 
+    pub(super) fn profile_notice(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<super::MotionOffset> {
+        let notice = self
+            .notice
+            .as_ref()
+            .filter(|_| self.stage == Stage::Profile)?;
+        let (color, label) = super::album_notice_label(notice, cx);
+        Some(super::notice_entrance(
+            "album-profile-notice",
+            div()
+                .id("album-profile-notice")
+                .debug_selector(|| "album-profile-notice".into())
+                .role(gpui::Role::Status)
+                .aria_label(label.clone())
+                .flex_none()
+                .text_sm()
+                .text_color(color)
+                .child(label),
+            window,
+            cx,
+        ))
+    }
+
     pub(crate) fn profile_buttons(&self, cx: &mut Context<'_, Self>) -> Div {
         let save = button(
             "save-profile",

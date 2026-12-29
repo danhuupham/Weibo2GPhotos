@@ -144,19 +144,29 @@ impl StudioRoot {
     pub fn open_discard(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.invalidate_workspace_actions(cx);
         let owner = cx.weak_entity();
+        // Two reviews can overlap visually while the older one fades out.
+        self.discard_keep_focus = cx.focus_handle().tab_stop(true);
         let keep = self.discard_keep_focus.clone();
+        let discard = cx.focus_handle().tab_stop(true);
         let host = Rc::new(OnceCell::<FocusHandle>::new());
         let actual_host = Rc::clone(&host);
         let identity = Rc::new(OnceCell::<DialogId>::new());
         let actual_id = Rc::clone(&identity);
-        let closing = self.close_review.is_some();
+        let _locale = paint_scope(cx);
+        let title = tr("Discard unsaved changes?");
+        let message = tr("Your edits in this work area have not been saved.");
+        let discard_label = if self.close_review.is_some() {
+            tr("Discard changes and close")
+        } else {
+            tr("Discard changes")
+        };
+        let labels = [tr("Keep editing"), discard_label];
         let id = window.open_dialog(cx, move |dialog, window, cx| {
-            let _locale = paint_scope(cx);
             let dialog = dialog
-                .title(tr("Discard unsaved changes?"))
+                .title(title)
                 .centered()
                 .w(px(540.))
-                .entrance(DialogEntrance::None)
+                .entrance(DialogEntrance::FadeSlide)
                 .overlay_closable(true)
                 .close_button(false)
                 // The host's unclaimed Enter cannot authorize a destructive
@@ -176,16 +186,8 @@ impl StudioRoot {
                 keep.focus(window, cx);
             }
             let footer = owner
-                .update(cx, |root, cx| {
-                    discard_footer(
-                        id,
-                        closing,
-                        &root.discard_keep_focus,
-                        &root.discard_action_focus,
-                        window,
-                        cx,
-                    )
-                    .into_any_element()
+                .update(cx, |_, cx| {
+                    discard_footer(id, labels, &keep, &discard, window, cx).into_any_element()
                 })
                 .unwrap_or_else(|_| gpui::Empty.into_any_element());
             let cancel_owner = owner.clone();
@@ -200,10 +202,10 @@ impl StudioRoot {
                         .id("discard-confirmation-content")
                         .debug_selector(|| "discard-confirmation-content".into())
                         .role(Role::Group)
-                        .aria_label(tr("Your edits in this work area have not been saved."))
+                        .aria_label(message)
                         .w_full()
                         .gap_3()
-                        .child(tr("Your edits in this work area have not been saved."))
+                        .child(message)
                         .child(footer),
                 )
         });
@@ -215,6 +217,7 @@ impl StudioRoot {
         if let Some(focus) = window.focused(cx) {
             let _ = host.set(focus);
         }
+        self.discard_keep_focus.focus(window, cx);
         self.project_notices(window, cx);
     }
 
@@ -280,24 +283,19 @@ impl StudioRoot {
 
 fn discard_footer(
     dialog: DialogId,
-    closing: bool,
+    [keep_label, discard_label]: [&'static str; 2],
     keep_focus: &FocusHandle,
     discard_focus: &FocusHandle,
     window: &Window,
     cx: &Context<'_, StudioRoot>,
 ) -> impl IntoElement {
-    let discard_label = if closing {
-        tr("Discard changes and close")
-    } else {
-        tr("Discard changes")
-    };
     h_flex()
         .flex_wrap()
         .justify_end()
         .gap_3()
         .child(discard_button(
             "keep-editing",
-            tr("Keep editing"),
+            keep_label,
             keep_focus,
             window,
             cx,

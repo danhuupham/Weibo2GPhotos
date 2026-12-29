@@ -131,6 +131,41 @@ async fn open_status_window(
 }
 
 #[gpui::test]
+async fn album_stagger_stops_at_sixteen_and_does_not_restart_on_refresh(cx: &mut TestAppContext) {
+    use super::tick;
+    let reader = Arc::new(Fixture::default());
+    let window = open_fixture(cx, reader.clone()).await.unwrap();
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_resize(size(px(1280.), px(1100.)));
+    cx.run_until_parked();
+    let cells = |cx: &mut VisualTestContext| {
+        [
+            "status-cell-0-album",
+            "status-cell-15-album",
+            "status-cell-16-album",
+        ]
+        .map(|id| cx.debug_bounds(id).expect("visible album name").top())
+    };
+    let start = cells(&mut cx);
+    assert!(tick(&mut cx, 150) > 0);
+    let mid = cells(&mut cx);
+    assert!(mid[0] < start[0]);
+    assert_eq!(mid[1..], start[1..]);
+    assert!(tick(&mut cx, 330) > 0);
+    let settled = cells(&mut cx);
+    assert_eq!(settled[0], mid[0]);
+    assert!(settled[1] < start[1]);
+    assert_eq!(settled[2], start[2]);
+    assert_eq!(tick(&mut cx, 500), 0);
+    assert_eq!(reader.reads.load(Ordering::Relaxed), 1);
+    cx.simulate_keystrokes("f5");
+    cx.run_until_parked();
+    assert_eq!(reader.reads.load(Ordering::Relaxed), 2);
+    assert_eq!(cells(&mut cx), settled);
+    assert_eq!(tick(&mut cx, 500), 0);
+}
+
+#[gpui::test]
 async fn keys_select_inspect_retry_and_close_in_virtualized_status(cx: &mut TestAppContext) {
     let window = open_fixture(cx, Arc::new(Fixture::default()))
         .await

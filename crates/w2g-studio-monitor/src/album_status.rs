@@ -53,6 +53,7 @@ pub struct AlbumStatusPane {
     pub(crate) table: Entity<TableState<StatusTable>>,
     _table_events: Subscription,
     pub(crate) value: Snapshot,
+    entrance: crate::entrance::ListEntrance,
     pub(crate) loading: bool,
     pub(crate) error: Option<String>,
     pub(crate) selected: usize,

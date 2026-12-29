@@ -149,6 +149,11 @@ cannot carry a discard into the next confirmation. Discard, album review,
 photo viewer navigation and launcher actions check Kit's active dialog ID so
 a queued action cannot reach through a newer dialog.
 
+Quick Launcher, Discard, album reviews, the photo viewer, Inspect sync plan,
+Force stop and both sign-in flows use Kit's `FadeSlide` entrance and exit.
+Dismissal releases modal input immediately. A closing viewer retains its last
+image until the exit finishes, even if another photo opens in the meantime.
+
 Quick Launcher hosts command search in a separate Kit dialog over the live workspace,
 dismisses on Escape or a backdrop click, and routes to the selected workspace
 or album; its sync actions use the same runtime as the visible controls. If you
@@ -167,9 +172,13 @@ Activity starts with running jobs and indicates when Studio is idle or locked.
 The latest result stays with the job list. Separate panels show scheduled
 runs and quick actions. The sheet scales with text size. It lists accepted
 jobs from the Dashboard snapshot. The toolbar's **Activity** button shows a
-dot for an active sync or maintenance job and a warning icon when another
-process owns the library lock. **Refresh status** and **Copy diagnostics** stay
-in the footer while the job list scrolls. The report
+dot for running jobs or Live Feed Watch and a warning icon when another
+process owns the library lock. A healthy watch between checks (`Watching`)
+shows a steady dot. Only active sync or maintenance jobs and a valid, enabled
+watch in `Polling` or `Syncing` pulse. GPUI animates the halo in the scene at
+up to 24 frames per second without rebuilding the workspace.
+**Refresh status** and **Copy diagnostics** stay in the footer while the job
+list scrolls. The report
 includes job and connection states, version, platform and known counts.
 It excludes raw errors, progress messages, paths, identifiers and names.
 See [job lanes](operations.md#window-tray-and-job-lanes).
@@ -208,8 +217,9 @@ over a bar to inspect its count. Assistive technology can read every plotted
 slot without hover.
 Refreshing an already loaded chart range keeps its previous counts and chart
 visible. A small indicator beside the chart title marks the refresh; an
-unchanged status poll does not show it. A range with no cached overview uses
-loading placeholders while its data is read.
+unchanged status poll does not show it. Switching to an uncached range keeps
+the library totals and photo status visible while placeholders replace only
+the chart and its range total.
 **Photo status** shows the whole library across all chart ranges. Each row
 shows a count and its percentage of **Total photos**. The ring grows into the
 space beside the total without crowding the rows. Hovering over a segment
@@ -244,7 +254,9 @@ Click the group heading or press Enter or Space on it to show photo details
 beside the available actions. Review eligible retries before dispatch.
 Read the result before widening the selection. Complete sync and maintenance run history lives in
 **History**. **Retry…** queues one failed photo after confirmation. A stale
-failure or an item with upload progress cannot be requeued here.
+failure or an item with upload progress cannot be requeued here. Collapsing a
+group immediately removes its actions from keyboard and pointer navigation,
+even while the details are still sliding out.
 
 #### History
 
@@ -259,7 +271,10 @@ it removes the diagnostic from both the view and the accessibility tree.
 Translatable job summaries follow the current UI language.
 The database retains the newest 500 Studio jobs, including previews and sync
 jobs that fail before creating a sync record. Once a sync record exists, it
-supplies the only history row for that run.
+supplies the only history row for that run. An unfinished sync shows
+**Running** only when its database `run_id` matches the active worker's
+reported `run_id`. Until the worker has a run ID, older unfinished rows stay
+**Unfinished** regardless of their local start times.
 
 #### Photos
 
@@ -298,8 +313,10 @@ selection border; its tile and controls keep the same size.
 The preview is a Kit dialog with the filename and navigation controls in one
 header. Its recessed image area sits beside a scrollable metadata panel with
 independent Copy commands. The thumbnail and full preview share the same
-centered frame when only raster rounding differs. Left/Right and the viewer's
-Previous/Next buttons continue across page boundaries and stop at the ends
+centered frame when only raster rounding differs. The full preview fades in
+over the thumbnail. Left/Right and the viewer's Previous/Next buttons slide
+the photo and details in the direction of travel without resizing the dialog.
+They continue across page boundaries and stop at the ends
 of the filtered results. If a resize changes the page size mid-turn, the
 viewer keeps the requested photo's position in the filtered results. Closing
 or replacing the viewer or changing filters cancels the pending turn.
@@ -448,8 +465,8 @@ diagnostics report as Activity.
 **Language** picker, marking unsaved previews together. Ctrl/Cmd+S
 saves only the displayed page. Empty results and **Accounts** never submit a
 draft. Credential fields stay masked and require explicit per-service actions.
-Notifications use the Kit window stack, not a row below the page. They do
-not change the workspace layout or send system notifications. A newer
+Kit's native `Notification` stack owns receipt entrances and exits. Receipts
+do not change the workspace layout or send system notifications. A newer
 receipt from the same source replaces its predecessor. Read longer messages
 by scrolling the message body; use **Dismiss** to clear a receipt. Settings
 receipts appear only in Settings, and photo receipts are hidden immediately
@@ -484,15 +501,32 @@ Select **Apply appearance and language** (or press Ctrl/Cmd+S on **Appearance
 restore the last saved values.
 Resetting appearance defaults does not reset the selected language.
 
-Switching to Issues, History, or Settings briefly accents the toolbar divider
-beneath the new heading. The destination, hit targets, and focus change
-immediately. The cue uses Kit's fast motion token (120 ms by default) in four
-steps. Dashboard, Photos, and both Albums tabs keep their immediate selected
-state with no extra animation wake; GPUI's uncached workspace layout would
-otherwise redraw a full chart, gallery, or roster at each step. Refreshing
-does not restart a cue. **Reduce motion** suppresses it, including an
-in-flight transition. Kit continues to own tab indicators, switches, dialogs,
-sheets, and loading feedback.
+All six workspaces and both Albums tabs share a directional slide and a
+brief expanding, fading accent beneath the heading (180 ms by default).
+Navigation changes the destination and focus immediately; the content and
+its hit targets travel together without changing scroll positions or selection.
+Refresh does not restart the transition. Spring indicators follow the active
+row in the main and Settings sidebars. Issue details can reverse direction
+mid-reveal. Kit owns tab indicators, switches, sheets and loading feedback.
+
+Entrances are bounded to the visible page: at most 20 photo or cover tiles,
+16 list rows, 12 launcher results and eight Activity sections stagger in.
+Decoded thumbnails fade in without another fetch. Selection actions use a
+fixed slot beside the pager, and picking a cover briefly highlights its tile.
+Dashboard cards arrive in sequence; Kit raises the upload bars and sweeps the
+photo status ring. Changing the range replays only the bars, not the cards
+or panels.
+Animation frames never request a new database page or CDN image.
+
+Changing the visible mode or palette applies the new theme immediately.
+A non-interactive layer of the previous rail and canvas colors fades away
+within the same 180 ms interval. It does not appear at startup or for changes
+to language, font or size alone.
+
+**Reduce motion**, whether enabled in Studio or by the operating system,
+settles transitions immediately, including those in flight. Live indicators
+remain static. Studio motion schedules no extra frames or background wakes
+when reduced or once idle. The preference remains a boolean in version 7.
 
 ```json
 {

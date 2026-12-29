@@ -152,6 +152,7 @@ fn setup_force_stop(
         let mut app = fixture_app();
         app.active_job = Some(ActiveJobDto {
             id: 42,
+            run_id: None,
             kind: JobKind::Sync,
             scope: None,
             started_at: String::new(),

@@ -43,6 +43,7 @@ fn discard_hover_keeps_focused_surface(cx: &mut TestAppContext) {
     assert!(!cx.simulate_close());
     cx.run_until_parked();
 
+    crate::settle_dialog_motion(cx);
     let keep = cx.debug_bounds("keep-editing").unwrap().center();
     let discard = cx.debug_bounds("discard").unwrap().center();
     cx.simulate_mouse_move(keep, None, gpui::Modifiers::none());
@@ -113,6 +114,7 @@ fn discard_dialog_is_centered_and_modal_for_close_and_navigation(cx: &mut TestAp
             cx.update(|window, _| assert!(timer.is_focused(window)));
             assert!(screen(cx).is_some_and(|tree| tree.contains("12:34")));
 
+            crate::settle_dialog_motion(cx);
             // Use the real window-close guard too; only an explicit action may close.
             assert!(!cx.simulate_close());
             assert_discard_modal(cx, &studio, language, true).expect("verify dirty-close modal");
@@ -128,6 +130,7 @@ fn discard_dialog_is_centered_and_modal_for_close_and_navigation(cx: &mut TestAp
             }));
             assert!(screen(cx).is_some_and(|tree| tree.contains("12:34")));
 
+            crate::settle_dialog_motion(cx);
             // A second actual navigation can discard, not save. Verify the destination.
             cx.simulate_keystrokes("alt-1");
             assert_discard_modal(cx, &studio, language, false)
@@ -142,6 +145,7 @@ fn discard_dialog_is_centered_and_modal_for_close_and_navigation(cx: &mut TestAp
             }));
             assert!(!temp.path().join("config.toml").exists());
 
+            crate::settle_dialog_motion(cx);
             // Return to dirty Settings and explicitly confirm Close.
             cx.simulate_resize(size(px(1440.), px(900.)));
             cx.simulate_keystrokes("6");
@@ -395,6 +399,7 @@ fn assert_discard_modal(
     } else {
         "Discard changes"
     });
+    crate::settle_dialog_motion(cx);
     let card = assert_discard_layout(cx, language, keep, discard)?;
 
     let assert_pending = |cx: &mut gpui::VisualTestContext| {

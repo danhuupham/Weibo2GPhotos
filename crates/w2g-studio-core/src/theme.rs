@@ -1,6 +1,7 @@
 //! Studio's GPUI Kit theme, typography, and appearance preference wiring.
 
 use crate::locale::tr;
+use crate::motion::ThemeTransitionState;
 use crate::preferences::{Language, Style};
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
@@ -133,6 +134,9 @@ pub fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
         cx.set_global(MotionDefault(cx.reduce_motion()));
     }
     cx.set_reduce_motion(style.reduce_motion || cx.global::<MotionDefault>().0);
+    if cx.reduce_motion() {
+        ThemeTransitionState::cancel(cx);
+    }
     if same_style
         && Theme::global(cx).mode == mode
         && Theme::global(cx).font_family == font_family
@@ -147,6 +151,15 @@ pub fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
             ThemeMode::Light => Rc::clone(ThemeRegistry::global(cx).default_light_theme()),
             ThemeMode::Dark => Rc::clone(ThemeRegistry::global(cx).default_dark_theme()),
         });
+    let previous = (cx.has_global::<PaintState>() && !cx.reduce_motion()).then(|| {
+        let theme = cx.theme();
+        (
+            theme.background,
+            rail_surface(cx),
+            theme.mode,
+            theme.theme_name().clone(),
+        )
+    });
     Theme::update(cx, |theme| {
         theme.apply_config(&config);
         // Studio sheets cover the workspace toolbar as well as the active pane.
@@ -154,6 +167,14 @@ pub fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
         theme.font_family = font_family.clone();
         theme.font_size = px(f32::from(style.size));
     });
+    if let Some((background, rail, mode, name)) = previous
+        && (cx.theme().background != background
+            || rail_surface(cx) != rail
+            || cx.theme().mode != mode
+            || cx.theme().theme_name() != &name)
+    {
+        ThemeTransitionState::start(cx, background, rail);
+    }
     let numeric = numeric_font(cx, font_family, px(f32::from(style.size) * 0.875));
     cx.set_global(NumericFont(numeric));
     cx.set_global(state);

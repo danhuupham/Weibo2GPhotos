@@ -4,7 +4,7 @@ use crate::state::{PhotoKey, photo_key};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, ObjectFit, Role,
-    SharedString, Stateful, Window, div, img, px,
+    SharedString, Stateful, Window, div, img, point, px,
 };
 use gpui_component::alert::Alert;
 use gpui_component::button::{Button, ButtonVariants};
@@ -22,6 +22,7 @@ use w2g_studio_core::input::{
     studio_input_with_inert,
 };
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion::{self, MotionOffset};
 use w2g_studio_core::theme::{
     card_hover_surface, card_surface, empty_state, media_selection_mark, numeric_font_in,
     recessed_well_surface,
@@ -278,15 +279,12 @@ impl PhotosPane {
             return wrap(scroll.child(self.no_results(cx)));
         }
         let items = self.page_items();
-        let last_index = items.len().saturating_sub(1);
-        let grid = photo_grid(columns, card_width, compact).children(items.iter().enumerate().map(
-            |(index, photo)| {
-                self.tile(index, card_width, photo, window, cx)
-                    .when(index == last_index, |tile| {
-                        tile.debug_selector(|| "photos-tile-last".to_owned())
-                    })
-            },
-        ));
+        let grid = photo_grid(columns, card_width, compact).children(
+            items
+                .iter()
+                .enumerate()
+                .map(|(index, photo)| self.tile(index, card_width, photo, window, cx)),
+        );
         wrap(scroll.child(div().w_full().flex().justify_center().child(grid)))
     }
 
@@ -326,7 +324,7 @@ impl PhotosPane {
         photo: &PhotoItem,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> Div {
+    ) -> MotionOffset {
         let key = photo_key(photo);
         let selected = self.selection.selected.contains_key(&key);
         let enabled = !self.loading && !self.busy;
@@ -334,6 +332,44 @@ impl PhotosPane {
         let account = ElementId::from((ElementId::from("photo-tile"), key.0.clone()));
         // Keep both the focus handle and pending input state attached to the same photo.
         let tile_id = ElementId::from((account, key.1.clone()));
+        let card_id = ElementId::from((tile_id.clone(), "card"));
+        let hover_key = key.clone();
+        let hovered = enabled && self.hovered_photo.as_ref() == Some(&key);
+        let mut enter = if self.page_epoch == 0 || index >= motion::STAGGER_CAP_GRID {
+            motion::SlideFadeSample::default()
+        } else {
+            motion::stagger_enter(
+                format!("photo-tile-{}-{index}", self.page_epoch),
+                index,
+                motion::STAGGER_CAP_GRID,
+                motion::STAGGER_STEP_GRID,
+                point(px(0.), window.rem_size() * 0.25),
+                motion::fast_enter_transition(cx),
+                window,
+                cx,
+            )
+        };
+        let selection_target = if selected { 1_f32 } else { 0. };
+        let selection = if cx.reduce_motion() {
+            selection_target
+        } else {
+            let lift = motion::transition(
+                (tile_id.clone(), "hover"),
+                if hovered { 1_f32 } else { 0. },
+                motion::fast_enter_transition(cx),
+                window,
+                cx,
+            );
+            enter.offset.y -= window.rem_size() * motion::HOVER_LIFT_REM * lift;
+            motion::spring(
+                (tile_id.clone(), "selection"),
+                selection_target,
+                motion::spring_tactile(cx),
+                window,
+                cx,
+            )
+            .clamp(0., 1.)
+        };
         let focus = window
             .use_keyed_state(tile_id.clone(), cx, |_, cx| cx.focus_handle())
             .read(cx)
@@ -345,7 +381,11 @@ impl PhotosPane {
         // Only the card owns a border. The entire inner square is the crop viewport.
         let media_side = size - 2.;
         let (preview, description) = match self.thumbnails.get(&key) {
-            Some(Ok(render)) => (thumbnail(render, media_side, photo), None),
+            Some(Ok(render)) => {
+                let opacity =
+                    motion::thumb_fade_opacity((tile_id.clone(), "thumbnail"), window, cx);
+                (thumbnail(render, media_side, photo, opacity, index), None)
+            }
             Some(Err(_)) => {
                 let label = tr("Thumbnail unavailable");
                 (thumbnail_message(label, cx), Some(label))
@@ -378,7 +418,20 @@ impl PhotosPane {
             .accessibility_label(format!("{select_label} {identify}"))
             .tooltip(select_label)
             .debug_selector(|| format!("photos-select-{index}"))
-            .child(media_selection_mark(selected, cx))
+            .child(if selection == 0. || selection == 1. {
+                media_selection_mark(selection == 1., cx)
+            } else {
+                div()
+                    .relative()
+                    .size_5()
+                    .child(media_selection_mark(false, cx))
+                    .child(
+                        media_selection_mark(true, cx)
+                            .absolute()
+                            .inset_0()
+                            .opacity(selection),
+                    )
+            })
             .when(enabled, |el| {
                 el.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if this.accepts_rendered_action(generation, window, cx) {
@@ -433,7 +486,20 @@ impl PhotosPane {
                     }
                 }))
             });
-        div()
+        let card = div()
+            .id(card_id)
+            .when(index + 1 == self.page_items().len(), |tile| {
+                tile.debug_selector(|| "photos-tile-last".to_owned())
+            })
+            .on_hover(cx.listener(move |pane, inside: &bool, _, cx| {
+                if !pane.workspace_active || pane.workspace_generation != generation {
+                    return;
+                }
+                if *inside || pane.hovered_photo.as_ref() == Some(&hover_key) {
+                    pane.hovered_photo = inside.then(|| hover_key.clone());
+                    cx.notify();
+                }
+            }))
             .relative()
             .flex()
             .flex_col()
@@ -448,7 +514,11 @@ impl PhotosPane {
                     .border_color(cx.theme().primary)
             })
             .when(enabled && !selected, |card| {
-                card.hover(|style| style.bg(card_hover_surface(cx)))
+                card.hover(|style| {
+                    style
+                        .bg(card_hover_surface(cx))
+                        .border_color(cx.theme().primary)
+                })
             })
             .child(open)
             .child(div().absolute().top_0().right_0().child(select_button))
@@ -458,7 +528,8 @@ impl PhotosPane {
                 self.filters.order,
                 size < f32::from(window.rem_size()) * 10.,
                 cx,
-            ))
+            ));
+        MotionOffset::new(card.opacity(enter.opacity), enter.offset)
     }
 
     fn tile_footer(
@@ -613,7 +684,6 @@ impl PhotosPane {
             .as_ref()
             .map_or((1, 0), |page| (page.pages.max(1), page.total));
         let current = self.filters.page;
-        let selecting = !self.selection.selected.is_empty() || self.busy;
         let available = gallery_width(
             f32::from(content_viewport(window).width),
             f32::from(window.rem_size()),
@@ -621,6 +691,8 @@ impl PhotosPane {
         // Give cross-page action labels priority over numbered links. The jump
         // field and arrow buttons stay in place even at the smallest width.
         let available_rem = available / f32::from(window.rem_size());
+        let selection_bar = self.selection_bar(available_rem, window, cx);
+        let selecting = selection_bar.is_some();
         let compact_pager = compact_pager || (selecting && available_rem < 96.);
         let load_failed = self.page_items().iter().any(|photo| {
             self.thumbnails
@@ -654,9 +726,7 @@ impl PhotosPane {
             .pt_1p5()
             .border_t_1()
             .border_color(cx.theme().border)
-            .when(selecting, |footer| {
-                footer.child(self.selection_bar(available_rem, cx))
-            })
+            .children(selection_bar)
             .child(
                 h_flex()
                     .flex_1()
@@ -814,6 +884,8 @@ pub(super) fn thumbnail(
     render: &Arc<gpui::RenderImage>,
     square_edge: f32,
     photo: &PhotoItem,
+    opacity: f32,
+    index: usize,
 ) -> AnyElement {
     let source = render.size(0);
     let source_dimensions = (source.width.0 as f32, source.height.0 as f32);
@@ -821,6 +893,17 @@ pub(super) fn thumbnail(
         crate::faces::cover_geometry(source_dimensions, (square_edge, square_edge), focus)
     }) else {
         return img(Arc::clone(render))
+            .opacity(opacity)
+            .debug_selector(|| {
+                let phase = if opacity == 0. {
+                    "start"
+                } else if opacity < 1. {
+                    "fading"
+                } else {
+                    "visible"
+                };
+                format!("photos-thumb-{index}-{phase}")
+            })
             .size_full()
             .rounded_t_md()
             .object_fit(GRID_IMAGE_FIT)
@@ -828,7 +911,7 @@ pub(super) fn thumbnail(
     };
     // Round the visible square, not the oversized, offset image behind a rectangular clip.
     let render = Arc::clone(render);
-    gpui::canvas(
+    let crop = gpui::canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
             let radius = window.rem_size() * 0.375; // Match rounded_t_md on uncropped images.
@@ -851,6 +934,11 @@ pub(super) fn thumbnail(
             }
         },
     )
-    .size_full()
-    .into_any_element()
+    .size_full();
+    // Canvas does not apply style opacity to its custom paint callback.
+    div()
+        .size_full()
+        .opacity(opacity)
+        .child(crop)
+        .into_any_element()
 }

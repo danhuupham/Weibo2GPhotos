@@ -1,14 +1,14 @@
 use super::StudioRoot;
 use super::events::refresh_in;
 use gpui::prelude::*;
-use gpui::{AnyView, App, Context, Pixels, Render, Role, Window, div, px};
+use gpui::{AnyView, App, Context, ElementId, Pixels, Render, Role, Window, div, point, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::kbd::Kbd;
 use gpui_component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::toolbar::{Toolbar, ToolbarGroup};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme, ElementExt as _, Icon, IconName, Sizable as _, h_flex};
 use std::sync::Arc;
 use w2g_studio_albums::AlbumsPane;
 use w2g_studio_core::assets::W2G_LOGO_PNG;
@@ -16,16 +16,25 @@ use w2g_studio_core::input::{
     COMPACT_RAIL_BREAKPOINT, STUDIO_HEADER_HEIGHT_REM, STUDIO_RAIL_WIDTH, content_viewport,
 };
 use w2g_studio_core::locale::tr;
+use w2g_studio_core::motion::LiveIndicator;
 use w2g_studio_core::route::{
     ALBUM_TABS, AlbumsTab, DashboardTab, FocusNext, FocusPrev, HistoryTab, IssuesTab, PhotosTab,
     RefreshStudio, SaveWorkspace, SettingsSection, SettingsTab, StudioRoute, ToggleActivity,
     ToggleLauncher, Workspace,
 };
-use w2g_studio_core::theme;
 use w2g_studio_core::theme::paint_scope;
+use w2g_studio_core::{motion, theme};
 use w2g_studio_monitor::dashboard;
 use w2g_studio_monitor::dashboard::DashboardPane;
 use w2g_studio_settings::SettingsPane;
+
+pub(super) struct LivePulseBadge;
+
+impl Render for LivePulseBadge {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        LiveIndicator::Working.dot("toolbar-live-pulse", cx)
+    }
+}
 
 impl StudioRoot {
     fn scaled_logo(&mut self, window: &mut Window, cx: &mut App) -> Arc<gpui::RenderImage> {
@@ -68,14 +77,11 @@ impl StudioRoot {
             })
     }
 
-    fn render_rail(
-        &self,
-        compact: bool,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> Sidebar<SidebarMenu> {
+    fn render_rail(&self, compact: bool, window: &Window, cx: &Context<'_, Self>) -> gpui::Div {
+        let active_ix = Self::rail_index(self.page);
         let mut menu = Workspace::MAIN.into_iter().enumerate().map(|(ix, page)| {
-            let active = page == self.page.tab();
+            let slots = self.rail_slots.clone();
+            let active = ix == active_ix;
             let number = ix + 1;
             let label = tr(page.label());
             // Kit uses the item text as the collapsed icon's tooltip.
@@ -103,11 +109,13 @@ impl StudioRoot {
                 // SidebarMenuItem has no expanded tooltip slot. Cover its label
                 // without adding width or intercepting the row's click handler.
                 .suffix(move |_, _| {
+                    let slots = slots.clone();
                     div()
                         .id("rail-shortcut")
                         .debug_selector(move || format!("kbd:{number}"))
                         .absolute()
                         .inset_0()
+                        .on_prepaint(move |bounds, _, _| slots.record_item(ix, bounds))
                         .tooltip(move |window, cx| {
                             Tooltip::element(move |_, _| {
                                 theme::shortcut_hint(format!("Alt+{number}"), label)
@@ -141,7 +149,7 @@ impl StudioRoot {
             )
             .justify_end()
             .children(menu);
-        Sidebar::new("studio-navigation")
+        let sidebar = Sidebar::new("studio-navigation")
             .bg(theme::rail_surface(cx))
             // Snap to the same width the gallery uses, without Kit's animated pixel wrapper.
             .when_else(
@@ -151,7 +159,20 @@ impl StudioRoot {
             )
             .child(library)
             .child(operations)
-            .child(settings)
+            .child(settings);
+        let slots = self.rail_slots.clone();
+        div()
+            .relative()
+            .flex_none()
+            .h_full()
+            .child(sidebar)
+            .on_prepaint(move |bounds, _, _| slots.record_container(bounds))
+            .child(motion::RailIndicator::new(
+                "studio-rail-indicator",
+                self.rail_slots.clone(),
+                active_ix,
+                cx.theme().primary,
+            ))
     }
 
     fn launcher_button(&self, compact: bool, cx: &Context<'_, Self>) -> Button {
@@ -207,6 +228,9 @@ impl StudioRoot {
         };
         let active_job_running =
             app.is_some_and(|app| app.active_job.is_some() || app.maintenance_job.is_some());
+        let indicator = active_job_running
+            .then_some(LiveIndicator::Working)
+            .or_else(|| app.and_then(LiveIndicator::watch));
         let compact_actions =
             compact && (self.page.tab() == Workspace::Albums || active_job_running);
         let heading_area = h_flex()
@@ -294,7 +318,7 @@ impl StudioRoot {
                                     .content(self.render_activity_button(
                                         compact_actions,
                                         library_locked,
-                                        active_job_running,
+                                        indicator,
                                         cx,
                                     ))
                                     .content(
@@ -317,7 +341,7 @@ impl StudioRoot {
         &self,
         icon_only: bool,
         library_locked: bool,
-        active_job_running: bool,
+        indicator: Option<LiveIndicator>,
         cx: &Context<'_, Self>,
     ) -> Button {
         Button::new("open-activity")
@@ -331,8 +355,9 @@ impl StudioRoot {
             })
             .accessibility_label(tr("Activity"))
             .when(!icon_only, |button| button.label(tr("Activity")))
-            .when(active_job_running, |button| {
-                button.child(div().ml_1().size_2().rounded_full().bg(cx.theme().primary))
+            .when_some(indicator, |button, indicator| match indicator {
+                LiveIndicator::Working => button.child(self.live_pulse.clone()),
+                LiveIndicator::Watching => button.child(indicator.dot("toolbar-live-pulse", cx)),
             })
             .when(!self.activity_open, |button| {
                 button.when_else(
@@ -368,6 +393,40 @@ impl StudioRoot {
             }))
     }
 
+    fn render_workspace(&mut self, window: &mut Window, cx: &mut App) -> Option<gpui::AnyElement> {
+        let body = div()
+            .flex_1()
+            .min_h_0()
+            .debug_selector(|| "studio-active-pane".into())
+            .child(self.active_pane()?);
+        if self.workspace_epoch == 0 || self.workspace_direction == 0 {
+            return Some(body.into_any_element());
+        }
+        let dx =
+            window.rem_size() * motion::WORKSPACE_SLIDE_REM * f32::from(self.workspace_direction);
+        let sample = motion::enter_slide_fade(
+            ElementId::from(("workspace-body", self.workspace_epoch)),
+            point(dx, Pixels::default()),
+            motion::enter_transition(cx),
+            window,
+            cx,
+        );
+        if sample.settled {
+            // Do not replay a completed route when motion is re-enabled.
+            self.workspace_direction = 0;
+        }
+        Some(
+            // Settings has its own section fade. Keep its active sidebar fill opaque.
+            motion::MotionOffset::new(
+                body.when(self.page != Workspace::Settings, |pane| {
+                    pane.opacity(sample.opacity)
+                }),
+                sample.offset,
+            )
+            .into_any_element(),
+        )
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn active_pane(&self) -> Option<AnyView> {
@@ -385,6 +444,10 @@ impl StudioRoot {
 
 impl Render for StudioRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+        {
+            self.render_count += 1;
+        }
         let _palette = paint_scope(cx);
         let shell_overlay_open =
             self.discard_dialog.is_some() || self.activity_open || self.launcher.is_some();
@@ -510,10 +573,7 @@ impl Render for StudioRoot {
                         .when(self.style_failed, |workspace| workspace.child(
                             div().px_5().text_color(cx.theme().warning).child(tr("Appearance could not be saved. Changes apply only to this session."))
                         ))
-                        .children(
-                            self.active_pane()
-                                .map(|pane| div().flex_1().min_h_0().debug_selector(|| "studio-active-pane".into()).child(pane)),
-                        )
+                        .children(self.render_workspace(window, cx))
                         .child(
                             div()
                                 .relative()
@@ -524,6 +584,7 @@ impl Render for StudioRoot {
                         ),
                 ),
             )
+            .child(motion::theme_crossfade_veil(rail_width, window, cx))
     }
 }
 

@@ -1,21 +1,19 @@
-#[gpui::test]
-fn thumbnail_workers_pause_after_leaving_photos_and_resume_on_return(cx: &mut TestAppContext) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct SyntheticThumbs {
-        requests: AtomicUsize,
-        png: Vec<u8>,
-    }
-    impl w2g_desktop::dashboard_cache::CdnFetcher for SyntheticThumbs {
-        fn fetch_bytes(&self, _: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
-            self.requests.fetch_add(1, Ordering::SeqCst);
-            Ok(self.png.clone())
-        }
-    }
+struct SyntheticThumbs {
+    requests: AtomicUsize,
+    png: Vec<u8>,
+}
 
-    let home = tempfile::tempdir().expect("synthetic cache home");
+impl w2g_desktop::dashboard_cache::CdnFetcher for SyntheticThumbs {
+    fn fetch_bytes(&self, _: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        Ok(self.png.clone())
+    }
+}
+
+fn synthetic_thumbnails(home: &tempfile::TempDir) -> (DesktopRuntime, Arc<SyntheticThumbs>) {
     let db_path = home.path().join("state.sqlite3");
-    drop(w2g_db::SyncDatabase::open(&db_path).unwrap());
     let mut runtime = DesktopRuntime::with_credential_store(
         home.path().to_path_buf(),
         home.path().join("config.toml"),
@@ -33,6 +31,14 @@ fn thumbnail_workers_pause_after_leaving_photos_and_resume_on_return(cx: &mut Te
         png: png.into_inner(),
     });
     runtime.fixture_cdn = Some(Arc::<SyntheticThumbs>::clone(&cdn));
+    (runtime, cdn)
+}
+
+#[gpui::test]
+fn thumbnail_workers_pause_after_leaving_photos_and_resume_on_return(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().expect("synthetic cache home");
+    drop(w2g_db::SyncDatabase::open(home.path().join("state.sqlite3")).unwrap());
+    let (runtime, cdn) = synthetic_thumbnails(&home);
     cx.update(gpui_component::init);
     let (pane, cx) =
         mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).expect("mount Photos");

@@ -2,8 +2,8 @@ use super::view::route_control;
 use super::{CHART_PLOT_HEIGHT, DashboardPane, RANGES};
 use gpui::prelude::*;
 use gpui::{
-    App, Div, Entity, ParentElement, Pixels, Role, SharedString, Stateful, Styled, Window, div, px,
-    rems,
+    App, Context, Div, ElementId, Entity, ParentElement, Pixels, Role, SharedString, Stateful,
+    Styled, Window, div, point, px, rems,
 };
 use gpui_component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_component::chart::BarChart;
@@ -12,9 +12,9 @@ use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable, h_flex, v_flex};
 use std::cmp::Reverse;
 use w2g_db::queries::{OverviewSummary, UploadBucket, upload_step_minutes, upload_window_minutes};
-use w2g_desktop::types::AppStateDto;
 use w2g_studio_core::input::number;
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion::{self, MotionOffset};
 use w2g_studio_core::route::{PHOTO_STATUSES, StudioRoute, Workspace};
 use w2g_studio_core::theme::{
     card_hover_surface, card_surface, muted_on_tint, numeric_font_in, recessed_well_surface,
@@ -103,16 +103,16 @@ impl DashboardPane {
                     range_pane.update(cx, |pane, cx| {
                         if pane.range != range {
                             pane.range = range;
-                            pane.overview = None;
                             pane.load_overview(false, cx);
                             cx.notify();
                         }
                     });
                 }
             });
-        let total = self.overview.as_ref().map(|data| {
-            data.series
-                .uploads_per_day
+        let series = self.chart_series();
+        let loading = series.is_none() && self.reading_overview();
+        let total = series.map(|data| {
+            data.uploads_per_day
                 .iter()
                 .fold(0_i64, |sum, bucket| sum.saturating_add(bucket.count.max(0)))
         });
@@ -125,13 +125,13 @@ impl DashboardPane {
                     .justify_between()
                     .gap_2()
                     .child(upload_activity_heading(
-                        self.overview.is_some() && self.overview_task.is_some(),
+                        series.is_some() && self.overview_task.is_some(),
                         cx,
                     ))
                     .child(ranges),
             )
-            .child(range_total(total, self.overview_loading(), cx));
-        if self.overview_loading() {
+            .child(range_total(total, loading, cx));
+        if loading {
             plot = plot.child(
                 div()
                     .id("chart-loading")
@@ -142,8 +142,13 @@ impl DashboardPane {
                     .child(Skeleton::new().h(height).rounded_md()),
             );
         }
-        if let Some(data) = &self.overview {
-            plot = plot.child(render_uploads(&data.series.uploads_per_day, height, cx));
+        if let Some(series) = series {
+            plot = plot.child(render_uploads(
+                &series.uploads_per_day,
+                self.range,
+                height,
+                cx,
+            ));
         }
         plot
     }
@@ -222,13 +227,14 @@ pub(super) fn backlog_eta(days: f64) -> String {
 }
 
 pub(super) fn summary_cards(
-    summary: Option<&OverviewSummary>,
-    app: Option<&AppStateDto>,
+    pane: &DashboardPane,
     placeholder: Option<gpui::Hsla>,
     compact: bool,
-    entity: &Entity<DashboardPane>,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut Context<'_, DashboardPane>,
 ) -> Div {
+    let entity = cx.entity();
+    let summary = pane.overview.as_ref().map(|data| &data.summary);
     let uploaded = summary.map(|s| count(s, "uploaded"));
     let pending = summary.map(|s| count(s, "pending"));
     let failed = summary.map(|s| count(s, "failed"));
@@ -241,16 +247,18 @@ pub(super) fn summary_cards(
             .map(|(_, value)| *value)
             .sum::<i64>()
     });
-    let albums = summary
-        .map(|s| number(s.albums_total))
-        .or_else(|| app.map(|s| number(i64::try_from(s.album_count).unwrap_or_default())));
+    let albums = summary.map(|s| s.albums_total).or_else(|| {
+        pane.app
+            .as_ref()
+            .map(|s| i64::try_from(s.album_count).unwrap_or_default())
+    });
     let metrics = [
         (
             "dashboard-metric-uploaded",
             tr("Uploaded total"),
             IconName::CircleCheck,
             cx.theme().muted_foreground,
-            uploaded.map(number),
+            uploaded,
             summary.map(|s| storage_size(u64::try_from(s.uploaded_bytes).unwrap_or_default())),
             summary.map(|s| {
                 message(
@@ -273,7 +281,7 @@ pub(super) fn summary_cards(
             } else {
                 cx.theme().muted_foreground
             },
-            pending.map(number),
+            pending,
             summary
                 .filter(|s| count(s, "pending") > 0)
                 .and_then(|s| s.backlog.eta_days)
@@ -298,7 +306,7 @@ pub(super) fn summary_cards(
             } else {
                 cx.theme().muted_foreground
             },
-            failed.map(number),
+            failed,
             None,
             filtered.map(|n| message("Filtered photos: {}", &[&number(n)])),
             StudioRoute::Workspace(Workspace::Issues),
@@ -317,7 +325,13 @@ pub(super) fn summary_cards(
     let cards = metrics.into_iter().enumerate().map(
         |(ix, (id, label, icon, color, value, badge, detail, route))| {
             let detail = detail.unwrap_or_default();
-            let (title, value_row) = metric_display(label, value, badge, &detail, placeholder, cx);
+            let counts = value.map(|target| {
+                (
+                    target,
+                    motion::animated_count((id, "count"), target, window, cx),
+                )
+            });
+            let (title, value_row) = metric_display(label, counts, badge, &detail, placeholder, cx);
             let content = v_flex()
                 .w_full()
                 .min_w_0()
@@ -335,7 +349,39 @@ pub(super) fn summary_cards(
                         .text_color(muted_on_tint(cx))
                         .child(detail),
                 );
-            route_control(entity, id.into(), title, route, cx)
+            let mut sample = motion::SlideFadeSample::default();
+            if summary.is_some() && !cx.reduce_motion() {
+                sample = motion::stagger_enter(
+                    ElementId::from((id, pane.hydrated_epoch)),
+                    ix,
+                    4,
+                    motion::STAGGER_STEP_CARD,
+                    point(Pixels::default(), window.rem_size() * 0.35),
+                    motion::enter_transition(cx),
+                    window,
+                    cx,
+                );
+                sample.offset.y -= motion::transition(
+                    (id, "lift"),
+                    if pane.hovered_metric == Some(ix) {
+                        window.rem_size() * motion::HOVER_LIFT_REM
+                    } else {
+                        Pixels::default()
+                    },
+                    motion::fast_enter_transition(cx),
+                    window,
+                    cx,
+                );
+            }
+            let card = route_control(&entity, id.into(), title, route, cx)
+                .when(summary.is_some() && !cx.reduce_motion(), |card| {
+                    card.on_hover(cx.listener(move |pane, inside: &bool, _, cx| {
+                        if *inside || pane.hovered_metric == Some(ix) {
+                            pane.hovered_metric = inside.then_some(ix);
+                            cx.notify();
+                        }
+                    }))
+                })
                 .debug_selector(move || format!("dashboard-metric-{ix}"))
                 .flex_1()
                 .min_w(rems(11.))
@@ -345,7 +391,9 @@ pub(super) fn summary_cards(
                 .bg(card_surface(cx))
                 .border_1()
                 .border_color(cx.theme().border)
-                .child(content)
+                .opacity(sample.opacity)
+                .child(content);
+            MotionOffset::new(card, sample.offset)
         },
     );
     div()
@@ -403,13 +451,13 @@ fn metric_heading(
 
 fn metric_display(
     label: &str,
-    value: Option<String>,
+    counts: Option<(i64, i64)>,
     badge: Option<String>,
     detail: &str,
     placeholder: Option<gpui::Hsla>,
     cx: &App,
 ) -> (String, Div) {
-    if let Some(fill) = placeholder.filter(|_| value.is_none()) {
+    if let Some(fill) = placeholder.filter(|_| counts.is_none()) {
         return (
             format!("{label}. {}", tr("Checking Studio status…")),
             h_flex()
@@ -417,15 +465,19 @@ fn metric_display(
                 .child(div().w_20().h_5().rounded_md().bg(fill)),
         );
     }
-    let value = value.unwrap_or_else(|| "—".into());
-    let mut title = format!("{label}: {value}.");
+    // Never announce transient digits as the new library count.
+    let (target, visible) = counts.map_or_else(
+        || ("—".into(), "—".into()),
+        |(target, visible)| (number(target), number(visible)),
+    );
+    let mut title = format!("{label}: {target}.");
     for part in badge.as_deref().into_iter().chain([detail]) {
         if !part.is_empty() {
             title.push(' ');
             title.push_str(part);
         }
     }
-    (title, metric_value(value, badge, cx))
+    (title, metric_value(visible, badge, cx))
 }
 
 fn metric_value(value: String, badge: Option<String>, cx: &App) -> Div {
@@ -733,13 +785,15 @@ pub(super) const fn upload_tick_count(peak: i64) -> usize {
 
 fn upload_chart(
     buckets: &[UploadBucket],
+    range: impl std::hash::Hash,
     peak: i64,
     cx: &App,
 ) -> BarChart<UploadBucket, String, f64> {
     let color = cx.theme().blue;
     BarChart::new(buckets.iter().cloned())
         .id("dashboard-upload-bar-chart")
-        .appear(false)
+        .appear(true)
+        .appear_key(range)
         .band(|bucket: &UploadBucket| bucket.day.get(5..).unwrap_or(&bucket.day).to_owned())
         .value(|bucket: &UploadBucket| bucket.count.max(0) as f64)
         .name(tr("Uploaded"))
@@ -762,7 +816,12 @@ fn upload_chart(
         .tooltip_value(|bucket, _| number(bucket.count.max(0)).into())
 }
 
-fn render_uploads(buckets: &[UploadBucket], height: Pixels, cx: &App) -> gpui::AnyElement {
+fn render_uploads(
+    buckets: &[UploadBucket],
+    range: impl std::hash::Hash,
+    height: Pixels,
+    cx: &App,
+) -> gpui::AnyElement {
     let peak = buckets
         .iter()
         .map(|bucket| bucket.count.max(0))
@@ -794,6 +853,6 @@ fn render_uploads(buckets: &[UploadBucket], height: Pixels, cx: &App) -> gpui::A
         .h(height)
         .flex_grow_1()
         .max_h(CHART_PLOT_HEIGHT)
-        .child(upload_chart(buckets, peak, cx))
+        .child(upload_chart(buckets, range, peak, cx))
         .into_any_element()
 }

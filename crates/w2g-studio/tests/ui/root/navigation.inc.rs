@@ -525,6 +525,14 @@ fn kit_issues_disclosures_and_routes_open_the_synthetic_photo(cx: &mut TestAppCo
     cx.run_until_parked();
     assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Issues));
 
+    crate::advance_motion(cx, 600);
+    let height = |cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds("issue-category-http 503")
+            .unwrap()
+            .size
+            .height
+    };
+    let collapsed = height(cx);
     let group = cx
         .debug_bounds("issue-group-http 503")
         .expect("show the synthetic HTTP failure category");
@@ -534,6 +542,24 @@ fn kit_issues_disclosures_and_routes_open_the_synthetic_photo(cx: &mut TestAppCo
     );
     cx.simulate_click(group.center(), Modifiers::default());
     cx.run_until_parked();
+    crate::advance_motion(cx, 50);
+    let opening = height(cx);
+    assert!(opening > collapsed);
+    click(cx, "issue-group-http 503");
+    assert_eq!(height(cx), opening, "reversal preserves the current height");
+    crate::advance_motion(cx, 60);
+    assert!(height(cx) > collapsed && height(cx) < opening);
+    crate::advance_motion(cx, 600);
+    assert_eq!(height(cx), collapsed);
+    assert!(
+        cx.debug_bounds("issue-photo-fixture-user-fixture-photo")
+            .is_none()
+    );
+    crate::assert_motion_idle(cx);
+    click(cx, "issue-group-http 503");
+    crate::advance_motion(cx, 600);
+    assert!(height(cx) > opening);
+    crate::assert_motion_idle(cx);
 
     cx.simulate_accessibility_activation();
     let tree = screen(cx).unwrap();

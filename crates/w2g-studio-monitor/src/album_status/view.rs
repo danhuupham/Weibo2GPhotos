@@ -270,8 +270,9 @@ impl AlbumStatusPane {
 }
 
 impl Render for AlbumStatusPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = theme::paint_scope(cx);
+        self.entrance.sample("album-status-row", window, cx);
         StatusTable::sync_language(&self.table, cx);
         let has_rows = !self.value.rows.is_empty();
         div()

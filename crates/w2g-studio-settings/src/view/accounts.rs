@@ -1,5 +1,5 @@
 use crate::credentials::{CredentialEdit, CredentialsForm, Service};
-use crate::view::{FORM_WIDTH, button, note, pending_line, title, warning};
+use crate::view::{FORM_WIDTH, button, feedback, note, pending_line, title, warning};
 use crate::{READ_ONLY, SettingsPane};
 use gpui::prelude::*;
 use gpui::{Context, Div, Window, div};
@@ -8,6 +8,7 @@ use gpui_component::{ActiveTheme, h_flex, v_flex};
 use w2g_desktop::types::{ConnectionStatus, CredentialSource};
 use w2g_studio_core::input::{inert_text_mirror, modal_open, secret_input};
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion;
 
 impl SettingsPane {
     pub(crate) fn account_description(&self) -> String {
@@ -39,6 +40,8 @@ impl SettingsPane {
     ) -> Div {
         let auth = self.app.as_ref().map(|app| &app.auth);
         let status = service.state(auth);
+        let checking =
+            status.status == ConnectionStatus::Checking && (auth.is_some() || self.refreshing);
         let mut section = v_flex()
             .gap_2()
             .when(matches!(service, Service::Weibo), |section| {
@@ -55,6 +58,14 @@ impl SettingsPane {
                     .max_w(FORM_WIDTH)
                     .flex_wrap()
                     .child(title(service.name()))
+                    .when(checking, |row| {
+                        row.child(motion::live_pulse_dot(
+                            ("settings-auth-pulse", service.index()),
+                            true,
+                            cx.theme().primary,
+                            cx,
+                        ))
+                    })
                     .when(auth.is_some(), |row| {
                         row.child(
                             note(
@@ -130,12 +141,19 @@ impl SettingsPane {
                     ),
             );
             if matches!(service, Service::GooglePhotos) {
-                if form.saving {
-                    section = section.child(note(tr("Saving credentials…"), cx));
-                }
-                if let Some(error) = &form.error {
-                    section = section.child(warning(error.clone(), cx));
-                }
+                section = section
+                    .children(feedback(
+                        "credentials-saving",
+                        form.saving.then(|| note(tr("Saving credentials…"), cx)),
+                        window,
+                        cx,
+                    ))
+                    .children(feedback(
+                        "credentials-error",
+                        form.error.as_ref().map(|error| warning(error.clone(), cx)),
+                        window,
+                        cx,
+                    ));
             }
         }
         section

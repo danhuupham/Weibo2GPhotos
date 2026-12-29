@@ -463,8 +463,13 @@ fn launcher_geometry(cx: &mut VisualTestContext) -> Result<[Bounds<Pixels>; 3], 
 }
 
 #[cfg(debug_assertions)]
-#[gpui::test]
-fn lookup_tab_and_escape_work_in_studio(cx: &mut TestAppContext) {
+fn mount_studio_launcher(
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    Entity<crate::StudioRoot>,
+    &mut VisualTestContext,
+) {
     use crate::root::StudioRoot;
 
     let temp = tempfile::tempdir().expect("isolated Studio launcher fixture");
@@ -493,6 +498,109 @@ fn lookup_tab_and_escape_work_in_studio(cx: &mut TestAppContext) {
         });
     });
     cx.run_until_parked();
+    (temp, studio, cx)
+}
+
+#[gpui::test]
+fn launcher_rows_settle_once_and_ignore_a_previous_openings_command(cx: &mut TestAppContext) {
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    let (_temp, studio, cx) = mount_studio_launcher(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    let tick = |ms, cx: &mut VisualTestContext| {
+        cx.background_executor
+            .advance_clock(Duration::from_millis(ms));
+        cx.update(Window::simulate_next_frame);
+        cx.run_until_parked();
+    };
+    let pitch = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("kbd:Alt+6").unwrap().center().y
+            - cx.debug_bounds("kbd:Alt+1").unwrap().center().y
+    };
+    let second_fill = |cx: &mut VisualTestContext| {
+        let center = point(
+            cx.debug_bounds("launcher-command-box").unwrap().center().x,
+            cx.debug_bounds("kbd:Alt+2").unwrap().center().y,
+        );
+        cx.update(|window, _| {
+            let center = center.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| {
+                    quad.bounds.contains(&center)
+                        && quad.content_mask.bounds.contains(&center)
+                        && !quad.background.is_transparent()
+                })
+                .max_by_key(|quad| quad.order)
+                .unwrap()
+                .background
+                .as_solid()
+                .unwrap()
+        })
+    };
+    let initial = pitch(cx);
+    tick(35, cx);
+    assert!(
+        pitch(cx) > initial,
+        "the first shortcut rises before the sixth"
+    );
+    tick(300, cx);
+    let resting = pitch(cx);
+    let unselected = second_fill(cx);
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    let first = studio.read_with(cx, |studio, _| studio.launcher.as_ref().unwrap().0.clone());
+    assert_eq!(
+        first.read_with(cx, |launcher, app| launcher
+            .command
+            .read(app)
+            .selected_index()),
+        Some(IndexPath::new(1))
+    );
+    assert_eq!(
+        second_fill(cx),
+        unselected,
+        "selection precedes the highlight"
+    );
+    tick(40, cx);
+    let mid = second_fill(cx);
+    assert_ne!(mid, unselected);
+    assert_eq!(
+        pitch(cx),
+        resting,
+        "arrow navigation must not replay the stagger"
+    );
+    tick(160, cx);
+    assert_ne!(second_fill(cx), mid);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    });
+    cx.run_until_parked();
+    let next = studio.read_with(cx, |studio, _| studio.launcher.as_ref().unwrap().0.clone());
+    assert_ne!(first, next);
+    cx.dispatch_action(ChooseEntry {
+        open_epoch: first.entity_id(),
+        generation: next.read_with(cx, |launcher, _| launcher.generation),
+        action: LauncherAction::Navigate(StudioRoute::Workspace(Workspace::History)),
+    });
+    cx.run_until_parked();
+    assert!(studio.read_with(cx, |root, _| root.launcher_open()
+        && root.page == Workspace::Dashboard));
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert!(studio.read_with(cx, |root, _| !root.launcher_open()
+        && root.page == Workspace::Photos));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn lookup_tab_and_escape_work_in_studio(cx: &mut TestAppContext) {
+    let (_temp, studio, cx) = mount_studio_launcher(cx);
+    let previous_focus = studio.read_with(cx, |studio, _| studio.focus.clone());
     let launcher = studio.read_with(cx, |studio, _| {
         studio.launcher.as_ref().expect("open launcher").0.clone()
     });
@@ -540,6 +648,7 @@ fn assert_old_stop_is_rejected(
         launcher.generation
     });
     let abandoned = ChooseEntry {
+        open_epoch: launcher.entity_id(),
         generation,
         action: stop.clone(),
     };

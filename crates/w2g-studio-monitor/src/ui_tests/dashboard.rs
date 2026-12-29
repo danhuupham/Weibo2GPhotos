@@ -11,10 +11,11 @@ use crate::dashboard::view::render_activity;
 
 const COMPACT_ACTIVITY_WIDTH: f32 = 420.;
 
-struct ActivityFixture(AppStateDto);
+struct ActivityFixture(AppStateDto, usize);
 
 impl Render for ActivityFixture {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.1 += 1;
         let _palette = paint_scope(cx);
         div().size_full().p_3().child(
             div()
@@ -46,6 +47,82 @@ fn fixture_app() -> AppStateDto {
 }
 
 #[gpui::test]
+fn dashboard_halos_only_appear_during_work_and_never_wake_the_pane(cx: &mut gpui::TestAppContext) {
+    use super::tick;
+    cx.update(gpui_component::init);
+    let (activity, cx) = cx.add_window_view(|_, _| ActivityFixture(fixture_app(), 0));
+    cx.run_until_parked();
+    tick(cx, 500);
+    let renders = |cx: &gpui::VisualTestContext| activity.read_with(cx, |view, _| view.1);
+    let idle = |cx: &mut gpui::VisualTestContext| {
+        let before = renders(cx);
+        let state = activity.read_with(cx, |view, _| {
+            (view.0.live_watch.state, view.0.active_job.is_some())
+        });
+        assert_eq!(tick(cx, 500), 0, "pending frames: {state:?}");
+        assert_eq!(renders(cx), before);
+    };
+    idle(cx);
+    activity.update(cx, |view, cx| {
+        view.0.live_watch.enabled = true;
+        view.0.live_watch.state = LiveWatchState::Watching;
+        view.0.live_watch.next_check_at = Some("2099-12-31 09:00:00".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("dashboard-watch-pulse-dot").is_some());
+    assert!(cx.debug_bounds("dashboard-watch-pulse").is_none());
+    idle(cx);
+    activity.update(cx, |view, cx| {
+        view.0.live_watch.state = LiveWatchState::Polling;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("dashboard-watch-pulse").is_some());
+    idle(cx);
+    cx.update(|_, app| app.set_reduce_motion(true));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("dashboard-watch-pulse").is_none());
+    idle(cx);
+    activity.update(cx, |view, cx| {
+        view.0.live_watch.state = LiveWatchState::AuthExpired;
+        cx.set_reduce_motion(false);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    tick(cx, 200); // Settle the remounted idle status after re-enabling motion.
+    idle(cx);
+    for kind in [
+        w2g_desktop::types::JobKind::Sync,
+        w2g_desktop::types::JobKind::Vacuum,
+    ] {
+        activity.update(cx, |view, cx| {
+            view.0.active_job = Some(w2g_desktop::types::ActiveJobDto {
+                id: 7,
+                run_id: None,
+                kind,
+                started_at: String::new(),
+                stop_requested: false,
+                dry_run: false,
+                scope: None,
+                progress: Default::default(),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("activity-job-pulse").is_some());
+        idle(cx);
+        activity.update(cx, |view, cx| {
+            view.0.active_job = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        tick(cx, 200);
+        idle(cx);
+    }
+}
+
+#[gpui::test]
 fn dashboard_activity_shows_independent_times_and_omits_blocked_runs(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -73,7 +150,7 @@ fn check_dashboard_activity_schedules(cx: &mut gpui::TestAppContext) -> Result<(
     });
 
     cx.update(gpui_component::init);
-    let (activity, cx) = cx.add_window_view(|_, _| ActivityFixture(app));
+    let (activity, cx) = cx.add_window_view(|_, _| ActivityFixture(app, 0));
     cx.simulate_resize(gpui::size(px(960.), px(560.)));
     cx.simulate_accessibility_activation();
     check_activity_text(

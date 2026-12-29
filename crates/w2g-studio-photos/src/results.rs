@@ -81,6 +81,9 @@ impl PhotosPane {
             error: None,
             query_id: 0,
             search_id: 0,
+            page_epoch: 0,
+            loaded_filters: None,
+            hovered_photo: None,
             visible_columns: 0,
             prefetched_query: None,
             albums: Vec::new(),
@@ -274,6 +277,14 @@ impl PhotosPane {
                     Ok(page) => {
                         let page_start = (page.page - 1).saturating_mul(page.per_page);
                         this.filters.page = page.page;
+                        // A refresh of the same query must not replay the gallery entrance.
+                        if this.loaded_filters.as_ref() != Some(&this.filters) {
+                            this.loaded_filters = Some(this.filters.clone());
+                            if !page.items.is_empty() {
+                                this.page_epoch = this.page_epoch.wrapping_add(1);
+                            }
+                            this.hovered_photo = None;
+                        }
                         this.jump.update(cx, |input, cx| {
                             input.set_value(page.page.to_string(), window, cx);
                         });
@@ -289,6 +300,8 @@ impl PhotosPane {
                     }
                     Err(error) => {
                         this.page = None;
+                        this.loaded_filters = None;
+                        this.hovered_photo = None;
                         this.error = Some(error);
                     }
                 }
@@ -387,6 +400,7 @@ impl PhotosPane {
         // Pointer dispatch can still use the previous frame after navigation.
         // Re-entering before a paint must not revive one of those listeners.
         self.workspace_active = false;
+        self.hovered_photo = None;
         self.invalidate_workspace_actions(cx);
         self.dismiss_loupe(window, cx);
     }

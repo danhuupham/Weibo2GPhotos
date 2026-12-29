@@ -1,62 +1,59 @@
 //! A short cue under the new workspace heading, painted on the existing toolbar divider.
 
 use gpui::prelude::*;
-use gpui::{Animation, AnimationExt, Context, Empty, Render, Window, div, px};
+use gpui::{Context, ElementId, Empty, Render, Window, div, rems};
 use gpui_component::ActiveTheme as _;
+use w2g_studio_core::motion::{Easing, Sequence, Transition};
 use w2g_studio_core::route::Workspace;
 
 #[derive(Default)]
 pub(super) struct NavigationCue {
     destination: Option<Workspace>,
+    generation: u64,
 }
 
 impl NavigationCue {
-    pub(super) fn enter(&mut self, tab: Workspace, cx: &mut Context<'_, Self>) {
-        // GPUI's uncached workspace still lays out the whole window at a
-        // cue wake. Keep charts, galleries and rosters on immediate selection.
-        let animated = matches!(
-            tab,
-            Workspace::Issues | Workspace::History | Workspace::Settings
-        );
-        let destination = (animated && !cx.reduce_motion()).then_some(tab);
-        if self.destination != destination {
-            self.destination = destination;
+    pub(super) fn enter(&mut self, page: Workspace, cx: &mut Context<'_, Self>) {
+        if cx.reduce_motion() {
+            self.destination = None;
+        } else if self.destination != Some(page) {
+            self.destination = Some(page);
+            self.generation = self.generation.wrapping_add(1);
             cx.notify();
         }
     }
 }
 
 impl Render for NavigationCue {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        // Dropping the keyed animation cancels its pending wake. Turning motion
-        // back on must not replay a navigation that has already happened.
-        if cx.reduce_motion() {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        if cx.reduce_motion() || self.destination.is_none() {
             self.destination = None;
-        }
-        let Some(tab) = self.destination else {
             return Empty.into_any_element();
-        };
-        let theme = cx.theme();
-        let motion = theme.motion_tokens();
-        let easing = motion.easing_exit.clone();
-        let color = theme.list_highlight_foreground;
-        // At most four stepped notifications in the fast token interval.
-        // No outgoing workspace or data is retained.
+        }
+        let duration = cx.theme().motion_tokens().duration_normal;
+        let sample = Sequence::new(
+            ElementId::from(("workspace-nav-cue", self.generation)),
+            0_f32,
+        )
+        .with_step(1., Transition::new(duration).easing(Easing::Linear))
+        .sample(window, cx);
+        if sample.is_finished() {
+            self.destination = None;
+            return Empty.into_any_element();
+        }
+        let progress = sample.into_value();
+        let motion = cx.theme().motion_tokens();
+        let width = 0.75 + (2.5 - 0.75) * motion.easing_enter.sample(progress);
+        let alpha = 0.85 * (1. - motion.easing_exit.sample(progress));
         div()
             .absolute()
             .left_5()
             .bottom_0()
-            .w_8()
-            .h(px(2.))
+            .w(rems(width))
+            .h_0p5()
             .rounded_full()
             .debug_selector(|| "workspace-nav-cue".into())
-            .with_animation(
-                tab.label(),
-                Animation::new(motion.duration_fast)
-                    .with_steps(4)
-                    .with_easing(move |p| easing.sample(p)),
-                move |line, p| line.bg(color.opacity((1. - p) * 0.72)),
-            )
+            .bg(cx.theme().list_highlight_foreground.opacity(alpha))
             .into_any_element()
     }
 }
@@ -65,7 +62,7 @@ impl Render for NavigationCue {
 mod tests {
     use super::*;
     use gpui::{Entity, TestAppContext, VisualTestContext};
-    use std::{cell::Cell, rc::Rc, time::Duration};
+    use std::{cell::Cell, rc::Rc};
 
     struct CueHost {
         cue: Entity<NavigationCue>,
@@ -80,7 +77,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn library_routes_cancel_the_cue_without_extra_full_window_renders(cx: &mut TestAppContext) {
+    fn every_workspace_cue_glides_then_stops_and_respects_reduced_motion(cx: &mut TestAppContext) {
         let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
         cx.update(gpui_component::init);
         let clock = cx.background_executor.clone();
@@ -96,44 +93,70 @@ mod tests {
             app.observe(&cue, move |_, _| wakes.set(wakes.get() + 1))
         });
         let enter = |destination, cx: &mut VisualTestContext| {
-            host.update(cx, |host, cx| {
-                host.cue.update(cx, |cue, cx| cue.enter(destination, cx));
-                cx.notify();
-            });
+            cue.update(cx, |cue, cx| cue.enter(destination, cx));
             cx.run_until_parked();
         };
-        let duration = cx.update(|_, app| app.theme().motion_tokens().duration_fast);
-        for destination in [
+        let tick = |duration, cx: &mut VisualTestContext| {
+            clock.advance_clock(duration);
+            let callbacks = cx.update(Window::simulate_next_frame);
+            cx.run_until_parked();
+            callbacks
+        };
+        let duration = cx.update(|_, app| app.theme().motion_tokens().duration_normal);
+        let assert_idle = |cx: &mut VisualTestContext| {
+            assert!(cx.debug_bounds("workspace-nav-cue").is_none());
+            assert!(cue.read_with(cx, |cue, _| cue.destination.is_none()));
+            let settled = (wakes.get(), renders.get());
+            assert_eq!(tick(duration, cx), 0);
+            assert_eq!((wakes.get(), renders.get()), settled);
+        };
+        let painted = |cx: &mut VisualTestContext| {
+            let width = cx.debug_bounds("workspace-nav-cue").unwrap().size.width;
+            let alpha =
+                cx.update(|window, _| window.painted_quads()[0].background.as_solid().unwrap().a);
+            (width, alpha)
+        };
+        let destinations = [
             Workspace::Dashboard,
             Workspace::Photos,
             Workspace::Albums,
             Workspace::AlbumStatus,
-        ] {
-            enter(Workspace::History, cx);
-            assert!(cx.debug_bounds("workspace-nav-cue").is_some());
-            let initial = (wakes.get(), renders.get());
-            clock.advance_clock(duration / 2);
-            cx.run_until_parked();
-            assert!(
-                wakes.get() > initial.0 && renders.get() > initial.1,
-                "control: a Kit cue really notifies and rerenders the window"
-            );
-
+            Workspace::Issues,
+            Workspace::History,
+            Workspace::Settings,
+        ];
+        for destination in destinations {
             enter(destination, cx);
-            assert!(
-                cx.debug_bounds("workspace-nav-cue").is_none(),
-                "{destination:?} must not mount a new animation"
-            );
-            let settled = (wakes.get(), renders.get());
-            for _ in 0..4 {
-                clock.advance_clock(duration / 4 + Duration::from_millis(1));
-                cx.run_until_parked();
-                assert_eq!(
-                    (wakes.get(), renders.get()),
-                    settled,
-                    "{destination:?} kept an animation wake"
-                );
-            }
+            let start = painted(cx);
+            assert!(tick(duration / 8, cx) > 0);
+            let early = painted(cx);
+            assert!(early.0 > start.0 && early.1 < start.1);
+            enter(destination, cx);
+            assert_eq!(painted(cx), early, "refresh must not restart the cue");
+            assert!(tick(duration / 8 * 3, cx) > 0);
+            let mid = painted(cx);
+            assert!(mid.0 > early.0 && mid.1 < early.1 && mid.1 > 0.);
+            assert!(tick(duration / 2, cx) > 0);
+            assert_idle(cx);
         }
+        enter(Workspace::History, cx);
+        let start = painted(cx);
+        tick(duration / 2, cx);
+        enter(Workspace::Albums, cx);
+        enter(Workspace::History, cx);
+        assert_eq!(painted(cx), start, "a new visit replays the cue");
+        cx.update(|window, app| {
+            window.simulate_next_frame(app);
+            app.set_reduce_motion(true);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_idle(cx);
+        let reduced = (wakes.get(), renders.get());
+        for destination in destinations {
+            enter(destination, cx);
+            assert_idle(cx);
+        }
+        assert_eq!((wakes.get(), renders.get()), reduced);
     }
 }

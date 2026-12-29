@@ -8,7 +8,11 @@ use gpui_component::{
 };
 
 use super::{AlbumsPane, ROSTER_ROW_REM, source_count};
+use std::time::{Duration, Instant};
 use w2g_studio_core::locale::tr;
+use w2g_studio_core::motion;
+
+const ROSTER_STEP: Duration = Duration::from_millis(18);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RosterEntry {
@@ -25,6 +29,7 @@ pub(crate) struct RosterSnapshot {
     active: Option<String>,
     workspace_active: bool,
     workspace_generation: u64,
+    roster_epoch: u64,
     disabled: bool,
 }
 
@@ -38,6 +43,8 @@ pub struct AlbumRoster {
     pane: WeakEntity<AlbumsPane>,
     pub(super) snapshot: RosterSnapshot,
     cursor: Option<String>,
+    hovered: Option<String>,
+    enter_until: Option<Instant>,
     pressed_title: Option<(String, u64)>,
     pointer_release: bool,
 }
@@ -56,6 +63,8 @@ impl AlbumRoster {
             pane,
             snapshot: RosterSnapshot::default(),
             cursor: None,
+            hovered: None,
+            enter_until: None,
             pressed_title: None,
             pointer_release: false,
         }
@@ -182,22 +191,58 @@ impl ListDelegate for AlbumRoster {
         let label = Self::label(&entry);
         let tooltip = label.clone();
         let index = entry.source_index;
-        let monogram = entry
-            .name
-            .chars()
-            .find(|ch| ch.is_alphanumeric())
-            .map_or_else(
-                || "·".to_owned(),
-                |ch| ch.to_uppercase().collect::<String>(),
-            );
+        let animate = ix.row < motion::STAGGER_CAP_LIST && !cx.reduce_motion();
+        let enter = if animate
+            && self
+                .enter_until
+                .is_some_and(|end| cx.background_executor().now() < end)
+        {
+            motion::stagger_enter(
+                (
+                    gpui::ElementId::from(("album-roster-enter", self.snapshot.roster_epoch)),
+                    entry.name.clone(),
+                ),
+                ix.row,
+                motion::STAGGER_CAP_LIST,
+                ROSTER_STEP,
+                gpui::point(gpui::px(0.), window.rem_size() * 0.2),
+                motion::fast_enter_transition(cx),
+                window,
+                cx,
+            )
+        } else {
+            motion::SlideFadeSample::default()
+        };
         Some(
             ListItem::new((gpui::ElementId::from("saved-album"), entry.name.clone()))
+                .when(!enter.settled, |row| row.opacity(enter.opacity))
+                .when(animate && !self.snapshot.disabled, |row| {
+                    let hover_name = entry.name.clone();
+                    let hovered = self.hovered.as_ref() == Some(&hover_name);
+                    let alpha = motion::transition(
+                        ("album-roster-hover", hover_name.clone()),
+                        if hovered { 1_f32 } else { 0. },
+                        motion::fast_enter_transition(cx),
+                        window,
+                        cx,
+                    );
+                    row.bg(cx.theme().list_hover.opacity(alpha))
+                        .on_hover(cx.listener(move |list, inside: &bool, _, cx| {
+                            let row = list.delegate_mut();
+                            if *inside || row.hovered.as_ref() == Some(&hover_name) {
+                                row.hovered = inside.then(|| hover_name.clone());
+                                cx.notify();
+                            }
+                        }))
+                })
                 .h(window.pixel_snap(window.rem_size() * ROSTER_ROW_REM))
                 .w_full()
                 .min_w_0()
                 .rounded_md()
                 .px_1p5()
-                .confirmed(active)
+                // With no check icon, confirmed only suppresses Kit's instant hover fill.
+                // Kit still owns keyboard highlighting and the actual selected index.
+                .confirmed(active || animate)
                 .disabled(self.snapshot.disabled)
                 .accessibility_label(label)
                 .debug_selector(move || format!("album-roster-row-{index}"))
@@ -215,23 +260,7 @@ impl ListDelegate for AlbumRoster {
                         .items_center()
                         .min_w_0()
                         .gap_2()
-                        .child(
-                            div()
-                                .size_8()
-                                .flex_none()
-                                .rounded_md()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(cx.theme().muted)
-                                .text_color(cx.theme().muted_foreground)
-                                .when(active, |tile| {
-                                    tile.bg(cx.theme().list_highlight_foreground.opacity(0.14))
-                                        .text_color(cx.theme().foreground)
-                                })
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(monogram),
-                        )
+                        .child(crate::view::roster_monogram(&entry.name, active, cx))
                         .child(
                             div()
                                 .flex_1()
@@ -270,7 +299,14 @@ impl ListDelegate for AlbumRoster {
                                         })
                                         .child(div().min_w_0().truncate().child(entry.detail)),
                                 ),
-                        ),
+                        )
+                        .map(|body| {
+                            if enter.settled {
+                                body.into_any_element()
+                            } else {
+                                motion::MotionOffset::new(body, enter.offset).into_any_element()
+                            }
+                        }),
                 ),
         )
     }
@@ -304,6 +340,7 @@ impl AlbumsPane {
             },
             workspace_active: self.workspace_active,
             workspace_generation: self.workspace_generation,
+            roster_epoch: self.roster_epoch,
             disabled: self.writing || !self.workspace_active,
         }
     }
@@ -316,6 +353,21 @@ impl AlbumsPane {
                 return;
             }
             let active_changed = delegate.snapshot.active != snapshot.active;
+            // A virtualized row scrolling back into view must not replay the initial load.
+            if delegate.snapshot.roster_epoch != snapshot.roster_epoch
+                && !snapshot.rows.is_empty()
+                && !cx.reduce_motion()
+            {
+                let delay = ROSTER_STEP * (motion::STAGGER_CAP_LIST as u32 - 1);
+                delegate.enter_until = Some(
+                    cx.background_executor().now()
+                        + delay
+                        + cx.theme().motion_tokens().duration_fast,
+                );
+            }
+            if snapshot.disabled || delegate.snapshot.rows != snapshot.rows {
+                delegate.hovered = None;
+            }
             // Keep a held press across generation changes as a stale
             // identity until its release or attempted confirmation.
             // Single-select ListState indexes are positional. Remap the

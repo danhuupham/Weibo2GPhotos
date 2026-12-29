@@ -38,6 +38,8 @@ fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAp
     ] {
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
+        // Compare resting geometry, not the staggered entrance of a new page.
+        motion::tick(cx, 500);
         assert!(
             cx.debug_bounds("cover-current-saved").is_some(),
             "{width}x{height}: missing inline Current cover pill"
@@ -75,6 +77,7 @@ fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAp
             let next = cover_page_button(cx, "next").bounds();
             assert_eq!(next.intersect(&stage), next, "{width}x{height}: {stage:?}");
             click_cover_page(cx, "next");
+            motion::tick(cx, 500);
             assert_eq!(
                 albums.read_with(cx, |pane, _| pane.covers.page),
                 1,
@@ -124,9 +127,11 @@ fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAp
     cx.simulate_resize(size(px(1600.), px(900.)));
     cx.run_until_parked();
     click_cover_control(cx, "cover-candidate-5");
+    motion::tick(cx, 500);
     assert!(cx.debug_bounds("cover-current-saved").is_none());
     let p1_first = cx.debug_bounds("cover-candidate-1").expect("page 1 first");
     click_cover_page(cx, "next");
+    motion::tick(cx, 500);
     assert!(cx.debug_bounds("cover-current-saved").is_some());
     let (_, start) = albums.read_with(cx, |pane, _| page_boundary(pane.covers.page_size));
     let p2_first = cx.debug_bounds(start).expect("page 2 first");

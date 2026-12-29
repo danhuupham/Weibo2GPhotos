@@ -455,6 +455,8 @@ impl Notice {
             } else {
                 Display::None
             });
+            // Kit owns the toast's exit. Never keep a hidden receipt or its
+            // accessibility label mounted for the sake of a content fade.
             if !visible {
                 return Empty.into_any_element();
             }

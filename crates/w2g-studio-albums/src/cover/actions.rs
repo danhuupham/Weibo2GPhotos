@@ -24,6 +24,20 @@ impl AlbumsPane {
         self.covers.notice = Some(result);
     }
 
+    pub(super) fn cover_page_changed(&mut self) {
+        self.cover_page_epoch = self.cover_page_epoch.wrapping_add(1);
+        self.hovered_cover = None;
+        self.cover_pick_pulse = None;
+    }
+
+    fn pulse_cover(&mut self, pid: String) {
+        let generation = self
+            .cover_pick_pulse
+            .as_ref()
+            .map_or(1, |(_, generation)| generation.wrapping_add(1));
+        self.cover_pick_pulse = Some((pid, generation));
+    }
+
     pub(crate) fn cover_stage_changed(&mut self, cx: &mut Context<'_, Self>) {
         if self.stage == Stage::Profile {
             // Keep the binding and page position, not a whole album of ranked photos.
@@ -94,6 +108,8 @@ impl AlbumsPane {
             return;
         }
         let previous_target = self.covers.target;
+        let previous_page = self.covers.page;
+        let previous_album = self.covers.focused.album_num;
         let target = focus
             .targets()
             .find(|album| Some(album.start_year) == previous_target)
@@ -116,8 +132,13 @@ impl AlbumsPane {
         } else {
             self.covers.page = self.covers.page.min(self.covers.max_page());
         }
+        let slot_changed = target != previous_target
+            || (previous_album.is_some() && previous_album != self.covers.focused.album_num);
+        if slot_changed || self.covers.page != previous_page {
+            self.cover_page_changed();
+        }
         self.check_visible_destination(cx);
-        if target != previous_target || changed {
+        if slot_changed || changed {
             self.queue_thumbnails(cx);
         }
     }
@@ -131,6 +152,7 @@ impl AlbumsPane {
             return;
         }
         self.covers.target = Some(year);
+        self.cover_page_changed();
         self.check_visible_destination(cx);
         self.covers.page = 0;
         self.stage_scroll.set_offset(gpui::Point::default());
@@ -145,6 +167,7 @@ impl AlbumsPane {
         let clamped = page.min(self.covers.max_page());
         if self.covers.page != clamped {
             self.covers.page = clamped;
+            self.cover_page_changed();
             self.stage_scroll.set_offset(gpui::Point::default());
             self.queue_thumbnails(cx);
             cx.notify();
@@ -266,6 +289,7 @@ impl AlbumsPane {
                             && pane.covers.focus_name == focus_at_pick
                             && pane.covers.target == target_at_pick
                         {
+                            pane.pulse_cover(target.record.pid);
                             pane.advance_cover(window, cx);
                         }
                         pane.set_cover_notice(CoverNotice::Picked(target.title));
@@ -294,6 +318,7 @@ impl AlbumsPane {
             .or_else(|| siblings().next());
         if let Some(next) = next {
             self.covers.target = Some(next.start_year);
+            self.cover_page_changed();
             self.check_visible_destination(cx);
             self.covers.page = 0;
             self.queue_thumbnails(cx);
@@ -364,6 +389,7 @@ impl AlbumsPane {
         }
         let runtime = self.runtime.clone();
         let selected_at_start = self.selected.clone();
+        let page_at_start = self.cover_page_epoch;
         let scoped = scope.is_some();
         self.clear_cover_notice();
         self.covers.applying = true;
@@ -393,10 +419,24 @@ impl AlbumsPane {
                 pane.covers.applying = false;
                 if !scoped || selected_at_start == pane.selected {
                     // Acceptance starts the job; it does not mean a remote cover changed.
-                    pane.set_cover_notice(match result {
-                        Ok(_) => CoverNotice::UpdateStarted,
+                    let notice = match result {
+                        Ok(_) => {
+                            if pane.workspace_active
+                                && pane.stage == Stage::Covers
+                                && selected_at_start == pane.selected
+                                && page_at_start == pane.cover_page_epoch
+                                && let Some(saved) = pane
+                                    .covers
+                                    .current()
+                                    .and_then(|album| album.cover_cell.as_ref())
+                            {
+                                pane.pulse_cover(saved.pid.clone());
+                            }
+                            CoverNotice::UpdateStarted
+                        }
                         Err(detail) => CoverNotice::Failure(detail),
-                    });
+                    };
+                    pane.set_cover_notice(notice);
                 }
                 cx.notify();
             });

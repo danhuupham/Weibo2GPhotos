@@ -207,6 +207,7 @@ fn quick_launcher_and_activity_keep_shell_geometry_and_dismiss_on_backdrop(
         assert!(search.contains(&hint.center()) && hint.right() < search.right());
         click(cx, "studio-search");
         assert!(studio.read_with(cx, |root, _| root.launcher_open()));
+        crate::settle_dialog_motion(cx);
         let first = cx.debug_bounds("kbd:Alt+1").expect("Dashboard shortcut");
         let last = cx.debug_bounds("kbd:Alt+6").expect("Settings shortcut");
         assert!(first.bottom() < last.top() && first.right() == last.right());
@@ -224,11 +225,13 @@ fn quick_launcher_and_activity_keep_shell_geometry_and_dismiss_on_backdrop(
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(shell_bounds(cx), baseline);
+        crate::settle_dialog_motion(cx);
         click(cx, "studio-search");
         click(cx, "kbd:Esc");
         assert!(studio.read_with(cx, |root, _| !root.launcher_open()));
         assert_eq!(shell_bounds(cx), baseline);
 
+        crate::settle_dialog_motion(cx);
         // Quick Launcher opens without shifting shell chrome, blocks clicks on background
         // controls, closes on backdrop click, and restores focus to its opener.
         let launcher_focus = studio.read_with(cx, |root, _| root.launcher_button_focus.clone());

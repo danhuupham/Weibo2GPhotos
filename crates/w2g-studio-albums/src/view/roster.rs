@@ -217,6 +217,28 @@ impl AlbumsPane {
     }
 }
 
+pub(crate) fn roster_monogram(name: &str, active: bool, cx: &gpui::App) -> Div {
+    let monogram = name.chars().find(|ch| ch.is_alphanumeric()).map_or_else(
+        || "·".to_owned(),
+        |ch| ch.to_uppercase().collect::<String>(),
+    );
+    div()
+        .size_8()
+        .flex_none()
+        .rounded_md()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(cx.theme().muted)
+        .text_color(cx.theme().muted_foreground)
+        .when(active, |tile| {
+            tile.bg(cx.theme().primary)
+                .text_color(cx.theme().primary_foreground)
+        })
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(monogram)
+}
+
 fn roster_placeholder(cx: &gpui::App) -> Stateful<Div> {
     let color = cx.theme().skeleton;
     album_read_status("album-roster-loading", tr("Loading albums…"))

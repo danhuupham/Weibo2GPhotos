@@ -12,6 +12,7 @@ pub mod assets;
 pub mod diagnostics;
 pub mod input;
 pub mod locale;
+pub mod motion;
 pub mod notices;
 pub mod preferences;
 pub mod route;
