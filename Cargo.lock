@@ -13,12 +13,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "accesskit"
+version = "0.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e883d1d28c5fd5568c79ed2d2bd48d9f2fd3945c8974ed0f53690ceddb051be"
+dependencies = [
+ "enumn",
+ "uuid",
+]
+
+[[package]]
 name = "accesskit_atspi_common"
 version = "0.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "023da0e5097f46df7092d5280b02efb9bbf8d93298daeced42652463e357d636"
 dependencies = [
- "accesskit",
+ "accesskit 0.24.1",
  "accesskit_consumer",
  "atspi-common",
  "phf 0.13.1",
@@ -32,7 +42,7 @@ version = "0.38.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d10a236f96f87d70732e44520046785431ef01d5bcd6b041317bfadd2f88245"
 dependencies = [
- "accesskit",
+ "accesskit 0.24.1",
  "hashbrown 0.16.1",
 ]
 
@@ -42,7 +52,7 @@ version = "0.26.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce02dc63b43f0c9296af9ac946312a2dc8814427d7a64d2d600971dac55b6076"
 dependencies = [
- "accesskit",
+ "accesskit 0.24.1",
  "accesskit_consumer",
  "hashbrown 0.16.1",
  "objc2 0.5.3",
@@ -56,7 +66,7 @@ version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03e156ed3802e35eefe894ef2671bc6c889303d8a7e110b5e1b48f504b91362f"
 dependencies = [
- "accesskit",
+ "accesskit 0.24.1",
  "accesskit_atspi_common",
  "async-channel",
  "async-executor",
@@ -74,7 +84,7 @@ version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "106c2b961215864d1c2e703ee63269c25c4e80a577ffb2c1017b9c17dcdf83a1"
 dependencies = [
- "accesskit",
+ "accesskit 0.24.1",
  "accesskit_consumer",
  "hashbrown 0.16.1",
  "static_assertions",
@@ -1691,6 +1701,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "env_filter"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "288efae2d67fb0418d01f837feb55c7a9cdc4c5db38d3dee91324a1c7ec6fd31"
+dependencies = [
+ "log",
+ "regex",
+]
+
+[[package]]
+name = "env_logger"
+version = "0.11.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75847ee931171ade8f5ed56a733d210d192a925283b9f32a7cff9d50cd82fe47"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "env_filter",
+ "jiff 1.1.1",
+ "log",
+]
+
+[[package]]
 name = "equator"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1734,6 +1767,15 @@ checksum = "fc89bf99e5dc15954a60f707c1e09d7540e5cd9af85fa75caa0b510bc08c5342"
 dependencies = [
  "euclid",
  "svg_fmt",
+]
+
+[[package]]
+name = "etagere"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "482e9b9608874cd691324c61fcc7cc796cf3f7d309b4a6ba4291e240e158fc6f"
+dependencies = [
+ "euclid",
 ]
 
 [[package]]
@@ -2290,7 +2332,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c"
 dependencies = [
- "accesskit",
+ "accesskit 0.24.1",
  "anyhow",
  "async-channel",
  "async-task",
@@ -2298,7 +2340,7 @@ dependencies = [
  "bitflags 2.13.2",
  "derive_more",
  "embed-resource",
- "etagere",
+ "etagere 0.2.15",
  "futures",
  "futures-concurrency",
  "getrandom 0.3.4",
@@ -2357,9 +2399,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-base"
-version = "1.1.0"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3de2f30a2c48143ede7656e7aab45684e39734f2f9eb087f4df2c71ac520c594"
+checksum = "96bcda5abf2e0b2489220531f5b7be364809393f5a32f2303facb7fd036c02c2"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -2368,9 +2410,11 @@ dependencies = [
  "data-url",
  "futures",
  "gpui",
+ "gpui-fast",
  "gpui-pre-macros",
  "gpui_sum_tree",
  "html5ever 0.27.0",
+ "image",
  "itertools 0.14.0",
  "jiff 1.1.1",
  "lsp-types",
@@ -2400,9 +2444,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-component"
-version = "1.1.0"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc086c257e6fe82d2b71bcd895ed95fe45439878b3bc4978ed1f5498188c7920"
+checksum = "7017d5385745fa2ba3650b64a986dd20dba8a403294d9e2a23e115bbb30a9a48"
 dependencies = [
  "anyhow",
  "core-text",
@@ -2410,6 +2454,7 @@ dependencies = [
  "gpui",
  "gpui-base",
  "gpui-component-macros",
+ "gpui-fast",
  "gpui-kit-assets",
  "gpui-pre-macros",
  "gpui_sum_tree",
@@ -2448,9 +2493,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-component-macros"
-version = "1.1.0"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5cd9c46f9899409634509fe98af0d66f458fb0943fbf1224f5fdf08211b3056c"
+checksum = "984253d2a45349f0ea4c578d81e97acf957661aa5905990a4515d7145d09a427"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2459,10 +2504,107 @@ dependencies = [
 ]
 
 [[package]]
-name = "gpui-kit-assets"
-version = "1.1.0"
+name = "gpui-fast"
+version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "55fdd445b22974572102383c9d6ece249fb9344f78f90094412903b1aa06f984"
+checksum = "3e92d16cd2805572bc5085c93439be1d418f01ef1b328a596a3e495d04a785ed"
+dependencies = [
+ "accesskit 0.25.2",
+ "anyhow",
+ "async-channel",
+ "async-task",
+ "backtrace",
+ "bitflags 2.13.2",
+ "derive_more",
+ "env_logger",
+ "etagere 0.3.1",
+ "futures",
+ "futures-concurrency",
+ "getrandom 0.3.4",
+ "gpui-fast-macros",
+ "gpui-fast-scheduler",
+ "gpui_bench_metrics",
+ "gpui_http_client",
+ "gpui_refineable",
+ "gpui_shared_string",
+ "gpui_sum_tree",
+ "gpui_util",
+ "heapless",
+ "icu_properties",
+ "icu_segmenter",
+ "image",
+ "inventory",
+ "itertools 0.14.0",
+ "jiff 1.1.1",
+ "libc",
+ "log",
+ "lyon_path",
+ "num_cpus",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "parking",
+ "parking_lot",
+ "pin-project",
+ "pollster 1.0.3",
+ "postage",
+ "profiling",
+ "proptest",
+ "rand 0.9.5",
+ "raw-window-handle",
+ "resvg",
+ "schemars",
+ "seahash",
+ "serde",
+ "serde_json",
+ "slotmap",
+ "smallvec",
+ "spin 0.10.1",
+ "strum",
+ "taffy",
+ "thiserror 2.0.24",
+ "tiny-skia-path",
+ "ttf-parser",
+ "unicode-segmentation",
+ "url",
+ "usvg",
+ "uuid",
+ "waker-fn",
+ "web-time",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "gpui-fast-macros"
+version = "0.1.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d81af53afa0c40ff58e5eb4cbddb4c1285a60d4f044f7917adb7438a38752882"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "gpui-fast-scheduler"
+version = "0.1.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db7cfafa898039f2b047c773ef513f6e9b3870c0e549c8156bd5fd56bcfb2efc"
+dependencies = [
+ "async-task",
+ "backtrace",
+ "flume",
+ "futures",
+ "parking_lot",
+ "rand 0.9.5",
+ "web-time",
+]
+
+[[package]]
+name = "gpui-kit-assets"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eba00b25306a988fa9aa67e7cb77f90ee570feb7c4cac3313f1cd830bd4847c7"
 dependencies = [
  "anyhow",
  "gpui",
@@ -2571,7 +2713,7 @@ dependencies = [
  "core-graphics",
  "core-text",
  "dispatch2",
- "etagere",
+ "etagere 0.2.15",
  "futures",
  "gpui",
  "gpui_util",
@@ -2624,7 +2766,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "661f1ddbc3dd778f083f4bdffc931dfc13ad02c6d4c1b6b434c4b85dbcf12f51"
 dependencies = [
- "accesskit",
+ "accesskit 0.24.1",
  "accesskit_unix",
  "anyhow",
  "as-raw-xcb-connection",
@@ -2668,7 +2810,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c824aeadb7d718d6407c7cb61912844a89e948085419446b641af737657d3afd"
 dependencies = [
- "accesskit",
+ "accesskit 0.24.1",
  "accesskit_macos",
  "anyhow",
  "block2 0.6.2",
@@ -2738,7 +2880,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95287a8a84146797f782a341fabb59650cb433cb24c5b02711406c3a5b30b700"
 dependencies = [
- "accesskit",
+ "accesskit 0.24.1",
  "accesskit_windows",
  "anyhow",
  "dunce",
@@ -2777,7 +2919,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "45d177a9bb51b2ce8ec40209b89bee463d9571e4cb6844546ee8455512e07447"
 dependencies = [
  "anyhow",
- "etagere",
+ "etagere 0.2.15",
  "find-msvc-tools",
  "gpui",
  "gpui_util",
@@ -2796,7 +2938,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "cosmic-text",
- "etagere",
+ "etagere 0.2.15",
  "gpui",
  "gpui_util",
  "itertools 0.14.0",
@@ -5381,6 +5523,12 @@ name = "pollster"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
+
+[[package]]
+name = "pollster"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e9b9cf600136f5b976fbc5727d58c26e1ecab8ee23088d44ef1c7af793550ab"
 
 [[package]]
 name = "polycool"
@@ -7988,6 +8136,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "image",
  "serde_json",
@@ -8004,6 +8153,7 @@ name = "w2g-studio-core"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "gpui-base",
  "gpui-component",
  "image",
  "rust-i18n",

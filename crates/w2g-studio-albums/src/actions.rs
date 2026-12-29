@@ -41,7 +41,7 @@ impl AlbumsPane {
                 self.cancel_preview();
                 self.creating = true;
                 self.stage_scroll.set_offset(gpui::Point::default());
-                self.stage = Stage::Profile;
+                self.set_stage(Stage::Profile);
                 self.baseline = AlbumDraft::default();
                 self.revert(window, cx);
             }

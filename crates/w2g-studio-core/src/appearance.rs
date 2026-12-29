@@ -13,6 +13,9 @@ pub enum LightTheme {
     AuroraLight,
     AyuLight,
     CatppuccinLatte,
+    EverforestLight,
+    FlexokiLight,
+    MellifluousLight,
     SolarizedLight,
 }
 
@@ -21,6 +24,9 @@ impl LightTheme {
         ThemeVariant::new(Self::AuroraLight, "Aurora Light"),
         ThemeVariant::new(Self::AyuLight, "Ayu Light"),
         ThemeVariant::new(Self::CatppuccinLatte, "Catppuccin Latte"),
+        ThemeVariant::new(Self::EverforestLight, "Everforest Light"),
+        ThemeVariant::new(Self::FlexokiLight, "Flexoki Light"),
+        ThemeVariant::new(Self::MellifluousLight, "Mellifluous Light"),
         ThemeVariant::new(Self::SolarizedLight, "Solarized Light"),
     ];
 
@@ -40,19 +46,31 @@ pub enum DarkTheme {
     #[default]
     Default,
     AyuDark,
-    CatppuccinMocha,
     CatppuccinFrappe,
     CatppuccinMacchiato,
+    CatppuccinMocha,
+    EverforestDark,
+    FlexokiDark,
+    MellifluousDark,
     SolarizedDark,
+    TokyoMoon,
+    TokyoNight,
+    TokyoStorm,
 }
 
 impl DarkTheme {
     pub const VARIANTS: &'static [ThemeVariant<Self>] = &[
         ThemeVariant::new(Self::AyuDark, "Ayu Dark"),
-        ThemeVariant::new(Self::CatppuccinMocha, "Catppuccin Mocha"),
         ThemeVariant::new(Self::CatppuccinFrappe, "Catppuccin Frappe"),
         ThemeVariant::new(Self::CatppuccinMacchiato, "Catppuccin Macchiato"),
+        ThemeVariant::new(Self::CatppuccinMocha, "Catppuccin Mocha"),
+        ThemeVariant::new(Self::EverforestDark, "Everforest Dark"),
+        ThemeVariant::new(Self::FlexokiDark, "Flexoki Dark"),
+        ThemeVariant::new(Self::MellifluousDark, "Mellifluous Dark"),
         ThemeVariant::new(Self::SolarizedDark, "Solarized Dark"),
+        ThemeVariant::new(Self::TokyoMoon, "Tokyo Moon"),
+        ThemeVariant::new(Self::TokyoNight, "Tokyo Night"),
+        ThemeVariant::new(Self::TokyoStorm, "Tokyo Storm"),
     ];
 
     #[must_use]
@@ -83,7 +101,20 @@ const PALETTE_PACKS: &[(&str, &str)] = &[
         "catppuccin",
         include_str!("../assets/themes/catppuccin.json"),
     ),
+    (
+        "everforest",
+        include_str!("../assets/themes/everforest.json"),
+    ),
+    ("flexoki", include_str!("../assets/themes/flexoki.json")),
+    (
+        "mellifluous",
+        include_str!("../assets/themes/mellifluous.json"),
+    ),
     ("solarized", include_str!("../assets/themes/solarized.json")),
+    (
+        "tokyonight",
+        include_str!("../assets/themes/tokyonight.json"),
+    ),
 ];
 
 pub fn all_variant_names() -> impl Iterator<Item = &'static str> {
@@ -162,6 +193,8 @@ mod tests {
     #[test]
     fn native_registry_loads_each_declared_variant_with_matching_mode_and_no_font_overrides() {
         let registry = load_registry().expect("parse bundled palettes through GPUI Kit");
+        assert!(LightTheme::VARIANTS.is_sorted_by_key(|v| v.name));
+        assert!(DarkTheme::VARIANTS.is_sorted_by_key(|v| v.name));
         let mut names = HashSet::new();
         let expected = LightTheme::VARIANTS
             .iter()
@@ -195,6 +228,117 @@ mod tests {
             );
         }
         assert_eq!(names.len(), registry.themes().len());
+    }
+
+    #[test]
+    fn additional_palettes_keep_text_status_and_keyboard_focus_readable() {
+        let registry = load_registry().unwrap();
+        for name in [
+            "Everforest Light",
+            "Everforest Dark",
+            "Flexoki Light",
+            "Flexoki Dark",
+            "Mellifluous Light",
+            "Mellifluous Dark",
+            "Tokyo Moon",
+            "Tokyo Night",
+            "Tokyo Storm",
+        ] {
+            let mut theme = Theme::default();
+            theme.apply_config(&registry.themes()[name]);
+            let canvas = theme.background;
+            let muted_surface = canvas.blend(theme.muted);
+            // Albums and Dashboard override Kit's default segmented track.
+            let studio_track = canvas.blend(theme.foreground.opacity(0.06));
+            let studio_active = studio_track.blend(theme.primary.opacity(0.32));
+            // History uses a transparent Ghost filter. Kit halves only the dark hover fill.
+            let ghost_hover = if theme.mode.is_dark() {
+                theme.accent.opacity(0.5)
+            } else {
+                theme.accent
+            };
+            for (role, ink, surface, minimum) in [
+                ("resting Ghost", theme.secondary_foreground, canvas, 4.5),
+                (
+                    "hovered Ghost",
+                    theme.accent_foreground,
+                    canvas.blend(ghost_hover),
+                    4.5,
+                ),
+                (
+                    "selected Ghost",
+                    theme.secondary_foreground,
+                    canvas.blend(theme.secondary_active),
+                    4.5,
+                ),
+                (
+                    "pressed Ghost",
+                    theme.secondary_foreground,
+                    canvas.blend(theme.button_active),
+                    4.5,
+                ),
+                ("text", theme.foreground, canvas, 4.5),
+                ("muted text", theme.muted_foreground, muted_surface, 4.5),
+                (
+                    "Kit segment",
+                    theme.tab_foreground,
+                    theme.tab_bar_segmented,
+                    4.5,
+                ),
+                ("Studio segment", theme.tab_foreground, studio_track, 4.5),
+                (
+                    "Studio selected range",
+                    theme.foreground,
+                    studio_active,
+                    4.5,
+                ),
+                (
+                    "hovered Kit segment",
+                    theme.tab_active_foreground,
+                    theme.tab_bar_segmented,
+                    4.5,
+                ),
+                ("focus", theme.ring, canvas, 3.0),
+                ("primary", theme.primary_foreground, theme.primary, 4.5),
+                ("danger", theme.danger_foreground, theme.danger, 4.5),
+                ("success", theme.success_foreground, theme.success, 4.5),
+                ("warning", theme.warning_foreground, theme.warning, 4.5),
+                ("info", theme.info_foreground, theme.info, 4.5),
+            ] {
+                assert_contrast(name, role, ink, surface, minimum);
+            }
+            // Kit Link paints base ink at reduced opacity; link-style Buttons use named tokens.
+            for surface in [canvas, theme.popover, theme.secondary] {
+                for (role, ink) in [
+                    ("link", theme.link),
+                    ("hovered Link", theme.link.opacity(0.8)),
+                    ("pressed Link", theme.link.opacity(0.6)),
+                    ("hovered link Button", theme.link_hover),
+                    ("pressed link Button", theme.link_active),
+                ] {
+                    assert_contrast(name, role, ink, surface, 4.5);
+                }
+            }
+        }
+    }
+
+    fn assert_contrast(name: &str, role: &str, ink: gpui::Hsla, surface: gpui::Hsla, minimum: f32) {
+        let a = luminance(surface.blend(ink));
+        let b = luminance(surface);
+        let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        assert!(ratio >= minimum, "{name}: {role} contrast {ratio:.2}");
+    }
+
+    fn luminance(color: gpui::Hsla) -> f32 {
+        fn linear(channel: f32) -> f32 {
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        let rgb = color.to_rgb();
+        0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
     }
 
     #[test]

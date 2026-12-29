@@ -23,6 +23,37 @@ where
     }
 }
 
+fn advance_motion(cx: &mut gpui::VisualTestContext, millis: u64) -> usize {
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(millis));
+    let callbacks = cx.update(gpui::Window::simulate_next_frame);
+    cx.run_until_parked();
+    callbacks
+}
+
+#[track_caller]
+fn assert_motion_idle(cx: &mut gpui::VisualTestContext) {
+    assert_eq!(advance_motion(cx, 32), 0, "unexpected animation frame");
+}
+
+fn settle_dialog_motion(cx: &mut gpui::VisualTestContext) {
+    advance_motion(cx, 220);
+    cx.update(|window, app| window.draw(app).clear(app));
+}
+
+fn open_other_dialog(cx: &mut gpui::VisualTestContext) -> gpui_component::dialog::DialogId {
+    use gpui_component::WindowExt as _;
+    let id = cx.update(|window, app| {
+        window.open_dialog(app, |dialog, _, _| {
+            dialog
+                .title("Synthetic unrelated decision")
+                .entrance(gpui_component::dialog::DialogEntrance::None)
+        })
+    });
+    cx.run_until_parked();
+    id
+}
+
 #[cfg(test)]
 mod activity;
 #[cfg(test)]
@@ -33,6 +64,8 @@ mod albums;
 mod cover;
 #[cfg(test)]
 mod dashboard;
+#[cfg(test)]
+mod dialog_motion;
 #[cfg(test)]
 mod first_profile_cleanup;
 #[cfg(test)]

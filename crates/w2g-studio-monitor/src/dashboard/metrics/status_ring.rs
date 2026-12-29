@@ -2,7 +2,7 @@ use gpui::{
     AnyElement, App, Bounds, ElementId, Entity, Hsla, Pixels, Point, SharedString, Window, size,
 };
 use gpui_component::chart::PieChart;
-use gpui_component::plot::{IntoPlot, Plot, PlotHover, TooltipState};
+use gpui_component::plot::{IntoPlot, Plot, PlotAppear, PlotHover, TooltipState};
 use w2g_studio_core::input::number;
 
 use super::status_share;
@@ -61,6 +61,14 @@ impl Plot for StatusRing {
         self.hover.as_ref().map(|_| "photo-status-donut".into())
     }
 
+    fn appear(&mut self, appear: PlotAppear, window: &mut Window, cx: &mut App) {
+        Plot::appear(&mut self.chart, appear, window, cx);
+    }
+
+    fn appear_generation(&self) -> Option<u64> {
+        self.chart.appear_generation()
+    }
+
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         self.chart.paint(ring_bounds(bounds), window, cx);
     }
@@ -109,6 +117,39 @@ impl Plot for StatusRing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[gpui::test]
+    fn status_ring_forwards_the_native_appear_cycle(cx: &mut gpui::TestAppContext) {
+        use crate::ui_tests::tick;
+        use gpui::{div, prelude::*};
+        use gpui_component::ActiveTheme as _;
+
+        struct Ring;
+        impl Render for Ring {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut gpui::Context<'_, Self>,
+            ) -> impl IntoElement {
+                let hover = window.use_keyed_state("hover", cx, |_, _| StatusHover::default());
+                let slice = StatusSlice {
+                    count: 1,
+                    name: "Uploaded".into(),
+                    color: cx.theme().blue,
+                };
+                div()
+                    .size_full()
+                    .child(StatusRing::new(std::iter::once(slice), 1, Some(hover)))
+            }
+        }
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|_, _| Ring);
+        cx.run_until_parked();
+        assert!(tick(cx, 200) > 0);
+        assert!(tick(cx, 1000) > 0);
+        assert_eq!(tick(cx, 500), 0);
+    }
 
     #[test]
     fn leaving_the_window_drops_kits_cached_plot_cursor() {

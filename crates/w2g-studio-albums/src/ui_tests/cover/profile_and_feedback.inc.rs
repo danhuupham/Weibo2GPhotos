@@ -126,6 +126,7 @@ fn saved_profile_keeps_destination_draft_and_focus_through_refresh(cx: &mut Test
 fn cover_apply_and_refresh_feedback_keep_gallery_geometry(cx: &mut TestAppContext) {
     use w2g_studio_core::preferences::{Language, Style};
 
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
     for (language, text_size) in [(Language::En, 14), (Language::Vi, 18)] {
         cx.update(|app| {
             let mut style = Style::current(app);
@@ -173,7 +174,7 @@ fn wrapped_cover_pick_receipt_keeps_stage_and_actions_still(cx: &mut TestAppCont
         "album-cover-actions",
         "cover-this-album",
         "apply-covers",
-        "cover-candidate-18",
+        "cover-candidate-12",
     ];
     let before = selectors.map(|id| cx.debug_bounds(id).expect("layout before pick"));
     assert!(cx.debug_bounds("cover-feedback-body").is_none());
@@ -217,7 +218,7 @@ fn cover_geometry(
         "album-roster-row-0",
         "album-stage-content",
         "cover-candidate-19",
-        "cover-candidate-36",
+        "cover-candidate-24",
         "cover-binding",
         "cover-this-album",
         "apply-covers",
@@ -249,12 +250,12 @@ fn check_cover_apply_geometry(cx: &mut TestAppContext, text_size: u8) -> Option<
     cx.run_until_parked();
     let rem = cx.update(|window, _| window.rem_size());
     assert_eq!(rem, px(f32::from(text_size)), "actual Kit text scale");
-    click_cover_control(cx, "cover-page-next");
+    click_cover_page(cx, "next");
     let gallery_focus = cover_test_focus(
         cx,
         &[
             "cover-target-0",
-            "cover-page-prev",
+            "prev",
             "cover-jump-saved",
             "cover-candidate-19",
         ],
@@ -321,6 +322,7 @@ fn check_cover_apply_geometry(cx: &mut TestAppContext, text_size: u8) -> Option<
     );
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
+    settle_closed_review(cx);
     assert!(cx.debug_bounds("album-confirm").is_none());
     assert!(
         cx.update(|window, _| apply.is_focused(window)),
@@ -382,12 +384,15 @@ fn accessibility_gallery_buttons(cx: &mut VisualTestContext) -> Option<usize> {
             .values()
             .filter(|node| {
                 node["aria"]["role"] == "Button"
+                    && node["aria"]["on_action"]
+                        .as_array()
+                        .is_some_and(|actions| actions.iter().any(|action| action == "Click"))
                     && node["element_id"].as_str().is_some_and(|id| {
                         [
                             "cover-candidate:",
                             "cover-target",
-                            "cover-page-prev",
-                            "cover-page-next",
+                            "\"prev\"",
+                            "\"next\"",
                             "cover-jump-saved",
                         ]
                         .iter()
@@ -451,6 +456,12 @@ fn reject_stale_gallery_actions(
     })
 }
 
+fn settle_closed_review(cx: &mut VisualTestContext) {
+    use gpui_component::WindowExt as _;
+    assert!(!cx.update(|window, app| window.has_active_dialog(app)));
+    motion::tick(cx, 220);
+}
+
 fn click_under_cover_review(cx: &mut VisualTestContext) -> Option<()> {
     let dialog = cx.debug_bounds("dialog-0")?;
     let stage = cx.debug_bounds("album-stage-content")?;
@@ -466,6 +477,7 @@ fn click_under_cover_review(cx: &mut VisualTestContext) -> Option<()> {
     let position = points.find(|point| stage.contains(point) && !dialog.contains(point))?;
     cx.simulate_click(position, Modifiers::none());
     cx.run_until_parked();
+    settle_closed_review(cx);
     assert!(
         cx.debug_bounds("album-confirm").is_none(),
         "the backdrop cancels Apply without picking the underlying tile"

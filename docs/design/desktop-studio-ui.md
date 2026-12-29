@@ -11,7 +11,10 @@
 Studio uses GPUI for its native window and calls the shared
 `DesktopRuntime`, `DashboardState` and `PickerState` in process. The frontend
 chooses which workspace to display and builds typed requests; the runtime
-and database own library state, permission checks and job status.
+and database own library state, permission checks and job status. All six
+Studio crates use GPUI Kit 1.2.0. Kit owns standard control sizing, focus,
+keyboard traversal and overlays; the workspace owns drafts, selection and
+which actions are valid.
 
 For design and implementation, use the
 [GPUI Kit design guides](../../.agents/skills/gpui-kit-design-guides/SKILL.md)
@@ -42,8 +45,10 @@ does not override it. Position, maximized/fullscreen state and selections
 are not restored. Select a workspace from the left
 rail, or use the shortcuts below. Dashboard, Photos and Albums form the library
 group. Issues and History follow a divider; Settings sits at the bottom when
-space permits. All six share one Tab stop and arrow-key sequence. Hover over
-a workspace label or a collapsed icon for its name and Alt+number shortcut.
+space permits. All six share one Tab stop and arrow-key sequence. Home and
+End move to the first and last workspace; Enter opens the highlighted one.
+Hover over a workspace label or a collapsed icon for its name and Alt+number
+shortcut. Escape hides the tooltip without moving the pointer.
 The initial Quick Launcher list shows each workspace's Alt+number keycap
 in either layout. The rail waits for valid native window bounds during hidden
 startup so its navigation rows are available when Studio is shown.
@@ -121,6 +126,7 @@ or physical mixed-DPI monitor configuration.
 | `←` / `→`, `Esc` | Inspect neighboring photos across pages or close the viewer |
 | `↑` / `↓`, `Enter`, `←` / `→`, `Esc` | Select an Album Status row, open details, pan columns or close details |
 | `F5` | Refresh Album Status or retry unavailable Photos picker choices |
+| `Shift+F10` | Request the focused text field's edit menu at the caret |
 | `Page Up` / `Page Down` | Scroll focused review, lookup, feedback or notice content |
 
 On macOS, use Command for Quick Launcher, Refresh and Save. Photos also
@@ -139,8 +145,16 @@ history, and exposes the dialog as modal (`aria-modal`)
 to assistive technology. **Keep editing** has visible initial focus. Escape or
 clicking the backdrop keeps the draft and restores the previous input when
 available. Tab moves only between the two dialog actions. Holding Enter
-cannot carry a discard into the next confirmation. Quick
-Launcher hosts command search in a separate Kit dialog over the live workspace,
+cannot carry a discard into the next confirmation. Discard, album review,
+photo viewer navigation and launcher actions check Kit's active dialog ID so
+a queued action cannot reach through a newer dialog.
+
+Quick Launcher, Discard, album reviews, the photo viewer, Inspect sync plan,
+Force stop and both sign-in flows use Kit's `FadeSlide` entrance and exit.
+Dismissal releases modal input immediately. A closing viewer retains its last
+image until the exit finishes, even if another photo opens in the meantime.
+
+Quick Launcher hosts command search in a separate Kit dialog over the live workspace,
 dismisses on Escape or a backdrop click, and routes to the selected workspace
 or album; its sync actions use the same runtime as the visible controls. If you
 Tab to the top-bar launcher button and press Enter, Escape returns focus to
@@ -158,9 +172,13 @@ Activity starts with running jobs and indicates when Studio is idle or locked.
 The latest result stays with the job list. Separate panels show scheduled
 runs and quick actions. The sheet scales with text size. It lists accepted
 jobs from the Dashboard snapshot. The toolbar's **Activity** button shows a
-dot for an active sync or maintenance job and a warning icon when another
-process owns the library lock. **Refresh status** and **Copy diagnostics** stay
-in the footer while the job list scrolls. The report
+dot for running jobs or Live Feed Watch and a warning icon when another
+process owns the library lock. A healthy watch between checks (`Watching`)
+shows a steady dot. Only active sync or maintenance jobs and a valid, enabled
+watch in `Polling` or `Syncing` pulse. GPUI animates the halo in the scene at
+up to 24 frames per second without rebuilding the workspace.
+**Refresh status** and **Copy diagnostics** stay in the footer while the job
+list scrolls. The report
 includes job and connection states, version, platform and known counts.
 It excludes raw errors, progress messages, paths, identifiers and names.
 See [job lanes](operations.md#window-tray-and-job-lanes).
@@ -184,6 +202,8 @@ The four library totals share the summary region. **Uploaded total** is the
 current library-wide uploaded count. **Failed photos** shows the count needing
 attention, with filtered photos counted separately. Select a total with the
 mouse or keyboard to open the corresponding Photos filter, Issues, or Albums.
+Both the totals and **Photo status** rows are Kit buttons. Tab focuses a
+button; Enter or Space activates it.
 **Upload activity** and **Photo status** share the same top and bottom edges
 when side by side. The upload plot grows with the window up to 460 pixels tall;
 short windows use more compact cards and status rows. In narrow windows the
@@ -197,8 +217,9 @@ over a bar to inspect its count. Assistive technology can read every plotted
 slot without hover.
 Refreshing an already loaded chart range keeps its previous counts and chart
 visible. A small indicator beside the chart title marks the refresh; an
-unchanged status poll does not show it. A range with no cached overview uses
-loading placeholders while its data is read.
+unchanged status poll does not show it. Switching to an uncached range keeps
+the library totals and photo status visible while placeholders replace only
+the chart and its range total.
 **Photo status** shows the whole library across all chart ranges. Each row
 shows a count and its percentage of **Total photos**. The ring grows into the
 space beside the total without crowding the rows. Hovering over a segment
@@ -229,11 +250,13 @@ and [inspect one album](../cli-and-automation.md#inspect-one-album).
 #### Issues
 
 Inspect failed photos grouped by error message in a bounded reading column.
-Expand a group to see photo details beside the available actions and review
-eligible retries before dispatch. Read the result before
-widening the selection. Complete sync and maintenance run history lives in
+Click the group heading or press Enter or Space on it to show photo details
+beside the available actions. Review eligible retries before dispatch.
+Read the result before widening the selection. Complete sync and maintenance run history lives in
 **History**. **Retry…** queues one failed photo after confirmation. A stale
-failure or an item with upload progress cannot be requeued here.
+failure or an item with upload progress cannot be requeued here. Collapsing a
+group immediately removes its actions from keyboard and pointer navigation,
+even while the details are still sliding out.
 
 #### History
 
@@ -242,11 +265,16 @@ jobs, newest first. Each card groups the job kind, outcome and known counts
 with the summary, local start time and duration. Sync runs
 keep their uploaded, filtered and error counts; Studio jobs show the counts
 reported by the job. A missing count is unknown. Use the job filters
-to narrow the list to one kind. Expand **Show error details** to read a
-stored error. Translatable job summaries follow the current UI language.
+to narrow the list to one kind. Runs with a stored error have a **Show error
+details** accordion. Click or press Enter or Space to expand it. Collapsing
+it removes the diagnostic from both the view and the accessibility tree.
+Translatable job summaries follow the current UI language.
 The database retains the newest 500 Studio jobs, including previews and sync
 jobs that fail before creating a sync record. Once a sync record exists, it
-supplies the only history row for that run.
+supplies the only history row for that run. An unfinished sync shows
+**Running** only when its database `run_id` matches the active worker's
+reported `run_id`. Until the worker has a run ID, older unfinished rows stay
+**Unfinished** regardless of their local start times.
 
 #### Photos
 
@@ -263,7 +291,10 @@ in reverse, then the undated section forward, using the same order as browsing.
 The single filter bar holds note search, searchable album and account pickers,
 status and sort dropdowns, **Reset filters** when a filter or non-default sort
 is active, and **Select page**. The album and account menus open below their
-controls. Press Escape to close a menu and keep the current filter. Use
+controls. Long labels wrap in short lists; large rosters keep virtualized,
+single-line rows. An open menu keeps its rows stable during a roster refresh.
+In status and sort menus, type to highlight a choice and press Enter to apply
+it. Press Escape to close a menu and keep the current filter. Use
 the round control in the top-right corner of a photo or **Select page** to
 show actions beside the pager without moving or resizing the grid. Click the
 rest of the photo to inspect it, Ctrl/Cmd-click to toggle it, or Shift-click
@@ -282,8 +313,10 @@ selection border; its tile and controls keep the same size.
 The preview is a Kit dialog with the filename and navigation controls in one
 header. Its recessed image area sits beside a scrollable metadata panel with
 independent Copy commands. The thumbnail and full preview share the same
-centered frame when only raster rounding differs. Left/Right and the viewer's
-Previous/Next buttons continue across page boundaries and stop at the ends
+centered frame when only raster rounding differs. The full preview fades in
+over the thumbnail. Left/Right and the viewer's Previous/Next buttons slide
+the photo and details in the direction of travel without resizing the dialog.
+They continue across page boundaries and stop at the ends
 of the filtered results. If a resize changes the page size mid-turn, the
 viewer keeps the requested photo's position in the filtered results. Closing
 or replacing the viewer or changing filters cancels the pending turn.
@@ -321,14 +354,16 @@ UID. Tab to the Kit roster and use Up/Down to highlight a saved profile; Enter
 or a click selects it. Highlighting does not replace the active saved profile.
 Switching with unsaved edits requires explicit confirmation. Changing the
 filter or refreshing remaps the roster cursor by exact title, not row position.
-The roster scales with text size and marks the active profile by tint and
-label weight, without a second checkmark. A segmented tab bar next to the
-album name switches between **Cover** and **Profile**. Both tab bars use
+The **All** and **Needs cover** filters narrow the album roster without
+changing the profile. The roster scales with text size and marks the active
+profile by tint and label weight, without a second checkmark. A segmented
+bar next to the album name switches between **Cover** and **Profile**. Both tab bars use
 Kit's keyboard focus ring without underlining labels on pointer clicks.
-In **Profile**, **Screening and favorites** collapses
-under a disclosure button (auto-expanded when custom overrides are saved), and
-**Save profile** and **Revert** stay visible while the fields scroll. Name and
-UID lookups (`find-uid` and `sino-vietnamese`) remain available from the CLI.
+In **Profile**, the **Screening and favorites** accordion opens automatically
+for saved custom settings. Click its heading or press Enter or Space to toggle
+it without resetting the draft. **Save profile** and **Revert** stay visible
+while the fields scroll. Name and UID lookups (`find-uid` and
+`sino-vietnamese`) remain available from the CLI.
 
 The removal, discard, binding and cover-apply reviews are Kit
 modal dialogs with **Cancel** focused first. Tab and Shift+Tab stay inside the
@@ -338,16 +373,22 @@ names the exact saved scope. Long details scroll inside the dialog without
 moving its actions; workspace or stage changes invalidate the review.
 Use the top bar to refresh the library. In **Cover**, click or activate any
 candidate to save the selected cover in the library. This does not update
-Google Photos. The grid fits the largest square (1:1) center crops below the
-target, destination and page controls, up to the 300-pixel thumbnail edge.
+Google Photos. The grid fits square (1:1) center crops below the target,
+destination and page controls. Studio ranks all eligible photos in the
+selected album or year slot. It fits 12 to 18 candidates per full page to
+maximize the area occupied by photos, with the same gap between rows and
+columns. A short final page can use larger squares, up to the 300-pixel
+thumbnail edge. The grid uses the space left in the selected window preset
+after laying out the controls at the current text size.
+If the minimum tile size cannot fit, the cover area scrolls vertically.
 Hovering over a candidate does not add a text label. The selected cover uses
 the same round corner checkmark as Photos. Progress and results share
 the action bar, so they do not move the tiles. Standard desktop windows fit
-each page of candidates on one screen. **Next** appears only when a second
-page exists. Changing albums or year slots resets to page 1. A saved cover
-stays visible even outside the current page or ranked shortlist.
-Refresh keeps the loaded
-gallery (including an empty result), target and page visible until the focused
+each page of candidates on one screen. Like **Photos**, the Kit pager shows
+page numbers and collapses long ranges into menus. Compact windows show the
+page count and arrows. Changing albums or year slots resets to page 1. An
+off-page saved cover links to its page if the photo is still eligible.
+Refresh keeps the loaded gallery (including an empty result), target and page visible until the focused
 read finishes. Select one album or all albums, choose whether to force a
 re-apply, and select **Apply…** to review the exact scope. Confirm **Apply to
 Google Photos** to start the job. An open Apply review blocks background actions;
@@ -424,8 +465,8 @@ diagnostics report as Activity.
 **Language** picker, marking unsaved previews together. Ctrl/Cmd+S
 saves only the displayed page. Empty results and **Accounts** never submit a
 draft. Credential fields stay masked and require explicit per-service actions.
-Notifications use the Kit window stack, not a row below the page. They do
-not change the workspace layout or send system notifications. A newer
+Kit's native `Notification` stack owns receipt entrances and exits. Receipts
+do not change the workspace layout or send system notifications. A newer
 receipt from the same source replaces its predecessor. Read longer messages
 by scrolling the message body; use **Dismiss** to clear a receipt. Settings
 receipts appear only in Settings, and photo receipts are hidden immediately
@@ -443,9 +484,11 @@ live in the app home as `studio-preferences.json`. Normal exit flushes the
 latest applied choice even if a previous write is still running. In
 Settings, **Color scheme** selects System, Light or Dark. **Light theme** and
 **Dark theme** independently choose GPUI Kit's unmodified **Default** theme or
-a bundled GPUI Kit JSON theme (`Aurora Light`, `Ayu`, `Catppuccin`,
-`Solarized`) for each mode; both pickers stay visible and searchable so
+a bundled GPUI Kit palette for each mode; both pickers stay visible and searchable so
 changing Color scheme never shifts layout or overrides the other mode's pick.
+In **Color scheme**, type an initial or use Home and End to move the highlight.
+Enter applies the preview; Tab moves on without committing a highlighted choice.
+Theme and font searches highlight matching text.
 **Default font** searches the system and bundled font families without
 downloading anything. If a chosen family is unavailable, Studio uses the system
 font without discarding your choice. Album Status count cells use tabular
@@ -458,15 +501,32 @@ Select **Apply appearance and language** (or press Ctrl/Cmd+S on **Appearance
 restore the last saved values.
 Resetting appearance defaults does not reset the selected language.
 
-Switching to Issues, History, or Settings briefly accents the toolbar divider
-beneath the new heading. The destination, hit targets, and focus change
-immediately. The cue uses Kit's fast motion token (120 ms by default) in four
-steps. Dashboard, Photos, and both Albums tabs keep their immediate selected
-state with no extra animation wake; GPUI's uncached workspace layout would
-otherwise redraw a full chart, gallery, or roster at each step. Refreshing
-does not restart a cue. **Reduce motion** suppresses it, including an
-in-flight transition. Kit continues to own tab indicators, switches, dialogs,
-sheets, and loading feedback.
+All six workspaces and both Albums tabs share a directional slide and a
+brief expanding, fading accent beneath the heading (180 ms by default).
+Navigation changes the destination and focus immediately; the content and
+its hit targets travel together without changing scroll positions or selection.
+Refresh does not restart the transition. Spring indicators follow the active
+row in the main and Settings sidebars. Issue details can reverse direction
+mid-reveal. Kit owns tab indicators, switches, sheets and loading feedback.
+
+Entrances are bounded to the visible page: at most 20 photo or cover tiles,
+16 list rows, 12 launcher results and eight Activity sections stagger in.
+Decoded thumbnails fade in without another fetch. Selection actions use a
+fixed slot beside the pager, and picking a cover briefly highlights its tile.
+Dashboard cards arrive in sequence; Kit raises the upload bars and sweeps the
+photo status ring. Changing the range replays only the bars, not the cards
+or panels.
+Animation frames never request a new database page or CDN image.
+
+Changing the visible mode or palette applies the new theme immediately.
+A non-interactive layer of the previous rail and canvas colors fades away
+within the same 180 ms interval. It does not appear at startup or for changes
+to language, font or size alone.
+
+**Reduce motion**, whether enabled in Studio or by the operating system,
+settles transitions immediately, including those in flight. Live indicators
+remain static. Studio motion schedules no extra frames or background wakes
+when reduced or once idle. The preference remains a boolean in version 7.
 
 ```json
 {
@@ -525,9 +585,14 @@ Use the [offline Studio demo](../../CONTRIBUTING.md#offline-studio-demo) to
 exercise the native workspaces with temporary data. Its local image provider
 feeds the same cover, grid and Loupe loaders as a regular session.
 
-Studio defaults to the system font. The shell registers the bundled IBM
-Plex fonts before opening the window. Studio reads the available families
-once per session; restart after installing a font to refresh the list.
+Studio defaults to the system font. Settings pins System first, followed by
+bundled and installed families together in case-insensitive alphabetical order.
+The eight bundled families work offline: Be Vietnam Pro, Crimson Pro, IBM Plex
+Mono, IBM Plex Sans, IBM Plex Serif, Lexend, Lora and Space Mono. Studio reads
+installed families once per session; restart after installing a font.
+Each theme picker pins Default first, then lists mode-appropriate palettes
+by name. Options include Aurora Light; Ayu, Catppuccin, Everforest, Flexoki,
+Mellifluous and Solarized; and Tokyo Moon, Night and Storm (dark). See the [asset notices](../../THIRD_PARTY_NOTICES.md).
 Workspaces run
 blocking queries, thumbnail fetches and cover work on the background
 executor. Photos limits in-flight thumbnail work and drops evicted images

@@ -1,10 +1,21 @@
-// Read the actual toolbar paint, not an expected value from the animation helper.
+use crate::{advance_motion, assert_motion_idle};
+
+const WORKSPACE_VISITS: [(&str, Workspace, &str); 6] = [
+    ("2", Workspace::Photos, "kbd:2"),
+    ("3", Workspace::Albums, "kbd:3"),
+    ("4", Workspace::Issues, "kbd:4"),
+    ("5", Workspace::History, "kbd:5"),
+    ("6", Workspace::Settings, "kbd:6"),
+    ("1", Workspace::Dashboard, "kbd:1"),
+];
+
+// The cue changes width, so query its bounds only after painting this frame.
 fn cue_alpha(cx: &mut gpui::VisualTestContext) -> f32 {
+    cx.update(|window, app| window.draw(app).clear(app));
     let Some(bounds) = cx.debug_bounds("workspace-nav-cue") else {
         return 0.;
     };
-    cx.update(|window, app| {
-        window.draw(app).clear(app);
+    cx.update(|window, _| {
         let physical = bounds.scale(window.scale_factor());
         window
             .painted_quads()
@@ -17,12 +28,10 @@ fn cue_alpha(cx: &mut gpui::VisualTestContext) -> f32 {
 }
 
 #[gpui::test]
-fn switching_workspaces_only_animates_a_bounded_toolbar_cue(cx: &mut TestAppContext) {
+fn workspace_motion_keeps_chrome_stable_across_presets_and_languages(cx: &mut TestAppContext) {
     use preferences::{Language, Style, WindowSizePreset};
-    use std::time::Duration;
 
     let _locale = locale::lock_component_locale_for_test();
-    let clock = cx.background_executor.clone();
     let home = tempfile::tempdir().unwrap();
     let runtime = fixture_runtime(home.path());
     let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
@@ -53,29 +62,37 @@ fn switching_workspaces_only_animates_a_bounded_toolbar_cue(cx: &mut TestAppCont
                 }
                 assert_eq!(studio.read_with(cx, |root, _| root.page), Workspace::Issues);
                 let geometry = |cx: &mut gpui::VisualTestContext| {
-                    [
-                        "studio-rail",
-                        "studio-toolbar",
-                        "workspace-heading",
-                        "studio-active-pane",
-                    ]
-                    .map(|selector| cx.debug_bounds(selector).expect(selector))
+                    ["studio-rail", "studio-toolbar", "workspace-heading"]
+                        .map(|selector| cx.debug_bounds(selector).expect(selector))
                 };
                 let shell = geometry(cx);
                 let start = cue_alpha(cx);
                 assert!(start > 0.5, "new destination actually painted: {start}");
-                let duration = cx.update(|_, app| app.theme().motion_tokens().duration_fast);
-                clock.advance_clock(duration / 2);
-                cx.run_until_parked();
+                let first_width = cx.debug_bounds("workspace-nav-cue").unwrap().size.width;
+                let pane = cx.debug_bounds("studio-active-pane").unwrap();
+                advance_motion(cx, 90);
                 let midway = cue_alpha(cx);
                 assert!(
                     midway > 0. && midway < start,
                     "midway alpha {midway} from {start}"
                 );
                 assert_eq!(geometry(cx), shell);
-                clock.advance_clock(duration / 2 + Duration::from_millis(1));
-                cx.run_until_parked();
-                assert_eq!(cue_alpha(cx), 0., "cue settled by the fast token deadline");
+                assert!(cx.debug_bounds("workspace-nav-cue").unwrap().size.width > first_width);
+                let moving = cx.debug_bounds("studio-active-pane").unwrap();
+                assert_eq!(moving.size, pane.size);
+                assert_eq!(moving.top(), pane.top());
+                assert!(moving.left() > pane.left());
+                advance_motion(cx, 90);
+                assert_eq!(
+                    cue_alpha(cx),
+                    0.,
+                    "cue settled by the normal token deadline"
+                );
+                assert!(cx.debug_bounds("workspace-nav-cue").is_none());
+                assert_eq!(
+                    cx.debug_bounds("studio-active-pane").unwrap().left(),
+                    shell[1].left()
+                );
                 let tree: serde_json::Value = serde_json::from_str(&screen(cx).unwrap()).unwrap();
                 assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
                     let aria = &node["aria"];
@@ -83,8 +100,7 @@ fn switching_workspaces_only_animates_a_bounded_toolbar_cue(cx: &mut TestAppCont
                         && aria["selected"] == true
                         && aria["label"] == language.translate("Issues")
                 }));
-                // A new library destination cancels an unfinished cue rather than
-                // paying for extra layouts of a chart, photo grid or album roster.
+                // A new destination replaces the interrupted History entrance.
                 for (key, destination) in [
                     ("1", Workspace::Dashboard),
                     ("2", Workspace::Photos),
@@ -96,20 +112,115 @@ fn switching_workspaces_only_animates_a_bounded_toolbar_cue(cx: &mut TestAppCont
                     cx.simulate_keystrokes(key);
                     cx.run_until_parked();
                     assert_eq!(studio.read_with(cx, |root, _| root.page), destination);
-                    assert!(cx.debug_bounds("workspace-nav-cue").is_none());
+                    assert!(cue_alpha(cx) > 0.);
                 }
                 let shell = geometry(cx);
-                // Selecting the Albums status subtab must not arm a top-level cue.
                 click(cx, "albums-status-tab");
                 assert_eq!(
                     studio.read_with(cx, |root, _| root.page),
                     Workspace::AlbumStatus
                 );
+                assert!(cue_alpha(cx) > 0.);
+                advance_motion(cx, 180);
                 assert_eq!(cue_alpha(cx), 0.);
                 assert_eq!(geometry(cx), shell);
             }
         }
     }
+}
+
+fn rail_center(cx: &mut gpui::VisualTestContext, selector: &'static str) -> gpui::ScaledPixels {
+    let left = cx.debug_bounds(selector).unwrap().left();
+    cx.update(|window, app| {
+        let rem = window.rem_size();
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| {
+                quad.background.as_solid() == Some(app.theme().primary)
+                    && quad.bounds.left() == (left + rem * 0.125).scale(scale)
+                    && quad.bounds.size.width == (rem * 0.1875).scale(scale)
+            })
+            .expect("painted rail accent")
+            .bounds
+            .center()
+            .y
+    })
+}
+
+#[gpui::test]
+fn workspace_motion_tracks_all_six_destinations_then_stops(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let runtime = fixture_runtime(home.path());
+    let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    advance_motion(cx, 1100);
+    let rest = cx.debug_bounds("studio-active-pane").unwrap();
+    let distance = cx.update(|window, _| window.rem_size() * 0.5);
+    for (key, destination, shortcut) in WORKSPACE_VISITS {
+        let from = rail_center(cx, "studio-rail");
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(studio.read_with(cx, |s, _| s.page), destination);
+        let start = cue_alpha(cx);
+        assert!(start > 0.5);
+        let mut entry = rest;
+        entry.origin.x += if destination == Workspace::Dashboard {
+            -distance
+        } else {
+            distance
+        };
+        assert_eq!(cx.debug_bounds("studio-active-pane"), Some(entry));
+        assert_eq!(rail_center(cx, "studio-rail"), from);
+        assert!(advance_motion(cx, 45) > 0);
+        let moving = rail_center(cx, "studio-rail");
+        let midway = cue_alpha(cx);
+        assert!(midway > 0. && midway < start);
+        let pane = cx.debug_bounds("studio-active-pane").unwrap();
+        assert_eq!(pane.size, rest.size);
+        assert_eq!(pane.top(), rest.top());
+        assert!(
+            pane.left() > rest.left().min(entry.left())
+                && pane.left() < rest.left().max(entry.left())
+        );
+        advance_motion(cx, 135);
+        assert!(cx.debug_bounds("workspace-nav-cue").is_none());
+        assert_eq!(cx.debug_bounds("studio-active-pane"), Some(rest));
+        advance_motion(cx, 1000);
+        let target = rail_center(cx, "studio-rail");
+        assert!(moving > from.min(target) && moving < from.max(target));
+        let shortcut = cx.debug_bounds(shortcut).unwrap();
+        assert_eq!(
+            target,
+            cx.update(|window, _| shortcut.center().y.scale(window.scale_factor()))
+        );
+        assert_motion_idle(cx);
+    }
+}
+
+#[gpui::test]
+fn settings_motion_glides_to_the_active_section_without_delaying_its_fill(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let runtime = fixture_runtime(home.path());
+    let (_, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.simulate_keystrokes("6");
+    cx.run_until_parked();
+    advance_motion(cx, 600);
+    let rail = |cx: &mut gpui::VisualTestContext| rail_center(cx, "settings-form-viewport");
+    let start = rail(cx);
+    super::settings::select_page(cx, Section::Schedule);
+    let active = active_settings_sidebar_item_bounds(cx).expect("active Kit sidebar fill");
+    assert_eq!(rail(cx), start);
+    assert!(advance_motion(cx, 45) > 0);
+    assert_eq!(active_settings_sidebar_item_bounds(cx), Some(active));
+    assert!(rail(cx) > start && rail(cx) < active.center().y);
+    advance_motion(cx, 600);
+    assert!((rail(cx).0 - active.center().y.0).abs() <= 1.);
+    assert_motion_idle(cx);
 }
 
 #[gpui::test]
@@ -157,9 +268,7 @@ fn reduce_motion_switch_interrupts_and_does_not_replay_the_current_workspace(
 }
 
 #[gpui::test]
-fn initial_platform_reduce_motion_overrides_saved_off_for_lightweight_cues(
-    cx: &mut TestAppContext,
-) {
+fn initial_platform_reduce_motion_overrides_saved_off_for_all_workspaces(cx: &mut TestAppContext) {
     use preferences::{Language, Style};
 
     let _locale = locale::lock_component_locale_for_test();
@@ -179,25 +288,36 @@ fn initial_platform_reduce_motion_overrides_saved_off_for_lightweight_cues(
         assert!(app.reduce_motion());
         assert!(!Style::current(app).reduce_motion);
     });
-    let clock = cx.background_executor.clone();
     let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
     let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
     cx.simulate_accessibility_activation();
     assert!(cx.update(|_, app| app.reduce_motion() && !Style::current(app).reduce_motion));
 
-    // Use destinations that would visibly animate when the effective motion
-    // flag is false. A heavy library destination would be a vacuous control.
-    let duration = cx.update(|_, app| app.theme().motion_tokens().duration_fast);
-    for (key, destination) in [("5", Workspace::History), ("4", Workspace::Issues)] {
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    let pane = cx.debug_bounds("studio-active-pane").unwrap();
+    let wakes = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _watch = cx.update(|_, app| {
+        let wakes = wakes.clone();
+        app.observe(&studio, move |_, _| wakes.set(wakes.get() + 1))
+    });
+    for (key, destination, shortcut) in WORKSPACE_VISITS {
         cx.simulate_keystrokes(key);
         cx.run_until_parked();
         assert_eq!(studio.read_with(cx, |root, _| root.page), destination);
-        for advance in [duration / 2, duration] {
-            assert!(cx.debug_bounds("workspace-nav-cue").is_none());
-            assert_eq!(cue_alpha(cx), 0.);
-            clock.advance_clock(advance);
-            cx.run_until_parked();
-        }
+        assert_eq!(cx.debug_bounds("studio-active-pane"), Some(pane));
+        assert!(cx.debug_bounds("workspace-nav-cue").is_none());
+        assert_eq!(cue_alpha(cx), 0.);
+        let row = cx.debug_bounds(shortcut).unwrap();
+        assert_eq!(
+            rail_center(cx, "studio-rail"),
+            cx.update(|window, _| row.center().y.scale(window.scale_factor()))
+        );
+        // Deliver first-layout work (gallery measurement and Kit tab stops) at t=0.
+        advance_motion(cx, 0);
+        let before = wakes.get();
+        assert_motion_idle(cx);
+        assert_eq!(wakes.get(), before, "{destination:?} must not animate");
         assert!(cx.debug_bounds("workspace-nav-cue").is_none());
         assert_eq!(cue_alpha(cx), 0.);
     }
@@ -210,7 +330,6 @@ fn gallery_selection_scroll_and_io_stay_stable_during_navigation_and_overlays(
     cx: &mut TestAppContext,
 ) {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
     use w2g_core::net::sina_cdn::CdnError;
     use w2g_desktop::dashboard_cache::CdnFetcher;
 
@@ -237,7 +356,6 @@ fn gallery_selection_scroll_and_io_stay_stable_during_navigation_and_overlays(
     let mut runtime = fixture_runtime(home.path());
     let cdn = Arc::new(CountingCdn(AtomicUsize::new(0)));
     runtime.fixture_cdn = Some(cdn.clone());
-    let clock = cx.background_executor.clone();
     let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
     let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
     // Compact Photos intentionally scrolls the body; wide pages fit their viewport.
@@ -248,7 +366,7 @@ fn gallery_selection_scroll_and_io_stay_stable_during_navigation_and_overlays(
     assert!(cue_alpha(cx) > 0.);
     cx.simulate_keystrokes("2");
     cx.run_until_parked();
-    assert!(cx.debug_bounds("workspace-nav-cue").is_none());
+    assert!(cue_alpha(cx) > 0.);
     let photos = studio.read_with(cx, |root, _| root.photos.clone().unwrap());
     assert_eq!(
         photos.read_with(cx, |p, _| p.page.as_ref().unwrap().total),
@@ -256,6 +374,8 @@ fn gallery_selection_scroll_and_io_stay_stable_during_navigation_and_overlays(
     );
     click(cx, "photos-select-0");
     let body = cx.debug_bounds("photos-body").unwrap();
+    let mut settled = body;
+    settled.origin.x += cx.update(|window, _| window.rem_size() * 0.5);
     cx.simulate_event(gpui::ScrollEvent {
         position: body.center(),
         delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-128.))),
@@ -292,10 +412,12 @@ fn gallery_selection_scroll_and_io_stay_stable_during_navigation_and_overlays(
         assert!(studio.read_with(cx, |s, _| active(s)));
         let overlay = cx.update(|w, app| w.focused(app).expect("focused overlay control"));
         assert_ne!(overlay, opener);
-        // A light route's canceled cue must not replay over the gallery.
-        clock.advance_clock(Duration::from_millis(30));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("workspace-nav-cue").is_none());
+        advance_motion(cx, 30);
+        assert!(cue_alpha(cx) > 0.);
+        let moving = cx.debug_bounds("photos-body").unwrap();
+        assert_eq!(moving.size, body.size);
+        assert_eq!(moving.top(), body.top());
+        assert!(moving.left() > body.left() && moving.left() <= settled.left());
         assert!(studio.read_with(cx, |s, _| active(s)));
         assert!(cx.update(|w, _| overlay.is_focused(w)));
         assert_eq!(state(cx), saved);
@@ -304,26 +426,24 @@ fn gallery_selection_scroll_and_io_stay_stable_during_navigation_and_overlays(
         assert!(studio.read_with(cx, |s, _| !s.launcher_open() && !s.activity_open));
         assert!(cx.update(|w, _| opener.is_focused(w)));
     }
-    for millis in [30, 30, 300] {
-        clock.advance_clock(Duration::from_millis(millis));
-        cx.run_until_parked();
+    for millis in [120, 300, 300] {
+        advance_motion(cx, millis);
         assert_eq!(
             state(cx),
             saved,
             "movement must not reload or scroll the gallery"
         );
-        assert_eq!(cx.debug_bounds("photos-body"), Some(body));
+        assert_eq!(cx.debug_bounds("photos-body"), Some(settled));
     }
     assert_eq!(cue_alpha(cx), 0.);
+    assert_motion_idle(cx);
+    assert_eq!(state(cx), saved);
 }
 
 #[gpui::test]
-fn lightweight_navigation_cue_keeps_overlay_focus_and_settles(cx: &mut TestAppContext) {
-    use std::time::Duration;
-
+fn navigation_cue_keeps_overlay_focus_and_settles(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let runtime = fixture_runtime(home.path());
-    let clock = cx.background_executor.clone();
     let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
     let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
     cx.simulate_resize(size(px(960.), px(560.)));
@@ -346,9 +466,7 @@ fn lightweight_navigation_cue_keeps_overlay_focus_and_settles(cx: &mut TestAppCo
         assert!(studio.read_with(cx, |s, _| active(s)));
         let overlay = cx.update(|w, app| w.focused(app).expect("focused overlay"));
         assert_ne!(overlay, opener);
-        // A real stepped wake happens while the overlay is open.
-        clock.advance_clock(Duration::from_millis(30));
-        cx.run_until_parked();
+        advance_motion(cx, 30);
         let now = cue_alpha(cx);
         assert!(
             now < previous && now > 0.,
@@ -362,7 +480,6 @@ fn lightweight_navigation_cue_keeps_overlay_focus_and_settles(cx: &mut TestAppCo
         assert!(studio.read_with(cx, |s, _| !s.launcher_open() && !s.activity_open));
         assert!(cx.update(|w, _| opener.is_focused(w)));
     }
-    clock.advance_clock(Duration::from_millis(120));
-    cx.run_until_parked();
+    advance_motion(cx, 120);
     assert_eq!(cue_alpha(cx), 0.);
 }

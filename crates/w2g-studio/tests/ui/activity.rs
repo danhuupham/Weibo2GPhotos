@@ -491,6 +491,7 @@ fn concurrent_activity_fixture() -> AppStateDto {
     ] {
         app.active_jobs.push(ActiveJobDto {
             id,
+            run_id: None,
             kind,
             scope: (kind == JobKind::Sync).then(|| ACTIVE_SCOPE.to_owned()),
             started_at: PRIVATE.into(),

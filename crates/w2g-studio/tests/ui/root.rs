@@ -24,6 +24,8 @@ use w2g_studio_core::{
 use w2g_studio::StudioRoot;
 use w2g_studio::test_support::{logo_target_px, render_scaled_logo};
 
+use super::open_other_dialog;
+
 include!("root/navigation.inc.rs");
 
 include!("root/launcher_and_notices.inc.rs");
@@ -31,6 +33,7 @@ include!("root/launcher_and_notices.inc.rs");
 include!("root/appearance_preferences.inc.rs");
 
 include!("root/discard_dialog.inc.rs");
+include!("root/dialog_motion.inc.rs");
 
 #[cfg(all(windows, debug_assertions))]
 #[gpui::test]
@@ -226,6 +229,7 @@ fn fixture_runtime(home: &std::path::Path) -> DesktopRuntime {
 
 include!("root/shell_geometry.inc.rs");
 include!("root/navigation_motion.inc.rs");
+include!("root/theme_motion.inc.rs");
 
 include!("root/modal_accessibility.inc.rs");
 

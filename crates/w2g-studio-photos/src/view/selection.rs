@@ -1,10 +1,11 @@
 use super::hint;
 use crate::PhotosPane;
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, Role, div};
+use gpui::{Context, Div, FontWeight, Role, Window, div, point, px};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{Disableable as _, IconName, Selectable as _, Sizable as _, h_flex};
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion::{self, MotionOffset};
 use w2g_sync::maint::photo_actions::PhotoActionKind;
 
 // These four Lucide icons are outside Kit's default component bundle.
@@ -20,6 +21,28 @@ fn action_icon(kind: PhotoActionKind) -> Option<gpui_component::Icon> {
     };
     let svg = PhotoActions.load(&icon.path()).ok()??;
     Some(gpui_component::Icon::empty().data(&svg))
+}
+
+#[derive(Clone, Copy, Default)]
+struct SelectionCounts {
+    count: usize,
+    visible: usize,
+    uploaded: usize,
+    unarchive: usize,
+    restore: usize,
+}
+
+impl SelectionCounts {
+    fn from_pane(pane: &PhotosPane) -> Self {
+        let (visible, uploaded) = pane.selection.page_counts(pane.page_items());
+        Self {
+            count: pane.selection.selected.len(),
+            visible,
+            uploaded,
+            unarchive: pane.selection.targets(PhotoActionKind::Unarchive).count(),
+            restore: pane.selection.targets(PhotoActionKind::Restore).count(),
+        }
+    }
 }
 
 impl PhotosPane {
@@ -52,11 +75,48 @@ impl PhotosPane {
             })
     }
 
-    pub(super) fn selection_bar(&self, available_rem: f32, cx: &Context<'_, Self>) -> Div {
+    pub(super) fn selection_bar(
+        &self,
+        available_rem: f32,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<MotionOffset> {
+        let present = !self.selection.selected.is_empty() || self.busy;
+        let sample = motion::presence_slide_fade(
+            "photos-selection-bar-presence",
+            present,
+            point(window.rem_size() * 0.25, px(0.)),
+            window,
+            cx,
+        )?;
+        // Keep the same labels and width while the now-inert actions leave.
+        let counts = window.with_global_id("photos-selection-summary".into(), |id, window| {
+            window.with_element_state(id, |previous: Option<SelectionCounts>, _| {
+                let counts = if present {
+                    SelectionCounts::from_pane(self)
+                } else {
+                    previous.unwrap_or_default()
+                };
+                (counts, counts)
+            })
+        });
+        let bar = self.selection_controls(counts, available_rem, cx);
+        Some(MotionOffset::new(
+            bar.opacity(sample.opacity),
+            sample.offset,
+        ))
+    }
+
+    fn selection_controls(
+        &self,
+        counts: SelectionCounts,
+        available_rem: f32,
+        cx: &Context<'_, Self>,
+    ) -> Div {
         let compact = available_rem < 70.;
         let generation = self.workspace_generation;
-        let (visible, uploaded) = self.selection.page_counts(self.page_items());
-        let count = self.selection.selected.len();
+        let SelectionCounts { visible, count, .. } = counts;
+        let can_clear = !self.busy && !self.selection.selected.is_empty();
         let off_page = count > visible;
         let selected_label = if off_page {
             message(
@@ -73,8 +133,8 @@ impl PhotosPane {
             .accessibility_label(tr("Clear selection"))
             .tooltip(tr("Clear selection"))
             .debug_selector(|| "photos-clear".to_owned())
-            .disabled(self.busy)
-            .when(!self.busy, |el| {
+            .disabled(!can_clear)
+            .when(can_clear, |el| {
                 el.on_click(cx.listener(move |this, _, window, cx| {
                     if !this.accepts_rendered_action(generation, window, cx) || this.busy {
                         return;
@@ -112,7 +172,7 @@ impl PhotosPane {
                         |el| el.child(selected_label.clone()),
                     ),
             )
-            .child(self.selection_action_controls(uploaded, off_page, available_rem, cx))
+            .child(self.selection_action_controls(counts, off_page, available_rem, cx))
             .when(self.busy, |el| {
                 el.child(
                     div()
@@ -126,7 +186,7 @@ impl PhotosPane {
 
     fn selection_action_controls(
         &self,
-        uploaded: usize,
+        counts: SelectionCounts,
         off_page: bool,
         available_rem: f32,
         cx: &Context<'_, Self>,
@@ -144,10 +204,10 @@ impl PhotosPane {
         let mut show_scope = off_page && !compact;
         for kind in [Trash, Archive, Unarchive, Restore] {
             let page_only = matches!(kind, Archive | Trash);
-            let eligible = if page_only {
-                uploaded
-            } else {
-                self.selection.targets(kind).count()
+            let eligible = match kind {
+                Archive | Trash => counts.uploaded,
+                Unarchive => counts.unarchive,
+                Restore => counts.restore,
             };
             if !page_only && eligible == 0 {
                 continue;
@@ -161,6 +221,7 @@ impl PhotosPane {
                 show_scope = false;
             }
             let enabled = !self.busy
+                && !self.selection.selected.is_empty()
                 && !self.loading
                 && eligible > 0
                 && (!page_only || !self.results_loading(cx));

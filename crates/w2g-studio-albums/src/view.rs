@@ -4,15 +4,34 @@ pub(super) mod review_dialog;
 mod roster;
 
 pub(super) use controls::{album_notice_label, album_read_status, button, segments, source_count};
+pub(super) use roster::roster_monogram;
 
 use crate::AlbumsPane;
 use crate::state::Stage;
 use gpui::prelude::*;
-use gpui::{Context, Render, Role, Window, div, px, rems};
+use gpui::{Context, Render, Window, div, point, px, rems};
 use gpui_component::ActiveTheme as _;
 use gpui_component::scroll::ScrollableElement as _;
 use w2g_studio_core::input::content_viewport;
+use w2g_studio_core::motion::{self, MotionOffset};
 use w2g_studio_core::theme::paint_scope;
+
+// Only animate mounted content: removed messages and actions leave the accessibility tree immediately.
+pub(super) fn notice_entrance(
+    id: &'static str,
+    body: impl IntoElement + Styled,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> MotionOffset {
+    let sample = motion::enter_slide_fade(
+        id,
+        point(px(0.), window.rem_size() * 0.25),
+        motion::fast_enter_transition(cx),
+        window,
+        cx,
+    );
+    MotionOffset::new(body.opacity(sample.opacity), sample.offset)
+}
 
 impl Render for AlbumsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -20,10 +39,30 @@ impl Render for AlbumsPane {
         let viewport = content_viewport(window);
         let compact = viewport.height < px(810.) || viewport.width < window.rem_size() * 73.;
         self.covers.sync_tile_focus(self.stage == Stage::Covers, cx);
+        let stage = if self.stage_epoch == 0 {
+            motion::SlideFadeSample::default()
+        } else {
+            motion::enter_slide_fade(
+                gpui::ElementId::from(("album-stage-body", self.stage_epoch)),
+                point(
+                    window.rem_size() * motion::SUBTAB_SLIDE_REM * f32::from(self.stage_direction),
+                    px(0.),
+                ),
+                motion::fast_enter_transition(cx),
+                window,
+                cx,
+            )
+        };
         let content = match self.stage {
-            Stage::Covers => self.render_covers(compact, window, cx).into_any_element(),
+            Stage::Covers => self
+                .render_covers(compact, window, cx)
+                .debug_selector(|| "album-stage-body".into())
+                .opacity(stage.opacity)
+                .into_any_element(),
             Stage::Profile => div()
                 .id("album-profile-group")
+                .debug_selector(|| "album-stage-body".into())
+                .opacity(stage.opacity)
                 .w_full()
                 .max_w(rems(52.))
                 .py_1()
@@ -53,9 +92,14 @@ impl Render for AlbumsPane {
                     .px_4()
                     .py_2()
                     .when(compact, |pane| pane.gap_1p5().p_2())
-                    .child(self.render_header(compact, cx))
+                    .child(self.render_header(compact, window, cx))
                     .when_some(self.config_error.clone(), |this, err| {
-                        this.child(div().text_color(cx.theme().danger).child(err))
+                        this.child(notice_entrance(
+                            "album-config-error",
+                            div().text_color(cx.theme().danger).child(err),
+                            window,
+                            cx,
+                        ))
                     })
                     .child(
                         div()
@@ -69,29 +113,11 @@ impl Render for AlbumsPane {
                                     .size_full()
                                     .track_scroll(&self.stage_scroll)
                                     .overflow_y_scroll()
-                                    .child(content),
+                                    .child(MotionOffset::new(content, stage.offset)),
                             )
                             .vertical_scrollbar(&self.stage_scroll),
                     )
-                    .when_some(
-                        self.notice
-                            .as_ref()
-                            .filter(|_| self.stage == Stage::Profile),
-                        |workspace, notice| {
-                            let (color, label) = album_notice_label(notice, cx);
-                            workspace.child(
-                                div()
-                                    .id("album-profile-notice")
-                                    .debug_selector(|| "album-profile-notice".into())
-                                    .role(Role::Status)
-                                    .aria_label(label.clone())
-                                    .flex_none()
-                                    .text_sm()
-                                    .text_color(color)
-                                    .child(label),
-                            )
-                        },
-                    )
+                    .children(self.profile_notice(window, cx))
                     .when(
                         self.stage == Stage::Profile
                             && (self.creating || self.draft.original_name.is_some()),
@@ -115,7 +141,7 @@ impl Render for AlbumsPane {
                         |workspace| {
                             if self.albums.is_empty() && !self.loading {
                                 workspace.child(
-                                    self.render_cover_feedback(cx)
+                                    self.render_cover_feedback(window, cx)
                                         .debug_selector(|| "cover-feedback-zone".into()),
                                 )
                             } else {

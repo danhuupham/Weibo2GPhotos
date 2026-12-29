@@ -43,7 +43,7 @@ impl Render for CandidatePreviews {
                     .zip(thumbnails)
                     .map(|(selector, thumbnail)| {
                         div().w_full().h(px(self.edge)).child(
-                            cover_candidate_preview(thumbnail.as_ref(), true, cx)
+                            cover_candidate_preview(thumbnail.as_ref(), true, 1., cx)
                                 .debug_selector(|| selector.to_owned()),
                         )
                     }),
@@ -111,10 +111,9 @@ fn seed_cover_sheet_candidates(
 ) -> Result<(), w2g_db::DbError> {
     use w2g_core::models::PhotoStatus;
     use w2g_db::records::{PhotoRecord, PostRecord};
-    use w2g_sync::maint::cover_picker::COVER_CELL_LIMIT;
 
     let db = w2g_db::SyncDatabase::open(db_path)?;
-    let photos: Vec<_> = (1..=COVER_CELL_LIMIT)
+    let photos: Vec<_> = (1..=96)
         .map(|n| {
             let mut photo = PhotoRecord::new(
                 format!("cover-pid-{n:02}"),
@@ -123,7 +122,7 @@ fn seed_cover_sheet_candidates(
             );
             photo.media_key = Some(format!("media-{n:02}"));
             photo.dedup_key = Some(format!("dedup-{n:02}"));
-            photo.photo_score = 100.0 - n as f64;
+            photo.photo_score = 100.0 - f64::from(n);
             photo
         })
         .collect();
@@ -155,7 +154,23 @@ fn seed_cover_sheet_candidates(
 }
 
 #[test]
+fn cover_pages_choose_complete_rows_with_equal_gutters() {
+    for (width, height, columns, rows, edge) in [
+        (1156., 678., 5, 3, 218.),
+        (996., 678., 4, 3, 218.),
+        (1476., 858., 5, 3, 278.),
+        (1356., 672., 6, 3, 216.),
+        (780., 780., 4, 4, 186.),
+    ] {
+        let grid = CoverGrid::new(size(px(width), px(height)), 12.);
+        assert_eq!(grid.page_size(), columns * rows);
+        assert_eq!(grid.metrics(grid.page_size()), (columns, edge));
+    }
+}
+
+#[test]
 fn cover_grid_metrics_fit_the_largest_square_or_scroll_vertically() {
+    const GAP: f32 = 8.;
     for (width, height, count, fits) in [
         (900., 400., 18, true),
         (1132., 564., 18, true),
@@ -169,16 +184,14 @@ fn cover_grid_metrics_fit_the_largest_square_or_scroll_vertically() {
         (60., 60., 1, false),
         (60., 60., 0, false),
     ] {
-        let (cols, edge) = cover_grid_metrics(width, height, count);
+        let (cols, edge) = CoverGrid::new(size(px(width), px(height)), GAP).metrics(count);
         let count = count.max(1);
         assert!((1..=MAX_COVER_COLUMNS.min(count)).contains(&cols));
         assert!((width.min(MIN_COVER_TILE)..=MAX_COVER_TILE).contains(&edge));
-        let span = |n: usize| n as f32 * edge + (n - 1) as f32 * COVER_GRID_GAP;
+        let span = |n: usize| n as f32 * edge + (n - 1) as f32 * GAP;
         assert!(span(cols) <= width, "{width}x{height}: horizontal overflow");
         let capacity = |side: f32| {
-            let slots = |available: f32| {
-                ((available + COVER_GRID_GAP) / (side + COVER_GRID_GAP)).floor() as usize
-            };
+            let slots = |available: f32| ((available + GAP) / (side + GAP)).floor() as usize;
             slots(width).min(MAX_COVER_COLUMNS) * slots(height)
         };
         if fits {

@@ -15,6 +15,7 @@ use gpui_component::{
 
 use w2g_studio_core::{
     input::number,
+    motion::{self, MotionOffset, SlideFadeSample},
     preferences::{Language, Style},
     theme::{numeric_font_in, paint_scope},
 };
@@ -214,6 +215,13 @@ impl StatusTable {
         }
     }
 
+    fn entrance(&self, ix: usize, cx: &App) -> Option<SlideFadeSample> {
+        if ix >= motion::STAGGER_CAP_LIST || ix >= self.rows.len() {
+            return None;
+        }
+        self.pane.upgrade()?.read(cx).entrance.slot(ix)
+    }
+
     pub(super) fn sync_language(table: &gpui::Entity<TableState<Self>>, cx: &mut App) {
         let language = Style::current(cx).language.resolved();
         if table.read(cx).delegate().language != language {
@@ -300,6 +308,9 @@ impl TableDelegate for StatusTable {
         div()
             .id(("status-row", row_ix))
             .debug_selector(move || format!("status-row-{row_ix}"))
+            .when_some(self.entrance(row_ix, cx), |row, sample| {
+                row.opacity(sample.opacity)
+            })
             .when(row_ix < self.rows.len(), |row| {
                 // DataTable's own striping also fills the space below the last album.
                 let row = row.when(!row_ix.is_multiple_of(2), |row| {
@@ -322,9 +333,15 @@ impl TableDelegate for StatusTable {
     ) -> impl IntoElement {
         let _palette = paint_scope(cx);
         let column = COLUMNS[col_ix];
-        column
+        let cell = column
             .cell(&self.rows[row_ix], cx)
-            .debug_selector(move || format!("status-cell-{row_ix}-{}", column.spec().0))
+            .debug_selector(move || format!("status-cell-{row_ix}-{}", column.spec().0));
+        // Kit owns the Stateful<Div> row and its selection bounds. Move all its
+        // cell contents together without changing the virtual row measurement.
+        match self.entrance(row_ix, cx) {
+            Some(sample) => MotionOffset::new(cell, sample.offset).into_any_element(),
+            None => cell.into_any_element(),
+        }
     }
 
     fn row_label(&self, row_ix: usize, cx: &App) -> Option<SharedString> {

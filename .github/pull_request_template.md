@@ -15,6 +15,5 @@ If there is no impact, write "None". -->
 
 <!-- List the checks and results. Use sample data and omit full logs. -->
 
-- [ ] Examples and tests use synthetic data.
-- [ ] I checked all outgoing commits and attachments for private files, credentials and personal information.
+- [ ] Examples, tests and screenshots use synthetic data.
 - [ ] I updated the documentation for any behavior changes.

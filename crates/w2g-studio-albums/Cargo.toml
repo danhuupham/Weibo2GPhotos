@@ -22,9 +22,13 @@ studio-demo = ["gpui-studio", "w2g-studio-core/studio-demo"]
 gpui-ui-test = [
     "gpui-studio",
     "w2g-studio-core/gpui-ui-test",
-    "gpui/test-support",
+    "dep:gpui-base",
+    "gpui-component/test-support",
     "w2g-desktop/test-support",
 ]
+
+[dependencies]
+gpui-base = { workspace = true, optional = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 w2g-core = { path = "../w2g-core", features = ["net"], optional = true }

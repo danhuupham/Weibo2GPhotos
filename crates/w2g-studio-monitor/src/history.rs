@@ -9,6 +9,7 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme, IconName, Selectable, Sizable,
+    accordion::Accordion,
     alert::Alert,
     button::{Button, ButtonVariants},
     h_flex,
@@ -27,8 +28,12 @@ use w2g_desktop::types::{JobKind, JobOutcomeKind, JobText};
 use w2g_studio_core::{
     input::number,
     locale::{message, tr},
+    motion,
     route::StudioRoute,
-    theme::{card_surface, empty_state as themed_empty_state, numeric_font_in, paint_scope},
+    theme::{
+        card_hover_surface, card_surface, empty_state as themed_empty_state, numeric_font_in,
+        paint_scope,
+    },
 };
 
 const REFRESH_DURING_JOB: Duration = Duration::from_secs(5);
@@ -265,6 +270,8 @@ pub struct HistoryPane {
     loaded_version: Option<String>,
     last_read: Option<Instant>,
     report: Option<HistoryReport>,
+    entrance: crate::entrance::ListEntrance,
+    running_key: Option<String>,
     error: Option<String>,
     task: Option<Task<()>>,
     pending: bool,
@@ -288,6 +295,8 @@ impl HistoryPane {
             loaded_version: None,
             last_read: None,
             report: None,
+            entrance: Default::default(),
+            running_key: None,
             error: None,
             task: None,
             pending: false,
@@ -350,12 +359,30 @@ impl HistoryPane {
                     {
                         self.filter = None;
                     }
+                    self.entrance.loaded(report.entries.len());
                     self.report = Some(report);
                     self.error = None;
                 }
                 Err(error) => self.error = Some(error.to_string()),
             }
         }
+        // Unfinished rows can outlive a crash. Only the worker's own row is live.
+        self.running_key = app
+            .activity_jobs()
+            .find(|job| job.kind == JobKind::Sync)
+            .and_then(|job| job.run_id)
+            .and_then(|run_id| {
+                let entries = &self.report.as_ref()?.entries;
+                let expected_key = format!("sync-{run_id}");
+                entries
+                    .iter()
+                    .any(|entry| {
+                        entry.key == expected_key
+                            && entry.kind == JobKind::Sync
+                            && matches!(entry.status, HistoryStatus::Unfinished)
+                    })
+                    .then_some(expected_key)
+            });
         self.task = None;
         if std::mem::take(&mut self.pending) {
             self.refresh(cx);
@@ -369,8 +396,12 @@ impl HistoryPane {
         entity: &Entity<Self>,
         cx: &App,
     ) -> gpui::Stateful<Div> {
-        let open = self.expanded_errors.contains(&entry.key);
-        let (status, color) = presentation(entry.status, cx);
+        let running = self.running_key.as_ref() == Some(&entry.key);
+        let (status, color) = if running {
+            (tr("Running"), cx.theme().info)
+        } else {
+            presentation(entry.status, cx)
+        };
         let time = match &entry.duration {
             Some(duration) => format!("{} · {duration}", local_db_stamp(&entry.started_at)),
             None => local_db_stamp(&entry.started_at),
@@ -428,7 +459,20 @@ impl HistoryPane {
                             .text_xs()
                             .whitespace_nowrap()
                             .gap_1p5()
-                            .child(div().flex_none().size_2().rounded_full().bg(color))
+                            .when_else(
+                                running && !cx.reduce_motion(),
+                                |pill| {
+                                    pill.child(motion::live_pulse_dot(
+                                        format!("history-pulse-{}", entry.key),
+                                        true,
+                                        color,
+                                        cx,
+                                    ))
+                                },
+                                |pill| {
+                                    pill.child(div().flex_none().size_2().rounded_full().bg(color))
+                                },
+                            )
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(status),
                     )
@@ -473,63 +517,70 @@ impl HistoryPane {
             row = row.child(numeric_font_in(metrics, cx));
         }
         if let Some(error) = &entry.error {
-            row = row.child(Self::entry_error_section(entry, error, open, entity, cx));
+            row = row.child(self.entry_error_section(&entry.key, error, entity, cx));
         }
         row
     }
 
     fn entry_error_section(
-        entry: &HistoryEntry,
+        &self,
+        key: &str,
         error: &str,
-        open: bool,
         entity: &Entity<Self>,
         cx: &App,
-    ) -> Div {
+    ) -> Accordion {
+        let open = self.expanded_errors.contains(key);
+        let label = if open {
+            tr("Hide error details")
+        } else {
+            tr("Show error details")
+        };
+        let selector = format!("history-error-{key}");
+        let title = div()
+            .flex_1()
+            .debug_selector(|| selector.clone())
+            .child(label);
         let entity = entity.clone();
-        let toggle_key = entry.key.clone();
-        let button_key = entry.key.clone();
-        let text_key = entry.key.clone();
-        v_flex()
-            .gap_1()
-            .child(
-                h_flex().child(
-                    Button::new(format!("history-error-{}", entry.key))
-                        .ghost()
-                        .small()
-                        .debug_selector(move || format!("history-error-{button_key}"))
-                        .aria_expanded(open)
-                        .label(if open {
-                            tr("Hide error details")
-                        } else {
-                            tr("Show error details")
-                        })
-                        .icon(if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .on_click(move |_, _, cx| {
-                            entity.update(cx, |pane, cx| {
-                                toggle(&mut pane.expanded_errors, toggle_key.clone());
-                                cx.notify();
-                            });
-                        }),
-                ),
-            )
-            .when(open, |box_el| {
-                // Raw diagnostics appear only after the explicit disclosure.
-                box_el.child(
-                    div()
-                        .debug_selector(move || format!("history-error-text-{text_key}"))
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_sm()
-                        .text_color(cx.theme().foreground)
-                        .child(gpui::Text::new(
-                            "error-detail".into(),
-                            error.to_owned().into(),
-                        )),
-                )
+        let toggle_key = key.to_owned();
+        Accordion::new(selector.clone())
+            .bordered(false)
+            .small()
+            .h_auto()
+            .flex_none()
+            .item(|item| {
+                item.open(open)
+                    .title(title)
+                    .accessibility_label(label)
+                    .accessibility_id(selector)
+                    .bg(card_surface(cx))
+                    .hover(|style| style.bg(card_hover_surface(cx)))
+                    .title_style(gpui::StyleRefinement::default().py_0p5().rounded_md())
+                    .content_style(gpui::StyleRefinement::default().p_0().pt_1())
+                    // Kit can keep a closing panel mounted. Never build a hidden diagnostic.
+                    .when(open, |item| {
+                        item.child(
+                            div()
+                                .debug_selector(|| format!("history-error-text-{key}"))
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_sm()
+                                .text_color(cx.theme().foreground)
+                                .child(gpui::Text::new(
+                                    "error-detail".into(),
+                                    error.to_owned().into(),
+                                )),
+                        )
+                    })
+            })
+            .on_toggle_click(move |indices, _, cx| {
+                entity.update(cx, |pane, cx| {
+                    if indices.is_empty() {
+                        pane.expanded_errors.remove(&toggle_key);
+                    } else {
+                        pane.expanded_errors.insert(toggle_key.clone());
+                    }
+                    cx.notify();
+                });
             })
     }
 
@@ -592,15 +643,20 @@ impl HistoryPane {
                     .entries
                     .iter()
                     .filter(|entry| self.filter.is_none_or(|kind| entry.kind == kind));
-                surface.children(visible.map(|entry| self.entry_row(entry, entity, cx)))
+                surface.children(
+                    visible.enumerate().map(|(ix, entry)| {
+                        self.entrance.row(ix, self.entry_row(entry, entity, cx))
+                    }),
+                )
             }
         }
     }
 }
 
 impl Render for HistoryPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
+        self.entrance.sample("history-row", window, cx);
         let entity = cx.entity();
         let filters = self
             .report
@@ -689,12 +745,6 @@ fn placeholder(id: &'static str, cx: &App) -> gpui::Stateful<Div> {
 
 fn note(text: impl IntoElement) -> Div {
     div().text_sm().child(text)
-}
-
-fn toggle<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, value: T) {
-    if !set.remove(&value) {
-        set.insert(value);
-    }
 }
 
 fn local_db_stamp(raw: &str) -> String {
@@ -831,6 +881,81 @@ mod tests {
         assert_eq!(visible_summary("done", None), Some("done"));
     }
 
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[gpui::test]
+    fn history_pulses_only_the_exact_unfinished_run_id(cx: &mut gpui::TestAppContext) {
+        use crate::ui_tests::{runtime, tick};
+        use w2g_desktop::types::ActiveJobDto;
+
+        let home = tempfile::tempdir().unwrap();
+        let runtime = runtime(home.path());
+        let mut app = runtime.app_state_sync();
+        // 01:59 EDT precedes 01:01 EST during the New York fall-back fold.
+        let mut run = sync_run(1, "2026-11-01T05:59:00Z");
+        run.status = None;
+        let report = HistoryReport {
+            entries: vec![HistoryEntry::from_sync(&run)],
+        };
+        cx.update(gpui_component::init);
+        let (pane, cx) = cx.add_window_view(|window, cx| HistoryPane::new(runtime, window, cx));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        tick(cx, 500); // Drain the initial loading skeleton's frame.
+        let assert_status = |cx: &mut gpui::VisualTestContext, status: &str| {
+            cx.run_until_parked();
+            cx.update(|window, app| {
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert!(tree.contains(tr(status)));
+                assert_eq!(tree.contains(tr("Running")), status == "Running");
+                let info = app.theme().info;
+                let halo = window.painted_quads().into_iter().find_map(|quad| {
+                    let color = quad.border_color;
+                    (quad.border_widths != Default::default()
+                        && color.h == info.h
+                        && color.s == info.s
+                        && color.l == info.l
+                        && color.a > 0.
+                        && color.a < info.a)
+                        .then_some(color.a)
+                });
+                assert_eq!(halo.is_some(), status == "Running");
+                halo
+            })
+        };
+        app.active_job = Some(ActiveJobDto {
+            id: 9,
+            run_id: None,
+            kind: JobKind::Sync,
+            started_at: "2026-11-01 01:01:00".into(),
+            stop_requested: false,
+            dry_run: false,
+            scope: None,
+            progress: Default::default(),
+        });
+        pane.update(cx, |pane, cx| {
+            pane.update_report(&app, Some(Ok(report)), cx)
+        });
+        assert_status(cx, "Unfinished");
+        // Force a same-second tie in the host time zone without changing it.
+        app.active_job.as_mut().unwrap().started_at =
+            format!("{}:00", local_db_stamp(&run.started_at));
+        for run_id in [None, Some(2)] {
+            app.active_job.as_mut().unwrap().run_id = run_id;
+            pane.update(cx, |pane, cx| pane.update_report(&app, None, cx));
+            assert_status(cx, "Unfinished");
+            assert_eq!(tick(cx, 500), 0);
+        }
+        app.active_job.as_mut().unwrap().run_id = Some(1);
+        pane.update(cx, |pane, cx| pane.update_report(&app, None, cx));
+        let initial = assert_status(cx, "Running").unwrap();
+        tick(cx, 120);
+        assert!(assert_status(cx, "Running").unwrap() < initial);
+        app.active_job = None;
+        pane.update(cx, |pane, cx| pane.update_report(&app, None, cx));
+        assert_status(cx, "Unfinished");
+        assert_eq!(tick(cx, 500), 0);
+    }
+
     #[cfg(all(feature = "gpui-ui-test", feature = "studio-demo", debug_assertions))]
     #[gpui::test]
     fn history_error_is_accessible_only_after_disclosure(cx: &mut gpui::TestAppContext) {
@@ -878,6 +1003,15 @@ mod tests {
                     .values()
                     .any(|node| node["aria"]["value"] == "23 uploaded · 5 filtered · 1 error")
             );
+            let label = if expanded {
+                "Hide error details"
+            } else {
+                "Show error details"
+            };
+            assert!(nodes.values().any(|node| {
+                let aria = &node["aria"];
+                aria["role"] == "Button" && aria["label"] == label && aria["expanded"] == expanded
+            }));
             assert_eq!(
                 nodes.values().any(|node| {
                     node["aria"]["label"] == DIAGNOSTIC || node["aria"]["value"] == DIAGNOSTIC
@@ -898,6 +1032,61 @@ mod tests {
             cx.run_until_parked();
             assert_tree(cx, expanded);
         }
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", feature = "studio-demo", debug_assertions))]
+    #[gpui::test]
+    fn history_keyboard_disclosures_keep_errors_scoped_to_each_run(cx: &mut gpui::TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        let runtime = DesktopRuntime::demo(home.path(), w2g_db::demo::Scenario::Errors);
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_reduce_motion(true);
+        });
+        let (pane, cx) = cx.add_window_view(|window, cx| HistoryPane::new(runtime, window, cx));
+        cx.simulate_resize(gpui::size(px(960.), px(560.)));
+        cx.run_until_parked();
+        pane.update(cx, |pane, cx| {
+            let entries = [2, 1]
+                .into_iter()
+                .map(|id| {
+                    let mut run = sync_run(id, "2026-12-23 10:00:00");
+                    run.status = Some(RunStatus::Failed);
+                    run.error_message = Some(format!("Diagnostic for run {id}"));
+                    HistoryEntry::from_sync(&run)
+                })
+                .collect();
+            pane.report = Some(HistoryReport { entries });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let press = |cx: &mut gpui::VisualTestContext, key: &'static str| {
+            let focus = cx
+                .update(|window, app| window.focused(app))
+                .expect("focus a disclosure");
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            assert_eq!(cx.update(|window, app| window.focused(app)), Some(focus));
+        };
+        cx.update(Window::blur);
+        cx.update(Window::focus_next);
+        press(cx, "enter");
+        assert!(cx.debug_bounds("history-error-text-sync-2").is_some());
+        assert!(cx.debug_bounds("history-error-text-sync-1").is_none());
+        cx.update(Window::focus_next);
+        press(cx, "space");
+        assert!(cx.debug_bounds("history-error-text-sync-2").is_some());
+        assert!(cx.debug_bounds("history-error-text-sync-1").is_some());
+        cx.update(Window::focus_prev);
+        press(cx, "space");
+        assert!(cx.debug_bounds("history-error-text-sync-2").is_none());
+        assert!(cx.debug_bounds("history-error-text-sync-1").is_some());
     }
 
     #[test]

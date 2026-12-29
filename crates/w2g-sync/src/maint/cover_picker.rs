@@ -9,7 +9,7 @@ use w2g_db::{AlbumCoverRecord, DbAccess, DbError, ReadOnlyDb};
 
 /// Primary Google Photos album target sentinel matching `w2g-db`'s `album_covers` key.
 const PRIMARY_START_YEAR: i32 = i32::MIN;
-/// Maximum candidate cells returned for one Google Photos album target.
+/// Default shortlist size per Google Photos target for the CLI and blocking picker.
 pub const COVER_CELL_LIMIT: usize = 36;
 
 /// Errors returned by cover database access and cover picking.
@@ -23,6 +23,7 @@ pub enum CoverError {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PickerCell {
+    /// One-based rank, or zero when the saved photo is not among the returned candidates.
     pub cell: usize,
     pub uid: String,
     pub pid: String,
@@ -81,7 +82,7 @@ impl PickerState {
             return Ok(PickerAlbumsPayload::default());
         }
         let db = ReadOnlyDb::open_for(&self.db_path, "cover-picker")?;
-        albums_payload(&db, focus_album)
+        albums_payload(&db, focus_album, COVER_CELL_LIMIT)
     }
 
     /// Pick `(uid, pid)` as the cover of its Google Photos album target.
@@ -145,7 +146,7 @@ impl PickerState {
                 CoverError::Validation(format!("album #{} is not known", record.album_num))
             })?;
         let title = target_title(reader, &album_name, record.start_year)?;
-        let payload = albums_payload(reader, None)?;
+        let payload = albums_payload(reader, None, COVER_CELL_LIMIT)?;
         Ok((
             PickedCoverTarget {
                 logical_album: album_name,
@@ -173,12 +174,14 @@ fn target_title(db: &ReadOnlyDb, album_name: &str, start_year: i32) -> Result<St
         ))
 }
 
-fn albums_payload(
+/// Read the roster and ranked candidates per focused target, or all candidates for a zero limit.
+pub fn albums_payload(
     db: &ReadOnlyDb,
     focus_album: Option<&str>,
+    candidate_limit: usize,
 ) -> Result<PickerAlbumsPayload, CoverError> {
     let focus = focus_album.map(str::trim).filter(|name| !name.is_empty());
-    let targets = db.query_cover_targets(focus, COVER_CELL_LIMIT)?;
+    let targets = db.query_cover_targets(focus, candidate_limit)?;
     let picked = targets.iter().filter(|t| t.media_key.is_some()).count();
     let total = targets.len();
     let albums = targets
@@ -189,7 +192,7 @@ fn albums_payload(
             } else {
                 format_album_shard_title(&target.album_name, target.start_year, target.end_year)
             };
-            let cells = target
+            let cells: Vec<_> = target
                 .candidates
                 .into_iter()
                 .enumerate()
@@ -202,7 +205,10 @@ fn albums_payload(
                 })
                 .collect();
             let cover_cell = target.cover_photo.map(|saved| PickerCell {
-                cell: 0,
+                cell: cells
+                    .iter()
+                    .find(|cell| cell.uid == saved.uid && cell.pid == saved.pid)
+                    .map_or(0, |cell| cell.cell),
                 uid: saved.uid,
                 pid: saved.pid,
                 ext: saved.ext,

@@ -1,7 +1,7 @@
-use crate::view::{note, pending_line, title};
+use crate::view::{feedback, note, pending_line, title};
 use crate::{SettingsPane, show_notice};
 use gpui::prelude::*;
-use gpui::{App, Context, Div};
+use gpui::{App, Context, Div, Window};
 use gpui_component::button::Button;
 use gpui_component::{ActiveTheme, Disableable, IconName, h_flex, v_flex};
 use w2g_studio_core::diagnostics::{
@@ -11,7 +11,11 @@ use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::notices::NoticeSource;
 
 impl SettingsPane {
-    pub(crate) fn storage_diagnostics(&self, cx: &Context<'_, Self>) -> Div {
+    pub(crate) fn storage_diagnostics(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
         v_flex()
             .gap_4()
             .debug_selector(|| "settings-storage-content".to_owned())
@@ -42,11 +46,16 @@ impl SettingsPane {
                 v_flex()
                     .gap_2()
                     .child(title(tr("Diagnostics")))
-                    .child(note(
-                        gpui::text!(
-                            id = "settings-diagnostics-disclosure",
-                            tr(DIAGNOSTICS_DISCLOSURE)
-                        ),
+                    .children(feedback(
+                        "settings-diagnostics-note",
+                        Some(note(
+                            gpui::text!(
+                                id = "settings-diagnostics-disclosure",
+                                tr(DIAGNOSTICS_DISCLOSURE)
+                            ),
+                            cx,
+                        )),
+                        window,
                         cx,
                     ))
                     .child(

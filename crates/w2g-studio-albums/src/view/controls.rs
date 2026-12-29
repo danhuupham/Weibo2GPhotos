@@ -14,7 +14,12 @@ use w2g_studio_core::sync_plan;
 use w2g_studio_core::theme::{segmented_active_surface, segmented_track_surface};
 
 impl AlbumsPane {
-    pub(crate) fn render_header(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
+    pub(crate) fn render_header(
+        &self,
+        compact: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
         let title = if self.creating {
             tr("New album profile")
         } else {
@@ -80,9 +85,14 @@ impl AlbumsPane {
                     .child(self.render_album_tools(compact, cx)),
             )
             .when(self.is_dirty(), |this| {
-                this.child(div().text_sm().text_color(cx.theme().warning).child(tr(
-                    "Unsaved profile changes. Sync Album uses the saved profile.",
-                )))
+                this.child(super::notice_entrance(
+                    "album-dirty-notice",
+                    div().text_sm().text_color(cx.theme().warning).child(tr(
+                        "Unsaved profile changes. Sync Album uses the saved profile.",
+                    )),
+                    window,
+                    cx,
+                ))
             })
     }
 
@@ -212,14 +222,13 @@ impl AlbumsPane {
         let reviewing = self.confirmation.is_some();
         if self.stage != stage {
             self.stage_scroll.set_offset(gpui::Point::default());
-            self.stage = stage;
-            self.check_visible_destination(cx);
+            self.set_stage(stage);
             self.dismiss_review(cx);
+            self.cover_stage_changed(cx);
         }
         if reviewing && self.confirmation.is_none() {
             self.restore_review_focus(ReviewReturnFocus::Pane, window, cx);
         }
-        self.resume_cover_thumbnails(cx);
         cx.notify();
     }
 

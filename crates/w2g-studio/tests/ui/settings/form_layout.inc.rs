@@ -70,6 +70,49 @@ fn settings_draft_commands_stay_visible_and_follow_the_filtered_page(cx: &mut Te
 }
 
 #[gpui::test]
+fn appearance_select_navigates_by_keyboard_and_tabs_to_theme_search(cx: &mut TestAppContext) {
+    use w2g_studio_core::appearance::LightTheme;
+
+    let (_studio, cx, _home) = compact_settings(cx, Language::En).unwrap();
+    select_page(cx, Section::Appearance);
+    for (keys, expected) in [
+        ("home enter", Preference::System),
+        ("end enter", Preference::Dark),
+        ("l enter", Preference::Light),
+    ] {
+        click(cx, "style-color-scheme").unwrap();
+        cx.simulate_keystrokes(keys);
+        redraw(cx);
+        assert_eq!(
+            cx.update(|_, app| Style::current(app).color_scheme),
+            expected
+        );
+        assert!(cx.debug_bounds("style-option-Light").is_none());
+    }
+
+    click(cx, "style-color-scheme").unwrap();
+    cx.simulate_keystrokes("end tab");
+    redraw(cx);
+    assert!(cx.debug_bounds("style-option-Dark").is_none());
+    assert_eq!(
+        cx.update(|_, app| Style::current(app).color_scheme),
+        Preference::Light
+    );
+
+    cx.simulate_keystrokes("enter");
+    redraw(cx);
+    assert!(cx.debug_bounds("style-option-Default").is_some());
+    cx.simulate_input("aurora");
+    redraw(cx);
+    assert!(cx.debug_bounds("style-option-Default").is_none());
+    click(cx, "style-option-Aurora Light").unwrap();
+    assert_eq!(
+        cx.update(|_, app| Style::current(app).light_theme),
+        LightTheme::AuroraLight
+    );
+}
+
+#[gpui::test]
 fn settings_forms_and_numeric_fields_stop_growing_on_wide_windows(cx: &mut TestAppContext) {
     use w2g_desktop::config_service::ConfigGroup;
 

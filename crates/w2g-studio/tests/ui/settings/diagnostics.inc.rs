@@ -127,6 +127,7 @@ fn diagnostics_snapshot() -> AppStateDto {
     app.auth.weibo_detail = "fixture-private-cookie".into();
     app.active_jobs.push(ActiveJobDto {
         id: 987_654_321,
+        run_id: None,
         kind: JobKind::Sync,
         started_at: "fixture-private-time".into(),
         stop_requested: false,

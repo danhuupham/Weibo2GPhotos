@@ -248,6 +248,7 @@ fn loupe_traps_real_tab_and_restores_the_original_tile_after_reorder(cx: &mut Te
     cx.run_until_parked();
     assert!(!pane.read_with(cx, |pane, _| pane.dialog_is_open()));
     assert_eq!(focused(cx).as_ref(), Some(&opener));
+    crate::settle_dialog_motion(cx);
     open_first_tile(cx).expect("reopen from the same tile");
     // The reserved title-bar strip must not pass through to the theme button.
     let theme = cx
@@ -392,6 +393,26 @@ fn loupe_does_not_activate_a_replacement_tile_on_stale_pointer_release(cx: &mut 
     cx.simulate_click(position, modifiers);
     assert_photo(&pane, cx, "200");
     pane.read_with(cx, |pane, _| assert_eq!(pane.selection.selected, selection));
+}
+
+#[gpui::test]
+fn a_covered_loupe_ignores_navigation_even_after_a_late_focus_transfer(cx: &mut TestAppContext) {
+    use gpui_component::WindowExt as _;
+
+    let (_temp, _studio, pane, cx) = fixture(cx, COMPACT_VIEWPORT).unwrap();
+    open_first_tile(cx).unwrap();
+    let loupe = focused(cx).unwrap();
+    let overlay = crate::open_other_dialog(cx);
+    cx.update(|window, app| loupe.focus(window, app));
+    cx.simulate_keystrokes("right");
+    assert_photo(&pane, cx, "100");
+    cx.update(|window, app| {
+        assert_eq!(window.active_dialog(app), Some(overlay));
+        window.close_dialog_by_id(overlay, app);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right");
+    assert_photo(&pane, cx, "200");
 }
 
 #[gpui::test]

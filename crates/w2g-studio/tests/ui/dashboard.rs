@@ -49,8 +49,12 @@ fn fixture_app() -> AppStateDto {
 
 include!("dashboard/force_stop.inc.rs");
 
+include!("dashboard/dialog_motion.inc.rs");
+
 include!("dashboard/loading_and_refresh.inc.rs");
 
 include!("dashboard/chart_and_routes.inc.rs");
+
+include!("dashboard/motion.inc.rs");
 
 include!("dashboard/toolbar_and_layout.inc.rs");

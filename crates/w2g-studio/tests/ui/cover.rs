@@ -15,10 +15,11 @@ use w2g_db::ReadOnlyDb;
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_studio_albums::{AlbumsPane, cover_test_support::*};
 use w2g_studio_core::{locale::message, route::Workspace, theme::paint_scope};
-use w2g_sync::maint::cover_picker::COVER_CELL_LIMIT;
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
 use w2g_studio::StudioRoot;
+
+include!("cover/motion.inc.rs");
 
 fn click_cover_control(cx: &mut VisualTestContext, selector: &'static str) {
     let clicked = cx
@@ -63,7 +64,7 @@ fn seed_cover_sheet_candidates(
     use w2g_db::records::{PhotoRecord, PostRecord};
 
     let db = w2g_db::SyncDatabase::open(db_path)?;
-    let photos: Vec<_> = (1..=COVER_CELL_LIMIT)
+    let photos: Vec<_> = (1..=1501)
         .map(|n| {
             let mut photo = PhotoRecord::new(
                 format!("cover-pid-{n:02}"),
@@ -72,7 +73,7 @@ fn seed_cover_sheet_candidates(
             );
             photo.media_key = Some(format!("media-{n:02}"));
             photo.dedup_key = Some(format!("dedup-{n:02}"));
-            photo.photo_score = 100.0 - n as f64;
+            photo.photo_score = 1600.0 - f64::from(n);
             photo
         })
         .collect();
@@ -186,6 +187,7 @@ fn cover_apply_requires_a_fresh_review_of_the_current_scope(cx: &mut TestAppCont
     cx.simulate_keystrokes("2");
     cx.run_until_parked();
     assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Photos));
+    assert_review_closed(cx);
     cx.simulate_keystrokes("3");
     cx.run_until_parked();
     assert!(
@@ -207,6 +209,7 @@ fn cover_apply_requires_a_fresh_review_of_the_current_scope(cx: &mut TestAppCont
 
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
+    assert_review_closed(cx);
     click_cover_control(cx, "cover-this-album");
     click_cover_control(cx, "apply-covers");
     click_cover_control(cx, "album-confirm");
@@ -259,8 +262,10 @@ fn compact_cover_sheet_fits_whole_rows_and_zoomed_roster_filters(cx: &mut TestAp
             .debug_bounds("album-roster-surface")
             .expect("library roster");
         assert_eq!(roster.size.width, px(expected_width));
-        let filters = ["album-filter-0", "album-filter-1", "album-filter-2"]
+        let filters = ["album-filter-0", "album-filter-1"]
             .map(|id| cx.debug_bounds(id).expect("roster filter"));
+        assert!(cx.debug_bounds("album-filter-2").is_none());
+        assert!((filters[0].size.width - filters[1].size.width).abs() <= px(1.));
         for filter in filters {
             assert_eq!(filter.top(), filters[0].top());
             assert_eq!(filter.intersect(&roster), filter);
@@ -288,10 +293,10 @@ fn compact_cover_sheet_fits_whole_rows_and_zoomed_roster_filters(cx: &mut TestAp
             );
             assert!(tile.size.width.min(tile.size.height) >= px(72.));
         }
-        click_cover_control(cx, "cover-page-next");
+        click_cover_page(cx, "next");
         let last = cx.debug_bounds("cover-candidate-36").expect("second page");
         assert_eq!(last.intersect(&stage), last);
-        click_cover_control(cx, "cover-page-prev");
+        click_cover_page(cx, "prev");
     }
     let last = cx.debug_bounds("cover-candidate-18").expect("last tile");
     click_cover_control(cx, "cover-candidate-18");
@@ -305,6 +310,20 @@ fn compact_cover_sheet_fits_whole_rows_and_zoomed_roster_filters(cx: &mut TestAp
     assert_eq!(receipt.intersect(&actions), receipt);
     assert!(albums.read_with(cx, |pane, _| pane.stage == Stage::Covers));
     assert!(cx.debug_bounds("cover-picked-badge").is_some());
+    click_cover_page(cx, "next");
+    assert!(cx.debug_bounds("cover-candidate-19").is_some());
+    assert!(cx.debug_bounds("cover-candidate-18").is_none());
+    let stage = cx
+        .debug_bounds("album-stage-content")
+        .expect("cover viewport");
+    let tile = cx.debug_bounds("cover-candidate-36").expect("last tile");
+    assert_eq!(tile.intersect(&stage), tile);
+    assert_eq!(
+        albums.read_with(cx, |pane, _| pane.stage_scroll.max_offset().y),
+        px(0.)
+    );
+    click_cover_control(cx, "cover-jump-saved");
+    assert_eq!(cx.debug_bounds("cover-candidate-18"), Some(last));
 }
 
 fn open_full_cover_sheet(
@@ -352,17 +371,43 @@ fn open_full_cover_sheet(
 fn cover_sheet_fits_square_candidates_without_clipping(cx: &mut TestAppContext) {
     const ALBUM: &str = "Full cover sheet";
     let (_home, db_path, _albums, cx) = open_full_cover_sheet(cx);
-    assert_eq!(COVER_CELL_LIMIT, 36);
-    assert_eq!(COVER_PAGE_SIZE, 18);
-    for (width, height, must_fit_all, min_tile) in [
-        (1600., 900., true, 160.),
-        (1440., 900., true, 145.),
-        (1280., 720., true, 120.),
-        (1920., 1080., true, 200.),
-        (960., 560., false, 72.),
+    for (width, height, min_tile, last_id, next_id, row_two) in [
+        (
+            1600.,
+            900.,
+            210.,
+            "cover-candidate-15",
+            "cover-candidate-16",
+            "cover-candidate-6",
+        ),
+        (
+            1440.,
+            900.,
+            210.,
+            "cover-candidate-12",
+            "cover-candidate-13",
+            "cover-candidate-5",
+        ),
+        (
+            1280.,
+            720.,
+            150.,
+            "cover-candidate-15",
+            "cover-candidate-16",
+            "cover-candidate-6",
+        ),
+        (
+            1920.,
+            1080.,
+            270.,
+            "cover-candidate-15",
+            "cover-candidate-16",
+            "cover-candidate-6",
+        ),
     ] {
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
+        crate::advance_motion(cx, 500);
         let stage = cx
             .debug_bounds("album-stage-content")
             .expect("visible album stage content");
@@ -370,15 +415,15 @@ fn cover_sheet_fits_square_candidates_without_clipping(cx: &mut TestAppContext) 
             .debug_bounds("cover-candidate-1")
             .expect("first cover candidate tile");
         let last = cx
-            .debug_bounds("cover-candidate-18")
-            .expect("last cover candidate tile on page 1");
+            .debug_bounds(last_id)
+            .unwrap_or_else(|| panic!("{width}x{height}: missing {last_id}"));
         assert!(
-            cx.debug_bounds("cover-candidate-19").is_none(),
-            "{width}x{height}: page 1 should cap at 18 tiles"
+            cx.debug_bounds(next_id).is_none(),
+            "{width}x{height}: extra tile"
         );
         assert!(
-            cx.debug_bounds("cover-page-next").is_some(),
-            "{width}x{height}: 36 candidates should show Next"
+            cx.debug_bounds("cover-pagination").is_some(),
+            "{width}x{height}: a full page should show navigation"
         );
         assert_eq!(first.size, last.size);
         assert_eq!(first.size.width, first.size.height);
@@ -387,24 +432,24 @@ fn cover_sheet_fits_square_candidates_without_clipping(cx: &mut TestAppContext) 
             "{width}x{height}: tile {:?} smaller than {min_tile}",
             first.size
         );
-        if must_fit_all {
-            assert!(
-                last.bottom() <= stage.bottom(),
-                "{width}x{height}: last {last:?} overflows stage {stage:?}"
-            );
-            assert!(
-                last.right() <= stage.right(),
-                "{width}x{height}: last {last:?} overflows stage right {stage:?}"
-            );
-            assert!(
-                first.left() - stage.left() < px(4.) || stage.bottom() - last.bottom() < px(8.),
-                "{width}x{height}: squares should use the limiting axis"
-            );
-        }
+        assert_eq!(last.intersect(&stage), last);
+        let second = cx.debug_bounds("cover-candidate-2").expect("second column");
+        let middle = cx.debug_bounds(row_two).expect("second row");
+        let gap = second.left() - first.right();
+        assert!(gap >= px(8.) && gap <= px(12.));
+        assert_eq!(middle.top() - first.bottom(), gap);
+        assert_eq!(last.top() - middle.bottom(), gap);
+        assert_eq!(middle.left(), first.left());
+        assert!((first.left() - stage.left() - (stage.right() - last.right())).abs() <= px(1.));
+        assert!(
+            stage.bottom() - last.bottom() <= gap,
+            "{width}x{height}: bottom margin"
+        );
     }
 
     cx.simulate_resize(size(px(1600.), px(900.)));
     cx.run_until_parked();
+    crate::advance_motion(cx, 500);
     let before_size = cx
         .debug_bounds("cover-candidate-1")
         .expect("first cover tile")
@@ -418,7 +463,7 @@ fn cover_sheet_fits_square_candidates_without_clipping(cx: &mut TestAppContext) 
         .debug_bounds("cover-candidate-1")
         .expect("first cover tile after pick");
     let after_last = cx
-        .debug_bounds("cover-candidate-18")
+        .debug_bounds("cover-candidate-15")
         .expect("last cover tile after pick");
     assert_eq!(after_first.size, before_size);
     assert_eq!(
@@ -428,10 +473,7 @@ fn cover_sheet_fits_square_candidates_without_clipping(cx: &mut TestAppContext) 
         before_size,
         "selection must preserve the square slot"
     );
-    assert!(
-        after_last.bottom() <= stage.bottom(),
-        "after pick: last {after_last:?} overflows stage {stage:?}"
-    );
+    assert_eq!(after_last.bottom(), stage.bottom());
 
     // Keyboard Tab + Enter from the picked tile selects the next candidate.
     cx.simulate_keystrokes("tab");
@@ -447,6 +489,50 @@ fn cover_sheet_fits_square_candidates_without_clipping(cx: &mut TestAppContext) 
     assert_eq!(picked_cover.as_deref(), Some("media-06"));
 }
 
+#[gpui::test]
+fn cover_pager_reaches_and_saves_the_last_photo_in_a_large_album(cx: &mut TestAppContext) {
+    let (_home, db_path, _albums, cx) = open_full_cover_sheet(cx);
+    // Large preset: 100 full pages of 15 and one final photo.
+    let stage = cx.debug_bounds("album-stage-content").expect("stage");
+    let pager = cx.debug_bounds("cover-pagination").expect("pager");
+    assert_eq!(pager.intersect(&stage), pager);
+    assert_eq!(cover_page_button(cx, 1usize).selected(), Some(true));
+    click_cover_page(cx, 101usize);
+    assert_eq!(cover_page_button(cx, 101usize).selected(), Some(true));
+    assert_eq!(cover_page_button(cx, "next").disabled(), Some(true));
+    assert!(cx.debug_bounds("cover-candidate-1500").is_none());
+    assert!(cx.debug_bounds("cover-candidate-1501").is_some());
+    focus_control_without_click(cx, "cover-candidate-1501").expect("focus last candidate");
+    press_enter(cx, &Keystroke::parse("enter").expect("Enter"));
+    let cover = ReadOnlyDb::open(&db_path)
+        .expect("read cover")
+        .query_cover_targets(Some("Full cover sheet"), 1)
+        .expect("cover targets")
+        .remove(0);
+    assert_eq!(cover.media_key.as_deref(), Some("media-1501"));
+    click_cover_page(cx, 1usize);
+    assert!(cx.debug_bounds("cover-candidate-1501").is_none());
+    click_cover_control(cx, "cover-jump-saved");
+    let last = cx
+        .debug_bounds("cover-candidate-1501")
+        .expect("jumped to last page");
+    assert!(
+        last.contains(
+            &cx.debug_bounds("cover-picked-badge")
+                .expect("selection")
+                .center()
+        )
+    );
+}
+
+#[track_caller]
+fn assert_review_closed(cx: &mut VisualTestContext) {
+    use gpui_component::WindowExt as _;
+    assert!(!cx.update(|window, app| window.has_active_dialog(app)));
+    crate::settle_dialog_motion(cx);
+    assert!(cx.debug_bounds("album-confirm").is_none());
+}
+
 fn exercise_cover_review_scope(
     cx: &mut VisualTestContext,
     albums: &gpui::Entity<AlbumsPane>,
@@ -456,7 +542,7 @@ fn exercise_cover_review_scope(
     }
     for selector in ["cover-all-albums", "cover-this-album", "cover-force"] {
         click_cover_control(cx, selector);
-        assert!(cx.debug_bounds("album-confirm").is_none());
+        assert_review_closed(cx);
         click_cover_control(cx, "apply-covers");
         assert!(
             albums.read_with(cx, |pane, _| matches!(
@@ -472,18 +558,12 @@ fn exercise_cover_review_scope(
     }
     albums.update(cx, |pane, cx| pane.change_cover_scope_for_test(false, cx));
     cx.run_until_parked();
-    assert!(
-        cx.debug_bounds("album-confirm").is_none(),
-        "changed scope invalidates review"
-    );
+    assert_review_closed(cx);
     click_cover_control(cx, "apply-covers");
     assert!(cx.debug_bounds("album-confirm").is_some());
     albums.update(cx, |pane, cx| pane.change_cover_force_for_test(false, cx));
     cx.run_until_parked();
-    assert!(
-        cx.debug_bounds("album-confirm").is_none(),
-        "changed force invalidates review"
-    );
+    assert_review_closed(cx);
     click_cover_control(cx, "apply-covers");
     check_stage_scroll(cx, albums);
     let enter = Keystroke::parse("enter").ok()?;
@@ -492,7 +572,7 @@ fn exercise_cover_review_scope(
 
 fn check_stage_scroll(cx: &mut VisualTestContext, albums: &gpui::Entity<AlbumsPane>) {
     click_cover_control(cx, "album-stage-1");
-    assert!(cx.debug_bounds("album-confirm").is_none());
+    assert_review_closed(cx);
     assert!(albums.read_with(cx, |pane, _| pane.stage == Stage::Covers));
     click_cover_control(cx, "apply-covers");
     assert!(cx.debug_bounds("album-confirm").is_some());
@@ -500,7 +580,7 @@ fn check_stage_scroll(cx: &mut VisualTestContext, albums: &gpui::Entity<AlbumsPa
         pane.change_stage_for_test(Stage::Profile, window, cx);
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("album-confirm").is_none(), "left Cover");
+    assert_review_closed(cx);
     cx.simulate_resize(size(px(960.), px(560.)));
     cx.run_until_parked();
     let scroll = albums.read_with(cx, |pane, _| pane.stage_scroll.clone());
@@ -534,10 +614,7 @@ fn cancel_cover_review_by_keyboard(
     cx.simulate_keystrokes("shift-tab");
     cx.update(|window, _| assert!(cancel.is_focused(window), "Shift+Tab returns to Cancel"));
     press_enter(cx, enter);
-    assert!(
-        cx.debug_bounds("album-confirm").is_none(),
-        "keyboard Cancel closed review"
-    );
+    assert_review_closed(cx);
     assert!(
         cx.update(|window, _| apply.is_focused(window)),
         "Cancel returns to Apply"

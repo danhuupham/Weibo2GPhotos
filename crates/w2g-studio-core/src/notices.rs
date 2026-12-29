@@ -440,7 +440,7 @@ impl Notice {
             NoticeSource::Photos | NoticeSource::Sync => Anchor::RightCenter,
             _ => Anchor::BottomLeft,
         })
-        .autohide(false)
+        .timeout(None)
         .closable(false)
         .content(move |note, window, cx| {
             let _locale = super::theme::paint_scope(cx);
@@ -455,6 +455,8 @@ impl Notice {
             } else {
                 Display::None
             });
+            // Kit owns the toast's exit. Never keep a hidden receipt or its
+            // accessibility label mounted for the sake of a content fade.
             if !visible {
                 return Empty.into_any_element();
             }

@@ -36,50 +36,62 @@ impl StudioRoot {
         self.return_focus = self.capture_return_focus(window, cx);
         self.invalidate_workspace_actions(cx);
         let launcher = cx.new(|cx| Launcher::new(loader, job, window, cx));
-        let subscription = cx.subscribe_in(&launcher, window, |root, _, action, window, cx| {
-            let previous = root.return_focus.clone();
-            root.close_launcher(window, cx);
-            match action {
-                LauncherAction::Close => {}
-                LauncherAction::Activity => root.open_activity(previous, window, cx),
-                LauncherAction::Navigate(route) => {
-                    root.navigate_from(route.clone(), previous, window, cx);
+        let subscription =
+            cx.subscribe_in(&launcher, window, |root, source, action, window, cx| {
+                if root
+                    .launcher
+                    .as_ref()
+                    .is_none_or(|(view, _)| view != source)
+                {
+                    return;
                 }
-                LauncherAction::ToggleTheme => root.toggle_theme(window, cx),
-                LauncherAction::Refresh => root.refresh_status(window, cx),
-                LauncherAction::InspectSyncPlan => {
-                    let owner = cx.weak_entity();
-                    if sync_plan::open(
-                        root.runtime.clone(),
-                        None,
-                        move |cx| {
-                            let _ = owner.update(cx, |root, cx| {
-                                root.invalidate_workspace_actions(cx);
-                            });
-                        },
-                        window,
-                        cx,
-                    ) {
-                        root.invalidate_workspace_actions(cx);
+                let previous = root.return_focus.clone();
+                if !root.close_launcher(window, cx) {
+                    return;
+                }
+                match action {
+                    LauncherAction::Close => {}
+                    LauncherAction::Activity => root.open_activity(previous, window, cx),
+                    LauncherAction::Navigate(route) => {
+                        root.navigate_from(route.clone(), previous, window, cx);
+                    }
+                    LauncherAction::ToggleTheme => root.toggle_theme(window, cx),
+                    LauncherAction::Refresh => root.refresh_status(window, cx),
+                    LauncherAction::InspectSyncPlan => {
+                        let owner = cx.weak_entity();
+                        if sync_plan::open(
+                            root.runtime.clone(),
+                            None,
+                            move |cx| {
+                                let _ = owner.update(cx, |root, cx| {
+                                    root.invalidate_workspace_actions(cx);
+                                });
+                            },
+                            window,
+                            cx,
+                        ) {
+                            root.invalidate_workspace_actions(cx);
+                        }
+                    }
+                    LauncherAction::Sync(job) => {
+                        root.dashboard
+                            .update(cx, |dashboard, cx| dashboard.run_launcher_job(*job, cx));
                     }
                 }
-                LauncherAction::Sync(job) => {
-                    root.dashboard
-                        .update(cx, |dashboard, cx| dashboard.run_launcher_job(*job, cx));
-                }
-            }
-        });
+            });
+        // Kit retains this exact view for the exit, independent of the next launcher.
         let view = launcher.clone();
+        let _palette = paint_scope(cx);
+        let title = tr("Studio quick launcher");
         let owner = cx.weak_entity();
         let first_focus = Cell::new(true);
         let identity = Rc::new(OnceCell::<DialogId>::new());
         let actual_id = Rc::clone(&identity);
         let id = window.open_dialog(cx, move |dialog, window, cx| {
-            let _palette = paint_scope(cx);
             let dialog = dialog
-                .title(tr("Studio quick launcher"))
+                .title(title)
                 .w(px(700.))
-                .entrance(DialogEntrance::None)
+                .entrance(DialogEntrance::FadeSlide)
                 .overlay_closable(true)
                 .close_button(false)
                 .on_ok(|_, _, _| false)
@@ -89,7 +101,8 @@ impl StudioRoot {
             let Some(id) = actual_id.get().copied() else {
                 return dialog;
             };
-            if first_focus.replace(false) {
+            if first_focus.get() && window.active_dialog(cx) == Some(id) {
+                first_focus.set(false);
                 view.update(cx, |launcher, cx| launcher.focus(window, cx));
             }
             let owner = owner.clone();
@@ -127,15 +140,23 @@ impl StudioRoot {
     }
 
     #[doc(hidden)]
-    pub fn close_launcher(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.launcher = None;
-        if let Some(id) = self.launcher_dialog.take() {
-            window.close_dialog_by_id(id, cx);
+    pub fn close_launcher(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        // A queued command must not dismiss or act through a newer modal.
+        let Some(id) = self
+            .launcher_dialog
+            .take_if(|id| window.active_dialog(cx) == Some(*id))
+        else {
+            return false;
+        };
+        if let Some((launcher, _)) = self.launcher.take() {
+            launcher.update(cx, |launcher, _| launcher.dismiss());
         }
+        window.close_dialog_by_id(id, cx);
         self.invalidate_workspace_actions(cx);
         let previous_focus = self.return_focus.take();
         self.restore_return_focus(previous_focus, window, cx);
         cx.notify();
+        true
     }
 
     #[doc(hidden)]
@@ -194,11 +215,18 @@ impl StudioRoot {
         if self.page == Workspace::Albums && destination != Workspace::Albums {
             refresh(self.albums.as_ref(), cx, AlbumsPane::leave_workspace);
         }
-        if destination.tab() != self.page.tab() {
+        if destination != self.page {
+            let order = |page| (Self::rail_index(page), page == Workspace::AlbumStatus);
+            self.workspace_direction = if order(destination) > order(self.page) {
+                1
+            } else {
+                -1
+            };
+            self.workspace_epoch = self.workspace_epoch.wrapping_add(1);
             self.navigation_cue
-                .update(cx, |cue, cx| cue.enter(destination.tab(), cx));
+                .update(cx, |cue, cx| cue.enter(destination, cx));
+            self.page = destination;
         }
-        self.page = destination;
         self.project_notices(window, cx);
         self.focus.focus(window, cx);
         match self.page {

@@ -2,11 +2,12 @@ use crate::state::{Confirmation, Stage};
 use crate::{AlbumReviewDialog, AlbumsPane, ReviewReturnFocus};
 use gpui::prelude::*;
 use gpui::{Context, Div, Stateful, Window, div, px};
-use gpui_component::WindowExt as _;
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::dialog::{DialogEntrance, DialogFooter};
+use gpui_component::dialog::{DialogEntrance, DialogFooter, DialogId};
 use gpui_component::label::Label;
-use std::cell::Cell;
+use gpui_component::{Disableable as _, WindowExt as _};
+use std::cell::{Cell, OnceCell};
+use std::rc::Rc;
 use w2g_desktop::runtime::AlbumPreview;
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::route::{
@@ -91,12 +92,17 @@ impl AlbumsPane {
         focus.focus(window, cx);
     }
 
-    fn owns_rendered_review(&self, review_id: u64, window: &Window, cx: &gpui::App) -> bool {
+    fn owns_rendered_review(
+        &self,
+        review_id: u64,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
         self.workspace_active
             && self.confirmation.as_ref().map(Confirmation::review_id) == Some(review_id)
             && self.review_dialog.as_ref().is_some_and(|review| {
                 review.review_id == review_id
-                    && review.window == window.window_handle()
+                    && window.active_dialog(cx) == Some(review.dialog_id)
                     && review.scope.as_ref().is_some_and(|scope| {
                         scope.is_focused(window) || scope.contains_focused(window, cx)
                     })
@@ -111,7 +117,7 @@ impl AlbumsPane {
         cx: &mut Context<'_, Self>,
     ) {
         // An unchanged domain review can be buried beneath a newer modal.
-        // Only the rendered review that currently owns focus may answer.
+        // Only the topmost review that also owns focus may answer.
         if self.owns_rendered_review(review_id, window, cx) {
             self.answer(accepted, window, cx);
         }
@@ -202,15 +208,23 @@ impl AlbumsPane {
             confirmation,
             Confirmation::Remove { .. } | Confirmation::Discard { .. }
         );
+        // Kit keeps the previous review mounted while its FadeSlide exits.
+        self.cancel_focus = cx.focus_handle().tab_stop(true);
+        self.save_focus.review = cx.focus_handle();
         let initial_focus = Cell::new(true);
         let cancel_focus = self.cancel_focus.clone();
         let review_scope = self.save_focus.review.clone();
+        let identity = Rc::new(OnceCell::<DialogId>::new());
+        let builder_id = Rc::clone(&identity);
         let pane = cx.weak_entity();
         let dialog_id = window.open_dialog(cx, move |dialog, window, cx| {
             let _palette = paint_scope(cx);
+            let active = builder_id
+                .get()
+                .is_some_and(|id| window.active_dialog(cx) == Some(*id));
             // Kit first focuses the modal shell. Choose Cancel on this
             // opening only; repainting must never steal Tab focus.
-            if initial_focus.replace(false) {
+            if active && initial_focus.replace(false) {
                 cancel_focus.focus(window, cx);
             }
             let action = |accepted| {
@@ -239,36 +253,46 @@ impl AlbumsPane {
                 .width(px(520.))
                 .close_button(false)
                 .overlay_closable(true)
-                .entrance(DialogEntrance::None)
+                .entrance(DialogEntrance::FadeSlide)
                 // A bare Enter on the dialog shell is not an approval.
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, window, cx| {
-                    dismiss(window, cx);
+                    if active {
+                        dismiss(window, cx);
+                    }
                     false
                 })
                 .footer(
                     DialogFooter::new().child(
                         review_routes(&pane, review_id)
-                            .track_focus(&review_scope)
+                            .when(active, |row| row.track_focus(&review_scope))
                             .flex()
                             .gap_2()
                             .child(
                                 Button::new(("album-confirm-cancel", review_id))
                                     .label(tr("Cancel"))
-                                    .track_focus(&cancel_focus)
+                                    .disabled(!active)
                                     .debug_selector(|| "album-confirm-cancel".into())
-                                    .on_click(move |_, window, cx| cancel(window, cx)),
+                                    .when(active, |button| {
+                                        button
+                                            .track_focus(&cancel_focus)
+                                            .on_click(move |_, window, cx| cancel(window, cx))
+                                    }),
                             )
                             .child(
                                 Button::new(("album-confirm", review_id))
                                     .label(commit_label)
                                     .when(destructive, ButtonVariants::danger)
+                                    .disabled(!active)
                                     .debug_selector(|| "album-confirm".into())
-                                    .on_click(move |_, window, cx| confirm(window, cx)),
+                                    .when(active, |button| {
+                                        button.on_click(move |_, window, cx| confirm(window, cx))
+                                    }),
                             ),
                     ),
                 )
         });
+        let _ = identity.set(dialog_id);
         self.review_dialog = Some(AlbumReviewDialog {
             review_id,
             dialog_id,

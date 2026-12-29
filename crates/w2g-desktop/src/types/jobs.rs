@@ -230,6 +230,9 @@ impl JobProgressDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveJobDto {
     pub id: u64,
+    /// Database identity once this sync owns a committed `sync_runs` row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<i64>,
     pub kind: JobKind,
     pub started_at: String,
     #[serde(default)]

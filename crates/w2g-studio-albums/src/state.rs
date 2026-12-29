@@ -20,7 +20,6 @@ pub(super) enum RailFilter {
     #[default]
     All,
     NeedsCover,
-    Overrides,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -226,6 +225,12 @@ impl AlbumsPane {
             roster,
             workspace_active: true,
             workspace_generation: 0,
+            roster_epoch: 0,
+            stage_epoch: 0,
+            stage_direction: 0,
+            cover_page_epoch: 0,
+            cover_pick_pulse: None,
+            hovered_cover: None,
             filter: RailFilter::All,
             stage: Stage::Covers,
             stage_scroll: gpui::ScrollHandle::new(),
@@ -316,6 +321,8 @@ impl AlbumsPane {
 
     pub fn leave_workspace(&mut self, cx: &mut Context<'_, Self>) {
         self.workspace_active = false;
+        self.hovered_cover = None;
+        self.cover_pick_pulse = None;
         self.invalidate_workspace_actions(cx);
         self.dismiss_review(cx);
     }
@@ -387,6 +394,9 @@ impl AlbumsPane {
             self.dismiss_review(cx);
         }
         self.config_error = view.error;
+        if self.roster_epoch == 0 && self.config_error.is_none() {
+            self.roster_epoch = self.roster_epoch.wrapping_add(1);
+        }
         self.albums = view.albums;
         let passive_refresh = preferred.is_none();
         if (self.creating && passive_refresh) || self.is_dirty() {
@@ -407,6 +417,19 @@ impl AlbumsPane {
                 .is_some_and(|album| self.baseline == AlbumDraft::from_album(Some(album)));
         if !same_draft {
             self.select(selected, window, cx);
+        }
+    }
+
+    pub(super) fn set_stage(&mut self, stage: Stage) {
+        if self.stage != stage {
+            self.stage_epoch = self.stage_epoch.wrapping_add(1);
+            self.stage_direction = match stage {
+                Stage::Covers => -1,
+                Stage::Profile => 1,
+            };
+            self.hovered_cover = None;
+            self.cover_pick_pulse = None;
+            self.stage = stage;
         }
     }
 
@@ -472,7 +495,6 @@ impl AlbumsPane {
                 let visible = match self.filter {
                     RailFilter::All => true,
                     RailFilter::NeedsCover => needs_cover != Some(false),
-                    RailFilter::Overrides => album.overrides.has_overrides(),
                 };
                 visible.then_some((index, needs_cover))
             })

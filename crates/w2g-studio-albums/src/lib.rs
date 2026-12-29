@@ -44,9 +44,25 @@ pub mod test_support {
 
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
 pub mod cover_test_support {
-    pub const COVER_PAGE_SIZE: usize = super::cover::COVER_PAGE_SIZE;
     pub use super::cover::ThumbnailStub;
     pub use super::{Confirmation, Stage};
+    use gpui_base::test_support::{self, ElementSnapshot};
+
+    pub fn cover_page_button(
+        cx: &mut gpui::VisualTestContext,
+        id: impl Into<gpui::ElementId>,
+    ) -> ElementSnapshot {
+        cx.update(|window, _| {
+            let scope = test_support::scope(window, &[], &"cover-pages".into());
+            test_support::find(window, &scope, &id.into()).expect("visible Kit page button")
+        })
+    }
+
+    pub fn click_cover_page(cx: &mut gpui::VisualTestContext, id: impl Into<gpui::ElementId>) {
+        let button = cover_page_button(cx, id);
+        cx.simulate_click(button.bounds().center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
 }
 
 #[doc(hidden)]
@@ -150,6 +166,12 @@ pub struct AlbumsPane {
     roster: gpui::Entity<ListState<AlbumRoster>>,
     workspace_active: bool,
     workspace_generation: u64,
+    roster_epoch: u64,
+    stage_epoch: u64,
+    stage_direction: i8,
+    cover_page_epoch: u64,
+    cover_pick_pulse: Option<(String, u64)>,
+    hovered_cover: Option<gpui::ElementId>,
     filter: RailFilter,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub stage: Stage,

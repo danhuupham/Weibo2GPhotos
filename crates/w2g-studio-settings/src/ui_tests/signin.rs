@@ -1,5 +1,8 @@
 //! Standalone GPUI UI tests for Settings sign-in flows (Weibo QR and Google Photos embedded auth).
 
+#[path = "motion.rs"]
+mod motion;
+
 use crate::*;
 use gpui::{Modifiers, TestAppContext, VisualTestContext, Window, size};
 use gpui::{div, prelude::*, px};

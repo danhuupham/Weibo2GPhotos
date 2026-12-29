@@ -1,8 +1,8 @@
 use crate::cover::grid::{
-    COVER_GRID_GAP, COVER_PREVIEW_IMAGE_SELECTOR, MAX_COVER_COLUMNS, MAX_COVER_TILE,
-    MIN_COVER_TILE, cell_matches_saved_cover, cover_candidate_preview, cover_grid_metrics,
+    COVER_PREVIEW_IMAGE_SELECTOR, CoverGrid, MAX_COVER_COLUMNS, MAX_COVER_TILE, MIN_COVER_TILE,
+    cell_matches_saved_cover, cover_candidate_preview,
 };
-use crate::cover::*;
+use crate::cover_test_support::{click_cover_page, cover_page_button};
 use crate::{AlbumsPane, Confirmation, Stage};
 use gpui::{Context, ElementId, RenderImage, div, prelude::*, px};
 use gpui::{
@@ -21,6 +21,8 @@ use w2g_desktop::runtime::DesktopRuntime;
 use w2g_studio_core::locale::message;
 use w2g_studio_core::theme::paint_scope;
 use w2g_sync::maint::cover_picker::{PickerAlbum, PickerCell};
+
+mod motion;
 
 include!("cover/profile_and_feedback.inc.rs");
 

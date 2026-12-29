@@ -335,7 +335,18 @@ impl SettingsPane {
         settings.update(cx, |state, cx| {
             state.set_selected_index(Section::Connections.index(), cx);
         });
-        subscriptions.push(cx.observe(&settings, |_, _, cx| cx.notify()));
+        let mut previous = settings.read(cx).selected_index().page_ix;
+        subscriptions.push(cx.observe(&settings, move |pane, state, cx| {
+            let next = state.read(cx).selected_index().page_ix;
+            // Kit notifies after drawing a search-driven selection. Only explicit
+            // navigation changes the page before its header has been rendered.
+            if next != previous && pane.visible_page.get() != Section::ALL.get(next).copied() {
+                pane.section_epoch = pane.section_epoch.wrapping_add(1);
+                pane.section_direction = if next > previous { 1 } else { -1 };
+            }
+            previous = next;
+            cx.notify();
+        }));
         let pickers = AppearancePickers::new(window, cx, &mut subscriptions);
         let (cleanup_mode_select, cleanup_mode_language) =
             Self::new_cleanup_mode_picker(window, cx, &mut subscriptions);
@@ -384,6 +395,10 @@ impl SettingsPane {
             settings,
             pickers,
             visible_page: Rc::default(),
+            section_epoch: 0,
+            section_direction: 0,
+            section_slide: Default::default(),
+            sidebar_slots: Default::default(),
             original: None,
             runtime,
             app: None,

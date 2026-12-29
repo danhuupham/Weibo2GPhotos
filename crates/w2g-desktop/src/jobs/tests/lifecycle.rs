@@ -369,6 +369,32 @@ fn scoped_sync_retains_the_requested_album_not_the_current_progress_album() {
 }
 
 #[test]
+fn active_job_run_id_round_trips_and_defaults_to_none() {
+    let dir = TempDir::new().unwrap();
+    let runner = make_test_runner(dir.path());
+    let activity = RunActivity::new();
+    let _slot = runner
+        .reserve_slot(
+            JobSlotTarget::Sync {
+                batch_progress: BatchProgress::new(),
+                activity: activity.clone(),
+            },
+            false,
+        )
+        .unwrap();
+    for run_id in [None, Some(42)] {
+        activity.set_run_id(run_id);
+        let snapshot = runner.snapshot_for_app_state();
+        assert_eq!(snapshot.active_jobs[0].run_id, run_id);
+        let job = snapshot.active_job.unwrap();
+        assert_eq!(job.run_id, run_id);
+        let json = serde_json::to_value(&job).unwrap();
+        assert_eq!(json.get("run_id").is_some(), run_id.is_some());
+        assert_eq!(serde_json::from_value::<ActiveJobDto>(json).unwrap(), job);
+    }
+}
+
+#[test]
 fn old_job_outcome_json_retains_its_meaning_without_new_fields() {
     let json = serde_json::json!({
         "id": 1,

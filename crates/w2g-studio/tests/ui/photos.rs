@@ -141,6 +141,8 @@ include!("photos/refresh.inc.rs");
 
 include!("photos/gallery.inc.rs");
 
+include!("photos/motion.inc.rs");
+
 include!("photos/restore_notice.inc.rs");
 
 mod scope_picker_tests;

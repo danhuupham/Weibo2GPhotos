@@ -91,7 +91,7 @@ fn layer_violations(metadata: &Value) -> Vec<String> {
             }
             if matches!(
                 dep_name,
-                "gpui" | "gpui-component" | "gpui_platform" | "gpui-kit-assets"
+                "gpui" | "gpui-base" | "gpui-component" | "gpui_platform" | "gpui-kit-assets"
             ) && !matches!(layer_of(src), Some(4..=6))
             {
                 violations.push(format!(
@@ -311,6 +311,7 @@ mod tests {
     fn gpui_crates_outside_studio_layers_are_reported() {
         let meta = metadata(&[
             pkg("w2g-core", &[("gpui", None)]),
+            pkg("w2g-db", &[("gpui-base", None)]),
             pkg("w2g-platform", &[("gpui_platform", None)]),
             pkg("w2g-sync", &[("gpui-kit-assets", None)]),
             pkg("w2g-desktop", &[("gpui-component", None)]),
@@ -321,6 +322,7 @@ mod tests {
                 "w2g-studio",
                 &[
                     ("gpui", None),
+                    ("gpui-base", None),
                     ("gpui-component", None),
                     ("gpui_platform", None),
                     ("gpui-kit-assets", None),
@@ -328,9 +330,10 @@ mod tests {
             ),
         ]);
         let violations = layer_violations(&meta);
-        assert_eq!(violations.len(), 7, "{violations:?}");
+        assert_eq!(violations.len(), 8, "{violations:?}");
         for edge in [
             "w2g-core -> gpui",
+            "w2g-db -> gpui-base",
             "w2g-platform -> gpui_platform",
             "w2g-sync -> gpui-kit-assets",
             "w2g-desktop -> gpui-component",

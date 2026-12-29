@@ -1,6 +1,6 @@
 use crate::search::SectionExt;
 use crate::state::Toggle;
-use crate::view::{button, note, warning};
+use crate::view::{button, feedback, note, warning};
 use crate::{DEFAULT_FONT_LABEL, RESET_STYLE_LABEL, SettingsPane};
 use gpui::prelude::*;
 use gpui::{Context, Div, Entity, Window, div};
@@ -10,9 +10,10 @@ use gpui_component::setting::{SettingField, SettingGroup, SettingItem};
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 use w2g_studio_core::input::modal_open;
 use w2g_studio_core::locale::tr;
+use w2g_studio_core::motion::{self, MotionOffset};
 use w2g_studio_core::preferences::Style;
 use w2g_studio_core::route::SettingsSection as Section;
-use w2g_studio_core::theme::paint_scope;
+use w2g_studio_core::theme::{card_surface, paint_scope};
 
 impl SettingsPane {
     pub(crate) fn general(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
@@ -22,28 +23,35 @@ impl SettingsPane {
                 .app
                 .as_ref()
                 .is_some_and(|app| app.config_error.is_some());
-            let (status, color) = if let Some(error) = &self.general_error {
-                (error.clone(), cx.theme().warning)
+            let (phase, status, color) = if let Some(error) = &self.general_error {
+                ("error", error.clone(), cx.theme().warning)
             } else if self.saving_settings == Some(Section::General) {
-                (tr("Saving…").to_owned(), cx.theme().muted_foreground)
+                (
+                    "saving",
+                    tr("Saving…").to_owned(),
+                    cx.theme().muted_foreground,
+                )
             } else if unavailable {
                 (
+                    "unavailable",
                     tr("Configuration unavailable. Refresh Studio after fixing config.toml.")
                         .to_owned(),
                     cx.theme().warning,
                 )
             } else if self.general_dirty() {
                 (
+                    "dirty",
                     tr("Unsaved preferences").to_owned(),
                     cx.theme().muted_foreground,
                 )
             } else if self.app.is_none() {
                 (
+                    "pending",
                     tr("Checking Studio status…").to_owned(),
                     cx.theme().muted_foreground,
                 )
             } else {
-                (String::new(), cx.theme().muted_foreground)
+                ("idle", String::new(), cx.theme().muted_foreground)
             };
             result
                 .child(
@@ -69,18 +77,26 @@ impl SettingsPane {
                                 )),
                         ),
                 )
-                .when(!status.is_empty(), |card| {
-                    card.child(note(gpui::text!(id = "settings-general-status", status), cx).text_color(color))
-                })
-                .when(unavailable && self.general_error.is_some(), |card| {
-                    card.child(warning(
+                .children(feedback(
+                    ("general-status", phase),
+                    (!status.is_empty()).then(|| {
+                        note(gpui::text!(id = "settings-general-status", status), cx).text_color(color)
+                    }),
+                    window,
+                    cx,
+                ))
+                .children(feedback(
+                    "general-unavailable",
+                    (unavailable && self.general_error.is_some()).then(|| warning(
                         gpui::text!(
                             id = "settings-general-config-unavailable",
                             tr("Configuration unavailable. Refresh Studio after fixing config.toml.")
                         ),
                         cx,
-                    ))
-                })
+                    )),
+                    window,
+                    cx,
+                ))
         } else {
             result.child(note(
                 gpui::text!(
@@ -123,47 +139,107 @@ impl SettingsPane {
             )
     }
 
+    pub(super) fn preview_actions(
+        &self,
+        inert: bool,
+        primary: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<MotionOffset> {
+        if !self.previewing() {
+            return None;
+        }
+        let sample = motion::enter_slide_fade(
+            "settings-preview",
+            gpui::point(Default::default(), window.rem_size() * 0.25),
+            motion::fast_enter_transition(cx),
+            window,
+            cx,
+        );
+        let editing =
+            self.settings.read(cx).selected_index().page_ix == Section::Appearance.index().page_ix;
+        let actions = h_flex()
+            .opacity(sample.opacity)
+            .flex_none()
+            .flex_wrap()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .bg(card_surface(cx))
+            .gap_2()
+            .px_4()
+            .py_2()
+            .child(
+                button(
+                    "apply-style",
+                    tr("Apply appearance and language"),
+                    !inert,
+                    cx.listener(|this, _, _, cx| this.apply_style(Style::current(cx), cx)),
+                )
+                .when(primary, ButtonVariants::primary)
+                .when(editing, w2g_studio_core::theme::save_shortcut)
+                .debug_selector(|| "apply-style".into()),
+            )
+            .child(
+                button(
+                    "cancel-style",
+                    tr("Cancel preview"),
+                    !inert,
+                    cx.listener(|this, _, _, cx| this.cancel_style(cx)),
+                )
+                .debug_selector(|| "cancel-style".into()),
+            );
+        Some(MotionOffset::new(actions, sample.offset))
+    }
+
     pub(crate) fn appearance(&self, modal_inert: bool, cx: &Context<'_, Self>) -> SettingGroup {
         let pane = cx.entity();
         let reset = pane.clone();
+        let offset = self.section_slide.offset;
         let items = [
             picker(
+                offset,
                 "Color scheme",
                 "style-color-scheme",
                 &self.pickers.scheme,
                 None,
             ),
             picker(
+                offset,
                 "Light theme",
                 "style-light-theme-picker",
                 &self.pickers.light_theme,
                 Some(tr("Search themes")),
             ),
             picker(
+                offset,
                 "Dark theme",
                 "style-dark-theme-picker",
                 &self.pickers.dark_theme,
                 Some(tr("Search themes")),
             ),
             picker(
+                offset,
                 "Language",
                 "style-language-picker",
                 &self.pickers.interface_language,
                 Some(tr("Search options")),
             ),
             picker(
+                offset,
                 DEFAULT_FONT_LABEL,
                 "style-font-picker",
                 &self.pickers.font.state,
                 Some(tr("Search fonts")),
             ),
             picker(
+                offset,
                 "Text size",
                 "style-text-size-picker",
                 &self.pickers.text_size,
                 Some(tr("Search options")),
             ),
             picker(
+                offset,
                 "Window size",
                 "style-window-size-picker",
                 &self.pickers.window_size,
@@ -187,7 +263,7 @@ impl SettingsPane {
             .id("reduce-motion"),
             SettingItem::render(move |_, _, cx| {
                 let _palette = paint_scope(cx);
-                h_flex().child(reset.update(cx, |_, cx| {
+                let row = h_flex().child(reset.update(cx, |_, cx| {
                     button(
                         "reset-style",
                         tr(RESET_STYLE_LABEL),
@@ -200,17 +276,20 @@ impl SettingsPane {
                         }),
                     )
                     .debug_selector(|| "reset-style".into())
-                }))
+                }));
+                MotionOffset::new(row, offset)
             })
             .id("reset"),
         ];
         SettingGroup::new()
+            .opacity(self.section_slide.opacity)
             .max_w(gpui::rems(36.))
             .items(items.map(|item| item.keywords(Section::Appearance.keywords())))
     }
 }
 
-pub(crate) fn picker<D: gpui_component::select::SelectDelegate + 'static>(
+fn picker<D: gpui_component::select::SelectDelegate + 'static>(
+    offset: gpui::Point<gpui::Pixels>,
     label: &'static str,
     id: &'static str,
     state: &Entity<SelectState<D>>,
@@ -221,7 +300,7 @@ pub(crate) fn picker<D: gpui_component::select::SelectDelegate + 'static>(
     SettingItem::new(
         title,
         SettingField::render(move |_, window, cx| {
-            div()
+            let field = div()
                 .w(gpui::rems(15.))
                 .max_w_full()
                 .debug_selector(move || id.to_owned())
@@ -231,8 +310,19 @@ pub(crate) fn picker<D: gpui_component::select::SelectDelegate + 'static>(
                         .w_full()
                         .disabled(modal_open(window, cx))
                         .accessibility_label(title)
-                        .when_some(search, Select::search_placeholder),
-                )
+                        .when_some(search, |select, placeholder| {
+                            select
+                                .search_placeholder(placeholder)
+                                .highlight_matches(true)
+                        })
+                        .when(label == DEFAULT_FONT_LABEL, |select| {
+                            // Leave room for search and the title bar when the menu opens upward.
+                            select.menu_width(gpui::rems(24.)).menu_max_h(
+                                (window.viewport_size().height * 0.4).min(window.rem_size() * 20.),
+                            )
+                        }),
+                );
+            MotionOffset::new(field, offset)
         }),
     )
     .id(id)
