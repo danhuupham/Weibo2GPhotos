@@ -7,7 +7,7 @@ use w2g_studio_core::locale::{message, tr};
 
 use gpui::{App, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px, rems};
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Sizable,
+    ActiveTheme, IconName, Sizable,
     alert::Alert,
     button::{Button, ButtonVariants},
     group_box::{GroupBox, GroupBoxVariants},
@@ -248,12 +248,18 @@ impl IssuesPane {
             .border_color(cx.theme().border)
             .bg(card_surface(cx))
             .child(
+                // Open photo and Retry must be reachable immediately, not behind a moving clip.
                 Button::new(selector.clone())
                     .ghost()
                     .aria_expanded(open)
+                    .accessibility_id(selector.clone())
                     .accessibility_label(label)
                     .w_full()
-                    .child(disclosure(open))
+                    .icon(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
                     .child(category)
                     .child(note(counts).flex_none().whitespace_nowrap())
                     .debug_selector(move || selector)
@@ -551,16 +557,6 @@ fn report_placeholder(id: &'static str, label: &'static str, cx: &App) -> gpui::
 
 fn note(text: impl IntoElement) -> Div {
     div().text_sm().child(text)
-}
-
-fn disclosure(open: bool) -> Icon {
-    Icon::new(if open {
-        IconName::ChevronDown
-    } else {
-        IconName::ChevronRight
-    })
-    .size(px(14.))
-    .flex_none()
 }
 
 fn route_button(

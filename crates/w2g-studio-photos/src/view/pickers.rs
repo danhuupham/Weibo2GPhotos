@@ -20,6 +20,9 @@ use w2g_studio_core::locale::tr;
 use w2g_studio_core::preferences::Language;
 use w2g_studio_core::theme::{card_surface, language, paint_scope, shortcut_tooltip};
 
+// Kit measures even offscreen variable rows, in batches of 24 per frame.
+const MAX_WRAPPED_CHOICES: usize = 48;
+
 const SORTS: &[(PhotoSortOrder, &str)] = &[
     (PhotoSortOrder::Newest, "Newest taken"),
     (PhotoSortOrder::Oldest, "Oldest taken"),
@@ -139,7 +142,7 @@ impl SearchableListItem for PhotoChoice {
             .when(self.value.is_some() && !value.is_empty(), |row| {
                 row.debug_selector(|| format!("photos-picker-choice-{value}"))
             })
-            .truncate()
+            .min_w_0()
             .child(self.row.clone())
     }
 }
@@ -254,6 +257,7 @@ pub struct PhotoPickers {
     pub scopes: [FocusHandle; 2],
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     scopes: [FocusHandle; 2],
+    wrap_rows: [bool; 2],
     status: Entity<SelectState<Vec<StatusChoice>>>,
     status_trigger: FocusHandle,
     sort: Entity<SelectState<Vec<SortChoice>>>,
@@ -361,6 +365,7 @@ impl PhotoPickers {
             states,
             triggers,
             scopes,
+            wrap_rows: [false; 2],
             status: status_select,
             status_trigger,
             sort: sort_select,
@@ -591,6 +596,7 @@ impl PhotosPane {
                     .w_full()
                     .menu_width(px(340.))
                     .menu_max_h(px(186.))
+                    .variable_item_height(self.pickers.wrap_rows[picker.index()])
                     .disabled(disabled)
                     .placeholder(placeholder)
                     .search_placeholder(tr("Filter choices…"))
@@ -717,13 +723,14 @@ impl PhotosPane {
                 continue;
             }
 
-            let options = changed.then(|| SearchableVec::new(self.picker_options(picker)));
-            if changed {
+            let options = changed.then(|| self.picker_options(picker));
+            if let Some(options) = &options {
+                self.pickers.wrap_rows[index] = options.len() <= MAX_WRAPPED_CHOICES;
                 self.pickers.snapshots[index] = Some(snapshot.clone());
             }
             state.update(cx, |state, cx| {
                 if let Some(options) = options {
-                    state.set_items(options, window, cx);
+                    state.set_items(SearchableVec::new(options), window, cx);
                 }
                 if state.selected_value().flatten().as_deref() != expected {
                     if let Some(value) = expected {

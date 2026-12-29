@@ -262,7 +262,8 @@ macro_rules! impl_readonly_queries {
             self.with_read(|conn| resolve_photo_cover_target_tx(conn, uid, pid))
         }
 
-        /// Read configured targets and the focused album's shortlists in one snapshot.
+        /// Read configured targets and the focused album's ranked photos in one snapshot.
+        /// A limit of zero returns all eligible photos for each focused target.
         pub fn query_cover_targets(
             &self,
             focus: Option<&str>,

@@ -133,6 +133,15 @@ fn background_draft_inputs_preserve_undo_and_suppress_a11y_behind_modals(cx: &mu
         "Album name exposes SetValue before modal opens"
     );
 
+    // Windows and macOS render the edit menu outside the GPUI accessibility tree.
+    let input_focus = cx.update(|window, app| window.focused(app).unwrap());
+    let edit_menu = gpui::Keystroke::parse("shift-f10").unwrap();
+    assert!(cx.update(|window, app| window.dispatch_keystroke(edit_menu, app)));
+    cx.run_until_parked();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    cx.simulate_keystrokes("escape");
+    assert!(cx.update(|window, _| input_focus.is_focused(window)));
+
     // 2. Discard suppresses background a11y nodes/actions without shifting shell or clearing history.
     let baseline = (
         cx.debug_bounds("studio-rail"),

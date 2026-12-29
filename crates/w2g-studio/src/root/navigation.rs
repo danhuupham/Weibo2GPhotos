@@ -38,7 +38,9 @@ impl StudioRoot {
         let launcher = cx.new(|cx| Launcher::new(loader, job, window, cx));
         let subscription = cx.subscribe_in(&launcher, window, |root, _, action, window, cx| {
             let previous = root.return_focus.clone();
-            root.close_launcher(window, cx);
+            if !root.close_launcher(window, cx) {
+                return;
+            }
             match action {
                 LauncherAction::Close => {}
                 LauncherAction::Activity => root.open_activity(previous, window, cx),
@@ -89,7 +91,8 @@ impl StudioRoot {
             let Some(id) = actual_id.get().copied() else {
                 return dialog;
             };
-            if first_focus.replace(false) {
+            if first_focus.get() && window.active_dialog(cx) == Some(id) {
+                first_focus.set(false);
                 view.update(cx, |launcher, cx| launcher.focus(window, cx));
             }
             let owner = owner.clone();
@@ -127,15 +130,21 @@ impl StudioRoot {
     }
 
     #[doc(hidden)]
-    pub fn close_launcher(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub fn close_launcher(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        // A queued command must not dismiss or act through a newer modal.
+        let Some(id) = self
+            .launcher_dialog
+            .take_if(|id| window.active_dialog(cx) == Some(*id))
+        else {
+            return false;
+        };
         self.launcher = None;
-        if let Some(id) = self.launcher_dialog.take() {
-            window.close_dialog_by_id(id, cx);
-        }
+        window.close_dialog_by_id(id, cx);
         self.invalidate_workspace_actions(cx);
         let previous_focus = self.return_focus.take();
         self.restore_return_focus(previous_focus, window, cx);
         cx.notify();
+        true
     }
 
     #[doc(hidden)]

@@ -4,8 +4,8 @@ use tempfile::TempDir;
 use w2g_core::datetime::display_year_start_unix_secs;
 use w2g_core::models::PhotoStatus;
 use w2g_db::records::{AlbumShardRecord, CoverSlotKey, PhotoRecord, PostRecord};
-use w2g_db::{DbError, ReadOnlyPool, SyncDatabase};
-use w2g_sync::maint::cover_picker::{COVER_CELL_LIMIT, CoverError, PickerState};
+use w2g_db::{DbError, ReadOnlyDb, ReadOnlyPool, SyncDatabase};
+use w2g_sync::maint::cover_picker::{COVER_CELL_LIMIT, CoverError, PickerState, albums_payload};
 
 fn uploaded_photo(pid: &str, media_key: &str, taken_ts: f64) -> PhotoRecord {
     let mut photo = PhotoRecord::new(pid, "p1", PhotoStatus::Uploaded);
@@ -121,6 +121,16 @@ fn focused_album_fills_the_cover_sheet_with_the_highest_ranked_candidates() {
         .expect("saved cover photo outside ranked 36");
     assert_eq!(saved.pid, "photo-0");
     assert_eq!(saved.media_key.as_deref(), Some("key-0"));
+    assert_eq!(saved.cell, 0);
+
+    let reader = ReadOnlyDb::open(&picker.db_path).expect("open Studio reader");
+    let all = albums_payload(&reader, Some("Album A"), 0).expect("all ranked candidates");
+    let main = &all.albums[0];
+    assert_eq!(&main.cells[..COVER_CELL_LIMIT], cells);
+    assert_eq!(main.cells.len(), COVER_CELL_LIMIT + 2);
+    assert_eq!(main.cover_cell.as_ref(), main.cells.get(COVER_CELL_LIMIT));
+    assert_eq!(main.cells.last().unwrap().pid, "pid-main");
+    assert_eq!(all.albums[1].cells, focused.albums[1].cells);
 }
 
 #[test]

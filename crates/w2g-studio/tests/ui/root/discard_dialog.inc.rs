@@ -183,6 +183,17 @@ fn stale_discard_callbacks_cannot_resolve_a_new_review(cx: &mut TestAppContext) 
 
     cx.simulate_keystrokes("alt-1");
     let old = studio.read_with(cx, |root, _| root.discard_dialog.unwrap());
+    let overlay = open_other_dialog(cx);
+    studio.update_in(cx, |root, window, cx| {
+        for discard in [true, false] {
+            root.resolve_discard(old, discard, window, cx);
+            assert_eq!(window.active_dialog(cx), Some(overlay));
+            assert_eq!(root.discard_dialog, Some(old));
+            assert!(root.pending_route.is_some() && root.has_unsaved_form(cx));
+        }
+        window.close_dialog_by_id(overlay, cx);
+    });
+    cx.run_until_parked();
     // Rotate from a navigation review to native Close before rendering
     // another frame. These are the exact IDs a queued callback retains.
     cx.update(|window, app| {

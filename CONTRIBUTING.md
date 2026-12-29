@@ -95,7 +95,7 @@ download Rust dependencies.
 ```sh
 cargo xtask demo normal
 cargo xtask demo edge --size 960x560
-cargo xtask demo errors --size 1440x900
+cargo xtask demo errors --size 1280x720
 cargo xtask demo normal --check
 ```
 
