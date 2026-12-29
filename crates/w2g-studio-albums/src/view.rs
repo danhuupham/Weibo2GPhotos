@@ -23,14 +23,13 @@ pub(super) fn notice_entrance(
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> MotionOffset {
-    let sample = motion::presence_slide_fade(
+    let sample = motion::enter_slide_fade(
         id,
-        true,
         point(px(0.), window.rem_size() * 0.25),
+        motion::fast_enter_transition(cx),
         window,
         cx,
-    )
-    .unwrap_or_default();
+    );
     MotionOffset::new(body.opacity(sample.opacity), sample.offset)
 }
 

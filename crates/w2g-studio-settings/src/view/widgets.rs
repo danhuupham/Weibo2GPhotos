@@ -6,8 +6,8 @@ use crate::search::SectionExt;
 use crate::view::FORM_WIDTH;
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, Context, Div, ElementId, Entity, IntoElement, ListState, Window, div, point,
-    px,
+    App, Bounds, ClickEvent, Context, Div, ElementId, Entity, IntoElement, ListState, Pixels,
+    Window, div, point, px, size,
 };
 use gpui_component::button::Button;
 use gpui_component::setting::{SettingGroup, SettingItem, SettingPage, Settings};
@@ -207,6 +207,7 @@ pub(super) fn settings_resizable_state(
 /// its measured, scrolled origin rather than overlaying another interactive menu.
 pub(super) fn record_sidebar_item(
     slots: &RailSlots,
+    bounds: Bounds<Pixels>,
     page: Section,
     query: gpui::SharedString,
     window: &mut Window,
@@ -230,12 +231,20 @@ pub(super) fn record_sidebar_item(
         })
     });
     let list = list.read(cx);
-    let Some(mut row) = list.bounds_for_item(0) else {
+    let Some(menu) = list.bounds_for_item(0) else {
         return;
     };
     let ix = page.index().page_ix;
     let query = query.trim().to_lowercase();
-    let position = Section::ALL[..ix]
+    // Only Appearance has item titles and descriptions. Count custom (keyword-only)
+    // pages from the opposite end so Kit's measured menu accounts for every match.
+    let from_bottom = ix > Section::Appearance.index().page_ix;
+    let siblings = if from_bottom {
+        &Section::ALL[ix + 1..]
+    } else {
+        &Section::ALL[..ix]
+    };
+    let distance = siblings
         .iter()
         .filter(|section| {
             query.is_empty()
@@ -245,11 +254,23 @@ pub(super) fn record_sidebar_item(
                     .any(|key| key.to_lowercase().contains(&query))
         })
         .count();
-    // Sidebar's pt_3, SidebarMenu's gap_2 and SidebarMenuItem's h_7.
+    // Sidebar's pt_3/pb_3, SidebarMenu's gap_2 and SidebarMenuItem's h_7.
     let rem = window.rem_size();
-    row.origin.y += rem * (0.75 + position as f32 * 2.25);
+    let inset = rem * (0.75 + distance as f32 * 2.25);
+    let mut row = menu;
     row.size.height = rem * 1.75;
-    if list.viewport_bounds().contains(&row.center()) {
+    row.origin.y = if from_bottom {
+        menu.bottom() - inset - row.size.height
+    } else {
+        menu.top() + inset
+    };
+    let viewport = list.viewport_bounds();
+    if viewport.intersects(&row) {
+        // Align to the sidebar edge, but clip vertically to the scrolled list.
+        slots.record_container(Bounds::new(
+            point(bounds.left(), viewport.top()),
+            size(bounds.size.width, viewport.size.height),
+        ));
         slots.record_item(ix, row);
     }
 }
@@ -261,15 +282,16 @@ pub(crate) fn feedback(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<MotionOffset> {
-    let sample = motion::presence_slide_fade(
+    let child = child?;
+    let sample = motion::enter_slide_fade(
         id,
-        child.is_some(),
         point(Default::default(), -window.rem_size() * 0.25),
+        motion::fast_enter_transition(cx),
         window,
         cx,
-    )?;
+    );
     Some(MotionOffset::new(
-        child?.opacity(sample.opacity),
+        child.opacity(sample.opacity),
         sample.offset,
     ))
 }

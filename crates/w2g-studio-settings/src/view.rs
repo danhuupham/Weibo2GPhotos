@@ -50,7 +50,7 @@ impl SettingsPane {
         };
         // These pages contain only custom items, all sharing the page's search terms.
         // Kit retains the last selected index even when a search hides every item.
-        let query = state.query(cx).to_lowercase();
+        let query = state.query(cx).trim().to_lowercase();
         if !query.is_empty()
             && !section
                 .keywords()
@@ -141,10 +141,10 @@ impl Render for SettingsPane {
                     .debug_selector(|| "settings-form-viewport".into())
                     .child(settings)
                     .on_prepaint(move |bounds, window, cx| {
-                        slots.record_container(bounds);
                         if let Some(page) = sidebar_page.get() {
                             widgets::record_sidebar_item(
                                 &slots,
+                                bounds,
                                 page,
                                 state.read(cx).query(cx),
                                 window,

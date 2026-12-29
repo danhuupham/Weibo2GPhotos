@@ -1,8 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Anchor, Context, Display, Empty, FocusHandle, Modifiers, Pixels, Role, ScrollHandle, Window,
-    div, point, prelude::*, px, rems,
+    Anchor, Context, Display, Empty, FocusHandle, Modifiers, Role, ScrollHandle, Window, div,
+    point, prelude::*, px, rems,
 };
 use gpui_component::{
     ActiveTheme, Disableable, WindowExt,
@@ -13,7 +13,6 @@ use gpui_component::{
 
 use crate::{
     locale::{message, tr},
-    motion,
     route::Workspace,
     theme::language,
 };
@@ -461,20 +460,10 @@ impl Notice {
             if !visible {
                 return Empty.into_any_element();
             }
-            let Some(sample) = motion::presence_slide_fade(
-                ("studio-notice-banner", key),
-                visible,
-                point(Pixels::default(), -window.rem_size() * 0.25),
-                window,
-                cx,
-            ) else {
-                return Empty.into_any_element();
-            };
             let page_scroll = scroll.clone();
             let ring = cx.theme().ring;
             let message = gpui::SharedString::from(text.text());
-            let banner = div()
-                .opacity(sample.opacity)
+            div()
                 .id(gpui::SharedString::from(format!("studio-notice-{key}")))
                 .debug_selector(move || format!("studio-notice-{key}"))
                 .w_full()
@@ -512,8 +501,8 @@ impl Notice {
                         })
                         .child(message)
                         .vertical_scrollbar(&scroll),
-                );
-            motion::MotionOffset::new(banner, sample.offset).into_any_element()
+                )
+                .into_any_element()
         })
         .action(move |_, window, cx| {
             let _locale = super::theme::paint_scope(cx);

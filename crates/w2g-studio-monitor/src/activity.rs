@@ -25,14 +25,7 @@ pub fn active_job_row(job: &ActiveJobDto, cx: &gpui::App) -> gpui::Stateful<Div>
         .child(
             h_flex()
                 .gap_1p5()
-                .when(!cx.reduce_motion(), |row| {
-                    row.child(motion::live_pulse_dot(
-                        ("activity-job-pulse", job.id),
-                        true,
-                        cx.theme().primary,
-                        cx,
-                    ))
-                })
+                .child(motion::LiveIndicator::Working.dot("activity-job-pulse", cx))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(gpui::Text::new("phase".into(), heading.into())),
         )

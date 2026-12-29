@@ -8,20 +8,18 @@ mod theme_transition;
 #[cfg(all(test, feature = "gpui-ui-test"))]
 mod tests;
 
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, ElementId, Empty, Hsla, Pixels, Point, Window, div,
     prelude::*, rems,
 };
-pub use gpui_base::{
-    Easing, Interpolate, IterationCount, Keyframe, Keyframes, MotionStatus, MotionTransform,
-    MotionValue, PlaybackDirection, Presence, PresencePhase, PresenceSample, Sequence,
-    SequenceSample, SequenceStep, SignedDuration, Spring, Stagger, StaggerOrigin, Timing,
-    Transition, TransitionId, TransitionState, animate_keyframes, spring, transition,
-    transition_with_status,
+pub use gpui_base::{Easing, Sequence, Transition, TransitionId, spring, transition};
+use gpui_base::{
+    MotionStatus, Presence, PresencePhase, Spring, Stagger, StaggerOrigin, transition_with_status,
 };
-use gpui_component::ActiveTheme as _;
+use gpui_component::{ActiveTheme as _, ElementExt as _};
+use w2g_desktop::types::{AppStateDto, LiveWatchState};
 
 pub use offset::{MotionOffset, offset};
 pub use rail::{RailIndicator, RailSlots};
@@ -106,9 +104,12 @@ pub fn enter_slide_fade(
     window: &mut Window,
     cx: &mut App,
 ) -> SlideFadeSample {
-    if cx.reduce_motion() {
-        return SlideFadeSample::default();
-    }
+    // Keep the mounted key settled: re-enabling motion must not replay this entrance.
+    let transition = if cx.reduce_motion() {
+        Transition::new(Duration::ZERO)
+    } else {
+        transition
+    };
     let sample = Sequence::new(id, 0_f32)
         .with_step(1., transition)
         .sample(window, cx);
@@ -170,27 +171,38 @@ pub fn reveal_vertical(
         cx,
     )
     .clamp(0., 1.);
-    if open && progress >= 0.999 {
-        return child();
-    }
     if !open && progress <= 0.001 {
         return Empty.into_any_element();
     }
-    // Nonzero travel prepaints horizontal geometry even on the first opening frame.
-    gpui_base::MotionReveal::new(
-        id,
-        if open {
-            progress.max(f32::MIN_POSITIVE)
-        } else {
-            progress
-        },
-        div()
-            .w_full()
-            .opacity(progress)
-            .child(child())
-            .into_any_element(),
-    )
-    .into_any_element()
+    // Measure the unshrunk child even at rest. Freeze that height for the inert exit
+    // snapshot; the spring already requests frames, so measurement never needs a wake.
+    let height = window.with_global_id(id, |key, window| {
+        window.with_element_state(key, |height: Option<Rc<Cell<Pixels>>>, _| {
+            let height = height.unwrap_or_default();
+            (height.clone(), height)
+        })
+    });
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .w_full()
+        .when(!open || progress < 0.999, |frame| {
+            frame
+                .h(height.get() * progress)
+                .overflow_hidden()
+                .opacity(progress)
+        })
+        .child(
+            div()
+                .flex_none()
+                .w_full()
+                .when(open, |body| {
+                    body.on_prepaint(move |bounds, _, _| height.set(bounds.size.height))
+                })
+                .child(child()),
+        )
+        .into_any_element()
 }
 
 /// Keeps a reversible entrance or exit mounted until absence is settled.
@@ -226,9 +238,63 @@ pub fn presence_slide_fade(
     })
 }
 
-/// Alpha for the expanding halo; the inner status dot remains solid.
-pub fn live_pulse_opacity(progress: f32) -> f32 {
-    0.55 * (1. - progress.clamp(0., 1.))
+/// Live Watch stays visible between polls, but only active work gets a halo.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LiveIndicator {
+    Watching,
+    Working,
+}
+
+impl LiveIndicator {
+    pub fn watch(app: &AppStateDto) -> Option<Self> {
+        if app.config_error.is_some() || !app.live_watch.enabled {
+            return None;
+        }
+        match app.live_watch.state {
+            LiveWatchState::Watching => Some(Self::Watching),
+            LiveWatchState::Polling | LiveWatchState::Syncing => Some(Self::Working),
+            _ => None,
+        }
+    }
+
+    /// Animate long-running work directly in the scene. Even a child view's frame
+    /// notifications would otherwise dirty its ancestors and rebuild an uncached gallery.
+    pub fn dot(self, name: &'static str, cx: &App) -> gpui::Div {
+        use gpui::{TimedTransformation, Transformation, size, svg};
+        const RING: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><circle cx="6" cy="6" r="5.5" fill="none" stroke="currentColor"/></svg>"#;
+        let color = cx.theme().primary;
+        dot_frame()
+            .debug_selector(move || format!("{name}-dot"))
+            .when(self == Self::Working && !cx.reduce_motion(), |dot| {
+                dot.child(
+                    svg()
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .data(RING)
+                        .text_color(color)
+                        .debug_selector(move || name.to_owned())
+                        .with_timed_transformation(
+                            TimedTransformation::new(LIVE_PULSE_PERIOD)
+                                .from(Transformation::scale(size(0.5, 0.5)).with_alpha(0.55))
+                                .to(Transformation::alpha(0.))
+                                .with_easing(gpui::Easing::EaseInOut)
+                                .with_max_fps(LIVE_PULSE_MAX_FPS),
+                        ),
+                )
+            })
+            .child(div().size_1p5().rounded_full().bg(color))
+    }
+}
+
+fn dot_frame() -> gpui::Div {
+    div()
+        .relative()
+        .flex_none()
+        .size_3()
+        .flex()
+        .items_center()
+        .justify_center()
 }
 
 /// Renders a live-work indicator with no timer when idle or motion is reduced.
@@ -236,40 +302,34 @@ pub fn live_pulse_dot(id: impl Into<ElementId>, active: bool, color: Hsla, cx: &
     if !active {
         return Empty.into_any_element();
     }
-    let dot = div()
-        .relative()
-        .flex_none()
-        .size_3()
-        .flex()
-        .items_center()
-        .justify_center();
-    dot.when(!cx.reduce_motion(), |dot| {
-        let easing = cx.theme().motion_tokens().easing_move.clone();
-        dot.child(
-            div()
-                .absolute()
-                .rounded_full()
-                .border_1()
-                .border_color(color)
-                .with_animation(
-                    id,
-                    Animation::new(LIVE_PULSE_PERIOD)
-                        .repeat()
-                        .with_max_fps(LIVE_PULSE_MAX_FPS)
-                        .with_easing(move |p| easing.sample(p)),
-                    |halo, p| {
-                        let inset = rems(0.1875 * (1. - p));
-                        halo.top(inset)
-                            .right(inset)
-                            .bottom(inset)
-                            .left(inset)
-                            .opacity(live_pulse_opacity(p))
-                    },
-                ),
-        )
-    })
-    .child(div().size_1p5().rounded_full().bg(color))
-    .into_any_element()
+    dot_frame()
+        .when(!cx.reduce_motion(), |dot| {
+            let easing = cx.theme().motion_tokens().easing_move.clone();
+            dot.child(
+                div()
+                    .absolute()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(color)
+                    .with_animation(
+                        id,
+                        Animation::new(LIVE_PULSE_PERIOD)
+                            .repeat()
+                            .with_max_fps(LIVE_PULSE_MAX_FPS)
+                            .with_easing(move |p| easing.sample(p)),
+                        |halo, p| {
+                            let inset = rems(0.1875 * (1. - p));
+                            halo.top(inset)
+                                .right(inset)
+                                .bottom(inset)
+                                .left(inset)
+                                .opacity(0.55 * (1. - p))
+                        },
+                    ),
+            )
+        })
+        .child(div().size_1p5().rounded_full().bg(color))
+        .into_any_element()
 }
 
 /// Animates visible digits only. Always use the exact target for accessibility labels.
@@ -286,21 +346,6 @@ pub fn animated_count(
     match sample.status {
         MotionStatus::Idle | MotionStatus::Finished => target,
         _ => sample.value.round() as i64,
-    }
-}
-
-/// Glides between normalized values without overshooting the display range.
-pub fn animated_ratio(
-    id: impl Into<TransitionId>,
-    target: f32,
-    window: &mut Window,
-    cx: &mut App,
-) -> f32 {
-    let target = target.clamp(0., 1.);
-    if cx.reduce_motion() {
-        target
-    } else {
-        transition(id, target, move_transition(cx), window, cx)
     }
 }
 

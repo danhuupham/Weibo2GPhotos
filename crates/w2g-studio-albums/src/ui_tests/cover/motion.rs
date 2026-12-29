@@ -142,6 +142,109 @@ fn thumbnails_fade_once_and_a_durable_pick_flashes_without_reloading_tiles(
 }
 
 #[gpui::test]
+fn cover_badge_waits_for_the_refreshed_pick_in_both_spring_directions(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+    // TestScheduler::advance_clock runs queued jobs first. Advance only its clock
+    // so the actual focused read stays queued while we draw the pending frames.
+    let clock = executor.dispatcher().as_test().unwrap().scheduler().clock();
+    let (_home, _db, pane, cx) = gallery(cx, false);
+    tick(cx, 500);
+    for tile in ["cover-candidate-1", "cover-candidate-2"] {
+        let previous = cx.debug_bounds("cover-picked-badge");
+        click_before_cover_tasks(cx, tile);
+        // Stop after the write, before the focused read can replace the old gallery.
+        for _ in 0..256 {
+            if pane.read_with(cx, |pane, _| pane.covers.loading) {
+                break;
+            }
+            assert!(executor.tick(), "cover write must still be runnable");
+        }
+        assert!(pane.read_with(cx, |pane, _| pane.covers.loading && !pane.covers.picking));
+        draw_album_frame(cx);
+        // Let the working indicator and feedback entrance finish without running the read.
+        clock.advance(Duration::from_millis(160));
+        cx.update(|window, app| window.simulate_next_frame(app));
+        draw_album_frame(cx);
+        assert_eq!(cx.debug_bounds("cover-picked-badge"), previous);
+        assert!(cx.debug_bounds("cover-pick-ring").is_none());
+        assert_eq!(cx.update(|window, app| window.simulate_next_frame(app)), 0);
+
+        clock.advance(Duration::from_millis(500));
+        draw_album_frame(cx);
+        assert!(pane.read_with(cx, |pane, _| pane.covers.loading));
+        assert_eq!(cx.debug_bounds("cover-picked-badge"), previous);
+        assert!(cx.debug_bounds("cover-pick-ring").is_none());
+        cx.run_until_parked();
+        assert!(!pane.read_with(cx, |pane, _| pane.covers.loading));
+        let badge = bounds(cx, "cover-picked-badge");
+        let candidate = bounds(cx, tile);
+        assert!(candidate.contains(&badge.center()));
+        assert!(candidate.contains(&bounds(cx, "cover-pick-ring").center()));
+        tick(cx, 100);
+        // Measure the pop relative to the tile so its hover lift cannot pass this check.
+        let offset = bounds(cx, "cover-picked-badge").top() - bounds(cx, tile).top();
+        assert!(offset < badge.top() - candidate.top());
+        // Settle the tile's hover lift before sampling the previous badge on the next pick.
+        cx.simulate_mouse_move(point(px(0.), px(0.)), None, Modifiers::none());
+        tick(cx, 500);
+        assert!(cx.debug_bounds("cover-pick-ring").is_none());
+        assert_eq!(tick(cx, 500), 0);
+    }
+}
+
+#[gpui::test]
+fn rapidly_reopened_album_review_owns_focus_while_old_buttons_exit(cx: &mut TestAppContext) {
+    let (_home, _db, pane, cx) = gallery(cx, false);
+    pane.update(cx, |pane, _| pane.covers.job_trace = Some(Vec::new()));
+    tick(cx, 500);
+    click_cover_control(cx, "apply-covers");
+    tick(cx, 220);
+    let review = |pane: &AlbumsPane, _: &gpui::App| {
+        (
+            pane.confirmation.as_ref().unwrap().review_id(),
+            pane.cancel_focus.clone(),
+            pane.save_focus.review.clone(),
+        )
+    };
+    let (old, old_cancel, old_scope) = pane.read_with(cx, review);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let enter = Keystroke::parse("enter").unwrap();
+    press_enter(cx, &enter);
+    tick(cx, 16);
+    let (new, cancel, scope) = pane.read_with(cx, review);
+    assert_ne!(old_cancel, cancel);
+    assert_ne!(old_scope, scope);
+    cx.update(|window, _| {
+        assert!(cancel.is_focused(window));
+        assert!(!old_cancel.is_rendered(window) && !old_scope.is_rendered(window));
+        for id in ["album-confirm-cancel", "album-confirm"] {
+            let button = gpui_base::test_support::find(window, &[], &(id, old).into())
+                .expect("the previous review is still fading out");
+            assert_eq!(button.disabled(), Some(true));
+        }
+    });
+    for (key, id) in [
+        ("tab", "album-confirm"),
+        ("tab", "album-confirm-cancel"),
+        ("shift-tab", "album-confirm"),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            assert!(scope.contains_focused(window, app));
+            let button = gpui_base::test_support::find(window, &[], &(id, new).into()).unwrap();
+            assert_eq!(button.focused(), Some(true));
+        });
+    }
+    press_enter(cx, &enter);
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.confirmation.is_none());
+        assert_eq!(pane.covers.job_trace.as_ref().unwrap().len(), 1);
+    });
+}
+
+#[gpui::test]
 fn cover_review_exits_inert_and_working_pulse_stops_on_completion(cx: &mut TestAppContext) {
     let (_home, _db, pane, cx) = gallery(cx, false);
     tick(cx, 500);

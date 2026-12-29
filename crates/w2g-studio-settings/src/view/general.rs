@@ -146,18 +146,16 @@ impl SettingsPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<MotionOffset> {
-        let previewing = self.previewing();
-        let sample = motion::presence_slide_fade(
-            "settings-preview",
-            previewing,
-            gpui::point(Default::default(), window.rem_size() * 0.25),
-            window,
-            cx,
-        )?;
-        // A closing preview must no longer own commands or accessibility labels.
-        if !previewing {
+        if !self.previewing() {
             return None;
         }
+        let sample = motion::enter_slide_fade(
+            "settings-preview",
+            gpui::point(Default::default(), window.rem_size() * 0.25),
+            motion::fast_enter_transition(cx),
+            window,
+            cx,
+        );
         let editing =
             self.settings.read(cx).selected_index().page_ix == Section::Appearance.index().page_ix;
         let actions = h_flex()

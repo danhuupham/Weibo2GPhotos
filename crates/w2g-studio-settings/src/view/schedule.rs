@@ -202,14 +202,17 @@ fn schedule_status_slot(
     cx: &mut App,
 ) -> Div {
     let keyboard = scroll.clone();
-    let sample = motion::presence_slide_fade(
-        (id, phase),
-        !text.is_empty(),
-        gpui::point(Default::default(), -window.rem_size() * 0.25),
-        window,
-        cx,
-    )
-    .unwrap_or_default();
+    let sample = if text.is_empty() {
+        motion::SlideFadeSample::default()
+    } else {
+        motion::enter_slide_fade(
+            (id, phase),
+            gpui::point(Default::default(), -window.rem_size() * 0.25),
+            motion::fast_enter_transition(cx),
+            window,
+            cx,
+        )
+    };
     let focus_accent = cx.theme().primary;
     div()
         .relative()
@@ -361,13 +364,7 @@ impl SettingsPane {
     pub(crate) fn watch_settings(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let watch = self.app.as_ref().map(|a| &a.live_watch);
         let (phase, status, color) = self.watch_status(watch, cx);
-        let active = watch.is_some_and(|watch| {
-            watch.enabled
-                && matches!(
-                    watch.state,
-                    LiveWatchState::Watching | LiveWatchState::Polling | LiveWatchState::Syncing
-                )
-        });
+        let indicator = self.app.as_ref().and_then(motion::LiveIndicator::watch);
         v_flex()
             .gap_2()
             .child(
@@ -409,13 +406,12 @@ impl SettingsPane {
                 h_flex()
                     .items_start()
                     .gap_1()
-                    .when(active, |row| {
-                        row.child(div().mt_1().child(motion::live_pulse_dot(
-                            "settings-watch-pulse",
-                            true,
-                            cx.theme().primary,
-                            cx,
-                        )))
+                    .when_some(indicator, |row, indicator| {
+                        row.child(
+                            div()
+                                .mt_1()
+                                .child(indicator.dot("settings-watch-pulse", cx)),
+                        )
                     })
                     .child(
                         schedule_status_slot(

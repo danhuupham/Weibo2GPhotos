@@ -172,9 +172,11 @@ Activity starts with running jobs and indicates when Studio is idle or locked.
 The latest result stays with the job list. Separate panels show scheduled
 runs and quick actions. The sheet scales with text size. It lists accepted
 jobs from the Dashboard snapshot. The toolbar's **Activity** button shows a
-dot during active sync, maintenance or Live Feed Watch work and a warning
-icon when another process owns the library lock. The dot's halo pulses at
-most 24 frames per second while work is live and stops when idle.
+dot for running jobs or Live Feed Watch and a warning icon when another
+process owns the library lock. A healthy watch between checks (`Watching`)
+shows a steady dot. Only active sync or maintenance jobs and a valid, enabled
+watch in `Polling` or `Syncing` pulse. GPUI animates the halo in the scene at
+up to 24 frames per second without rebuilding the workspace.
 **Refresh status** and **Copy diagnostics** stay in the footer while the job
 list scrolls. The report
 includes job and connection states, version, platform and known counts.
@@ -215,8 +217,9 @@ over a bar to inspect its count. Assistive technology can read every plotted
 slot without hover.
 Refreshing an already loaded chart range keeps its previous counts and chart
 visible. A small indicator beside the chart title marks the refresh; an
-unchanged status poll does not show it. A range with no cached overview uses
-loading placeholders while its data is read.
+unchanged status poll does not show it. Switching to an uncached range keeps
+the library totals and photo status visible while placeholders replace only
+the chart and its range total.
 **Photo status** shows the whole library across all chart ranges. Each row
 shows a count and its percentage of **Total photos**. The ring grows into the
 space beside the total without crowding the rows. Hovering over a segment
@@ -251,7 +254,9 @@ Click the group heading or press Enter or Space on it to show photo details
 beside the available actions. Review eligible retries before dispatch.
 Read the result before widening the selection. Complete sync and maintenance run history lives in
 **History**. **Retry…** queues one failed photo after confirmation. A stale
-failure or an item with upload progress cannot be requeued here.
+failure or an item with upload progress cannot be requeued here. Collapsing a
+group immediately removes its actions from keyboard and pointer navigation,
+even while the details are still sliding out.
 
 #### History
 
@@ -266,7 +271,10 @@ it removes the diagnostic from both the view and the accessibility tree.
 Translatable job summaries follow the current UI language.
 The database retains the newest 500 Studio jobs, including previews and sync
 jobs that fail before creating a sync record. Once a sync record exists, it
-supplies the only history row for that run.
+supplies the only history row for that run. An unfinished sync shows
+**Running** only when its database `run_id` matches the active worker's
+reported `run_id`. Until the worker has a run ID, older unfinished rows stay
+**Unfinished** regardless of their local start times.
 
 #### Photos
 
@@ -457,8 +465,8 @@ diagnostics report as Activity.
 **Language** picker, marking unsaved previews together. Ctrl/Cmd+S
 saves only the displayed page. Empty results and **Accounts** never submit a
 draft. Credential fields stay masked and require explicit per-service actions.
-Notifications use the Kit window stack, not a row below the page. They do
-not change the workspace layout or send system notifications. A newer
+Kit's native `Notification` stack owns receipt entrances and exits. Receipts
+do not change the workspace layout or send system notifications. A newer
 receipt from the same source replaces its predecessor. Read longer messages
 by scrolling the message body; use **Dismiss** to clear a receipt. Settings
 receipts appear only in Settings, and photo receipts are hidden immediately
@@ -506,7 +514,8 @@ Entrances are bounded to the visible page: at most 20 photo or cover tiles,
 Decoded thumbnails fade in without another fetch. Selection actions use a
 fixed slot beside the pager, and picking a cover briefly highlights its tile.
 Dashboard cards arrive in sequence; Kit raises the upload bars and sweeps the
-photo status ring. Changing the range replays the bars, not the selection.
+photo status ring. Changing the range replays only the bars, not the cards
+or panels.
 Animation frames never request a new database page or CDN image.
 
 Changing the visible mode or palette applies the new theme immediately.

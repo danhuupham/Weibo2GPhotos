@@ -47,7 +47,7 @@ fn fixture_app() -> AppStateDto {
 }
 
 #[gpui::test]
-fn dashboard_pulses_wake_only_while_live_and_motion_enabled(cx: &mut gpui::TestAppContext) {
+fn dashboard_halos_only_appear_during_work_and_never_wake_the_pane(cx: &mut gpui::TestAppContext) {
     use super::tick;
     cx.update(gpui_component::init);
     let (activity, cx) = cx.add_window_view(|_, _| ActivityFixture(fixture_app(), 0));
@@ -56,21 +56,33 @@ fn dashboard_pulses_wake_only_while_live_and_motion_enabled(cx: &mut gpui::TestA
     let renders = |cx: &gpui::VisualTestContext| activity.read_with(cx, |view, _| view.1);
     let idle = |cx: &mut gpui::VisualTestContext| {
         let before = renders(cx);
-        assert_eq!(tick(cx, 500), 0);
+        let state = activity.read_with(cx, |view, _| {
+            (view.0.live_watch.state, view.0.active_job.is_some())
+        });
+        assert_eq!(tick(cx, 500), 0, "pending frames: {state:?}");
         assert_eq!(renders(cx), before);
     };
     idle(cx);
     activity.update(cx, |view, cx| {
         view.0.live_watch.enabled = true;
+        view.0.live_watch.state = LiveWatchState::Watching;
+        view.0.live_watch.next_check_at = Some("2099-12-31 09:00:00".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("dashboard-watch-pulse-dot").is_some());
+    assert!(cx.debug_bounds("dashboard-watch-pulse").is_none());
+    idle(cx);
+    activity.update(cx, |view, cx| {
         view.0.live_watch.state = LiveWatchState::Polling;
         cx.notify();
     });
     cx.run_until_parked();
-    let live = renders(cx);
-    tick(cx, 60);
-    assert!(renders(cx) > live);
+    assert!(cx.debug_bounds("dashboard-watch-pulse").is_some());
+    idle(cx);
     cx.update(|_, app| app.set_reduce_motion(true));
     cx.run_until_parked();
+    assert!(cx.debug_bounds("dashboard-watch-pulse").is_none());
     idle(cx);
     activity.update(cx, |view, cx| {
         view.0.live_watch.state = LiveWatchState::AuthExpired;
@@ -78,6 +90,7 @@ fn dashboard_pulses_wake_only_while_live_and_motion_enabled(cx: &mut gpui::TestA
         cx.notify();
     });
     cx.run_until_parked();
+    tick(cx, 200); // Settle the remounted idle status after re-enabling motion.
     idle(cx);
     for kind in [
         w2g_desktop::types::JobKind::Sync,
@@ -86,6 +99,7 @@ fn dashboard_pulses_wake_only_while_live_and_motion_enabled(cx: &mut gpui::TestA
         activity.update(cx, |view, cx| {
             view.0.active_job = Some(w2g_desktop::types::ActiveJobDto {
                 id: 7,
+                run_id: None,
                 kind,
                 started_at: String::new(),
                 stop_requested: false,
@@ -96,9 +110,8 @@ fn dashboard_pulses_wake_only_while_live_and_motion_enabled(cx: &mut gpui::TestA
             cx.notify();
         });
         cx.run_until_parked();
-        let active = renders(cx);
-        tick(cx, 60);
-        assert!(renders(cx) > active);
+        assert!(cx.debug_bounds("activity-job-pulse").is_some());
+        idle(cx);
         activity.update(cx, |view, cx| {
             view.0.active_job = None;
             cx.notify();

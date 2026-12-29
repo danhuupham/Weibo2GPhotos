@@ -14,7 +14,7 @@ use gpui_component::scroll::ScrollableElement;
 use gpui_component::status_bar::StatusBar;
 use gpui_component::{ActiveTheme, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use std::time::Duration;
-use w2g_desktop::types::{AppStateDto, ConnectionStatus, LiveWatchState};
+use w2g_desktop::types::{AppStateDto, ConnectionStatus};
 use w2g_studio_core::input::{content_viewport, number};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::{self, MotionOffset};
@@ -171,7 +171,7 @@ impl Render for DashboardPane {
         let _palette = paint_scope(cx);
         let entity = cx.entity();
         let overview = self.overview.as_ref().map(|data| &data.summary);
-        let loading = self.overview_loading();
+        let loading = overview.is_none() && self.reading_overview();
         let placeholder = cx.theme().skeleton;
         let viewport = content_viewport(window);
         let wide = viewport.width >= px(900.);
@@ -528,13 +528,10 @@ fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
         _ => unavailable,
     };
     let warning = cx.theme().warning;
-    let watch_live = config_valid
-        && watch.enabled
-        && matches!(
-            watch.state,
-            LiveWatchState::Watching | LiveWatchState::Polling | LiveWatchState::Syncing
-        );
-    let line = |id: &'static str, label: &'static str, value: &str, live: bool| {
+    let line = |id: &'static str,
+                label: &'static str,
+                value: &str,
+                indicator: Option<motion::LiveIndicator>| {
         h_flex()
             .id(id)
             .debug_selector(move || id.to_owned())
@@ -547,13 +544,8 @@ fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
                     .flex_none()
                     .gap_1p5()
                     .text_color(cx.theme().muted_foreground)
-                    .when(live && !cx.reduce_motion(), |label| {
-                        label.child(motion::live_pulse_dot(
-                            "dashboard-watch-pulse",
-                            true,
-                            cx.theme().primary,
-                            cx,
-                        ))
+                    .when_some(indicator, |label, indicator| {
+                        label.child(indicator.dot("dashboard-watch-pulse", cx))
                     })
                     .child(label),
             )
@@ -577,11 +569,11 @@ fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
             "dashboard-watch-status",
             tr("Live Feed Watch"),
             &watch_status,
-            watch_live,
+            motion::LiveIndicator::watch(app),
         ))
         .when(config_valid && watch.enabled, |rows| {
             rows.when_some(watch.next_check_at.as_deref(), |rows, due| {
-                rows.child(line("dashboard-watch-next", tr("Next check"), due, false))
+                rows.child(line("dashboard-watch-next", tr("Next check"), due, None))
             })
             .when_some(watch.last_error.as_ref(), |rows, error| {
                 rows.child(Banner::new(
@@ -593,12 +585,12 @@ fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
                 ))
             })
         })
-        .child(line("dashboard-sync-status", tr("Next sync"), sync, false))
+        .child(line("dashboard-sync-status", tr("Next sync"), sync, None))
         .child(line(
             "dashboard-cleanup-status",
             tr("Next cleanup"),
             cleanup,
-            false,
+            None,
         ))
 }
 

@@ -93,22 +93,23 @@ fn dashboard_hydrates_once_and_replays_only_bars_for_a_new_range(cx: &mut gpui::
     assert!(tree.contains("Uploaded total: 1,234."));
     assert!(tick(cx, 300) > 0);
     assert_eq!(tick(cx, 500), 0);
-    // Keep the exact same mounted plot and buckets to isolate the range key.
-    pane.update(cx, |pane, cx| {
-        pane.range = RANGES[3];
-        cx.notify();
-    });
-    cx.run_until_parked();
+    // Keep the same mounted plot and buckets, changing only the range metadata.
+    let change_range = |cx: &mut VisualTestContext, range| {
+        pane.update(cx, |pane, cx| {
+            pane.range = range;
+            let series = &mut Arc::make_mut(pane.overview.as_mut().unwrap()).series;
+            series.chart_window_minutes = w2g_db::queries::upload_window_minutes(range.1, range.2);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    change_range(cx, RANGES[3]);
     assert!(bars(cx) < full);
     assert_eq!(cards(cx), settled);
     assert!(tick(cx, 1100) > 0);
     assert_eq!(bars(cx), full);
     cx.update(|_, app| app.set_reduce_motion(true));
-    pane.update(cx, |pane, cx| {
-        pane.range = RANGES[1];
-        cx.notify();
-    });
-    cx.run_until_parked();
+    change_range(cx, RANGES[1]);
     assert_eq!(bars(cx), full);
     assert_eq!(tick(cx, 500), 0);
 }
@@ -177,6 +178,7 @@ fn copied_diagnostics_omit_provider_text_and_do_not_repeat_a_maintenance_job() {
     app.auth.gp_auth_detail = private.to_owned();
     let job = ActiveJobDto {
         id: 777,
+        run_id: None,
         kind: JobKind::Vacuum,
         scope: None,
         started_at: private.to_owned(),
@@ -225,6 +227,7 @@ fn stop_confirmation_does_not_follow_a_replaced_or_maintenance_job() {
     let mut app = fixture_app();
     let mut job = ActiveJobDto {
         id: 42,
+        run_id: None,
         kind: JobKind::Sync,
         scope: None,
         started_at: String::new(),

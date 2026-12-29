@@ -1,8 +1,8 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui::{
-    App, Bounds, Edges, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, LayoutId,
-    Pixels, Position, Style, Window, point, quad, size,
+    App, Bounds, ContentMask, Edges, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
+    LayoutId, Pixels, Position, Style, Window, point, quad, size,
 };
 
 use super::{spring, spring_rail};
@@ -66,7 +66,7 @@ struct RailState {
 
 impl Element for RailIndicator {
     type RequestLayoutState = ();
-    type PrepaintState = Option<Bounds<Pixels>>;
+    type PrepaintState = Option<(Bounds<Pixels>, Bounds<Pixels>)>;
 
     fn id(&self) -> Option<ElementId> {
         Some(self.id.clone())
@@ -118,7 +118,8 @@ impl Element for RailIndicator {
                 moving: top != target_top || height != target_height,
             };
             let origin = point(container.left() + rem * 0.125, top);
-            (Some(Bounds::new(origin, size(rem * 0.1875, height))), state)
+            let pill = Bounds::new(origin, size(rem * 0.1875, height));
+            (Some((container, pill)), state)
         })
     }
 
@@ -128,19 +129,21 @@ impl Element for RailIndicator {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
-        bounds: &mut Self::PrepaintState,
+        geometry: &mut Self::PrepaintState,
         window: &mut Window,
         _: &mut App,
     ) {
-        if let Some(bounds) = *bounds {
-            window.paint_quad(quad(
-                bounds,
-                bounds.size.width / 2.,
-                self.color,
-                0.,
-                self.color,
-                Default::default(),
-            ));
+        if let Some((container, pill)) = *geometry {
+            window.with_content_mask(Some(ContentMask { bounds: container }), |window| {
+                window.paint_quad(quad(
+                    pill,
+                    pill.size.width / 2.,
+                    self.color,
+                    0.,
+                    self.color,
+                    Default::default(),
+                ));
+            });
         }
     }
 }

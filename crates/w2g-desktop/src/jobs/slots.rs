@@ -117,6 +117,7 @@ impl ActiveJobState {
     fn to_dto(&self) -> ActiveJobDto {
         ActiveJobDto {
             id: self.id,
+            run_id: self.activity.as_ref().and_then(|a| a.snapshot().run_id),
             kind: self.kind,
             started_at: self.started_at.clone(),
             stop_requested: self.stop_requested,

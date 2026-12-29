@@ -162,6 +162,65 @@ fn reveal_vertical_zero_frames_under_reduce_motion_and_no_mask_when_settled(
 }
 
 #[gpui::test]
+fn settled_reveal_closes_from_latest_height_without_clipping_focus(cx: &mut TestAppContext) {
+    let open = Rc::new(Cell::new(true));
+    let lines = Rc::new(Cell::new(2.));
+    let cx = mount(cx, {
+        let open = open.clone();
+        let lines = lines.clone();
+        move |window, app| {
+            let color = app.theme().primary;
+            let height = rems(lines.get());
+            let details = reveal_vertical(
+                "details",
+                open.get(),
+                || div().w_full().h(height).bg(color).into_any_element(),
+                window,
+                app,
+            );
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .child(details)
+                .child(div().h_1().bg(app.theme().muted))
+                .into_any_element()
+        }
+    });
+    for count in [2., 3., 4., 4.] {
+        lines.set(count);
+        redraw(cx, false);
+        let child = quads(cx)[0];
+        assert!(child.content_mask.bounds.bottom() > child.bounds.bottom());
+        assert_eq!(
+            tick(cx, 500),
+            0,
+            "measuring a resting child must not wake the view"
+        );
+    }
+    let full = quads(cx)[1].bounds.top();
+    assert_eq!(full, quads(cx)[0].bounds.bottom());
+    open.set(false);
+    redraw(cx, false);
+    let mut previous = quads(cx)[1].bounds.top();
+    assert_eq!(
+        previous, full,
+        "the first closing frame retains the measured height"
+    );
+    for _ in 0..4 {
+        assert!(tick(cx, 16) > 0);
+        let next = quads(cx)[1].bounds.top();
+        assert!(next <= previous && next.0 > 0., "{previous:?} -> {next:?}");
+        previous = next;
+    }
+    assert!(previous < full);
+    tick(cx, 500);
+    assert_eq!(quads(cx).len(), 1);
+    assert_eq!(quads(cx)[0].bounds.top().0, 0.);
+    assert_eq!(tick(cx, 500), 0);
+}
+
+#[gpui::test]
 fn rail_indicator_redirects_mid_flight_and_settles_with_zero_idle_frames(cx: &mut TestAppContext) {
     let active = Rc::new(Cell::new(0));
     let row_height = Rc::new(Cell::new(2_f32));
@@ -411,34 +470,36 @@ fn presence_slide_fade_reverses_mid_flight_and_settles_immediately_under_reduce_
 #[gpui::test]
 fn thumbnail_and_metrics_settle_once_with_exact_counts(cx: &mut TestAppContext) {
     let target = Rc::new(Cell::new(0));
-    let values = Rc::new(Cell::new((0, 0., 0.)));
+    let values = Rc::new(Cell::new((0, 0.)));
     let cx = mount(cx, {
         let target = target.clone();
         let values = values.clone();
         move |window, app| {
             values.set((
                 animated_count("count", target.get(), window, app),
-                animated_ratio("ratio", target.get() as f32, window, app),
                 thumb_fade_opacity("decoded", window, app),
             ));
             Empty.into_any_element()
         }
     });
-    assert_eq!(values.get(), (0, 0., 0.));
+    assert_eq!(values.get(), (0, 0.));
     target.set(16_777_217); // Not exactly representable by an f32.
     redraw(cx, false);
     assert!(tick(cx, 55) > 0);
-    let (count, ratio, opacity) = values.get();
+    let (count, opacity) = values.get();
     assert!((1..target.get()).contains(&count));
-    assert!(ratio > 0. && ratio < 1. && opacity > 0. && opacity < 1.);
+    assert!(opacity > 0. && opacity < 1.);
     assert!(tick(cx, 150) > 0);
-    assert_eq!(values.get(), (target.get(), 1., 1.));
+    assert_eq!(values.get(), (target.get(), 1.));
     redraw(cx, false);
     assert_eq!(tick(cx, 500), 0);
     target.set(-1);
     redraw(cx, true);
-    assert_eq!(values.get(), (-1, 0., 1.));
+    assert_eq!(values.get(), (-1, 1.));
     assert_eq!(tick(cx, 500), 0);
+    redraw(cx, false);
+    assert_eq!(values.get(), (-1, 1.));
+    assert_eq!(tick(cx, 0), 0, "the mounted thumbnail must not replay");
 }
 
 #[gpui::test]

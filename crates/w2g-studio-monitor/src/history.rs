@@ -366,25 +366,22 @@ impl HistoryPane {
                 Err(error) => self.error = Some(error.to_string()),
             }
         }
-        // Unfinished audit rows can outlive a crash. Only a current worker can
-        // make its latest run live; the worker's start stamp is in local time.
+        // Unfinished rows can outlive a crash. Only the worker's own row is live.
         self.running_key = app
             .activity_jobs()
             .find(|job| job.kind == JobKind::Sync)
-            .and_then(|job| {
-                let run = self
-                    .report
-                    .as_ref()?
-                    .entries
+            .and_then(|job| job.run_id)
+            .and_then(|run_id| {
+                let entries = &self.report.as_ref()?.entries;
+                let expected_key = format!("sync-{run_id}");
+                entries
                     .iter()
-                    .find(|entry| entry.kind == JobKind::Sync)?;
-                if !matches!(run.status, HistoryStatus::Unfinished) || job.started_at.is_empty() {
-                    return None;
-                }
-                let (_, local_start) = parse_stored_datetime(&run.started_at)?
-                    .in_local_zone()?
-                    .date_and_tooltip();
-                (local_start >= job.started_at).then(|| run.key.clone())
+                    .any(|entry| {
+                        entry.key == expected_key
+                            && entry.kind == JobKind::Sync
+                            && matches!(entry.status, HistoryStatus::Unfinished)
+                    })
+                    .then_some(expected_key)
             });
         self.task = None;
         if std::mem::take(&mut self.pending) {
@@ -886,14 +883,15 @@ mod tests {
 
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     #[gpui::test]
-    fn history_never_pulses_an_abandoned_sync(cx: &mut gpui::TestAppContext) {
+    fn history_pulses_only_the_exact_unfinished_run_id(cx: &mut gpui::TestAppContext) {
         use crate::ui_tests::{runtime, tick};
         use w2g_desktop::types::ActiveJobDto;
 
         let home = tempfile::tempdir().unwrap();
         let runtime = runtime(home.path());
         let mut app = runtime.app_state_sync();
-        let mut run = sync_run(1, "2026-06-01 12:34:56");
+        // 01:59 EDT precedes 01:01 EST during the New York fall-back fold.
+        let mut run = sync_run(1, "2026-11-01T05:59:00Z");
         run.status = None;
         let report = HistoryReport {
             entries: vec![HistoryEntry::from_sync(&run)],
@@ -903,14 +901,32 @@ mod tests {
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
         tick(cx, 500); // Drain the initial loading skeleton's frame.
-        let is_running = |cx: &mut gpui::VisualTestContext| {
+        let assert_status = |cx: &mut gpui::VisualTestContext, status: &str| {
             cx.run_until_parked();
-            cx.update(|window, _| window.debug_a11y_tree_json().unwrap().contains("Running"))
+            cx.update(|window, app| {
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert!(tree.contains(tr(status)));
+                assert_eq!(tree.contains(tr("Running")), status == "Running");
+                let info = app.theme().info;
+                let halo = window.painted_quads().into_iter().find_map(|quad| {
+                    let color = quad.border_color;
+                    (quad.border_widths != Default::default()
+                        && color.h == info.h
+                        && color.s == info.s
+                        && color.l == info.l
+                        && color.a > 0.
+                        && color.a < info.a)
+                        .then_some(color.a)
+                });
+                assert_eq!(halo.is_some(), status == "Running");
+                halo
+            })
         };
         app.active_job = Some(ActiveJobDto {
             id: 9,
+            run_id: None,
             kind: JobKind::Sync,
-            started_at: "2026-06-03 00:00:00".into(),
+            started_at: "2026-11-01 01:01:00".into(),
             stop_requested: false,
             dry_run: false,
             scope: None,
@@ -919,13 +935,24 @@ mod tests {
         pane.update(cx, |pane, cx| {
             pane.update_report(&app, Some(Ok(report)), cx)
         });
-        assert!(!is_running(cx));
-        app.active_job.as_mut().unwrap().started_at = "2026-05-31 00:00:00".into();
+        assert_status(cx, "Unfinished");
+        // Force a same-second tie in the host time zone without changing it.
+        app.active_job.as_mut().unwrap().started_at =
+            format!("{}:00", local_db_stamp(&run.started_at));
+        for run_id in [None, Some(2)] {
+            app.active_job.as_mut().unwrap().run_id = run_id;
+            pane.update(cx, |pane, cx| pane.update_report(&app, None, cx));
+            assert_status(cx, "Unfinished");
+            assert_eq!(tick(cx, 500), 0);
+        }
+        app.active_job.as_mut().unwrap().run_id = Some(1);
         pane.update(cx, |pane, cx| pane.update_report(&app, None, cx));
-        assert!(is_running(cx));
+        let initial = assert_status(cx, "Running").unwrap();
+        tick(cx, 120);
+        assert!(assert_status(cx, "Running").unwrap() < initial);
         app.active_job = None;
         pane.update(cx, |pane, cx| pane.update_report(&app, None, cx));
-        assert!(!is_running(cx));
+        assert_status(cx, "Unfinished");
         assert_eq!(tick(cx, 500), 0);
     }
 

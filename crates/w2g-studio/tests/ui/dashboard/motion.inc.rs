@@ -34,7 +34,13 @@ fn dashboard_motion_staggers_totals_and_rises_to_ticks_after_range_changes(
     });
     cx.run_until_parked();
     let cards = |cx: &mut gpui::VisualTestContext| {
-        ["dashboard-metric-0", "dashboard-metric-3"].map(|id| cx.debug_bounds(id).unwrap().top())
+        [
+            "dashboard-metric-0",
+            "dashboard-metric-1",
+            "dashboard-metric-2",
+            "dashboard-metric-3",
+        ]
+        .map(|id| cx.debug_bounds(id).expect(id))
     };
     let bars = |cx: &mut gpui::VisualTestContext| {
         let plot = cx.debug_bounds("dashboard-upload-plot").unwrap();
@@ -52,15 +58,8 @@ fn dashboard_motion_staggers_totals_and_rises_to_ticks_after_range_changes(
     assert!(bars(cx).is_empty());
     assert!(advance_motion(cx, 45) > 0);
     let mid = cards(cx);
-    assert!(mid[0] < start[0] && mid[1] == start[1]);
-    for selector in [None, Some("dashboard-chart-6D")] {
-        if let Some(selector) = selector {
-            let target = cx.debug_bounds(selector).unwrap();
-            cx.simulate_click(target.center(), gpui::Modifiers::none());
-            cx.run_until_parked();
-            assert_eq!(pane.read_with(cx, |pane, _| pane.range.0), "6D");
-            assert!(bars(cx).is_empty());
-        }
+    assert!(mid[0].top() < start[0].top() && mid[3] == start[3]);
+    let assert_bar_rises = |cx: &mut gpui::VisualTestContext| {
         assert!(advance_motion(cx, 410) > 0);
         let rising = bars(cx);
         assert_eq!(rising.len(), 1);
@@ -68,9 +67,46 @@ fn dashboard_motion_staggers_totals_and_rises_to_ticks_after_range_changes(
         let full = settled_bar(cx);
         assert!(rising[0].top() > full.top());
         assert_eq!(rising[0].bottom(), full.bottom());
-        assert!(cards(cx)[1] < mid[1]);
         assert_motion_idle(cx);
-    }
+    };
+    assert_bar_rises(cx);
+    let resting = cards(cx);
+    assert!(resting[3].top() < mid[3].top());
+
+    let panels = |cx: &mut gpui::VisualTestContext| {
+        ["dashboard-upload-activity", "dashboard-photo-status"]
+            .map(|id| cx.debug_bounds(id).unwrap())
+    };
+    let resting_panels = panels(cx);
+    let target = cx.debug_bounds("dashboard-chart-6D").unwrap();
+    dispatch_retry_click(cx, target.center());
+    let pending = studio_loader_labels(cx).unwrap();
+    assert!(pending.contains("Uploaded total: 4."));
+    assert!(cx.debug_bounds("chart-loading").is_some());
+    assert!(cx.debug_bounds("dashboard-upload-plot").is_none());
+    assert!(cx.debug_bounds("photo-status-loading").is_none());
+    assert_eq!(cards(cx), resting);
+    assert_eq!(panels(cx), resting_panels);
+    cx.run_until_parked();
+    assert_eq!(panels(cx), resting_panels);
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.range.0, "6D");
+        assert_eq!(pane.hydrated_epoch_for_test(), 1);
+    });
+    assert_eq!(cards(cx), resting);
+    cx.update(|window, app| {
+        let quads = window.painted_quads();
+        for bounds in resting {
+            assert!(quads.iter().any(|quad| {
+                quad.bounds == bounds.scale(window.scale_factor())
+                    && quad.background.as_solid() == Some(theme::card_surface(app))
+            }));
+        }
+    });
+    assert!(bars(cx).is_empty());
+    assert_bar_rises(cx);
+    assert_eq!(cards(cx), resting);
+
     dashboard_reduce_motion(cx, true);
     let target = cx.debug_bounds("dashboard-chart-12H").unwrap();
     cx.simulate_click(target.center(), gpui::Modifiers::none());
@@ -80,28 +116,8 @@ fn dashboard_motion_staggers_totals_and_rises_to_ticks_after_range_changes(
     assert_motion_idle(cx);
 }
 
-fn pulse_alpha(cx: &mut gpui::VisualTestContext, selector: &'static str) -> Option<f32> {
-    let bounds = cx.debug_bounds(selector).expect(selector);
-    cx.update(|window, app| {
-        let bounds = bounds.scale(window.scale_factor());
-        let primary = app.theme().primary;
-        window.painted_quads().into_iter().find_map(|quad| {
-            let halo = quad.border_color;
-            (bounds.contains(&quad.bounds.center())
-                && quad.border_widths != Default::default()
-                && halo.h == primary.h
-                && halo.s == primary.s
-                && halo.l == primary.l
-                && halo.a > 0.
-                && halo.a < primary.a)
-                .then_some(halo.a)
-        })
-    })
-}
-
 #[gpui::test]
 fn dashboard_motion_live_pulses_stop_when_idle_or_reduced(cx: &mut gpui::TestAppContext) {
-    use std::cell::Cell;
     use w2g_desktop::types::LiveWatchState;
 
     let (_home, studio, pane, cx) =
@@ -113,28 +129,27 @@ fn dashboard_motion_live_pulses_stop_when_idle_or_reduced(cx: &mut gpui::TestApp
         });
         cx.run_until_parked();
     };
-    // A capped GPUI animation wakes its owning view by timer, not by frame callback.
-    let wakes = Rc::new(Cell::new(0));
-    let _observe = cx.update(|_, app| {
-        let wakes = wakes.clone();
-        app.observe(&studio, move |_, _| wakes.set(wakes.get() + 1))
-    });
-    #[track_caller]
-    fn assert_idle(cx: &mut gpui::VisualTestContext, wakes: &Cell<usize>) {
-        assert_eq!(pulse_alpha(cx, "open-activity"), None);
-        let before = wakes.get();
-        assert_eq!(advance_motion(cx, 2000), 0);
-        assert_eq!(wakes.get(), before);
-        assert_motion_idle(cx);
-    }
+    let assert_quiet = |cx: &mut gpui::VisualTestContext, pulsing: bool| {
+        assert_eq!(cx.debug_bounds("toolbar-live-pulse").is_some(), pulsing);
+        let renders = studio.read_with(cx, |root, _| root.render_count);
+        for _ in 0..3 {
+            assert_eq!(advance_motion(cx, 120), 0);
+        }
+        assert_eq!(
+            studio.read_with(cx, |root, _| root.render_count),
+            renders,
+            "scene animation must not rebuild StudioRoot or its active workspace"
+        );
+    };
     let state = hydrated_loader_app();
     snapshot(cx, state.clone());
     dashboard_reduce_motion(cx, false);
-    assert_idle(cx, &wakes);
+    assert_quiet(cx, false);
     for kind in [JobKind::Sync, JobKind::Vacuum] {
         let mut running = state.clone();
         let job = ActiveJobDto {
             id: 42,
+            run_id: None,
             kind,
             scope: None,
             started_at: String::new(),
@@ -148,13 +163,9 @@ fn dashboard_motion_live_pulses_stop_when_idle_or_reduced(cx: &mut gpui::TestApp
             running.maintenance_job = Some(job);
         }
         snapshot(cx, running);
-        let initial = pulse_alpha(cx, "open-activity").expect("active job");
-        let before = wakes.get();
-        advance_motion(cx, 120);
-        assert!(wakes.get() > before);
-        assert!(pulse_alpha(cx, "open-activity").unwrap() < initial);
+        assert_quiet(cx, true);
         snapshot(cx, state.clone());
-        assert_idle(cx, &wakes);
+        assert_quiet(cx, false);
     }
 
     // Opening Activity refreshes the snapshot; deliver the watch after that read.
@@ -164,16 +175,21 @@ fn dashboard_motion_live_pulses_stop_when_idle_or_reduced(cx: &mut gpui::TestApp
     let mut watching = state;
     watching.live_watch.enabled = true;
     watching.live_watch.state = LiveWatchState::Watching;
-    snapshot(cx, watching);
+    watching.live_watch.next_check_at = Some("2099-12-31 09:00:00".into());
+    snapshot(cx, watching.clone());
     // Restoring the hydrated library after the empty snapshot also remounts its panels.
     advance_motion(cx, 500);
-    assert!(pulse_alpha(cx, "open-activity").is_some());
-    let initial = pulse_alpha(cx, "dashboard-watch-status").expect("watch in Activity");
-    advance_motion(cx, 120);
-    assert!(pulse_alpha(cx, "dashboard-watch-status").unwrap() < initial);
+    assert!(cx.debug_bounds("toolbar-live-pulse-dot").is_some());
+    assert!(cx.debug_bounds("dashboard-watch-pulse-dot").is_some());
+    assert!(cx.debug_bounds("dashboard-watch-pulse").is_none());
+    assert_quiet(cx, false);
+    watching.live_watch.state = LiveWatchState::Polling;
+    snapshot(cx, watching);
+    assert!(cx.debug_bounds("dashboard-watch-pulse").is_some());
+    assert_quiet(cx, true);
     dashboard_reduce_motion(cx, true);
-    assert_eq!(pulse_alpha(cx, "dashboard-watch-status"), None);
-    assert_idle(cx, &wakes);
+    assert!(cx.debug_bounds("dashboard-watch-pulse").is_none());
+    assert_quiet(cx, false);
 }
 
 #[test]

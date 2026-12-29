@@ -103,16 +103,16 @@ impl DashboardPane {
                     range_pane.update(cx, |pane, cx| {
                         if pane.range != range {
                             pane.range = range;
-                            pane.overview = None;
                             pane.load_overview(false, cx);
                             cx.notify();
                         }
                     });
                 }
             });
-        let total = self.overview.as_ref().map(|data| {
-            data.series
-                .uploads_per_day
+        let series = self.chart_series();
+        let loading = series.is_none() && self.reading_overview();
+        let total = series.map(|data| {
+            data.uploads_per_day
                 .iter()
                 .fold(0_i64, |sum, bucket| sum.saturating_add(bucket.count.max(0)))
         });
@@ -125,13 +125,13 @@ impl DashboardPane {
                     .justify_between()
                     .gap_2()
                     .child(upload_activity_heading(
-                        self.overview.is_some() && self.overview_task.is_some(),
+                        series.is_some() && self.overview_task.is_some(),
                         cx,
                     ))
                     .child(ranges),
             )
-            .child(range_total(total, self.overview_loading(), cx));
-        if self.overview_loading() {
+            .child(range_total(total, loading, cx));
+        if loading {
             plot = plot.child(
                 div()
                     .id("chart-loading")
@@ -142,9 +142,9 @@ impl DashboardPane {
                     .child(Skeleton::new().h(height).rounded_md()),
             );
         }
-        if let Some(data) = &self.overview {
+        if let Some(series) = series {
             plot = plot.child(render_uploads(
-                &data.series.uploads_per_day,
+                &series.uploads_per_day,
                 self.range,
                 height,
                 cx,

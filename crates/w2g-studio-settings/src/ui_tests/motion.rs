@@ -29,7 +29,7 @@ fn top(cx: &mut VisualTestContext, id: &'static str) -> Pixels {
         .top()
 }
 
-fn rail(cx: &mut VisualTestContext) -> (f32, f32) {
+fn rail_quads(cx: &mut VisualTestContext) -> (gpui::Quad, gpui::Quad) {
     cx.update(|window, app| {
         let scale = window.scale_factor();
         let rem = window.rem_size().scale(scale).0;
@@ -46,13 +46,109 @@ fn rail(cx: &mut VisualTestContext) -> (f32, f32) {
             .iter()
             .find(|q| {
                 q.background.as_solid() == Some(app.theme().primary)
-                    && q.bounds.origin.x < row.bounds.origin.x
+                    && q.bounds.left().0 < row.bounds.left().0 + rem * 0.5
                     && q.bounds.size.width.0 <= rem * 0.25
                     && q.bounds.size.height.0 > rem * 0.5
             })
             .expect("settings-rail-indicator");
-        (row.bounds.center().y.0, pill.bounds.center().y.0)
+        (*row, *pill)
     })
+}
+
+fn rail(cx: &mut VisualTestContext) -> (f32, f32) {
+    let (row, pill) = rail_quads(cx);
+    (row.bounds.center().y.0, pill.bounds.center().y.0)
+}
+
+#[gpui::test]
+fn settings_rail_search_counts_description_matches(cx: &mut TestAppContext) {
+    let (pane, cx, _temp) = mount_settings_host(cx, Arc::default()).unwrap();
+    let focus = pane.read_with(cx, |pane, app| pane.settings.focus_handle(app));
+    cx.update(|window, app| focus.focus(window, app));
+    cx.simulate_input("fi");
+    redraw(cx);
+    let visible =
+        |cx: &mut VisualTestContext| pane.read_with(cx, |pane, _| pane.visible_page.get());
+    // Only the Window size description matches on Appearance ("does not fit").
+    assert_eq!(visible(cx), Some(Section::Appearance));
+    let photos = Section::Library(w2g_desktop::config_service::ConfigGroup::Photos);
+    for (keys, page) in [("tab down enter", photos), ("down enter", Section::Storage)] {
+        cx.simulate_keystrokes(keys);
+        redraw(cx);
+        assert_eq!(visible(cx), Some(page));
+        let (row, pill) = rail_quads(cx);
+        assert!(pill.bounds.top() >= row.bounds.top());
+        assert!(pill.bounds.bottom() <= row.bounds.bottom());
+        assert!((pill.bounds.center().y.0 - row.bounds.center().y.0).abs() <= 1.);
+    }
+    // Kit trims the query and keeps matches on both sides of Appearance.
+    pane.update_in(cx, |pane, window, cx| {
+        pane.settings
+            .update(cx, |state, cx| state.set_query("  IN  ", window, cx));
+    });
+    redraw(cx);
+    for (keys, page) in [
+        ("home enter", Section::General),
+        ("down enter", Section::Appearance),
+        ("down enter", Section::Connections),
+    ] {
+        cx.simulate_keystrokes(keys);
+        redraw(cx);
+        assert_eq!(visible(cx), Some(page));
+        let (row, pill) = rail(cx);
+        assert!((row - pill).abs() <= 1.);
+    }
+}
+
+#[gpui::test]
+fn settings_rail_clips_to_scrolled_sidebar(cx: &mut TestAppContext) {
+    let (_pane, cx, _temp) = mount_settings_host(cx, Arc::default()).unwrap();
+    let (row, _) = rail_quads(cx);
+    let (scale, rem) = cx.update(|window, _| (window.scale_factor(), window.rem_size()));
+    let center = row.bounds.center().y.0 / scale;
+    let height = center - 12.;
+    cx.simulate_resize(size(px(1200.), px(height)));
+    redraw(cx);
+    // Kit's search header is pt_3 + h_8. A rounded row's mask is not its viewport.
+    let header = f32::from(rem * 2.75);
+    let mut offset = 0.;
+    // Leave the center just outside each edge, with part of the pill still visible.
+    for target in [height + 2., header - 2.] {
+        let next = center - target;
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(
+                px(row.bounds.center().x.0 / scale),
+                px((height + header) / 2.),
+            ),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(offset - next))),
+            ..Default::default()
+        });
+        offset = next;
+        redraw(cx);
+        let (row, pill) = rail_quads(cx);
+        let left = cx.debug_bounds("settings-form-viewport").unwrap().left();
+        assert_eq!(pill.bounds.left(), (left + rem * 0.125).scale(scale));
+        let edge = px(if target > height { height } else { header }).scale(scale);
+        assert!(pill.bounds.top() < edge && edge < pill.bounds.bottom());
+        // GPUI splits each rounded fill into an interior and masked edge strips.
+        let quads = cx.update(|window, _| window.painted_quads());
+        for fill in [row, pill] {
+            let visible = quads
+                .iter()
+                .filter(|q| q.bounds == fill.bounds && q.background == fill.background)
+                .map(|q| q.content_mask.bounds)
+                .reduce(|a, b| a.union(&b))
+                .unwrap();
+            assert_eq!(
+                if target > height {
+                    visible.bottom()
+                } else {
+                    visible.top()
+                },
+                edge
+            );
+        }
+    }
 }
 
 #[gpui::test]
@@ -124,6 +220,8 @@ fn preview_actions_enter_once_and_unmount_on_cancel(cx: &mut TestAppContext) {
     redraw(cx);
     assert_eq!(end, top(cx, "apply-style"));
     click(cx, "cancel-style").unwrap();
+    assert!(!cx.update(|_, app| app.reduce_motion()));
+    assert_eq!(tick(cx, 0), 0);
     assert!(cx.debug_bounds("apply-style").is_none());
     assert!(!tree(cx).unwrap().contains("Cancel preview"));
     reduced(cx, true);
@@ -133,6 +231,32 @@ fn preview_actions_enter_once_and_unmount_on_cancel(cx: &mut TestAppContext) {
     click(cx, "cancel-style").unwrap();
     assert!(cx.debug_bounds("cancel-style").is_none());
     assert_eq!(tick(cx, 500), 0);
+}
+
+#[gpui::test]
+fn feedback_unmounts_without_an_exit_frame(cx: &mut TestAppContext) {
+    let (pane, cx, _temp) = mount_settings_host(cx, Arc::default()).unwrap();
+    pane.update_in(cx, |pane, window, cx| {
+        pane.open_section(Section::General, window, cx);
+        pane.general_error = Some("Save failed".into());
+    });
+    redraw(cx);
+    reduced(cx, false);
+    tick(cx, 600);
+    let unavailable = |cx: &mut VisualTestContext, enabled: bool| {
+        pane.update(cx, |pane, cx| {
+            pane.app.as_mut().unwrap().config_error = enabled.then(|| "Invalid config".into());
+            cx.notify();
+        });
+        redraw(cx);
+    };
+    unavailable(cx, true);
+    assert!(tick(cx, 150) > 0);
+    assert!(tree(cx).unwrap().contains("Configuration unavailable"));
+    assert_eq!(tick(cx, 0), 0);
+    unavailable(cx, false);
+    assert_eq!(tick(cx, 0), 0);
+    assert!(!tree(cx).unwrap().contains("Configuration unavailable"));
 }
 
 #[gpui::test]
@@ -156,18 +280,64 @@ fn trash_rule_disclosure_settles_and_respects_reduced_motion(cx: &mut TestAppCon
         );
         redraw(cx);
     };
+    tick(cx, 600);
     let closed = top(cx, "trash-scope");
     toggle(cx);
-    assert!(tick(cx, 40) > 0);
-    let mid = top(cx, "trash-scope");
-    assert!(tick(cx, 600) > 0);
     let open = top(cx, "trash-scope");
-    assert!(mid < open && open > closed);
-    assert_eq!(tick(cx, 500), 0);
-    reduced(cx, true);
+    assert!(open > closed);
+    assert!(tick(cx, 40) > 0);
+    assert_eq!(top(cx, "trash-scope"), open);
+    assert!(tick(cx, 600) > 0);
+    assert!(tree(cx).unwrap().contains("Included albums"));
+    assert_eq!(tick(cx, 0), 0);
     toggle(cx);
     assert_eq!(top(cx, "trash-scope"), closed);
-    assert_eq!(tick(cx, 500), 0);
+    assert!(!tree(cx).unwrap().contains("Included albums"));
+    // Kit still animates the checkbox mark independently of the input.
+    tick(cx, 600);
+    assert_eq!(tick(cx, 0), 0);
+    reduced(cx, true);
+    toggle(cx);
+    assert_eq!(top(cx, "trash-scope"), open);
+    toggle(cx);
+    assert_eq!(top(cx, "trash-scope"), closed);
+    assert_eq!(tick(cx, 0), 0);
+}
+
+#[gpui::test]
+fn trash_keyword_filters_unmount_without_an_exit_frame(cx: &mut TestAppContext) {
+    let (pane, cx, _temp) = mount_settings_host(cx, Arc::default()).unwrap();
+    cx.simulate_resize(size(px(1200.), px(1500.)));
+    pane.update_in(cx, |pane, window, cx| {
+        pane.open_section(
+            Section::Library(w2g_desktop::config_service::ConfigGroup::Search),
+            window,
+            cx,
+        )
+    });
+    redraw(cx);
+    click(cx, "library-add").unwrap();
+    cx.simulate_input("poster");
+    cx.simulate_keystrokes("tab");
+    reduced(cx, false);
+    tick(cx, 600);
+    let toggle = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        redraw(cx);
+    };
+    toggle(cx);
+    let start = top(cx, "keyword-limit-0");
+    assert!(tick(cx, 150) > 0);
+    assert!(top(cx, "keyword-limit-0") > start);
+    assert!(tree(cx).unwrap().contains("Hide filters"));
+    assert_eq!(tick(cx, 0), 0);
+    toggle(cx);
+    assert_eq!(tick(cx, 0), 0);
+    assert!(cx.debug_bounds("keyword-limit-0").is_none());
+    assert!(tree(cx).unwrap().contains("Album filters"));
 }
 
 fn halo(cx: &mut VisualTestContext) -> Option<f32> {
@@ -215,24 +385,39 @@ fn auth_and_watch_halos_only_run_while_active(cx: &mut TestAppContext) {
     });
     redraw(cx);
     tick(cx, 650);
-    for (enabled, state, active) in [
-        (false, LiveWatchState::Watching, false),
-        (true, LiveWatchState::Watching, true),
-        (true, LiveWatchState::Polling, true),
-        (true, LiveWatchState::Syncing, true),
-        (true, LiveWatchState::Backoff, false),
+    for (enabled, state, invalid, dot, pulse) in [
+        (false, LiveWatchState::Watching, false, false, false),
+        (true, LiveWatchState::Watching, false, true, false),
+        (true, LiveWatchState::Polling, false, true, true),
+        (true, LiveWatchState::Syncing, false, true, true),
+        (true, LiveWatchState::Backoff, false, false, false),
+        (true, LiveWatchState::Polling, true, false, false),
+        (true, LiveWatchState::Watching, true, false, false),
     ] {
         pane.update(cx, |pane, cx| {
-            let watch = &mut pane.app.as_mut().unwrap().live_watch;
+            let app = pane.app.as_mut().unwrap();
+            app.config_error = invalid.then(|| "Invalid configuration".into());
+            let watch = &mut app.live_watch;
             watch.enabled = enabled;
             watch.state = state;
+            watch.next_check_at = Some("2099-12-31 09:00:00".into());
             cx.notify();
         });
         redraw(cx);
         tick(cx, 180);
-        assert_eq!(halo(cx).is_some(), active, "{state:?}");
+        assert_eq!(
+            cx.debug_bounds("settings-watch-pulse-dot").is_some(),
+            dot,
+            "{state:?}"
+        );
+        assert_eq!(
+            cx.debug_bounds("settings-watch-pulse").is_some(),
+            pulse,
+            "{state:?}"
+        );
+        assert_eq!(tick(cx, 500), 0, "{state:?}, config error: {invalid}");
         reduced(cx, true);
-        assert!(halo(cx).is_none());
+        assert!(cx.debug_bounds("settings-watch-pulse").is_none());
         assert_eq!(tick(cx, 500), 0);
         reduced(cx, false);
     }

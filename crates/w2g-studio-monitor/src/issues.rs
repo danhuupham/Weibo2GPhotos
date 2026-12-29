@@ -8,7 +8,7 @@ use w2g_studio_core::locale::{message, tr};
 
 use gpui::{App, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px, rems};
 use gpui_component::{
-    ActiveTheme, IconName, Sizable,
+    ActiveTheme, Disableable, IconName, Sizable,
     alert::Alert,
     button::{Button, ButtonVariants},
     group_box::{GroupBox, GroupBoxVariants},
@@ -294,12 +294,15 @@ impl IssuesPane {
                                 .text_color(muted)
                                 .child(tr("Photo examples")),
                         )
-                        .children(
-                            group
-                                .examples
-                                .iter()
-                                .map(|photo| Self::photo_example(photo, entity, muted, border)),
-                        )
+                        .children(group.examples.iter().map(|photo| {
+                            Self::photo_example(
+                                photo,
+                                open.then_some(group.class.as_str()),
+                                entity,
+                                muted,
+                                border,
+                            )
+                        }))
                         .when(group.examples.is_empty(), |detail| {
                             detail.child(note(tr("No photo examples in this group.")))
                         })
@@ -310,19 +313,25 @@ impl IssuesPane {
             ))
     }
 
-    fn retry_button(photo: &w2g_db::FailureExample, entity: &Entity<Self>) -> Button {
+    fn retry_button(
+        button: Button,
+        photo: &w2g_db::FailureExample,
+        group: &str,
+        entity: &Entity<Self>,
+    ) -> Button {
         let target = photo.clone();
         let entity = entity.clone();
-        let selector = format!("retry-failed-{}-{}", photo.uid, photo.pid);
+        let group = group.to_owned();
         let question = message(
             "Queue failed photo {} from Weibo UID {} for the next sync?",
             &[&target.pid, &target.uid],
         );
-        Button::new(selector.clone())
-            .label(tr("Retry…"))
+        button
             .accessibility_label(question.clone())
-            .debug_selector(move || selector)
             .on_click(move |_, window, cx| {
+                if !entity.read(cx).expanded_groups.contains(&group) {
+                    return;
+                }
                 let answer = window.prompt(
                     gpui::PromptLevel::Warning,
                     &question,
@@ -336,12 +345,19 @@ impl IssuesPane {
                     cx,
                 );
                 let target = target.clone();
-                entity.update(cx, |pane, cx| {
-                    let runtime = pane.runtime.clone();
+                let group = group.clone();
+                entity.update(cx, |_, cx| {
                     cx.spawn(async move |this, cx| {
                         if !matches!(answer.await, Ok(1)) {
                             return;
                         }
+                        let Ok(Some(runtime)) = this.read_with(cx, |pane, _| {
+                            pane.expanded_groups
+                                .contains(&group)
+                                .then(|| pane.runtime.clone())
+                        }) else {
+                            return;
+                        };
                         let result = cx
                             .background_spawn(async move { runtime.retry_failed_sync(&target) })
                             .await;
@@ -359,6 +375,7 @@ impl IssuesPane {
 
     fn photo_example(
         photo: &w2g_db::FailureExample,
+        open_group: Option<&str>,
         entity: &Entity<Self>,
         muted: gpui::Hsla,
         border: gpui::Hsla,
@@ -378,7 +395,21 @@ impl IssuesPane {
         } else {
             format!("{attempts} · {stamp}")
         };
-        let accessible_name = message("Open photo: {} · {}", &[&filename, &metadata]);
+        let open = photo_action("issue-photo", photo, tr("Open photo"), open_group.is_some())
+            .when_some(open_group, |button, group| {
+                let entity = entity.clone();
+                let group = group.to_owned();
+                let route = failure_example_route(photo);
+                button
+                    .accessibility_label(message("Open photo: {} · {}", &[&filename, &metadata]))
+                    .on_click(move |_, _, cx| {
+                        entity.update(cx, |pane, cx| {
+                            if pane.expanded_groups.contains(&group) {
+                                cx.emit(route.clone());
+                            }
+                        });
+                    })
+            });
         let details = v_flex()
             .id(format!("issue-details-{}-{}", photo.uid, photo.pid))
             .debug_selector(|| format!("issue-details-{}-{}", photo.uid, photo.pid))
@@ -416,22 +447,18 @@ impl IssuesPane {
                             .whitespace_normal(),
                     )
             }));
-        let actions = h_flex()
-            .flex_wrap()
-            .gap_2()
-            .child(
-                route_button(
-                    entity,
-                    format!("issue-photo-{}-{}", photo.uid, photo.pid),
-                    tr("Open photo").to_owned(),
-                    failure_example_route(photo),
-                )
-                .small()
-                .accessibility_label(accessible_name),
-            )
-            .when(photo.status == "failed", |row| {
-                row.child(Self::retry_button(photo, entity).small())
-            });
+        let actions =
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .child(open)
+                .when(photo.status == "failed", |row| {
+                    let retry =
+                        photo_action("retry-failed", photo, tr("Retry…"), open_group.is_some());
+                    row.child(retry.when_some(open_group, |button, group| {
+                        Self::retry_button(button, photo, group, entity)
+                    }))
+                });
         h_flex()
             .flex_wrap()
             .gap_x_3()
@@ -567,19 +594,23 @@ fn note(text: impl IntoElement) -> Div {
     div().text_sm().child(text)
 }
 
-fn route_button(
-    entity: &Entity<IssuesPane>,
-    id: String,
-    label: String,
-    route: StudioRoute,
+fn photo_action(
+    prefix: &str,
+    photo: &w2g_db::FailureExample,
+    label: &'static str,
+    open: bool,
 ) -> Button {
-    let entity = entity.clone();
-    Button::new(id.clone())
-        .label(label)
-        .debug_selector(move || id)
-        .on_click(move |_, _, cx| {
-            entity.update(cx, |_, cx| cx.emit(route.clone()));
-        })
+    let id = format!("{prefix}-{}-{}", photo.uid, photo.pid);
+    let button = if open {
+        Button::new(id.clone()).debug_selector(move || id)
+    } else {
+        // Keep Kit's exact geometry without retaining a previously focused action's handle.
+        Button::new(format!("exit-{id}"))
+            .disabled(true)
+            .tab_stop(false)
+            .role(None)
+    };
+    button.small().label(label)
 }
 
 fn failure_example_route(photo: &w2g_db::FailureExample) -> StudioRoute {
@@ -723,6 +754,90 @@ mod tests {
         assert_eq!(tick(cx, 500), 0);
     }
 
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn issue_disclosure_skips_actions_as_soon_as_it_closes(cx: &mut gpui::TestAppContext) {
+        use crate::ui_tests::{runtime, tick};
+
+        let home = tempfile::tempdir().unwrap();
+        let runtime = runtime(home.path());
+        seed_failed_photo(runtime.db_path());
+        cx.update(gpui_component::init);
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let pane = cx.new(|cx| IssuesPane::new(runtime, window, cx));
+            gpui_component::Root::new(pane, window, cx)
+        });
+        let pane = root
+            .read_with(cx, |root, _| root.view().clone().downcast::<IssuesPane>())
+            .unwrap();
+        let mut routes = cx.events::<StudioRoute, _>(&pane);
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        tick(cx, 600);
+        let enter = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+        };
+        let button_count = |cx: &mut gpui::VisualTestContext| {
+            let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|node| node["aria"]["role"] == "Button")
+                .count()
+        };
+        let collapsed_buttons = button_count(cx);
+        cx.simulate_keystrokes("tab");
+        let heading = cx.update(|window, app| window.focused(app)).unwrap();
+        enter(cx);
+        tick(cx, 600);
+        let open = cx
+            .debug_bounds("issue-photo-fixture-user-fixture-photo")
+            .unwrap();
+        let retry = cx
+            .debug_bounds("retry-failed-fixture-user-fixture-photo")
+            .unwrap();
+        assert_eq!(button_count(cx), collapsed_buttons + 2);
+        cx.simulate_keystrokes("tab");
+        enter(cx);
+        assert!(matches!(
+            routes.try_recv(),
+            Ok(StudioRoute::OpenPhoto { .. })
+        ));
+        cx.simulate_keystrokes("tab");
+        enter(cx);
+        assert!(cx.pending_prompt().is_some());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        assert!(cx.update(|window, _| heading.is_focused(window)));
+
+        // Only the heading remains in the Tab cycle, even before the first exit tick.
+        enter(cx);
+        cx.simulate_keystrokes("tab");
+        assert!(cx.update(|window, _| heading.is_focused(window)));
+        assert!(
+            cx.debug_bounds("issue-details-fixture-user-fixture-photo")
+                .is_some()
+        );
+        assert_eq!(button_count(cx), collapsed_buttons);
+        enter(cx);
+        assert!(pane.read_with(cx, |pane, _| pane.expanded_groups.contains("http 503")));
+
+        // Close again and try both still-visible positions without advancing the clock.
+        enter(cx);
+        for button in [open, retry] {
+            cx.simulate_click(button.center(), gpui::Modifiers::none());
+        }
+        assert!(routes.try_recv().unwrap_err().is_empty());
+        assert!(cx.pending_prompt().is_none());
+    }
+
     #[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
     #[gpui::test]
     fn issue_actions_share_the_example_row_until_the_pane_is_too_narrow(
@@ -844,6 +959,7 @@ mod tests {
 
         let active = ActiveJobDto {
             id: 1,
+            run_id: None,
             kind: JobKind::Sync,
             scope: None,
             started_at: String::new(),

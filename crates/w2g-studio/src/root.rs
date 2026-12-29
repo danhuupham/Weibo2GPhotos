@@ -96,6 +96,10 @@ pub struct StudioRoot {
     pub(crate) focus: FocusHandle,
     logo: Option<(u32, Arc<gpui::RenderImage>)>,
     navigation_cue: Entity<navigation_cue::NavigationCue>,
+    live_pulse: Entity<chrome::LivePulseBadge>,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub render_count: usize,
     workspace_epoch: u64,
     workspace_direction: i8,
     rail_slots: motion::RailSlots,
@@ -299,6 +303,9 @@ impl StudioRoot {
             focus: focus.clone(),
             logo: None,
             navigation_cue: cx.new(|_| navigation_cue::NavigationCue::default()),
+            live_pulse: cx.new(|_| chrome::LivePulseBadge),
+            #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+            render_count: 0,
             workspace_epoch: 0,
             workspace_direction: 0,
             rail_slots: motion::RailSlots::default(),

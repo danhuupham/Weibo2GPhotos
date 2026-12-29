@@ -176,17 +176,14 @@ impl Draft {
                     )
                 }),
             ));
-        let scope = row
-            .expanded
-            .then(|| row.scope.render(Some(i), disabled, window, cx));
         v_flex()
             .gap_2()
             .child(row.query.render(disabled, window, cx))
             .child(controls)
-            .child(motion::reveal_vertical(
-                &row.query.input.focus_handle(cx),
-                row.expanded,
-                || div().children(scope).into_any_element(),
+            .children(feedback(
+                (&row.query.input.focus_handle(cx), "keyword-scope"),
+                row.expanded
+                    .then(|| row.scope.render(Some(i), disabled, window, cx)),
                 window,
                 cx,
             ))

@@ -78,14 +78,13 @@ impl RenderOnce for Banner {
             .motion_tokens()
             .distance_short
             .to_pixels(window.rem_size());
-        let sample = motion::presence_slide_fade(
+        let sample = motion::enter_slide_fade(
             self.id,
-            true,
             point(Pixels::default(), -distance),
+            motion::fast_enter_transition(cx),
             window,
             cx,
-        )
-        .unwrap_or_default();
+        );
         MotionOffset::new(
             div().w_full().opacity(sample.opacity).child(self.content),
             sample.offset,

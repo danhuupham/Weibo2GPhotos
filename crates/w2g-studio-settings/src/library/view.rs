@@ -13,7 +13,6 @@ use gpui_component::{
 };
 use w2g_core::config_profiles::{MetadataMode, ScreeningMode};
 use w2g_studio_core::input::{inert_text_mirror, modal_open, studio_input};
-use w2g_studio_core::motion;
 
 const NUMERIC_WIDTH: gpui::Rems = gpui::rems(15.);
 
@@ -49,9 +48,6 @@ impl Scope {
         window: &mut Window,
         cx: &mut Context<'_, SettingsPane>,
     ) -> Div {
-        let include = self
-            .limited
-            .then(|| self.include.render(disabled, window, cx));
         v_flex()
             .gap_2()
             .child(
@@ -77,10 +73,10 @@ impl Scope {
                         );
                     })),
             )
-            .child(motion::reveal_vertical(
-                &self.include.input.focus_handle(cx),
-                self.limited,
-                || div().children(include).into_any_element(),
+            .children(feedback(
+                (&self.include.input.focus_handle(cx), "included-albums"),
+                self.limited
+                    .then(|| self.include.render(disabled, window, cx)),
                 window,
                 cx,
             ))

@@ -10,13 +10,13 @@ use gpui_component::toolbar::{Toolbar, ToolbarGroup};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, ElementExt as _, Icon, IconName, Sizable as _, h_flex};
 use std::sync::Arc;
-use w2g_desktop::types::LiveWatchState;
 use w2g_studio_albums::AlbumsPane;
 use w2g_studio_core::assets::W2G_LOGO_PNG;
 use w2g_studio_core::input::{
     COMPACT_RAIL_BREAKPOINT, STUDIO_HEADER_HEIGHT_REM, STUDIO_RAIL_WIDTH, content_viewport,
 };
 use w2g_studio_core::locale::tr;
+use w2g_studio_core::motion::LiveIndicator;
 use w2g_studio_core::route::{
     ALBUM_TABS, AlbumsTab, DashboardTab, FocusNext, FocusPrev, HistoryTab, IssuesTab, PhotosTab,
     RefreshStudio, SaveWorkspace, SettingsSection, SettingsTab, StudioRoute, ToggleActivity,
@@ -27,6 +27,14 @@ use w2g_studio_core::{motion, theme};
 use w2g_studio_monitor::dashboard;
 use w2g_studio_monitor::dashboard::DashboardPane;
 use w2g_studio_settings::SettingsPane;
+
+pub(super) struct LivePulseBadge;
+
+impl Render for LivePulseBadge {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        LiveIndicator::Working.dot("toolbar-live-pulse", cx)
+    }
+}
 
 impl StudioRoot {
     fn scaled_logo(&mut self, window: &mut Window, cx: &mut App) -> Arc<gpui::RenderImage> {
@@ -220,17 +228,9 @@ impl StudioRoot {
         };
         let active_job_running =
             app.is_some_and(|app| app.active_job.is_some() || app.maintenance_job.is_some());
-        let has_live_work = active_job_running
-            || app.is_some_and(|app| {
-                app.config_error.is_none()
-                    && app.live_watch.enabled
-                    && matches!(
-                        app.live_watch.state,
-                        LiveWatchState::Watching
-                            | LiveWatchState::Polling
-                            | LiveWatchState::Syncing
-                    )
-            });
+        let indicator = active_job_running
+            .then_some(LiveIndicator::Working)
+            .or_else(|| app.and_then(LiveIndicator::watch));
         let compact_actions =
             compact && (self.page.tab() == Workspace::Albums || active_job_running);
         let heading_area = h_flex()
@@ -318,7 +318,7 @@ impl StudioRoot {
                                     .content(self.render_activity_button(
                                         compact_actions,
                                         library_locked,
-                                        has_live_work,
+                                        indicator,
                                         cx,
                                     ))
                                     .content(
@@ -341,7 +341,7 @@ impl StudioRoot {
         &self,
         icon_only: bool,
         library_locked: bool,
-        has_live_work: bool,
+        indicator: Option<LiveIndicator>,
         cx: &Context<'_, Self>,
     ) -> Button {
         Button::new("open-activity")
@@ -355,13 +355,9 @@ impl StudioRoot {
             })
             .accessibility_label(tr("Activity"))
             .when(!icon_only, |button| button.label(tr("Activity")))
-            .when(has_live_work, |button| {
-                button.child(motion::live_pulse_dot(
-                    "toolbar-live-pulse",
-                    has_live_work,
-                    cx.theme().primary,
-                    cx,
-                ))
+            .when_some(indicator, |button, indicator| match indicator {
+                LiveIndicator::Working => button.child(self.live_pulse.clone()),
+                LiveIndicator::Watching => button.child(indicator.dot("toolbar-live-pulse", cx)),
             })
             .when(!self.activity_open, |button| {
                 button.when_else(
@@ -448,6 +444,10 @@ impl StudioRoot {
 
 impl Render for StudioRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+        {
+            self.render_count += 1;
+        }
         let _palette = paint_scope(cx);
         let shell_overlay_open =
             self.discard_dialog.is_some() || self.activity_open || self.launcher.is_some();

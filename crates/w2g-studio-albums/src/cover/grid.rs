@@ -448,18 +448,26 @@ impl AlbumsPane {
             album_num: album.album_num,
             start_year: album.start_year,
         };
-        // Alternate the spring target so reselecting the same cover also pops the badge.
-        let target = self
-            .cover_pick_pulse
-            .as_ref()
-            .map_or(0., |(_, generation)| (generation % 2) as f32);
+        // Hold the previous endpoint until the refreshed cover can show its badge.
+        // Always resetting to zero would consume every second pick's alternating target.
+        let (target, confirmed) = match &self.cover_pick_pulse {
+            Some((pid, generation)) => {
+                let target = (generation % 2) as f32;
+                let picked = album
+                    .cover_cell
+                    .as_ref()
+                    .is_some_and(|cell| cell.pid == *pid);
+                (if picked { target } else { 1. - target }, picked)
+            }
+            None => (0., false),
+        };
         let pop = if cx.reduce_motion() {
             0.
         } else {
             let progress = motion::spring(
                 ElementId::from(("cover-pick-pop", self.cover_page_epoch)),
                 target,
-                motion::spring_tactile(cx),
+                motion::spring_tactile(cx).with_travel(confirmed),
                 window,
                 cx,
             );

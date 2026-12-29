@@ -404,21 +404,14 @@ fn stop_control(
     };
     h_flex()
         .gap_2()
-        .when(!compact && !cx.reduce_motion(), |row| {
-            row.child(motion::live_pulse_dot(
-                ("dashboard-job-pulse", job.id),
-                true,
-                cx.theme().primary,
-                cx,
-            ))
-        })
         .when(!compact, |row| {
-            row.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("{}: {}", label, job_phase(job))),
-            )
+            row.child(motion::LiveIndicator::Working.dot("dashboard-job-pulse", cx))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("{}: {}", label, job_phase(job))),
+                )
         })
         .child(button)
 }
