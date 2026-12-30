@@ -319,3 +319,103 @@ pub(super) fn apply(
         _ => Outcome::RestartUnconfirmed,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OLD: &[u8] = b"synthetic previous image; never executed";
+    const NEW: &[u8] = b"synthetic candidate image; never executed";
+    const OLD_ZONE: &[u8] =
+        b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.invalid/old.exe\r\n";
+    const NEW_ZONE: &[u8] =
+        b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.invalid/new.exe\r\n";
+
+    fn zone_path(image: &Path) -> PathBuf {
+        let mut name = image.as_os_str().to_owned();
+        name.push(":Zone.Identifier");
+        PathBuf::from(name)
+    }
+
+    fn candidate_receipt() -> Request {
+        Request {
+            size: NEW.len() as u64,
+            digest: Sha256::digest(NEW).into(),
+            args: vec![],
+            home: vec![],
+            db: vec![],
+        }
+    }
+
+    #[test]
+    fn native_restore_after_simulated_prelaunch_refusal_preserves_backup_and_zone() {
+        // Exercise real Windows file copy, verification and handle-bound rename
+        // on disposable bytes. Simulate the prelaunch refusal decision only;
+        // do not start either file and do not bypass Windows Shell security.
+        let temp = tempfile::tempdir().unwrap();
+        let stage = temp.path().join(".w2g-update-test");
+        fs::create_dir(&stage).unwrap();
+        let previous = stage.join(PREVIOUS);
+        let installed = temp.path().join(TARGET);
+        fs::write(&previous, OLD).unwrap();
+        fs::write(zone_path(&previous), OLD_ZONE).unwrap();
+        // The actual helper retains this read guard over previous.exe while
+        // restoring via a separate verified copy.
+        let _previous_guard = pinned(&previous).unwrap();
+        fs::write(&installed, NEW).unwrap();
+        fs::write(zone_path(&installed), NEW_ZONE).unwrap();
+        let original_security = win::image_security(&pinned(&installed).unwrap()).unwrap();
+        let sentinel = temp.path().join("unrelated.txt");
+        fs::write(&sentinel, b"unchanged").unwrap();
+
+        let directory = win::open_install_directory(temp.path()).unwrap();
+        let mut diagnostics = Diagnostics::open(&stage);
+        let outcome = restore(
+            &installed,
+            &directory,
+            &stage,
+            Sha256::digest(OLD).into(),
+            &candidate_receipt(),
+            &mut diagnostics,
+        );
+        assert_eq!(outcome.label(), "previous-restored");
+        assert_eq!(fs::read(&installed).unwrap(), OLD);
+        assert_eq!(fs::read(zone_path(&installed)).unwrap(), OLD_ZONE);
+        assert_eq!(
+            win::image_security(&pinned(&installed).unwrap()).unwrap(),
+            original_security
+        );
+        assert_eq!(fs::read(&previous).unwrap(), OLD);
+        assert_eq!(fs::read(zone_path(&previous)).unwrap(), OLD_ZONE);
+        assert_eq!(fs::read(sentinel).unwrap(), b"unchanged");
+        assert!(!stage.join("restore.exe").exists());
+    }
+
+    #[test]
+    fn native_restore_refuses_a_target_changed_after_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let stage = temp.path().join(".w2g-update-test");
+        fs::create_dir(&stage).unwrap();
+        let previous = stage.join(PREVIOUS);
+        let installed = temp.path().join(TARGET);
+        fs::write(&previous, OLD).unwrap();
+        fs::write(zone_path(&previous), OLD_ZONE).unwrap();
+        fs::write(&installed, b"another installation").unwrap();
+
+        let directory = win::open_install_directory(temp.path()).unwrap();
+        let mut diagnostics = Diagnostics::open(&stage);
+        let outcome = restore(
+            &installed,
+            &directory,
+            &stage,
+            Sha256::digest(OLD).into(),
+            &candidate_receipt(),
+            &mut diagnostics,
+        );
+        assert_eq!(outcome.label(), "recovery-required");
+        assert_eq!(fs::read(&installed).unwrap(), b"another installation");
+        assert_eq!(fs::read(&previous).unwrap(), OLD);
+        assert_eq!(fs::read(zone_path(&previous)).unwrap(), OLD_ZONE);
+        assert!(!stage.join("restore.exe").exists());
+    }
+}

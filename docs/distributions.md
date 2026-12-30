@@ -130,9 +130,11 @@ If Studio does not reopen, look beside the installed EXE for the newest
 `.w2g-update-…` folder. It holds the previous program (`previous.exe`) and a
 short outcome in `update-result.txt` after the attempt finishes. An optional
 `update-diagnostics.txt` identifies the step and Windows error code without
-recording paths or launch arguments. If startup was not confirmed, check
-whether the new Studio is already running before
-opening it again. Do not restore a previous program against a database that
+recording paths or launch arguments. If Windows is waiting for your approval,
+Studio does not click the prompt for you. A `restart-unconfirmed` result means
+the updater could not confirm startup, not that installation rolled back.
+Check whether the new Studio is already running before opening it again.
+Do not restore a previous program against a database that
 the newer app may already have opened; follow the
 [rollback guidance](design/storage-and-run-safety.md#rollback-to-a-previous-build).
 After verifying the new installation and retaining your backups, you can

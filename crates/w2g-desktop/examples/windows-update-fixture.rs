@@ -38,6 +38,7 @@ mod fixture {
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::{Path, PathBuf};
     use std::process::{self, Command, ExitCode, Stdio};
+    use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -45,12 +46,16 @@ mod fixture {
     use w2g_desktop::ipc::{app_lock_path_for_db, format_app_holder_metadata, probe_running_app};
     use w2g_desktop::updates::native::arm_update_handoff;
     use w2g_platform::lock::{ProcessLock, acquire_run_lock_for_db};
+    use w2g_platform::update_native::shell_open;
 
     type Result<T> = std::result::Result<T, Box<dyn Error>>;
     const APP: &str = "weibo2gphotos.exe";
     const HOME: &str = "Hồ sơ & library";
     const STAGE: &str = ".w2g-update-F1x297";
     const CANCELLED: u8 = 23;
+    // The real updater can wait up to 120s in Windows Shell and another 45s
+    // for Studio readiness. A shorter fixture deadline conceals its verdict.
+    const RECEIPT_WAIT: Duration = Duration::from_secs(180);
     const NEW: &[u8] = b"W2G updater fixture: new PE overlay";
     const MARK: &str = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://github.com/danhuupham/Weibo2GPhotos/releases/download/v9.9.9/weibo2gphotos.exe\r\n";
 
@@ -142,11 +147,127 @@ mod fixture {
         }
     }
 
+    // Build a separate, unmarked local program alongside this fixture in CI.
+    // Never derive the local control from marked, backup or staged bytes.
+    fn local_shell_control() -> Result<()> {
+        let dir = tempfile::Builder::new()
+            .prefix("w2g-local-shell-control-")
+            .tempdir()?;
+        let root = dir.path();
+        let source =
+            std::env::current_exe()?.with_file_name("windows-update-local-shell-control.exe");
+        let executable = root.join("local-shell-control.exe");
+        let cwd = root.join("working folder & thư mục");
+        fs::create_dir(&cwd)?;
+        require(
+            source.symlink_metadata()?.is_file(),
+            "missing independently built local control",
+        )?;
+        require(
+            !ads(&source).try_exists()?,
+            "built local control unexpectedly has a zone stream",
+        )?;
+        let original_hash = digest(&source)?;
+        fs::copy(&source, &executable)?;
+        require(
+            digest(&executable)? == original_hash && !ads(&executable).try_exists()?,
+            "local control copy differs or has an Internet-zone mark",
+        )?;
+        let args = ["--fixture", "Hồ sơ", "quoted \"value\"", "trailing\\", ""].map(OsString::from);
+        // Match the production read guard and ordinary Shell activation,
+        // on exclusively fresh local code. Never execute a marked candidate
+        // through this control or strip the mark from any file.
+        let guard = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&executable)?;
+        let shell_target = executable.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let _worker = thread::Builder::new()
+            .name("local-shell-control".into())
+            .spawn(move || {
+                let result = shell_open(&shell_target, &args, &cwd);
+                drop(guard);
+                let _ = tx.send(result);
+            })?;
+        let activation = rx
+            .recv_timeout(Duration::from_secs(120))
+            .map_err(|_| FixtureError::Timeout("normal local Shell activation"))??;
+        let process = activation.ok_or(FixtureError::Assertion(
+            "normal local Shell activation returned no process",
+        ))?;
+        let observed: Result<()> = (|| {
+            require(
+                process.id() != 0 && !process.exited(0)?,
+                "local control not running",
+            )?;
+            require(
+                process.image()?.canonicalize()? == executable.canonicalize()?,
+                "local control image differs from spawned image",
+            )?;
+            let pid = wait(
+                Duration::from_secs(20),
+                "local control self-reported PID and argv/cwd",
+                || {
+                    require(
+                        !process.exited(0)?,
+                        "local control exited before its argv/cwd receipt",
+                    )?;
+                    Ok(fs::read_to_string(root.join("pid"))
+                        .ok()
+                        .and_then(|s| s.parse::<u32>().ok()))
+                },
+            )?;
+            require(
+                pid == process.id() && pid != process::id(),
+                "local control PID does not identify new process",
+            )?;
+            Ok(())
+        })();
+        // Release only the private rendezvous marker, even after an assertion
+        // fails. Never terminate a process returned by the Windows Shell.
+        fs::write(root.join("done"), b"observed")?;
+        let exited = process.exited(10_000)?;
+        observed?;
+        require(
+            exited && process.exited_successfully()?,
+            "local control did not exit successfully",
+        )?;
+        require(
+            digest(&executable)? == original_hash && !ads(&executable).try_exists()?,
+            "local control executable changed or acquired an Internet-zone mark",
+        )?;
+        Ok(())
+    }
+
+    fn final_receipt(path: &Path) -> Result<String> {
+        wait(RECEIPT_WAIT, "complete native update receipt", || {
+            let text = fs::read_to_string(path);
+            // Receipt is published once with a final newline (writeln!).
+            // Do not mistake a partially written state for a final outcome.
+            Ok(text
+                .ok()
+                .filter(|s| s.ends_with('\n') && !s.trim().is_empty()))
+        })
+    }
+
     pub(super) fn run(args: &[OsString]) -> Result<ExitCode> {
         let exe = std::env::current_exe()?;
         if exe.file_name() != Some(OsStr::new(APP)) {
             require(args.len() == 1, "fixture controller takes no inputs")?;
             let mut failures = Vec::new();
+            match local_shell_control() {
+                Ok(()) => println!(
+                    "Windows local Shell control passed (fresh unmarked EXE, real PID, exact argv/cwd and successful exit; not release acceptance)"
+                ),
+                Err(error) => {
+                    eprintln!(
+                        "Windows local Shell control failed: {}",
+                        safe_error(&*error)
+                    );
+                    failures.push("local-shell-control");
+                }
+            }
             for case in [
                 "wrong-digest",
                 "missing-zone",
@@ -238,7 +359,7 @@ mod fixture {
             // Only the restarted process writes this. Keep its real lock held until the
             // controller has observed the correct PID and the helper's startup verdict.
             fs::write(root.join("new-pid"), process::id().to_string())?;
-            wait(Duration::from_secs(90), "controller receipt", || {
+            wait(RECEIPT_WAIT, "controller receipt", || {
                 Ok(root.join("done").try_exists()?.then_some(()))
             })?;
             fs::write(root.join("new-exiting"), b"ok")?;
@@ -586,8 +707,15 @@ mod fixture {
         }
         let result = stage.join("update-result.txt");
         if case == "success" {
+            // Await the helper's real outcome even when the new process never
+            // starts. A terminal refusal or timeout is a failed marked case.
+            let code = final_receipt(&result)?;
+            require(
+                code.trim() == "restarted",
+                "native helper did not confirm restart",
+            )?;
             let pid = wait(
-                Duration::from_secs(60),
+                Duration::from_secs(15),
                 "verified restart/ready PID",
                 || {
                     let current = probe_running_app(&app_lock_path_for_db(&db));
@@ -598,15 +726,6 @@ mod fixture {
                         .filter(|ep| Some(ep.pid) == observed && ep.pid != old_pid)
                         .map(|ep| ep.pid))
                 },
-            )?;
-            let code = wait(Duration::from_secs(15), "native update receipt", || {
-                Ok(fs::read_to_string(&result)
-                    .ok()
-                    .filter(|text| !text.trim().is_empty()))
-            })?;
-            require(
-                code.trim() == "restarted",
-                "native helper did not confirm restart",
             )?;
             require(
                 digest(&target)? == new_hash,
@@ -630,15 +749,7 @@ mod fixture {
                 "Observed distinct old/new PIDs {old_pid}/{pid}, unchanged home/arguments and MOTW"
             );
         } else if matches!(case, "early-exit" | "invalid-image") {
-            let code = wait(
-                Duration::from_secs(60),
-                "unconfirmed restart receipt",
-                || {
-                    Ok(fs::read_to_string(&result)
-                        .ok()
-                        .filter(|text| !text.trim().is_empty()))
-                },
-            )?;
+            let code = final_receipt(&result)?;
             if case == "early-exit" {
                 require(
                     root.join("exited-before-ready").is_file(),
@@ -672,11 +783,7 @@ mod fixture {
             )?;
         } else {
             if case == "changed-stage" || case == "locked" && !root.join("rejected").try_exists()? {
-                let code = wait(Duration::from_secs(60), "armed update refusal", || {
-                    Ok(fs::read_to_string(&result)
-                        .ok()
-                        .filter(|text| !text.trim().is_empty()))
-                })?;
+                let code = final_receipt(&result)?;
                 require(
                     code.trim() == "not-installed",
                     "armed refusal was misreported",
