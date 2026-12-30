@@ -1,6 +1,6 @@
 use crate::{PhotoDialogChanged, PhotoKey, PhotosPane, ThumbResult, photo_key};
 use gpui::{
-    AppContext as _, Context, FocusHandle, RenderImage, ScrollHandle, SharedString, Subscription,
+    AppContext as _, Context, FocusHandle, RenderImage, ScrollHandle, Subscription,
     WeakFocusHandle, Window,
 };
 use gpui_component::WindowExt as _;
@@ -8,11 +8,9 @@ use gpui_component::dialog::DialogId;
 use std::cell::{OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use w2g_core::net::sina_cdn::ThumbSize;
-use w2g_db::queries::{PhotoDetail, PhotoItem};
+use w2g_db::queries::PhotoDetail;
 use w2g_db::records::CoverSlotSnapshot;
 use w2g_studio_core::locale::{cover_apply_failed, message, tr};
-use w2g_studio_core::thumbnails::load_thumbnail;
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
 pub(super) enum LoupeStep {
@@ -110,7 +108,6 @@ impl CoverPickResult {
 
 /// The leaving dialog owns the whole former photo, including detail, preview and version.
 pub(super) struct LoupeSnapshot {
-    pub(super) title: SharedString,
     pub(super) photo: Loupe,
     pub(super) thumbnail: Option<Arc<RenderImage>>,
     pub(super) scroll: ScrollHandle,
@@ -159,6 +156,8 @@ pub struct Loupe {
     pub error: Option<String>,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(super) error: Option<String>,
+    tile_album: Option<String>,
+    pub(super) fade_preview: bool,
     pub(super) cover_result: Option<CoverPickResult>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub cover_busy: bool,
@@ -172,19 +171,12 @@ pub struct Loupe {
 }
 
 impl Loupe {
-    pub(super) fn title(&self) -> SharedString {
-        if let Some(filename) = self
-            .detail
-            .as_ref()
-            .and_then(|detail| detail.item.filename.as_deref())
-            .filter(|filename| !filename.trim().is_empty())
-        {
-            filename.to_owned().into()
-        } else if let Some((uid, pid)) = &self.target {
-            format!("{uid} / {pid}").into()
-        } else {
-            tr("Photo preview").into()
+    pub(super) fn album_name(&self) -> Option<&str> {
+        match &self.detail {
+            Some(detail) => detail.item.album_name.as_deref(),
+            None => self.tile_album.as_deref(),
         }
+        .filter(|name| !name.trim().is_empty())
     }
 }
 
@@ -378,6 +370,11 @@ impl PhotosPane {
         }
         self.loupe.step_epoch = previous.step_epoch;
         self.loupe.step_direction = previous.step_direction;
+        self.loupe.tile_album = self
+            .page_items()
+            .iter()
+            .find(|item| item.uid == uid && item.pid == pid)
+            .and_then(|item| item.album_name.clone());
         self.loupe.target = Some((uid.clone(), pid.clone()));
         let version = self.loupe.version;
         let reader = self.loupe_reader.clone();
@@ -398,9 +395,9 @@ impl PhotosPane {
                 }
                 match result {
                     Ok(Some((detail, cover_slot))) => {
-                        this.load_preview(&detail.item, version, cx);
                         this.loupe.detail = Some(detail);
                         this.loupe.cover_slot = cover_slot;
+                        this.queue_nearby_previews(cx);
                     }
                     Ok(None) => {
                         this.loupe.error =
@@ -415,39 +412,8 @@ impl PhotosPane {
         cx.notify();
     }
 
-    fn load_preview(&mut self, photo: &PhotoItem, version: u64, cx: &mut Context<'_, Self>) {
-        self.preview_pending = Some((photo.pid.clone(), photo.ext.clone(), version));
-        self.drive_preview(cx);
-    }
-
-    fn drive_preview(&mut self, cx: &mut Context<'_, Self>) {
-        if self.preview_active {
-            return;
-        }
-        let Some((pid, ext, version)) = self.preview_pending.take() else {
-            return;
-        };
-        self.preview_active = true;
-        let data = Arc::clone(&self.data);
-        let task = cx.background_spawn(async move {
-            load_thumbnail(&data, &pid, Some(&ext), ThumbSize::Preview)
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.preview_active = false;
-                if this.loupe.version == version {
-                    this.loupe.preview = Some(result);
-                    cx.notify();
-                }
-                this.drive_preview(cx);
-            });
-        })
-        .detach();
-    }
-
     fn take_loupe_photo(&mut self) -> Loupe {
-        self.preview_pending = None;
+        self.previews.nearby.clear();
         let version = self.loupe.version.wrapping_add(1);
         std::mem::replace(
             &mut self.loupe,
@@ -481,7 +447,6 @@ impl PhotosPane {
         let photo = self.take_loupe_photo();
         if let Some(snapshot) = surface.exit_snapshot.upgrade() {
             *snapshot.borrow_mut() = Some(LoupeSnapshot {
-                title: photo.title(),
                 photo,
                 thumbnail,
                 scroll: self.loupe_details_scroll.handle.clone(),

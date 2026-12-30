@@ -226,9 +226,10 @@ sticker, so the owner picks the cover visually in Desktop Studio.
   the progress meter.
 - The
   [Cover Sheet](../../crates/w2g-studio-albums/src/cover/actions.rs)
-  loads and retains thumbnails only for the visible page and the saved cover,
-  with up to four concurrent loads. It discards results for earlier selections
-  and releases replaced GPU images.
+  prioritizes the saved cover and visible page, then preloads up to four
+  thumbnails from the next page. At most four loads run concurrently. The
+  sheet reuses pending and cached thumbnails only when the photo ID and
+  normalized CDN extension match. It releases replaced GPU images.
 
 ### Cover Sheet page
 

@@ -100,7 +100,7 @@ fn loupe_has_status(cx: &mut VisualTestContext, role: &str, label: &str) -> bool
 }
 
 #[gpui::test]
-fn loupe_keeps_its_accessible_name_and_filename_on_one_header(cx: &mut TestAppContext) {
+fn loupe_keeps_its_accessible_name_and_album_on_one_header(cx: &mut TestAppContext) {
     let _locale = locale::lock_component_locale_for_test();
     cx.update(|app| {
         app.set_global(w2g_studio_core::preferences::Style::default().with_language(Language::En));
@@ -109,9 +109,11 @@ fn loupe_keeps_its_accessible_name_and_filename_on_one_header(cx: &mut TestAppCo
     cx.simulate_accessibility_activation();
     let opener = open_first_tile(cx).unwrap();
     load_fixture_detail(&temp, &pane, cx).unwrap();
-    let filename = format!("{}.jpg", "long-fixture-name-".repeat(10));
+    let album = "Long fixture album ".repeat(12);
     pane.update(cx, |pane, cx| {
-        pane.loupe.detail.as_mut().unwrap().item.filename = Some(filename.clone());
+        let photo = &mut pane.loupe.detail.as_mut().unwrap().item;
+        photo.filename = Some("synthetic-preview.jpg".into());
+        photo.album_name = Some(album.clone());
         cx.notify();
     });
     let [close, well, _] = loupe_layout(cx).unwrap();
@@ -120,13 +122,40 @@ fn loupe_keeps_its_accessible_name_and_filename_on_one_header(cx: &mut TestAppCo
     let previous = cx.debug_bounds("kbd:←").unwrap();
     let rem = cx.update(|window, _| window.rem_size());
     assert!(title.top() >= dialog.top() && title.top() - dialog.top() < rem * 2.);
-    assert!(title.size.width > px(0.) && title.right() < previous.left());
+    let view_album = cx.debug_bounds("photos-loupe-album").unwrap();
+    assert!(title.size.width > px(0.) && title.right() < view_album.left());
+    assert!(view_album.right() < previous.left());
     assert!(title.top() <= close.center().y && close.center().y <= title.bottom());
     assert!(close.bottom() < well.top());
     assert!(loupe_has_status(cx, "Dialog", "Photo preview"));
-    assert!(loupe_has_status(cx, "Heading", &filename));
+    assert!(loupe_has_status(cx, "Heading", &album));
+    assert!(loupe_has_status(cx, "Button", "View album"));
+    assert!(!loupe_has_status(cx, "Heading", "synthetic-preview.jpg"));
     assert!(loupe_has_status(cx, "Button", "Previous (←)"));
     assert!(loupe_has_status(cx, "Button", "Next (→)"));
+    cx.simulate_mouse_move(title.center(), None, Modifiers::none());
+    crate::advance_motion(cx, 1_000);
+    let tree = cx.update(|window, app| {
+        window.draw(app).clear(app);
+        window.debug_a11y_tree_json().unwrap()
+    });
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    assert!(
+        !tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|node| node["aria"]["role"] == "Tooltip")
+    );
+    pane.update(cx, |pane, cx| {
+        pane.loupe.detail.as_mut().unwrap().item.album_name = Some("  ".into());
+        cx.notify();
+    });
+    loupe_layout(cx).unwrap();
+    assert!(loupe_has_status(cx, "Heading", "Photo preview"));
+    let disabled = cx.debug_bounds("photos-loupe-album").unwrap();
+    cx.simulate_click(disabled.center(), Modifiers::none());
+    assert_photo(&pane, cx, "100");
     cx.simulate_keystrokes("right");
     assert_photo(&pane, cx, "200");
     cx.simulate_keystrokes("escape");

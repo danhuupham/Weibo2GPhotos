@@ -2,12 +2,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct SyntheticThumbs {
     requests: AtomicUsize,
+    previews: std::sync::Mutex<Vec<String>>,
     png: Vec<u8>,
 }
 
 impl w2g_desktop::dashboard_cache::CdnFetcher for SyntheticThumbs {
-    fn fetch_bytes(&self, _: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
+    fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
         self.requests.fetch_add(1, Ordering::SeqCst);
+        if let Some((_, filename)) = url.split_once("/mw1024/") {
+            self.previews.lock().unwrap().push(filename.to_owned());
+        }
         Ok(self.png.clone())
     }
 }
@@ -28,10 +32,111 @@ fn synthetic_thumbnails(home: &tempfile::TempDir) -> (DesktopRuntime, Arc<Synthe
         .unwrap();
     let cdn = Arc::new(SyntheticThumbs {
         requests: AtomicUsize::new(0),
+        previews: Default::default(),
         png: png.into_inner(),
     });
     runtime.fixture_cdn = Some(Arc::<SyntheticThumbs>::clone(&cdn));
     (runtime, cdn)
+}
+
+#[gpui::test]
+fn loupe_preloads_nearby_images_across_pages_and_evicts_old_previews(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    seed_cleanup_pages(&home.path().join("state.sqlite3"), 47).unwrap();
+    let (runtime, cdn) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    cx.run_until_parked();
+    assert!(cdn.previews.lock().unwrap().is_empty());
+    let expected = pane.update_in(cx, |pane, window, cx| {
+        let items = pane.page_items();
+        let last = items.len() - 1;
+        let (uid, pid) = photo_key(&items[last]);
+        let [((_, next), _), ((_, second), _), ..] = pane.previews.next_row.as_slice() else {
+            panic!("gallery did not prepare the next page");
+        };
+        let expected = [&pid, next, &items[last - 1].pid, second].map(|id| format!("{id}.jpg"));
+        pane.open_photo(uid, pid, window, cx);
+        expected
+    });
+    cx.run_until_parked();
+    assert_eq!(*cdn.previews.lock().unwrap(), expected);
+    let first = pane.read_with(cx, |pane, _| {
+        Arc::downgrade(pane.loupe.preview.as_ref().unwrap().as_ref().unwrap())
+    });
+    cx.simulate_keystrokes("right");
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.filters.page, 2);
+        assert!(matches!(pane.loupe.preview, Some(Ok(_))));
+    });
+    assert_eq!(
+        cdn.previews.lock().unwrap().len(),
+        5,
+        "only one new neighbor"
+    );
+    for _ in 0..crate::previews::MAX_PREVIEWS {
+        cx.simulate_keystrokes("right");
+    }
+    assert!(
+        first.upgrade().is_none(),
+        "the oldest decoded preview was evicted"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(!pane.read_with(cx, |pane, _| pane.loupe_is_open()));
+}
+
+#[gpui::test]
+fn loupe_shows_the_completed_preview_when_a_page_turn_fails(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    seed_cleanup_pages(&home.path().join("state.sqlite3"), 24).unwrap();
+    let (runtime, cdn) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_resize(gpui::size(gpui::px(860.), gpui::px(760.)));
+    cx.run_until_parked();
+    let (release_preview, preview_gate) = async_channel::bounded(1);
+    let (fail_page, page_gate) = async_channel::bounded(1);
+    let current = pane.update_in(cx, |pane, window, cx| {
+        let key = photo_key(pane.page_items().last().unwrap());
+        pane.previews.fetch_gate = Some(preview_gate);
+        pane.page_gate = Some(page_gate);
+        pane.open_photo(key.0.clone(), key.1.clone(), window, cx);
+        key
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(LOUPE_PREVIEW_LOADING_SELECTOR).is_some());
+    cx.simulate_keystrokes("right");
+
+    // Finish the old photo while the destination page is still pending.
+    release_preview.try_send(()).unwrap();
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.loading && pane.loupe.pending_offset.is_some());
+        assert_eq!(pane.loupe.target.as_ref(), Some(&current));
+    });
+    assert_eq!(
+        *cdn.previews.lock().unwrap(),
+        [format!("{}.jpg", current.1)]
+    );
+    drop(fail_page);
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.error.as_deref(), Some("Fixture page read failed"));
+        assert!(!pane.loading && pane.page.is_none() && pane.loupe.pending_offset.is_none());
+        assert_eq!(pane.loupe.target.as_ref(), Some(&current));
+        assert!(pane.has_loupe_detail(&current.0, &current.1));
+        assert!(matches!(pane.loupe.preview, Some(Ok(_))));
+    });
+    assert!(cx.debug_bounds(LOUPE_PREVIEW_LOADING_SELECTOR).is_none());
+    assert!(cx.debug_bounds(LOUPE_IMAGE_SELECTOR).is_some());
+    assert_eq!(cdn.previews.lock().unwrap().len(), 1);
 }
 
 #[gpui::test]

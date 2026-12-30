@@ -98,10 +98,11 @@ impl PhotosPane {
             workspace_generation: 0,
             #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
             action_gate: None,
+            #[cfg(test)]
+            page_gate: None,
             busy: false,
             loupe: Loupe::default(),
-            preview_active: false,
-            preview_pending: None,
+            previews: Default::default(),
             focus: cx.focus_handle(),
             loupe_focus: cx.focus_handle(),
             gallery_scroll: ScrollHandle::new(),
@@ -232,6 +233,7 @@ impl PhotosPane {
         if refresh_choices {
             self.picker_choices = PickerChoices::Loading;
         }
+        self.previews.next_row.clear();
         self.query_id = self.query_id.wrapping_add(1);
         let query_id = self.query_id;
         self.loading = true;
@@ -242,7 +244,15 @@ impl PhotosPane {
         });
         let data = Arc::clone(&self.data);
         let filters = self.filters.clone();
+        #[cfg(test)]
+        let gate = self.page_gate.take();
         let task = cx.background_spawn(async move {
+            #[cfg(test)]
+            if let Some(gate) = gate
+                && gate.recv().await.is_err()
+            {
+                return (Err("Fixture page read failed".to_owned()), None);
+            }
             let result = data
                 .photos_blocking(&filters.query())
                 .map_err(|err| err.to_string());
@@ -305,6 +315,9 @@ impl PhotosPane {
                         this.error = Some(error);
                     }
                 }
+                // A failed turn leaves the old photo open. Its preview may have
+                // finished while the pending offset paused preview delivery.
+                this.queue_nearby_previews(cx);
                 cx.notify();
             });
         })

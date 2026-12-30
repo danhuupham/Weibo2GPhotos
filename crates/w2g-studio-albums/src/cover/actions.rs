@@ -1,4 +1,4 @@
-use super::{CoverNotice, FocusedCovers};
+use super::{CoverNotice, FocusedCovers, ThumbnailSource};
 use crate::{AlbumsPane, Confirmation, Stage, matches_query};
 use gpui::prelude::*;
 use gpui::{Context, Window};
@@ -119,11 +119,11 @@ impl AlbumsPane {
         let previous_state = self
             .covers
             .current()
-            .map(|album| (self.covers.page_slice(album).2, &album.cover_cell));
+            .map(|album| self.covers.thumbnail_window(album));
         let current_state = focus
             .targets()
             .find(|album| Some(album.start_year) == target)
-            .map(|album| (self.covers.page_slice(album).2, &album.cover_cell));
+            .map(|album| self.covers.thumbnail_window(album));
         let changed = previous_state != current_state;
         self.covers.focused = focus;
         self.covers.target = target;
@@ -182,22 +182,25 @@ impl AlbumsPane {
             .current()
             .into_iter()
             .flat_map(|album| {
-                // The queue pops from the end, so an off-page saved cover loads first.
-                self.covers
-                    .page_slice(album)
-                    .2
-                    .iter()
-                    .rev()
-                    .chain(&album.cover_cell)
+                let (saved, cells) = self.covers.thumbnail_window(album);
+                saved.into_iter().chain(cells)
             })
-            .filter(|cell| wanted.insert(cell.pid.clone()))
-            .filter(|cell| !matches!(self.covers.thumbnails.get(&cell.pid), Some(Some(_))))
-            .cloned()
+            .map(|cell| ThumbnailSource::new(&cell.pid, &cell.ext))
+            .filter(|source| wanted.insert(source.clone()))
+            .filter(|source| !matches!(self.covers.thumbnails.get(source), Some(Some(_))))
+            .filter(|source| !self.covers.thumbnails_running.contains_key(source))
             .collect();
+        // Pop the saved cover and visible tiles before the next page.
+        self.covers.thumbnail_queue.reverse();
+        for (source, generation) in &mut self.covers.thumbnails_running {
+            if wanted.contains(source) {
+                *generation = self.covers.tile_generation;
+            }
+        }
         for (_, image) in self
             .covers
             .thumbnails
-            .extract_if(|pid, image| image.is_none() || !wanted.contains(pid.as_str()))
+            .extract_if(|source, image| image.is_none() || !wanted.contains(source))
         {
             if let Some(image) = image {
                 cx.drop_image(image, None);
@@ -210,35 +213,37 @@ impl AlbumsPane {
         if !self.workspace_active || self.stage != Stage::Covers {
             return;
         }
-        while self.covers.thumbnails_running < 4 {
-            let Some(cell) = self.covers.thumbnail_queue.pop() else {
+        while self.covers.thumbnails_running.len() < 4 {
+            let Some(source) = self.covers.thumbnail_queue.pop() else {
                 break;
             };
-            self.fetch_thumbnail(cell, cx);
+            self.fetch_thumbnail(source, cx);
         }
     }
 
-    fn fetch_thumbnail(&mut self, cell: PickerCell, cx: &mut Context<'_, Self>) {
-        self.covers.thumbnails_running += 1;
-        let generation = self.covers.tile_generation;
+    fn fetch_thumbnail(&mut self, source: ThumbnailSource, cx: &mut Context<'_, Self>) {
+        self.covers
+            .thumbnails_running
+            .insert(source.clone(), self.covers.tile_generation);
         #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
         let stub = self.covers.thumbnail_stub.clone();
         let dashboard = self.covers.dashboard.clone();
         let task = cx.background_spawn(async move {
             #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
             if let Some(stub) = stub {
-                let result = stub(&cell.pid).ok_or_else(|| "offline thumbnail stub".to_owned());
-                return (cell.pid, result);
+                let result = stub(&source.pid).ok_or_else(|| "offline thumbnail stub".to_owned());
+                return (source, result);
             }
-            let result = load_thumbnail(&dashboard, &cell.pid, Some(&cell.ext), ThumbSize::Small);
-            (cell.pid, result)
+            let result =
+                load_thumbnail(&dashboard, &source.pid, Some(&source.ext), ThumbSize::Small);
+            (source, result)
         });
         cx.spawn(async move |this, cx| {
-            let (pid, result) = task.await;
+            let (source, result) = task.await;
             let _result = this.update(cx, |pane, cx| {
-                pane.covers.thumbnails_running -= 1;
-                if pane.covers.tile_generation == generation
-                    && let Some(Some(old)) = pane.covers.thumbnails.insert(pid, result.ok())
+                let generation = pane.covers.thumbnails_running.remove(&source);
+                if generation == Some(pane.covers.tile_generation)
+                    && let Some(Some(old)) = pane.covers.thumbnails.insert(source, result.ok())
                 {
                     cx.drop_image(old, None);
                 }

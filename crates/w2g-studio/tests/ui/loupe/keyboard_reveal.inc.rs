@@ -37,8 +37,8 @@ fn loupe_keyboard_reveals_clipped_copy_buttons_without_scrolling_visible_rows(
     });
     let scroll = pane.read_with(cx, |pane, _| pane.loupe_details_scroll.handle.clone());
     let initial_offset = scroll.offset();
-    // This offline fixture has no cover slot: Next, Close, then Open on Weibo.
-    cx.simulate_keystrokes("tab tab tab");
+    // This fixture has no cover slot: View album, Next, Close, then Open on Weibo.
+    cx.simulate_keystrokes("tab tab tab tab");
     assert_focus_after_reveal_frame(cx, &action);
     assert_detail_visible(cx, LOUPE_DETAILS_ACTIONS_SELECTOR).expect("rendered detail control");
     assert_eq!(
@@ -88,8 +88,8 @@ fn loupe_step_from_copy_keeps_escape_live_when_new_detail_is_missing(cx: &mut Te
         .map(|id| cx.debug_bounds(id).expect("compact Loupe navigation"));
     assert!(previous.right() < next.left() && next.right() < close.left());
     assert_eq!(previous.top(), next.top());
-    // Next, Close, Open on Weibo, then all three real Copy controls.
-    cx.simulate_keystrokes("tab tab tab tab tab tab");
+    // View album, Next, Close, Open on Weibo, then all three real Copy controls.
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab");
     assert_eq!(focused(cx).as_ref(), Some(&media_key));
     assert_detail_visible(cx, LOUPE_COPY_SELECTORS[2]).expect("rendered detail control");
     cx.simulate_keystrokes("left");
@@ -140,7 +140,7 @@ fn loupe_busy_cover_keeps_escape_and_tab_without_applying_a_cover(cx: &mut TestA
                 pane.loupe_details_scroll.actions[1].clone(),
             )
         });
-        cx.simulate_keystrokes("tab tab tab");
+        cx.simulate_keystrokes("tab tab tab tab");
         assert_eq!(focused(cx).as_ref(), Some(&cover));
         // Model the in-flight rendering transition, without activating the action.
         pane.update(cx, |pane, cx| {

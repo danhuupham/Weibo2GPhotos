@@ -141,8 +141,8 @@ fn photos_tiles_and_loupe_localize_status_without_changing_photo_keys(cx: &mut T
         });
     });
     for (language, known) in languages {
-        let values = photo_text_values(cx, language, Some("synthetic-preview.jpg"))
-            .expect("read rendered Loupe text");
+        let values =
+            photo_text_values(cx, language, Some("Album Alpha")).expect("read rendered Loupe text");
         let expected = format!("{known} · Album Alpha · 100");
         assert!(values.contains(&expected), "{values:?}");
         let (cover, label, caption) = if language == Language::Vi {

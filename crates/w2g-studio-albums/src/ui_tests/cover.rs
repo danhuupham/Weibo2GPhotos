@@ -1,3 +1,4 @@
+use crate::cover::ThumbnailSource;
 use crate::cover::grid::{
     COVER_PREVIEW_IMAGE_SELECTOR, CoverGrid, MAX_COVER_COLUMNS, MAX_COVER_TILE, MIN_COVER_TILE,
     cell_matches_saved_cover, cover_candidate_preview,

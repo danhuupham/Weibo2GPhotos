@@ -199,7 +199,7 @@ fn saved_cover_matches_exact_source_photo_when_media_key_is_shared(cx: &mut Test
         assert!(
             pane.covers
                 .thumbnails
-                .get("dup-pid-96")
+                .get(&ThumbnailSource::new("dup-pid-96", ".jpg"))
                 .is_some_and(Option::is_some)
         );
     });

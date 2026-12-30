@@ -72,7 +72,7 @@ impl PhotosPane {
                 }
             })
             // Kit derives the dialog name from a plain title. Fill the
-            // title and body slots together so the filename is the sole visible heading.
+            // title and body slots together so the album is the sole visible heading.
             .content(move |content, window, app| {
                 let Some(pane) = pane.upgrade() else {
                     return content;
@@ -109,7 +109,7 @@ impl PhotosPane {
         cx: &mut Context<'_, Self>,
     ) -> Stateful<Div> {
         let active = snapshot.is_none();
-        let title = snapshot.map_or_else(|| self.loupe.title(), |snapshot| snapshot.title.clone());
+        let photo = snapshot.map_or(&self.loupe, |snapshot| &snapshot.photo);
         let nav = [(-1, tr("Previous"), "←"), (1, tr("Next"), "→")];
         div()
             .id("photo-loupe")
@@ -128,29 +128,7 @@ impl PhotosPane {
                 h_flex()
                     .gap_2()
                     .flex_none()
-                    .child(
-                        div()
-                            .id("photos-loupe-title")
-                            .debug_selector(|| "photos-loupe-title".to_owned())
-                            .role(Role::Heading)
-                            .aria_label(title.clone())
-                            .when(active, |heading| {
-                                heading.tooltip({
-                                    let title = title.clone();
-                                    move |window, cx| {
-                                        gpui_component::tooltip::Tooltip::new(title.clone())
-                                            .build(window, cx)
-                                    }
-                                })
-                            })
-                            .flex_1()
-                            .min_w_0()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(gpui::relative(1.25))
-                            .truncate()
-                            .child(title),
-                    )
+                    .child(Self::loupe_heading(photo, active, cx))
                     .children(
                         nav.into_iter()
                             .enumerate()
@@ -187,6 +165,52 @@ impl PhotosPane {
                     ),
             )
             .child(self.loupe_body(snapshot, window, cx))
+    }
+
+    fn loupe_heading(photo: &Loupe, active: bool, cx: &Context<'_, Self>) -> Div {
+        let album = photo.album_name();
+        let title = SharedString::from(album.unwrap_or(tr("Photo preview")).to_owned());
+        let enabled =
+            active && photo.detail.is_some() && album.is_some() && photo.pending_offset.is_none();
+        let version = photo.version;
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .child(
+                div()
+                    .id("photos-loupe-title")
+                    .debug_selector(|| "photos-loupe-title".to_owned())
+                    .role(Role::Heading)
+                    .aria_label(title.clone())
+                    .min_w_0()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(gpui::relative(1.25))
+                    .truncate()
+                    .child(title),
+            )
+            .child(
+                Button::new("photos-loupe-album")
+                    .debug_selector(|| "photos-loupe-album".to_owned())
+                    .ghost()
+                    .icon(IconName::GalleryVerticalEnd)
+                    .label(tr("View album"))
+                    .disabled(!enabled)
+                    .tab_stop(enabled)
+                    .when(enabled, |button| {
+                        button.on_click(cx.listener(move |this, _, window, cx| {
+                            if this.loupe.version == version
+                                && this.loupe.pending_offset.is_none()
+                                && this.loupe_is_active(window, cx)
+                                && let Some(album) = this.loupe.album_name()
+                            {
+                                this.show_album(album.to_owned(), window, cx);
+                                this.focus.focus(window, cx);
+                            }
+                        }))
+                    }),
+            )
     }
 
     fn close_active_loupe(
@@ -245,10 +269,6 @@ impl PhotosPane {
                 cx,
             )
         };
-        let preview = photo
-            .preview
-            .as_ref()
-            .and_then(|result| result.as_ref().ok());
         let (loading_label, preview_error) = match (&photo.detail, &photo.preview) {
             (None, _) if photo.error.is_none() => (Some(tr("Loading photo details…")), None),
             (Some(_), None) => (Some(tr("Loading preview…")), None),
@@ -269,9 +289,8 @@ impl PhotosPane {
                     .flex()
                     .flex_col()
                     .child(loupe_media_well(
-                        preview,
+                        photo,
                         thumbnail,
-                        photo.version,
                         loading_label.is_some(),
                         step,
                         window,
@@ -384,7 +403,7 @@ impl PhotosPane {
                     .child(gpui::text!(format!(
                         "{} · {} · {}",
                         photo_status_label(&photo.status),
-                        photo.album_name.as_deref().unwrap_or(tr("Unassigned")),
+                        loupe.album_name().unwrap_or(tr("Unassigned")),
                         detail.screen_name.as_deref().unwrap_or(&photo.uid)
                     ))),
             )
@@ -450,15 +469,19 @@ impl PhotosPane {
 }
 
 fn loupe_media_well(
-    preview: Option<&Arc<gpui::RenderImage>>,
+    photo: &Loupe,
     thumbnail: Option<&Arc<gpui::RenderImage>>,
-    version: u64,
     loading: bool,
     step: SlideFadeSample,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let opacity = if preview.is_some() {
+    let preview = photo
+        .preview
+        .as_ref()
+        .and_then(|result| result.as_ref().ok());
+    let version = photo.version;
+    let opacity = if photo.fade_preview && preview.is_some() {
         motion::thumb_fade_opacity(gpui::ElementId::from(("loupe-hi-res", version)), window, cx)
     } else {
         1.
