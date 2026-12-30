@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Exercise recovery with disposable stand-ins for Cargo's build cache."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().with_name("ensure-linux-ort-cache.sh")
+
+
+class OrtCacheRecovery(unittest.TestCase):
+    def setUp(self):
+        fixture = tempfile.TemporaryDirectory()
+        self.addCleanup(fixture.cleanup)
+        self.root = Path(fixture.name)
+        self.target = self.root / "target"
+        self.cache = self.root / "ort-cache"
+        self.calls = self.root / "cargo-calls"
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        cargo = bin_dir / "cargo"
+        cargo.write_text('#!/bin/bash\nprintf "%s\\n" "$@" >> "$CALLS"\n')
+        cargo.chmod(0o700)
+        self.env = {
+            **os.environ,
+            "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+            "ORT_CACHE_DIR": str(self.cache),
+            "CARGO_TARGET_DIR": str(self.target),
+            "CALLS": str(self.calls),
+        }
+
+    def output(self, relative, library_dir, *, webgpu=False):
+        path = self.target / relative
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            "cargo:rustc-link-search=native=/usr/lib\n"
+            f"cargo:rustc-link-search=native={library_dir}\n"
+            "cargo:rustc-link-lib=static=onnxruntime\n"
+            + ("cargo:rustc-link-lib=webgpu_dawn\n" if webgpu else "")
+        )
+
+    def run_recovery(self, expect_clean):
+        subprocess.run(["bash", str(SCRIPT)], env=self.env, check=True)
+        expected = ["clean", "--locked", "-p", "ort-sys", "--target-dir", str(self.target)]
+        if expect_clean:
+            self.assertEqual(self.calls.read_text().splitlines(), expected)
+        else:
+            self.assertFalse(self.calls.exists())
+
+    def library_path(self, artifact):
+        digest = {
+            "cpu": "02aac0d3b4927026292088986d7a377c657c88761b1c068be217a67b35447678",
+            "webgpu": "28903773a7a8fcde725f3f599d406692e947a0c1356e3d39d6dae41d6452f959",
+        }[artifact]
+        return self.cache / "dfbin" / "x86_64-unknown-linux-gnu" / digest
+
+    def test_cold_cache_and_valid_archive_keep_cargo_artifacts(self):
+        self.run_recovery(False)
+        directory = self.library_path("cpu")
+        directory.mkdir(parents=True)
+        (directory / "libonnxruntime.a").write_bytes(b"archive fixture")
+        self.output("debug/build/ort-sys/abc/run/stdout", directory)
+        self.run_recovery(False)
+
+    def test_stale_legacy_and_new_layout_clean_once(self):
+        cpu, gpu = self.library_path("cpu"), self.library_path("webgpu")
+        cpu.mkdir(parents=True)
+        gpu.mkdir(parents=True)
+        (cpu / "libonnxruntime.a").touch()
+        self.output("debug/build/ort-sys-abc/output", cpu)
+        self.output("release/build/ort-sys/def/run/stdout", gpu)
+        self.run_recovery(True)
+        self.assertFalse(cpu.exists())
+        self.assertFalse(gpu.exists())
+
+    def test_present_cpu_does_not_mask_missing_webgpu(self):
+        cpu = self.library_path("cpu")
+        cpu.mkdir(parents=True)
+        (cpu / "libonnxruntime.a").write_bytes(b"archive fixture")
+        self.output("debug/build/ort-sys/abc/run/stdout", cpu)
+        gpu = self.library_path("webgpu")
+        gpu.mkdir(parents=True)
+        (gpu / "libonnxruntime.a").write_bytes(b"archive fixture")
+        self.output("release/build/ort-sys/def/run/stdout", gpu, webgpu=True)
+        self.run_recovery(True)
+        self.assertTrue(cpu.exists())
+        self.assertFalse(gpu.exists())
+
+    def test_old_absolute_archive_location_is_invalid(self):
+        previous = self.root / "old" / "dfbin" / "cpu"
+        previous.mkdir(parents=True)
+        (previous / "libonnxruntime.a").write_bytes(b"archive fixture")
+        self.output("debug/build/ort-sys/abc/run/stdout", previous)
+        self.run_recovery(True)
+        self.assertTrue((previous / "libonnxruntime.a").exists())
+
+    def test_valid_webgpu_pair_is_preserved(self):
+        directory = self.library_path("webgpu")
+        directory.mkdir(parents=True)
+        for filename in ("libonnxruntime.a", "libwebgpu_dawn.so"):
+            (directory / filename).write_bytes(b"archive fixture")
+        self.output("release/build/ort-sys/ab/run/stdout", directory, webgpu=True)
+        self.run_recovery(False)
+
+    def test_orphan_incomplete_archive_is_removed(self):
+        directory = self.library_path("cpu")
+        directory.mkdir(parents=True)
+        self.run_recovery(True)
+        self.assertFalse(directory.exists())
+
+    def test_orphan_webgpu_requires_dawn(self):
+        directory = self.library_path("webgpu")
+        directory.mkdir(parents=True)
+        (directory / "libonnxruntime.a").write_bytes(b"archive fixture")
+        self.run_recovery(True)
+        self.assertFalse(directory.exists())
+
+    def test_symlink_escape_is_rejected(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        marker = outside / "untouched"
+        marker.write_text("safe fixture")
+        directory = self.library_path("cpu")
+        directory.parent.mkdir(parents=True)
+        directory.symlink_to(outside, target_is_directory=True)
+        self.output("debug/build/ort-sys/ab/run/stdout", directory)
+        result = subprocess.run(["bash", str(SCRIPT)], env=self.env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(marker.exists())
+        self.assertFalse(self.calls.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

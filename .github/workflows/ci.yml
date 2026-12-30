@@ -248,7 +248,19 @@ jobs:
     steps:
       - *checkout
       - *rust
-      - *cargo-cache
+      - &configure-ort-cache
+        name: Set ONNX Runtime cache directory
+        run: echo "ORT_CACHE_DIR=$RUNNER_TEMP/w2g-ort-cache" >> "$GITHUB_ENV"
+      - &linux-cargo-cache
+        name: Cache Cargo artifacts and ONNX Runtime binaries
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v1-rust-ort
+          cache-bin: false
+          cache-directories: ${{ runner.temp }}/w2g-ort-cache
+      - &recover-ort-cache
+        name: Recover missing ONNX Runtime build artifacts
+        run: bash .github/scripts/ensure-linux-ort-cache.sh
       - name: Install native dependencies
         run: bash .github/scripts/ensure-linux-cli-dependencies.sh
       - name: Fetch and verify pinned YuNet model
@@ -283,7 +295,9 @@ jobs:
     steps:
       - *checkout
       - *rust
-      - *cargo-cache
+      - *configure-ort-cache
+      - *linux-cargo-cache
+      - *recover-ort-cache
       - name: Install native build and isolated X11 smoke dependencies
         run: |
           sudo apt-get update
@@ -325,7 +339,11 @@ jobs:
     steps:
       - *checkout
       - *rust
-      - *cargo-cache
+      - *configure-ort-cache
+      - *linux-cargo-cache
+      - *recover-ort-cache
+      - name: Check ONNX Runtime cache recovery
+        run: python3 -I -B .github/scripts/test-linux-ort-cache.py
       - name: Install cargo-deny
         uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
