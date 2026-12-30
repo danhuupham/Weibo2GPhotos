@@ -130,7 +130,9 @@ main-branch snapshot, download and verify the file manually as above.
 2. Stage the new verified download outside your live install. In Studio use
    **Quit** (on Windows, closing the window can leave the tray running).
    Stop active CLI, watcher and scheduled jobs normally before replacing files.
-3. Back up the existing app home separately and keep a copy of the current program.
+3. Back up the existing app home and any resolved external config/database paths,
+   including sidecars. Follow [storage and rollback guidance](design/storage-and-run-safety.md#rollback-to-a-previous-build).
+   Keep a copy of the current program.
    Copy only the shipped program files and notices into the original program
    directory. Retain the existing program path if shortcuts, services or login
    entries use it. **Never replace** `config.toml`, `state.sqlite3` and its sidecars,

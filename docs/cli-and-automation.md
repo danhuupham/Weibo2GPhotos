@@ -28,7 +28,8 @@ In Bash, replace `& $w2g` with `"$w2g"`, as in `"$w2g" sync --help`.
 Use the same app home throughout. Replace the fictional artist name `Aster Vale` and sample IDs
 with your own values.
 
-For an MCP-compatible assistant, [connect the installed executable over
+For an MCP-compatible assistant using a build newer than v0.1.0 with MCP support,
+[connect the installed executable over
 stdio](agent-integration.md) or export its public skills with
 `weibo2gphotos skills export <new-directory>`. Neither requires a source
 checkout. Direct CLI automation remains available independently.
@@ -36,6 +37,33 @@ checkout. Direct CLI automation remains available independently.
 Use `--json` for scripts or `--toon` for compact [TOON](https://toonformat.dev/)
 reports. Both have the same fields and exit codes. Choose one or neither;
 `app` accepts neither. Check the exit code even if you get a report.
+
+<details>
+<summary>All subcommands in this source version</summary>
+
+The executable `weibo2gphotos.exe` runs all subcommands directly (`app`, `mcp`, `skills`, `album`, `auth`, `config`, `inference`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
+
+</details>
+
+## Start and stop sync
+
+After [setting up a library](user-guide.md#set-up-in-desktop-studio) and
+[inspecting its plan](#inspect-one-album), use the saved album title in these
+examples. The following sync commands start live uploads.
+
+| Action | PowerShell |
+| :--- | :--- |
+| Sync one album | `& $w2g sync --album "Aster Vale"` |
+| Sync all albums in this terminal | `& $w2g sync` |
+| Sync all albums in Studio (Windows only) | `& $w2g sync --background` |
+| Inspect Studio, locks and runs | `& $w2g status` |
+| Open Studio in the tray (Windows only) | `& $w2g app --minimized` |
+| Stop the active Studio job | `& $w2g stop` |
+| Quit Studio | `& $w2g quit` |
+
+Use Ctrl+C to stop a foreground job in its terminal. For the installed
+version's complete command list, run `& $w2g --help`; run
+`& $w2g sync --help` for sync options.
 
 ## Inspect local state with small reports
 
@@ -153,6 +181,11 @@ takes a TOML value. Arrays and tables replace the entire field. Use
 
 ```powershell
 & $w2g config set runtime.cpu_threads=4 "metadata.mode='preserve'"
+```
+
+In builds with the new device picker (not v0.1.0), you can choose CPU explicitly:
+
+```powershell
 & $w2g config set "runtime.inference_device='cpu'"
 ```
 
@@ -164,7 +197,8 @@ in selection order. Use `--unset search_trash.collections` to clear the list.
 & $w2g config set --collection "Screenshots & recordings" --collection "Receipts"
 ```
 
-To check the processor independently of a library, use `inference list --json`
+In builds with the new device picker (not v0.1.0), check the processor
+independently of a library using `inference list --json`
 for individually selectable hardware, or run the bundled geometric test drawing
 through an existing, verified YuNet file. Neither command uses an account or
 downloads a model. Cached GPU runtime components may be initialized. These are

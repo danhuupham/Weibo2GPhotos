@@ -1,6 +1,6 @@
 # User guide
 
-[Windows setup](../README.md#get-started) ·
+[Windows setup](#set-up-in-desktop-studio) ·
 [Linux CLI](linux.md#headless-linux-x86_64) ·
 [Linux Studio](linux.md#build-linux-studio) ·
 [CLI & automation](cli-and-automation.md) ·
@@ -8,6 +8,64 @@
 [Album commands](#inspect-albums-and-photos) · [All docs](README.md)
 
 For CLI examples, [set `$w2g` once for your shell](cli-and-automation.md#run-the-examples).
+
+## Set up in Desktop Studio
+
+[Download and verify the app](distributions.md#install-a-verified-download)
+first. For an existing library, [back up and update in place](distributions.md#update-an-existing-installation);
+skip new-library setup and retain the same app home.
+
+### Choose a Windows library
+
+**New library:** There is no `config.example.toml` beside the single EXE,
+and you do not need to download one. Open Studio. Under **Settings** →
+**Storage & diagnostics**, confirm the app home before setting up accounts.
+Windows normally uses `%LOCALAPPDATA%\Weibo2GPhotos`. An explicit `--home`
+or `W2G_HOME` takes precedence; otherwise an existing `config.toml` or
+`state.sqlite3` in the working directory or
+[near the executable](design/operations.md#window-tray-and-job-lanes)
+can select a different home.
+
+To use the settings recommended in the [example](../config.example.toml), open
+**Settings** → **Photo defaults**, choose **All photos** and **Preserve
+original metadata**, then press **Ctrl+S**. Studio saves the choices to
+`config.toml` in your app home. Without explicit settings, the app uses
+`portrait` and `curate`; moving displaced duplicates to Trash is off by
+default.
+
+### Connect and sync one album
+
+> [!IMPORTANT]
+> A sync is not a byte-for-byte backup. Sync moves displaced duplicates to
+> Google Photos Trash only if `[safety].trash_displaced_duplicates` is enabled.
+> [Scheduled cleanup](design/operations.md#scheduled-jobs) has separate rules.
+
+For Linux, follow [Linux account setup](linux.md#set-up-linux-sync).
+On modern Windows, double-click the downloaded `weibo2gphotos.exe`;
+on older Windows, use `weibo2gphotos-studio.exe` from the compatibility ZIP.
+For a source checkout, see the [build instructions](../CONTRIBUTING.md#build-on-windows).
+
+1. **Connect accounts.** Open **Settings** → **Accounts** or click the service
+   statuses at the bottom of any workspace. On Windows, leave Weibo blank for
+   public posts in Visitor mode, or choose **Sign in with QR…**. Select
+   **Connect Google Photos…** and confirm the destination account. Windows
+   Credential Manager shares the Google credential across app homes for the
+   same Windows user. On Linux, first [mount credentials](linux.md#set-up-linux-sync),
+   then check the read-only account statuses. [Configured](#check-your-settings)
+   means the credentials passed local checks, not that the session is still valid.
+2. **Save a local profile.** Open **Albums** → **New**, enter a title and one
+   or more Weibo user IDs (UIDs), then choose **Save profile**. Each UID belongs
+   to one profile. [Look up a UID by name](#i-cant-find-an-account).
+3. **Link the destination.** Under **Albums** → **Profile**, paste an existing
+   Google Photos album ID. Choose **Review destination…** to check access
+   online, verify the title and ID, then confirm. To find, create or replace a
+   destination, use [`album bind`](cli-and-automation.md#bind-a-google-photos-destination).
+4. **Inspect the plan.** Select **Inspect plan** to review the saved sources,
+   destination and queue locally. It does not contact either service. The
+   optional **Check Weibo photos** action reads the first page of each source
+   online without uploading anything.
+5. **Sync one album.** Choose **Sync Album** to upload from the selected profile.
+   Open **Activity** to follow the job and **Issues** to review failures.
 
 ## Check your settings
 
@@ -160,8 +218,16 @@ Use the save button on the current page or **Ctrl+S** to apply its changes.
 | **Photo defaults** | Face filters, aspect ratios, favorites and metadata | `[screening]`, `[favorites]` and `[metadata]` |
 | **Duplicates** | Distance limits, UID overrides and whether to move replaced duplicates to Trash | `[phash]` and `[safety]` |
 | **Trash rules** | Collections, keyword rules, album filters and permissions for scheduled cleanup | `[search_trash]` |
-| **Performance** | Workers, memory, page delay and feed discovery | `[runtime]` and `[discovery]` |
+| **Performance** | Workers, memory, page delay, feed discovery and (newer builds) inference device | `[runtime]` and `[discovery]` |
 | **Albums** → **Profile** → **Screening and favorites** | Portrait filters and favorite rules for the selected album | Album overrides in `state.sqlite3` |
+
+In builds with the new device picker (added after v0.1.0), use **Performance**
+→ **Portrait screening device** to select Automatic, CPU or an available GPU.
+Save the choice. Automatic and unavailable-GPU fallbacks can use CPU; a saved
+unavailable GPU is retained. This affects only portrait screening. Check the
+actual effective backend with the
+[CLI diagnostics](cli-and-automation.md#edit-global-settings), not the selected
+preference alone.
 
 ### Set up Trash rules
 

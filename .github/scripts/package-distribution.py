@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from threading import Timer
 import tomllib
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -174,6 +175,58 @@ def smoke_inference(run, home, model, kind):
     return bool(devices) or auto_backend == "webgpu"
 
 
+def smoke_mcp(command, home, env, version, *, timeout=30):
+    """Verify the relocated host as a real, offline, newline-delimited stdio server."""
+    library = Path(home) / "uninitialized-mcp-library"
+    protocol = "2025-11-25"
+    with subprocess.Popen([*command, "--home", str(library), "mcp"], cwd=home, env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          encoding="utf-8") as child:
+        # Windows pipes cannot be polled with selectors. Bound the entire session,
+        # including a host which never replies or never exits when stdin closes.
+        deadline = Timer(timeout, child.kill)
+        deadline.start()
+
+        def send(message):
+            child.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+            child.stdin.flush()
+
+        def request(seq, method, params):
+            send({"id": seq, "method": method, "params": params})
+            line = child.stdout.readline(262144)
+            if not line.endswith("\n"):
+                raise ValueError(f"packaged MCP did not complete the {method} response")
+            reply = json.loads(line)
+            if (not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0" or reply.get("id") != seq
+                    or "error" in reply or not isinstance(reply.get("result"), dict)):
+                raise ValueError(f"packaged MCP returned an invalid response to {method}")
+            return reply["result"]
+
+        try:
+            hello = request(1, "initialize", {"protocolVersion": protocol, "capabilities": {},
+                                              "clientInfo": {"name": "package-smoke", "version": "1"}})
+            info = hello.get("serverInfo", {})
+            if hello.get("protocolVersion") != protocol or info.get("name") != "weibo2gphotos" or info.get("version") != version:
+                raise ValueError("packaged MCP negotiated the wrong server, version or protocol")
+            send({"method": "notifications/initialized"})
+            listed = request(2, "tools/list", {})
+            if sorted(item["name"] for item in listed["tools"]) != [
+                    "library_status", "list_albums", "preview_album_change", "read_skill", "sync_plan"]:
+                raise ValueError("packaged MCP did not advertise the offline tool set")
+            result = request(3, "tools/call", {"name": "library_status", "arguments": {}})
+            if result.get("isError") or result.get("structuredContent", {}).get("initialized") is not False:
+                raise ValueError("packaged MCP did not report an uninitialized library")
+            child.stdin.close()
+            if child.stdout.read(1) or child.wait() != 0 or library.exists():
+                raise ValueError("packaged MCP did not exit cleanly or changed the synthetic library")
+        finally:
+            deadline.cancel()
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+            deadline.join()
+
+
 def smoke(extracted, kind, version, model=None):
     windows = kind.startswith("windows")
     binary = extracted / ("weibo2gphotos.exe" if windows else "weibo2gphotos")
@@ -204,6 +257,8 @@ def smoke(extracted, kind, version, model=None):
         physical = (smoke_inference(run, home, model, kind)
                     if model is not None and kind != "windows-legacy" else False)
         if kind == "windows":
+            smoke_mcp([binary], home, env, version)
+            print("Finalized single Windows EXE: offline MCP initialize/list/read/EOF passed.")
             # Verify actual text in the smoke-tested EXE without relying on any
             # relative notice paths or a developer checkout at runtime.
             result = run("--licenses")

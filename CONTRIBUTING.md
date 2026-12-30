@@ -11,9 +11,8 @@ Use sample data and redact personal details.
 
 ## Prepare a change
 
-1. Build on [Windows](README.md#build) or
-   [Linux](docs/linux.md#headless-linux-x86_64). Enable
-   [Git hooks](README.md#run-checks) in a trusted checkout.
+1. Build on [Windows](#build-on-windows) or
+   [Linux](docs/linux.md#headless-linux-x86_64) and enable Git hooks in a trusted checkout.
 2. Start from current upstream `main` on a descriptive topic branch. Fork
    the repository if you do not have write access.
 3. Use synthetic data and temporary databases with mock providers. Add a
@@ -28,6 +27,40 @@ Exercise the affected user journey with a synthetic fixture, including
 relevant Cancel and error paths. Use a native build for window, tray and
 platform-specific behavior. Attach screenshots for visual changes when
 available, and distinguish simulated from native results.
+
+Enable Git hooks once per trusted checkout (check
+`git config --get core.hooksPath` first, and keep any existing delegating
+wrapper intact):
+
+```powershell
+git config core.hooksPath .githooks
+```
+
+Use [scoped checks](CONTRIBUTING.md#development-tools) while editing.
+Before pushing, run `cargo gate` for code changes or `cargo gate --docs-only`
+for documentation alone.
+
+### Build on Windows
+
+Building is optional. On **Windows**, install Git, Rust with the
+`x86_64-pc-windows-msvc` toolchain, Visual Studio Build Tools for C++ and the
+Windows SDK. In PowerShell:
+
+```powershell
+git clone https://github.com/danhuupham/Weibo2GPhotos.git
+cd Weibo2GPhotos
+```
+
+You can [try the demo](#offline-studio-demo) now. To build the modern
+Windows host with the same WebGPU/CPU choices as the distribution:
+
+```powershell
+cargo build --release --locked -p weibo2gphotos --features native-webgpu --bin weibo2gphotos
+```
+
+The executable is in `target/release`. Omit `--features native-webgpu` for a
+CPU-only developer build. See [distributions](docs/distributions.md) for the
+separate legacy Windows build and [Linux](docs/linux.md) for Linux build options.
 
 ## Development tools
 
@@ -119,6 +152,16 @@ without opening a window. The large scenario builds real rows and indexes,
 so allow several GB of free temporary disk space. Tests can pass a fixed UTC
 time to the [generator](crates/w2g-db/src/demo.rs) to reproduce dates.
 The launcher anchors activity to the current time to populate recent charts.
+
+If you already have a separate CLI home seeded with the normal demo, these
+read-only examples find **Aster Vale** and list the artist’s 19 uploaded photos.
+Use the [CLI setup](docs/cli-and-automation.md#run-the-examples) and point
+`$fixture` at that synthetic home, not your personal library:
+
+```powershell
+& $w2g --home "$fixture" album list --filter "Aster" --json
+& $w2g --home "$fixture" photo list --album "Aster Vale" --status uploaded --toon
+```
 
 ### Measure large-library reads
 

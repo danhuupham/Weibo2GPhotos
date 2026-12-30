@@ -133,6 +133,89 @@ class Packages(unittest.TestCase):
         self.assertIn("windows-legacy", result.stdout)
 
 
+class McpPackageSmoke(unittest.TestCase):
+    # Synthetic process, not a substitute for the finalized-EXE check in the Windows job.
+    SERVER = """
+import json, sys
+from pathlib import Path
+mode = sys.argv[1]
+assert sys.argv[-1] == "mcp" and sys.argv[-3] == "--home"
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "initialize":
+        protocol = request["params"]["protocolVersion"]
+        value = {"protocolVersion": protocol, "serverInfo": {"name": "weibo2gphotos", "version": "1.2.10"}}
+    elif method == "notifications/initialized":
+        initialized = True
+        continue
+    elif method == "tools/list":
+        assert initialized
+        names = ["library_status", "list_albums", "sync_plan", "read_skill", "preview_album_change"]
+        if mode == "unsafe":
+            names.append("apply_album_change")
+        value = {"tools": [{"name": name} for name in names]}
+    else:
+        assert method == "tools/call" and request["params"] == {"name": "library_status", "arguments": {}}
+        value = {"structuredContent": {"initialized": False}}
+        if mode == "writes":
+            Path(sys.argv[-2]).mkdir()
+    if mode == "silent":
+        continue
+    print(json.dumps({"jsonrpc":"2.0", "id":request["id"], "result":value}), flush=True)
+sys.exit(3 if mode == "bad-eof" else 0)
+"""
+
+    def test_modern_windows_gate_requires_the_relocated_exe_to_speak_mcp(self):
+        with tempfile.TemporaryDirectory() as folder:
+            extracted = Path(folder)
+            (extracted / "weibo2gphotos.exe").write_bytes(b"finalized fixture")
+            # A help-only host satisfied all of the previous release smoke checks.
+            notices = ""
+            for relative in (Path("LICENSE"), dist.DAWN_LICENSE):
+                path = extracted / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("synthetic notice", encoding="utf-8")
+                notices += f"===== {relative.as_posix()} =====\nsynthetic notice\n"
+
+            def ordinary(args, **kwargs):
+                if args[-1] == "--version":
+                    return subprocess.CompletedProcess(args, 0, "weibo2gphotos 1.2.10", "")
+                if args[-1] == "--licenses":
+                    return subprocess.CompletedProcess(args, 0, notices, "")
+                if args[-1].startswith("--not-a-"):
+                    return subprocess.CompletedProcess(args, 2, "", "parse error")
+                return subprocess.CompletedProcess(args, 0, "", "")
+
+            def reject_silent_host(command, home, env, version):
+                self.assertEqual(len(command), 1)
+                host = Path(command[0])
+                self.assertEqual(host.parent, Path(home) / "program")
+                self.assertEqual(list(host.parent.iterdir()), [host])
+                self.assertEqual(host.read_bytes(), b"finalized fixture")
+                self.assertEqual(env["W2G_HOME"], home)
+                self.assertEqual(version, "1.2.10")
+                raise ValueError("no stdio handshake")
+
+            with (patch.dict(os.environ, {"SystemRoot": folder}),
+                  patch.object(dist.subprocess, "run", side_effect=ordinary),
+                  patch.object(dist, "smoke_mcp", create=True, side_effect=reject_silent_host),
+                  self.assertRaisesRegex(ValueError, "no stdio handshake")):
+                dist.smoke(extracted, "windows", "1.2.10")
+
+    def test_redirected_stdio_rejects_silent_unsafe_writing_and_unclean_hosts(self):
+        for mode in ("good", "silent", "unsafe", "writes", "bad-eof"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+                command = [os.sys.executable, "-I", "-B", "-c", self.SERVER, mode]
+                env = {"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" else {}
+                if mode == "good":
+                    dist.smoke_mcp(command, Path(folder), env, "1.2.10")
+                else:
+                    with self.assertRaises((ValueError, BrokenPipeError)):
+                        dist.smoke_mcp(command, Path(folder), env, "1.2.10",
+                                       timeout=1 if mode == "silent" else 15)
+
+
 class InferenceSmoke(unittest.TestCase):
     def fixture(self, root, devices, *, silently_cpu=False, wrong_gpu=False, anonymous_auto=False):
         def run(*args):

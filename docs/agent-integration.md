@@ -1,8 +1,10 @@
 # Use an AI assistant with the installed app
 
-The assistant runs in your own MCP client, not inside Studio. If `weibo2gphotos mcp --help` is available in your version, the installed
-executable can serve local tools over standard input and output. You do not need a source checkout, Rust, a second server executable,
-an API key for Weibo2GPhotos, or a network listener. Your chosen AI client
+The assistant runs in your own MCP client, not inside Studio. These commands
+were added after the v0.1.0 release. If `weibo2gphotos mcp --help` is available
+in your build, the installed executable can serve local tools over standard
+input and output. You do not need a source checkout, Rust, a second server
+executable, an API key for Weibo2GPhotos, or a network listener. Your chosen AI client
 may have its own account or model requirements.
 
 ## Connect a local client

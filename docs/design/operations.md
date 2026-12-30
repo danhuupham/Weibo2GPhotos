@@ -549,8 +549,21 @@ hides the records it draws over.
 
 ### Measuring peak upload rates
 
-The [README](../../README.md#upload-performance) reports rolling peaks from one
-library, not the running average in the progress log. For each distinct
+In December 2026, one Windows library tracked **1,710,720 uploaded photos
+(6.04 TB)**, including **150,843 Live Photos** with embedded video. Its
+fastest minute averaged **12.5 photos per second**.
+
+| Rolling window | Most photos uploaded | Average in that window |
+| :--- | ---: | ---: |
+| 60 seconds | 750 | 12.5 photos/s |
+| 5 minutes | 2,400 | 8.0 photos/s |
+| 1 hour | 12,840 | 3.57 photos/s |
+
+The busiest minute by size was a different window: **3.65 GB in 60 seconds
+(60.8 MB/s)** across 539 photos. These peaks from local upload history
+measure completed batches, not network bandwidth or Google storage usage.
+
+These are rolling peaks, not the running average in the progress log. For each distinct
 `photos.uploaded_ms` timestamp, count rows in the window ending at that time,
 excluding the start and including the end. Keep the largest count for each
 window length and divide by its duration in seconds. For the peak by size,
