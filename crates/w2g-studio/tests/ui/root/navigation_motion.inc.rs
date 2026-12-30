@@ -9,6 +9,37 @@ const WORKSPACE_VISITS: [(&str, Workspace, &str); 6] = [
     ("1", Workspace::Dashboard, "kbd:1"),
 ];
 
+#[gpui::test]
+fn hover_icons_play_once_without_moving_focus_or_controls(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let runtime = fixture_runtime(home.path());
+    let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+    for (width, height) in [(1280., 720.), (960., 560.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        advance_motion(cx, 1200);
+        let focus = cx.update(|window, app| window.focused(app));
+        for selector in ["kbd:6", "refresh-studio", "kbd:2", "studio-theme"] {
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            cx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(advance_motion(cx, 65) > 0, "no entry: {selector}");
+            assert!(advance_motion(cx, 65) > 0, "no motion: {selector}");
+            assert_eq!(cx.debug_bounds(selector), Some(bounds));
+            assert_eq!(cx.update(|window, app| window.focused(app)), focus);
+            advance_motion(cx, 600);
+            assert_motion_idle(cx);
+        }
+        assert_eq!(
+            studio.read_with(cx, |root, _| root.page),
+            Workspace::Dashboard
+        );
+    }
+    click(cx, "kbd:2");
+    assert_eq!(studio.read_with(cx, |root, _| root.page), Workspace::Photos);
+}
+
 // The cue changes width, so query its bounds only after painting this frame.
 fn cue_alpha(cx: &mut gpui::VisualTestContext) -> f32 {
     cx.update(|window, app| window.draw(app).clear(app));

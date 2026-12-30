@@ -17,7 +17,7 @@ use std::time::Duration;
 use w2g_desktop::types::{AppStateDto, ConnectionStatus};
 use w2g_studio_core::input::{content_viewport, number};
 use w2g_studio_core::locale::{message, tr};
-use w2g_studio_core::motion::{self, MotionOffset};
+use w2g_studio_core::motion::{self, HoverIcon, HoverIconExt as _, MotionOffset};
 use w2g_studio_core::route::{SettingsSection as Section, StudioRoute, Workspace};
 use w2g_studio_core::theme::{
     card_hover_surface, card_surface, eyebrow, muted_on_tint, numeric_font_in, paint_scope,
@@ -29,6 +29,7 @@ impl DashboardPane {
         &self,
         width: gpui::Pixels,
         blocked: bool,
+        window: &mut Window,
         on_open_accounts: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> StatusBar {
@@ -66,7 +67,6 @@ impl DashboardPane {
             .ghost()
             .xsmall()
             .disabled(blocked)
-            .tooltip(tr("Credential status on this device"))
             .on_click(on_open_accounts);
         if let Some(app) = &self.app {
             let mut services = h_flex()
@@ -103,21 +103,23 @@ impl DashboardPane {
                 });
             }
             let summary = connection_summary(app);
+            let (arrow, hover) =
+                HoverIcon::from(IconName::ChevronRight).bind("studio-accounts", window, cx);
+            let hint = tr("Credential status on this device");
             accounts = accounts
-                .accessibility_label(format!(
-                    "{}: {summary}",
-                    tr("Credential status on this device")
-                ))
-                .when(tiny, |button| {
-                    button.tooltip(format!(
-                        "{}\n{summary}",
-                        tr("Credential status on this device")
-                    ))
+                .accessibility_label(format!("{hint}: {summary}"))
+                .icon_tooltip(if tiny {
+                    format!("{hint}\n{summary}")
+                } else {
+                    hint.to_owned()
                 })
+                .on_hover(hover)
                 .child(services)
-                .child(Icon::new(IconName::ChevronRight).size_3());
+                .child(arrow.size_3());
         } else {
-            accounts = accounts.label(tr("Checking Studio status…"));
+            accounts = accounts
+                .label(tr("Checking Studio status…"))
+                .tooltip(tr("Credential status on this device"));
         }
         StatusBar::new()
             .bg(w2g_studio_core::theme::rail_surface(cx))
@@ -357,24 +359,24 @@ fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) ->
     let accounts_detail = connection_summary(app);
     let albums_btn = Button::new("dashboard-open-album-library")
         .when(accounts_ready, ButtonVariants::primary)
-        .icon(IconName::FolderOpen)
         .label(tr("Open album library"))
         .debug_selector(|| "dashboard-open-album-library".to_owned())
         .on_click(move |_, _, cx| {
             entity.update(cx, |_, cx| {
                 cx.emit(StudioRoute::Workspace(Workspace::Albums));
             });
-        });
+        })
+        .hover_icon(IconName::FolderOpen);
     let accounts_btn = Button::new("setup-connections")
         .when(!accounts_ready, ButtonVariants::primary)
-        .icon(IconName::Network)
         .label(tr("Check accounts"))
         .debug_selector(|| "dashboard-check-connections".to_owned())
         .on_click(move |_, _, cx| {
             setup.update(cx, |_, cx| {
                 cx.emit(StudioRoute::Settings(Section::Connections));
             });
-        });
+        })
+        .hover_icon(IconName::Network);
     GroupBox::new()
         .fill()
         .id("dashboard-library-setup")

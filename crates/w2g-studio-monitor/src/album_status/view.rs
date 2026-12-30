@@ -11,6 +11,7 @@ use gpui_component::{
 };
 use w2g_studio_core::{
     locale::{message, tr},
+    motion::HoverIconExt as _,
     route::{StudioRoute, Workspace},
     theme::{self, shortcut_hint},
 };
@@ -133,11 +134,11 @@ impl AlbumStatusPane {
                 panel.child(
                     div().flex().justify_center().pb_4().child(
                         Button::new("status-open-library")
-                            .icon(IconName::FolderOpen)
                             .label(tr("Open Albums"))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(StudioRoute::Workspace(Workspace::Albums));
-                            })),
+                            }))
+                            .hover_icon(IconName::FolderOpen),
                     ),
                 )
             })
@@ -231,11 +232,11 @@ impl AlbumStatusPane {
                         )
                         .child(
                             Button::new("open-album-photos")
-                                .icon(IconName::GalleryVerticalEnd)
                                 .label(tr("View Photos"))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(StudioRoute::PhotosAlbum(photos_name.clone()));
-                                })),
+                                }))
+                                .hover_icon(IconName::GalleryVerticalEnd),
                         )
                         .child(Button::new("open-album").label(tr("Open album")).on_click(
                             cx.listener(move |_, _, _, cx| {

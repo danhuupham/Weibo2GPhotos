@@ -8,6 +8,7 @@ use w2g_studio_core::diagnostics::{
     DIAGNOSTICS_DISCLOSURE, copy_diagnostics_button, diagnostics_clipboard,
 };
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion::HoverIconExt as _;
 use w2g_studio_core::notices::NoticeSource;
 
 impl SettingsPane {
@@ -71,7 +72,8 @@ impl SettingsPane {
                                             cx,
                                         );
                                     }
-                                })),
+                                }))
+                                .hover_icon(IconName::Copy),
                         ),
                     ),
             )
@@ -102,14 +104,14 @@ fn local_path(label: &str, id: &'static str, path: Option<&str>, cx: &App) -> Di
                 )
                 .child(
                     Button::new(gpui::SharedString::from(format!("copy-path-{id}")))
-                        .icon(IconName::Copy)
                         .label(tr("Copy"))
                         .accessibility_label(message("Copy {}", &[&label]))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                 copy_path.clone(),
                             ));
-                        }),
+                        })
+                        .hover_icon(IconName::Copy),
                 ),
         )
     } else {

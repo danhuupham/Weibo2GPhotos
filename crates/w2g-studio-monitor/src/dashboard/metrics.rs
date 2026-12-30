@@ -14,7 +14,7 @@ use std::cmp::Reverse;
 use w2g_db::queries::{OverviewSummary, UploadBucket, upload_step_minutes, upload_window_minutes};
 use w2g_studio_core::input::number;
 use w2g_studio_core::locale::{message, tr};
-use w2g_studio_core::motion::{self, MotionOffset};
+use w2g_studio_core::motion::{self, HoverIcon, MotionOffset};
 use w2g_studio_core::route::{PHOTO_STATUSES, StudioRoute, Workspace};
 use w2g_studio_core::theme::{
     card_hover_surface, card_surface, muted_on_tint, numeric_font_in, recessed_well_surface,
@@ -332,6 +332,7 @@ pub(super) fn summary_cards(
                 )
             });
             let (title, value_row) = metric_display(label, counts, badge, &detail, placeholder, cx);
+            let (icon, animate_icon) = HoverIcon::from(icon).bind(id, window, cx);
             let content = v_flex()
                 .w_full()
                 .min_w_0()
@@ -375,7 +376,8 @@ pub(super) fn summary_cards(
             }
             let card = route_control(&entity, id.into(), title, route, cx)
                 .when(summary.is_some() && !cx.reduce_motion(), |card| {
-                    card.on_hover(cx.listener(move |pane, inside: &bool, _, cx| {
+                    card.on_hover(cx.listener(move |pane, inside: &bool, window, cx| {
+                        animate_icon(inside, window, cx);
                         if *inside || pane.hovered_metric == Some(ix) {
                             pane.hovered_metric = inside.then_some(ix);
                             cx.notify();
@@ -421,7 +423,7 @@ fn source_accounts(count: i64) -> String {
 
 fn metric_heading(
     label: &'static str,
-    icon: IconName,
+    icon: Icon,
     color: gpui::Hsla,
     compact: bool,
     cx: &App,
@@ -439,7 +441,7 @@ fn metric_heading(
                 .justify_center()
                 .rounded_md()
                 .bg(color.opacity(0.14))
-                .child(Icon::new(icon).size_4().text_color(color)),
+                .child(icon.size_4().text_color(color)),
         )
         .child(div().flex_1().min_w_0().child(label))
         .child(
@@ -658,9 +660,12 @@ pub(super) fn photo_status(
                     let share = status_share(count, total);
                     let status = status_label(key);
                     let formatted = number(count);
+                    let id = SharedString::from(format!("photo-status-{key}"));
+                    let (chevron, animate_icon) =
+                        HoverIcon::from(IconName::ChevronRight).bind(id.clone(), window, cx);
                     route_control(
                         entity,
-                        format!("photo-status-{key}").into(),
+                        id,
                         format!("{status}: {formatted} ({share})"),
                         StudioRoute::PhotosStatus(key.into()),
                         cx,
@@ -672,7 +677,8 @@ pub(super) fn photo_status(
                         row.when(hovered.and_then(|state| state.slice) == Some(ix), |row| {
                             row.bg(card_hover_surface(cx))
                         })
-                        .on_hover(move |inside, _, cx| {
+                        .on_hover(move |inside, window, cx| {
+                            animate_icon(inside, window, cx);
                             hover.update(cx, |hover, cx| {
                                 if *inside || hover.legend.as_ref() == Some(&key) {
                                     hover.legend = inside.then(|| key.clone());
@@ -722,11 +728,7 @@ pub(super) fn photo_status(
                             .child(share),
                         cx,
                     ))
-                    .child(
-                        Icon::new(IconName::ChevronRight)
-                            .size_3()
-                            .text_color(cx.theme().muted_foreground),
-                    )
+                    .child(chevron.size_3().text_color(cx.theme().muted_foreground))
                 })),
         )
 }

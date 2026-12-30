@@ -9,6 +9,7 @@ use gpui_component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_component::{ActiveTheme as _, IconName};
 use w2g_studio_core::input::studio_input;
 use w2g_studio_core::locale::tr;
+use w2g_studio_core::motion::HoverIconExt as _;
 use w2g_studio_core::theme::{card_hover_surface, card_surface, empty_state, section_title};
 
 fn profile_section(id: &'static str, cx: &gpui::App) -> GroupBox {
@@ -176,7 +177,7 @@ impl AlbumsPane {
                         pane.request_destination(Destination::New, window, cx);
                     },
                 )
-                .icon(IconName::Plus),
+                .hover_icon(IconName::Plus),
             ),
         )
     }

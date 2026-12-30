@@ -89,14 +89,14 @@ directory; only synthetic seeds belong in `fuzz/seeds/`.
 ## Offline Studio demo
 
 Run these commands from the checkout on a
-[supported Studio build](README.md#development). The first build may need to
-download Rust dependencies.
+[supported Studio platform](README.md#get-started). The default scenario is
+`normal`. The first build may need to download Rust dependencies.
 
 ```sh
-cargo xtask demo normal
+cargo xtask demo
 cargo xtask demo edge --size 960x560
 cargo xtask demo errors --size 1280x720
-cargo xtask demo normal --check
+cargo xtask demo --check
 ```
 
 | Scenario | Albums | Photos | What to check |

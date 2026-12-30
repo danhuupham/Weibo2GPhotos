@@ -1,6 +1,6 @@
 # CLI, modes and automation
 
-[Project home](../README.md) ·
+[Project home](../README.md) · [Run the examples](#run-the-examples) ·
 [Small local reports](#inspect-local-state-with-small-reports) ·
 [Bind a destination](#bind-a-google-photos-destination) ·
 [Inspect one album](#inspect-one-album) ·
@@ -10,46 +10,65 @@
 [Schedules & startup](#configure-schedules-and-windows-startup-from-the-cli) ·
 [All docs](README.md)
 
-## Inspect local state with small reports
+## Run the examples
 
-Use `--toon` for compact reports (`--json` for parsers). For development, point
-`--home` at an existing isolated synthetic library, without overrides to real
-database or config paths. Start with totals; request details only as needed:
+On **Windows**, [build the CLI](../README.md#build) and set `$w2g` once per
+PowerShell session from the repository root:
 
 ```powershell
-$fixture = "<isolated synthetic home>"
-weibo2gphotos --home "$fixture" stats --toon
-# Only run the follow-up commands you need.
-weibo2gphotos --home "$fixture" status --toon
-weibo2gphotos --home "$fixture" album list --filter "Album" --limit 5 --toon
-weibo2gphotos --home "$fixture" photo list --album "Album" --status pending --limit 5 --brief --toon
-weibo2gphotos --home "$fixture" photo show --uid 1000000001 --pid "PHOTO_PID" --toon
-weibo2gphotos --home "$fixture" sync --plan --album "Album" --toon
+$w2g = './target/release/weibo2gphotos.exe'
+& $w2g --help
 ```
 
-Replace sample names and IDs with fixture values. `photo list --brief` returns
-only `uid`, `pid` and `status` per photo, keeping filters and pagination (including
-totals). Omit it for full rows. `--limit 5` means five photos per page; read the
-returned totals before fetching another page. Use `sync --plan`, not `--dry-run`, for local-only
-inspection; a dry run can use the network and save discovery state.
+On **Linux**, [set `w2g` and `W2G_HOME`](linux.md#install-or-build-the-linux-cli).
+In Bash, replace `& $w2g` with `"$w2g"`, as in `"$w2g" sync --help`.
+Use the same app home throughout. Replace `Event Archive` and sample IDs
+with your own values.
+
+Use `--json` for scripts or `--toon` for compact [TOON](https://toonformat.dev/)
+reports. Both have the same fields and exit codes. Choose one or neither;
+`app` accepts neither. Check the exit code even if you get a report.
+
+## Inspect local state with small reports
+
+For development, set `$fixture` to an existing synthetic library, not a real
+config or database. In Bash, use `fixture='/path/to/fixture'`. Start with
+totals and request only the details you need:
+
+```powershell
+$fixture = '<isolated synthetic home>'
+& $w2g --home "$fixture" stats --toon
+& $w2g --home "$fixture" status --toon
+& $w2g --home "$fixture" album list --filter "Event" --limit 5 --toon
+& $w2g --home "$fixture" photo list --album "Event Archive" --status pending --limit 5 --brief --toon
+& $w2g --home "$fixture" photo show --uid 1000000001 --pid "PHOTO_PID" --toon
+& $w2g --home "$fixture" sync --plan --album "Event Archive" --toon
+```
+
+`photo list --brief` returns only `uid`, `pid` and `status` per photo. Filters,
+pagination and totals stay the same. `--limit 5` returns up to five photos per
+page. Use [`sync --plan`](#inspect-one-album), not `sync --dry-run`, to stay offline.
 
 ## Bind a Google Photos destination
 
-For a saved profile without a primary destination, open **Albums** → **Profile**
-in Studio. Paste the ID of an existing Google Photos album, choose **Review
-destination…**, check the ID and title, then confirm. Studio checks access
-online before saving the link locally. Use the CLI below to find an ID, create
-an album or replace an existing binding.
+**In Studio**, open **Albums** → **Profile** for an unbound profile. Paste a
+Google Photos album ID, choose **Review destination…** to check access online,
+verify the ID and title, then confirm.
 
-Keep the same app home and album name for the following steps. In PowerShell,
-`$w2g` points to `weibo2gphotos.exe`; on Linux, use `"$w2g"` in place of
-`& $w2g`.
+**In the CLI**, [set up your shell](#run-the-examples). If you need a new local
+profile, [look up the UID](user-guide.md#i-cant-find-an-account) and save it first.
+Skip this command for an existing profile: it replaces the entire source list.
+
+```powershell
+& $w2g album set --name "Event Archive" --uids 1000000001
+```
+
+For the saved profile:
 
 1. Inspect the saved binding and exact-title candidates in Google Photos
    without changing them:
 
    ```powershell
-   $w2g = './target/release/weibo2gphotos.exe'
    & $w2g album bind --name "Event Archive" --json
    ```
 
@@ -82,70 +101,59 @@ Keep the same app home and album name for the following steps. In PowerShell,
 
 ## Inspect one album
 
-**Inspect the plan without running anything.** In Studio, choose **Inspect
-sync plan** in the Quick launcher for all sources, or **Inspect plan** in an
-album for that saved profile. The equivalent CLI commands are:
+| Check | Network and side effects |
+| :--- | :--- |
+| **Inspect plan** in an album, **Inspect sync plan** in Quick Launcher (all sources), or `sync --plan` | Local only. Reads no credentials, starts no job and leaves the queue unchanged. |
+| **Albums** → **Check Weibo photos** | Reads the first Weibo wall page per saved source. Counts tracked, untracked and missing photo IDs. Can refresh the session, but does not screen, queue or contact Google Photos. |
+| `sync --dry-run` | Contacts Weibo and tests screening. Can save discovery progress and [pending photos](design/storage-and-run-safety.md#the-queue) **for a later live upload**. The `uploaded` count is an estimate; nothing is uploaded to Google Photos. |
 
-```console
-weibo2gphotos sync --plan
-weibo2gphotos sync --plan --album "Event Archive" --wall-pages 1 --json
-weibo2gphotos sync --plan --uids "100,200" --album "Event Archive" --toon
+Inspect one album, all profiles or one explicit UID:
+
+```powershell
+& $w2g sync --plan --album "Event Archive"
+& $w2g sync --plan
+& $w2g sync --plan --album "Event Archive" --uids 1000000001 --wall-pages 1 --json
 ```
 
-The plan reads local state only: it does not read provider credentials, start a
-job, update the queue or verify remote access. Local album numbers and saved
-Google album IDs are shown separately. Pending counts are a snapshot, not a
-prediction. Missing or conflicting bindings block remote writes; a saved ID
-must still pass the access check at execution. JSON and TOON
-use the discriminator `kind: "sync_run_plan"`; these reports are not
-execution receipts.
-With explicit `--uids`, the request targets one local album. For UIDs
-already saved under an album, name that same album. UIDs saved under different
-albums require separate explicit-UID runs, or select the albums themselves.
-An omitted `--album` targets `Weibo Photos`; it does not silently relocate
-an existing UID to that album. The plan reports the image-wall page ceiling
-(the CLI default and `--wall-pages 0` mean no explicit cap). This is not
-the number of pages that discovery will find.
+With `--uids`, name the one album those UIDs belong to. Omitting `--album`
+with `--uids` targets `Weibo Photos`; it never moves a saved UID. For sources
+in different albums, select the albums or run separate commands. `--wall-pages`
+sets a ceiling per account, not a prediction. Omit it or use `0` for no cap.
 
-For a quick source check in Studio, select a saved profile under **Albums** and
-choose **Check Weibo photos**. Studio reads the first Weibo wall page per saved
-source and counts tracked, untracked and missing photo IDs. This can refresh
-the Weibo session. It does not screen photos, add pending items or contact
-Google Photos.
-
-Use `sync --dry-run` only to test screening. It contacts Weibo and can save
-discovery progress and [pending photos](design/storage-and-run-safety.md#the-queue)
-in `state.sqlite3`. A later live sync can upload those photos. The `uploaded`
-count estimates uploads without writing to Google Photos.
+A plan (`kind: "sync_run_plan"` in JSON and TOON) shows local album numbers,
+saved Google album IDs and current pending counts separately. It does not verify
+remote access. Missing or conflicting bindings block writes; a saved ID still
+needs an online access check at sync time.
 
 ## Edit global settings
 
-`config show` displays saved settings with defaults for omitted fields. It
-can include private album names, UIDs and search terms. It does not show the
-normalized runtime configuration: for example, a repeated collection is
-listed as saved but selected only once at runtime. `config collections`
-lists all accepted choices.
+`config show` includes defaults for omitted fields and may show private album
+names, UIDs and search terms. It lists repeated collections as saved, even
+though each is used only once at runtime. `config collections` lists valid names.
 
 ```powershell
 & $w2g config show
 & $w2g config collections
-& $w2g config set runtime.cpu_threads=4 'metadata.mode="preserve"'
-& $w2g config set --collection "Screenshots & recordings" --collection "Receipts"
 ```
 
-`config set` validates and saves all changes together. Each `section.key=value`
-takes a TOML value. Arrays and tables replace the entire field. Use
-`--unset section.key` to restore its default. All three commands support
-`--json` and `--toon`.
-
-Use `--collection` only with names from `config collections`. Repeating it
-replaces the entire saved list, drops any old unsupported entries and keeps
-each selected name once, in selection order. To clear the list, use
-`--unset search_trash.collections` instead. Changes can affect the next
-scheduled cleanup.
-
 `config set`, `schedule set` and `photo set-cover` save locally as soon as they
-succeed. They reject `--dry-run` without saving anything.
+succeed. They reject `--dry-run`. Run only the change you intend.
+
+`config set` validates and saves all assignments together. Each `section.key=value`
+takes a TOML value. Arrays and tables replace the entire field. Use
+`--unset section.key` to restore its default.
+
+```powershell
+& $w2g config set runtime.cpu_threads=4 "metadata.mode='preserve'"
+```
+
+`--collection` replaces the **entire** list and can affect the next scheduled
+cleanup. Use names from `config collections`. Repeated names are kept once,
+in selection order. Use `--unset search_trash.collections` to clear the list.
+
+```powershell
+& $w2g config set --collection "Screenshots & recordings" --collection "Receipts"
+```
 
 ## Choose a photo screening mode
 
@@ -201,23 +209,35 @@ Trash without an explicit setting. Older queued moves stay pending.
 
 Set each
 [search query and its album scope](design/configuration-and-profiles.md#trash-targets-and-scoping)
-in `[search_trash.keywords]`. Run `weibo2gphotos schedule show` to verify the
+in `[search_trash.keywords]`. Run `& $w2g schedule show` to verify the
 [cleanup mode and scope](design/operations.md#scheduled-jobs).
 
 ## Use Studio workflows from the CLI
 
-```bash
-"$w2g" dashboard --hours 24 --json
-"$w2g" issues --json
-"$w2g" album cover-candidates --album "My album" --json
-"$w2g" photo preview --uid 1000000001 --pid PHOTO_ID --file preview.jpg --json
-"$w2g" watch check --json
+Read local dashboard totals, issues and ranked cover candidates:
+
+```powershell
+& $w2g dashboard --hours 24 --json
+& $w2g issues --json
+& $w2g album cover-candidates --album "Event Archive" --json
+```
+
+`photo preview` downloads one image from the Weibo CDN without overwriting an
+existing file. Use `photo set-cover` to save a choice locally, then `set-covers`
+to apply it in Google Photos.
+
+```powershell
+& $w2g photo preview --uid 1000000001 --pid "PHOTO_PID" --file preview.jpg --json
 ```
 
 `watch check` reads the chronological Weibo feed without enqueuing, uploading,
 or advancing its saved watermark. If the report says `seeded_only` or did not
 reach the watermark, it is not a complete survey of unseen posts. It needs a
 personal Weibo cookie and at least one configured account.
+
+```powershell
+& $w2g watch check --json
+```
 
 `watch run --apply` is a foreground service: it detects posts and can upload
 them to Google Photos. It needs both credentials, uses the configured watch
@@ -227,30 +247,24 @@ line. The watcher pauses on invalid settings until the configuration is fixed.
 Do not launch it alongside Studio for the same database. To start the live
 watcher, run it separately; stop it with Ctrl+C or SIGTERM:
 
-```bash
-"$w2g" watch run --apply --json
+```powershell
+& $w2g watch run --apply --json
 ```
 
-`dashboard`, `issues`, and `album cover-candidates` read local SQLite state. The
-shortlist returns ranked photo IDs for each album target, not credentials.
-`photo preview` fetches one image from the Weibo CDN and never overwrites an
-existing file. Use `photo set-cover` to record a choice, then `set-covers` to
-apply it through Google Photos.
-
 To search a profile's own posts in Visitor mode, use
-`find-uid --uid <uid> --search-posts <kw,...>`. Use `--post-limit` to cap the
-number of posts scanned.
+`& $w2g find-uid --uid 1000000001 --search-posts "keyword"`. Add `--post-limit`
+to cap the number of posts scanned.
 
 ## Configure schedules and Windows startup from the CLI
 
-```bash
-"$w2g" schedule show --json
+```powershell
+& $w2g schedule show --json
 ```
 
 To enable scheduled sync at 08:00 and 18:30, change the saved settings:
 
-```bash
-"$w2g" schedule set --sync on --sync-at 08:00,18:30 --json
+```powershell
+& $w2g schedule set --sync on --sync-at "08:00,18:30" --json
 ```
 
 Only the selected settings change; surrounding TOML comments are kept. Enabling
@@ -286,7 +300,6 @@ on Linux, or stop it through your service manager.
 On Windows only, inspect login startup from PowerShell:
 
 ```powershell
-$w2g = './target/release/weibo2gphotos.exe'
 & $w2g startup status --json
 ```
 

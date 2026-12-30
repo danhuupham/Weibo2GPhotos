@@ -22,7 +22,7 @@ use w2g_studio_core::input::{
     studio_input_with_inert,
 };
 use w2g_studio_core::locale::{message, tr};
-use w2g_studio_core::motion::{self, MotionOffset};
+use w2g_studio_core::motion::{self, HoverIconExt as _, MotionOffset};
 use w2g_studio_core::theme::{
     card_hover_surface, card_surface, empty_state, media_selection_mark, numeric_font_in,
     recessed_well_surface,
@@ -789,16 +789,16 @@ impl PhotosPane {
                             Button::new("photos-retry")
                                 .debug_selector(|| "photos-retry".to_owned())
                                 .accessibility_label(tr("Retry thumbnails"))
-                                .when_else(
-                                    compact_pager || selecting,
-                                    |button| {
+                                .on_click(cx.listener(|this, _, _, cx| this.retry_thumbnails(cx)))
+                                .map(|button| {
+                                    if compact_pager || selecting {
                                         button
-                                            .icon(IconName::RefreshCw)
-                                            .tooltip(tr("Retry thumbnails"))
-                                    },
-                                    |button| button.label(tr("Retry thumbnails")),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| this.retry_thumbnails(cx))),
+                                            .icon_tooltip(tr("Retry thumbnails"))
+                                            .hover_icon(IconName::RefreshCw)
+                                    } else {
+                                        button.label(tr("Retry thumbnails")).into_any_element()
+                                    }
+                                }),
                         )
                     }),
             )

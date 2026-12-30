@@ -9,6 +9,7 @@ use gpui_component::skeleton::Skeleton;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _};
 use w2g_studio_core::input::{number, studio_input};
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion::HoverIconExt as _;
 use w2g_studio_core::theme::{rail_surface, section_title};
 
 impl AlbumsPane {
@@ -95,12 +96,12 @@ impl AlbumsPane {
                                 pane.request_destination(Destination::New, window, cx);
                             },
                         )
-                        .icon(IconName::Plus)
                         .small()
                         .when(!self.writing, |button| {
                             button.track_focus(&self.save_focus.new_profile)
                         })
-                        .debug_selector(|| "add-album".into()),
+                        .debug_selector(|| "add-album".into())
+                        .hover_icon(IconName::Plus),
                     ),
             )
             .child(search_input)

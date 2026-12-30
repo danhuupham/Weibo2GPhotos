@@ -1,6 +1,7 @@
 //! Studio motion policies and paint-only travel shared by the shell and workspaces.
 //! Sample during render with a stable, window-local identity per animated value.
 
+mod icon;
 mod offset;
 mod rail;
 mod theme_transition;
@@ -21,6 +22,7 @@ use gpui_base::{
 use gpui_component::{ActiveTheme as _, ElementExt as _};
 use w2g_desktop::types::{AppStateDto, LiveWatchState};
 
+pub use icon::{HoverIcon, HoverIconExt};
 pub use offset::{MotionOffset, offset};
 pub use rail::{RailIndicator, RailSlots};
 pub use theme_transition::{ThemeTransitionState, theme_crossfade_veil};

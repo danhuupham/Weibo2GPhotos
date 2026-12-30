@@ -38,15 +38,19 @@ w2g="$PWD/target/release/weibo2gphotos"
 ort_setup="$PWD/.github/requirements/install-linux-ort.py"
 ```
 
-Keep the database, configuration and logs in a writable directory that persists
-between runs. Do not share one state directory between active Windows and Linux
-processes. Commands such as help and local auth status do not load face
-screening. For a new library, run the block below from the source checkout or
-the directory where you extracted the archive. If you already have a library,
-use its app home and leave its config in place.
+### Choose a Linux library
+
+Keep the app home in a writable, persistent directory. Never share it between
+active Windows and Linux processes.
+
+**Existing library:** Export `W2G_HOME` pointing to your app home. Keep your
+configuration and skip the setup block.
+
+**New library:** Run this from the checkout or the directory where you extracted
+the archive. Help and local credential checks do not load face screening.
 
 ```bash
-export W2G_HOME="$HOME/.local/share/weibo2gphotos"
+export W2G_HOME="${W2G_HOME:-$HOME/.local/share/weibo2gphotos}"
 mkdir -p -- "$W2G_HOME"
 if [ ! -e "$W2G_HOME/config.toml" ] && [ ! -e "$W2G_HOME/state.sqlite3" ]; then
   example="$(dirname -- "$w2g")/config.example.toml"
@@ -90,18 +94,16 @@ mounted them, not through `auth set`, `auth qr-login`, `auth google-login` or
 
 Choose [screening](cli-and-automation.md#choose-a-photo-screening-mode) and
 [metadata](cli-and-automation.md#choose-a-photo-metadata-mode) in the app home's
-`config.toml`. Save the source accounts, inspect the Google Photos destination,
-then
-[explicitly bind the destination](cli-and-automation.md#bind-a-google-photos-destination)
-before starting a live sync:
+`config.toml`. [Save the profile and bind its Google Photos destination](cli-and-automation.md#bind-a-google-photos-destination).
+In Bash, use `"$w2g"` instead of `& $w2g`. Replace `Event Archive` with the
+saved album title and check the plan locally:
 
 ```bash
-"$w2g" album set --name "Event Archive" --uids 123456
-"$w2g" album bind --name "Event Archive" --json
+"$w2g" sync --plan --album "Event Archive"
 ```
 
-Run live sync in the foreground or under a service manager. Stop it with Ctrl+C
-or SIGTERM. For recurring jobs, use
+When ready to upload, run `"$w2g" sync --album "Event Archive"` in the foreground
+or under a service manager. Stop it with Ctrl+C or SIGTERM. For recurring jobs, use
 [the schedule CLI](cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli).
 Give the service the same app home and runtime environment as your shell.
 
@@ -118,26 +120,28 @@ sudo apt-get install git build-essential pkg-config libssl-dev libfontconfig1-de
 git clone https://github.com/danhuupham/Weibo2GPhotos.git
 cd Weibo2GPhotos
 cargo build --locked -p weibo2gphotos --features gpui-studio
+w2g="$PWD/target/debug/weibo2gphotos"
+ort_setup="$PWD/.github/requirements/install-linux-ort.py"
 ```
 
 Use the same app home, configuration and
-[read-only credential files](#set-up-linux-sync) as the Linux CLI. Set
-`W2G_HOME` to the existing app home, or follow the
-[new library setup](#install-or-build-the-linux-cli) with
-`w2g="$PWD/target/debug/weibo2gphotos"`. Run Studio in the foreground:
+[read-only credential files](#set-up-linux-sync) as the Linux CLI. Export
+`W2G_HOME` for your existing library or follow the
+[new library setup](#choose-a-linux-library) with the variables above.
+Run Studio in the foreground:
 
 ```bash
-./target/debug/weibo2gphotos --home "$W2G_HOME" app
+"$w2g" app
 ```
 
-The sibling `weibo2gphotos-studio` takes the same `--home` option without `app`.
+The sibling `weibo2gphotos-studio` uses the same app home without `app`.
 **Settings** → **Accounts** shows mounted credential status; rotate the files
 outside the app and restart. Do not run Studio, the foreground scheduler and a
 standalone watcher on the same state at the same time.
 
-From a second terminal, with the same app-home path, `status --json` (after the
-database has been initialized) shows Studio state and `quit --json` closes
-Studio. There is no Linux tray, `--minimized`, Windows login startup, or
+In a second terminal, set the same `w2g` and `W2G_HOME`. After the database
+is initialized, `"$w2g" status --json` shows Studio state and `"$w2g" quit`
+closes Studio. There is no Linux tray, `--minimized`, Windows login startup, or
 `sync --background`; use the foreground CLI on headless hosts.
 
 The [native Linux smoke](../.github/scripts/smoke-linux-studio.sh) checks a

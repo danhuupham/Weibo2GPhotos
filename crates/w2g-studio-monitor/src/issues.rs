@@ -23,7 +23,7 @@ use w2g_db::{DbError, FailureClass, FailuresPayload, ReadOnlyDb};
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_desktop::types::{ActiveJobDto, AppStateDto, JobKind};
 use w2g_studio_core::{
-    motion,
+    motion::{self, HoverIconExt as _},
     route::StudioRoute,
     theme::{card_surface, empty_state as themed_empty_state, paint_scope},
 };
@@ -262,11 +262,6 @@ impl IssuesPane {
                     .accessibility_id(selector.clone())
                     .accessibility_label(label)
                     .w_full()
-                    .icon(if open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
                     .child(category)
                     .child(note(counts).flex_none().whitespace_nowrap())
                     .debug_selector(move || selector)
@@ -275,6 +270,11 @@ impl IssuesPane {
                             toggle(&mut pane.expanded_groups, group_key.clone());
                             cx.notify();
                         });
+                    })
+                    .hover_icon(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
                     }),
             )
             .child(motion::reveal_vertical(

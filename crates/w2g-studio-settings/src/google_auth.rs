@@ -24,7 +24,7 @@ use w2g_gphotos::error::RpcError;
 use w2g_desktop::runtime::GoogleAccountDecision;
 use w2g_studio_core::input::secret_input;
 use w2g_studio_core::locale::{message, tr};
-use w2g_studio_core::motion;
+use w2g_studio_core::motion::{self, HoverIconExt as _};
 
 /// Exchange and verification abstraction so UI integration tests can drive every state offline.
 pub(super) trait GoogleAuthDriver: Send + Sync {
@@ -230,9 +230,9 @@ fn render_input_body(
     let secondary_bg = cx.theme().secondary;
     let open_signin_btn = Button::new("google-auth-open-signin")
         .debug_selector(|| "google-auth-open-signin".to_owned())
-        .icon(IconName::ExternalLink)
         .label(tr("Open Google sign-in"))
-        .on_click(|_, _, cx| cx.open_url(EMBEDDED_SETUP_URL));
+        .on_click(|_, _, cx| cx.open_url(EMBEDDED_SETUP_URL))
+        .hover_icon(IconName::ExternalLink);
 
     let token_field = secret_input(
         token_input,

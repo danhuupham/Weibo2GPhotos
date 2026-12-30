@@ -5,22 +5,24 @@ use gpui::{Context, Div, FontWeight, Role, Window, div, point, px};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{Disableable as _, IconName, Selectable as _, Sizable as _, h_flex};
 use w2g_studio_core::locale::{message, tr};
-use w2g_studio_core::motion::{self, MotionOffset};
+use w2g_studio_core::motion::{self, HoverIcon, HoverIconExt as _, MotionOffset};
 use w2g_sync::maint::photo_actions::PhotoActionKind;
 
 // These four Lucide icons are outside Kit's default component bundle.
-fn action_icon(kind: PhotoActionKind) -> Option<gpui_component::Icon> {
+fn action_icon(kind: PhotoActionKind) -> Option<HoverIcon> {
     use gpui::AssetSource as _;
     use gpui_kit_assets::IconName as Asset;
     gpui_kit_assets::icon_assets!(PhotoActions, [Trash, Archive, ArchiveRestore, RotateCcw]);
-    let icon = match kind {
-        PhotoActionKind::Trash => Asset::Trash,
-        PhotoActionKind::Archive => Asset::Archive,
-        PhotoActionKind::Unarchive => Asset::ArchiveRestore,
-        PhotoActionKind::Restore => Asset::RotateCcw,
+    let glyph = |asset: Asset| {
+        let svg = PhotoActions.load(&asset.path()).ok()??;
+        Some(gpui_component::Icon::empty().data(&svg))
     };
-    let svg = PhotoActions.load(&icon.path()).ok()??;
-    Some(gpui_component::Icon::empty().data(&svg))
+    Some(match kind {
+        PhotoActionKind::Trash => HoverIcon::tilt(glyph(Asset::Trash)?, -8.),
+        PhotoActionKind::Archive => HoverIcon::vertical(glyph(Asset::Archive)?, true),
+        PhotoActionKind::Unarchive => HoverIcon::vertical(glyph(Asset::ArchiveRestore)?, false),
+        PhotoActionKind::Restore => HoverIcon::tilt(glyph(Asset::RotateCcw)?, -35.),
+    })
 }
 
 #[derive(Clone, Copy, Default)]
@@ -129,9 +131,8 @@ impl PhotosPane {
         let clear = Button::new("photos-clear")
             .small()
             .ghost()
-            .icon(IconName::Close)
             .accessibility_label(tr("Clear selection"))
-            .tooltip(tr("Clear selection"))
+            .icon_tooltip(tr("Clear selection"))
             .debug_selector(|| "photos-clear".to_owned())
             .disabled(!can_clear)
             .when(can_clear, |el| {
@@ -143,7 +144,8 @@ impl PhotosPane {
                     this.focus.focus(window, cx);
                     cx.notify();
                 }))
-            });
+            })
+            .hover_icon(IconName::Close);
         h_flex()
             .debug_selector(|| "photos-selection-bar".to_owned())
             .flex_none()
@@ -241,17 +243,8 @@ impl PhotosPane {
                     .small()
                     .compact()
                     .when(kind == Trash, |button| button.danger().outline())
-                    .map(|button| {
-                        if (available_rem < 40. || (compact && !page_only))
-                            && let Some(icon) = action_icon(kind)
-                        {
-                            button.icon(icon)
-                        } else {
-                            button.label(label)
-                        }
-                    })
                     .accessibility_label(scope.clone())
-                    .tooltip(if eligible == 0 {
+                    .icon_tooltip(if eligible == 0 {
                         tr("Select an uploaded photo on this page.").to_owned()
                     } else if page_only {
                         format!(
@@ -269,6 +262,15 @@ impl PhotosPane {
                                 this.request_action(kind, window, cx);
                             }
                         }))
+                    })
+                    .map(|button| {
+                        if (available_rem < 40. || (compact && !page_only))
+                            && let Some(icon) = action_icon(kind)
+                        {
+                            button.hover_icon(icon)
+                        } else {
+                            button.label(label).into_any_element()
+                        }
                     }),
             );
         }

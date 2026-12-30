@@ -513,6 +513,12 @@ Refresh does not restart the transition. Spring indicators follow the active
 row in the main and Settings sidebars. Issue details can reverse direction
 mid-reveal. Kit owns tab indicators, switches, sheets and loading feedback.
 
+Hovering a workspace row or an enabled action button plays one short gesture
+on its icon. For example, Settings turns one gear tooth, Refresh turns once,
+and navigation arrows move in their direction. Only the SVG moves: the label,
+focus ring and pointer target stay put. Holding the pointer still does not
+repeat the gesture. Disabled buttons and status indicators do not start one.
+
 Entrances are bounded to the visible page: at most 20 photo or cover tiles,
 16 list rows, 12 launcher results and eight Activity sections stagger in.
 Decoded thumbnails fade in without another fetch. Selection actions use a

@@ -4,6 +4,7 @@ use gpui::{ClipboardItem, Context, Div, Role, Stateful, Window, div, px};
 use gpui_component::{ActiveTheme as _, IconName};
 use w2g_studio_core::input::studio_input;
 use w2g_studio_core::locale::tr;
+use w2g_studio_core::motion::HoverIconExt as _;
 use w2g_studio_core::theme::eyebrow;
 
 impl AlbumsPane {
@@ -79,7 +80,7 @@ impl AlbumsPane {
                                     cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
                                 },
                             )
-                            .icon(IconName::Copy),
+                            .hover_icon(IconName::Copy),
                         )
                     }),
             )

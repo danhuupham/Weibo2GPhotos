@@ -13,6 +13,7 @@ use gpui_component::{
 
 use crate::{
     locale::{message, tr},
+    motion::HoverIconExt as _,
     route::Workspace,
     theme::language,
 };
@@ -509,24 +510,27 @@ impl Notice {
             let target = target.clone();
             let flag = Rc::clone(&action_visible);
             let visible = projection_visible(&flag, window, cx);
-            Button::new(gpui::SharedString::from(format!(
-                "dismiss-studio-notice-{key}"
-            )))
-            .track_focus(&action_focus)
-            .icon(gpui_component::IconName::Close)
-            .tooltip(tr("Dismiss"))
-            .accessibility_label(tr("Dismiss"))
-            .disabled(!visible)
-            .when(visible, |button| {
-                button.debug_selector(move || format!("dismiss-studio-notice-{key}"))
-            })
-            .on_click(move |_, window, cx| {
-                // A stale action from an exiting toast cannot clear a
-                // later receipt from the same source.
-                if projection_visible(&flag, window, cx) {
-                    let _ = target.update(cx, |notices, cx| notices.dismiss(source, window, cx));
-                }
-            })
+            let id = gpui::SharedString::from(format!("dismiss-studio-notice-{key}"));
+            let (icon, hover) = crate::motion::HoverIcon::from(gpui_component::IconName::Close)
+                .bind(id.clone(), window, cx);
+            Button::new(id)
+                .track_focus(&action_focus)
+                .icon(icon)
+                .on_hover(hover)
+                .icon_tooltip(tr("Dismiss"))
+                .accessibility_label(tr("Dismiss"))
+                .disabled(!visible)
+                .when(visible, |button| {
+                    button.debug_selector(move || format!("dismiss-studio-notice-{key}"))
+                })
+                .on_click(move |_, window, cx| {
+                    // A stale action from an exiting toast cannot clear a
+                    // later receipt from the same source.
+                    if projection_visible(&flag, window, cx) {
+                        let _ =
+                            target.update(cx, |notices, cx| notices.dismiss(source, window, cx));
+                    }
+                })
         });
         self.mounted = Some(Projection {
             visible,

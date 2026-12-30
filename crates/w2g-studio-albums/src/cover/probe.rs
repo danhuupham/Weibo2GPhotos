@@ -9,6 +9,7 @@ use gpui_component::{Disableable as _, IconName, Sizable as _};
 use w2g_core::credentials::credential_generation;
 use w2g_desktop::runtime::DestinationProbeResult as ResultKind;
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion::HoverIconExt as _;
 
 const FRESH_FOR: Duration = Duration::from_secs(300);
 const MAX_CACHED: usize = 32;
@@ -209,7 +210,7 @@ impl AlbumsPane {
         cx.notify();
     }
 
-    pub(super) fn probe_button(&self, cx: &mut Context<'_, Self>) -> Option<Button> {
+    pub(super) fn probe_button(&self, cx: &mut Context<'_, Self>) -> Option<gpui::AnyElement> {
         let key = self.probe_key()?;
         let probe = &self.covers.probe;
         let hint = probe.observations.get(&key).map_or_else(
@@ -223,17 +224,17 @@ impl AlbumsPane {
         );
         Some(
             Button::new("recheck-google-destination")
-                .icon(IconName::RefreshCw)
                 .ghost()
                 .small()
                 .accessibility_label(tr("Check Google Photos again"))
-                .tooltip(hint)
+                .icon_tooltip(hint)
                 .disabled(
                     self.covers.loading
                         || probe.active.is_some()
                         || probe.cooling_down(Instant::now()),
                 )
-                .on_click(cx.listener(|pane, _, _, cx| pane.recheck_destination(cx))),
+                .on_click(cx.listener(|pane, _, _, cx| pane.recheck_destination(cx)))
+                .hover_icon(IconName::RefreshCw),
         )
     }
 }

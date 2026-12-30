@@ -12,7 +12,7 @@ use w2g_studio_core::{
     diagnostics::{DIAGNOSTICS_DISCLOSURE, copy_diagnostics_button, diagnostics_clipboard},
     input::content_viewport,
     locale::tr,
-    motion,
+    motion::{self, HoverIconExt as _},
     route::{SettingsSection as Section, StudioRoute, Workspace},
     theme,
 };
@@ -228,10 +228,9 @@ impl StudioRoot {
         icon: IconName,
         route: StudioRoute,
         cx: &Context<'_, Self>,
-    ) -> Button {
+    ) -> gpui::AnyElement {
         let label = tr(key);
         Button::new(key)
-            .icon(icon)
             .label(label)
             .debug_selector(move || format!("activity-route-{label}"))
             .on_click(cx.listener(move |root, _, window, cx| {
@@ -239,6 +238,7 @@ impl StudioRoot {
                 root.close_activity(window, cx);
                 root.navigate_from(route.clone(), previous, window, cx);
             }))
+            .hover_icon(icon)
     }
 
     fn activity_diagnostics(&self, cx: &Context<'_, Self>) -> Div {
@@ -253,16 +253,17 @@ impl StudioRoot {
                     root.copied_activity = true;
                     cx.notify();
                 }
-            }));
+            }))
+            .hover_icon(IconName::Copy);
         let refresh = Button::new("retry-status")
-            .icon(IconName::RefreshCw)
             .debug_selector(|| "retry-activity-status".into())
             .label(tr("Refresh status"))
             .on_click(cx.listener(|root, _, _, cx| {
                 root.copied_activity = false;
                 root.dashboard.update(cx, DashboardPane::reload);
                 cx.notify();
-            }));
+            }))
+            .hover_icon(IconName::RefreshCw);
         v_flex()
             .w_full()
             .gap_2()
