@@ -77,15 +77,13 @@ fn validate(change: &AlbumChange) -> Result<(), AppError> {
             // One value denotes exactly one UID; never expand CSV or silently deduplicate.
             if uids.is_empty()
                 || uids.len() > 32
-                || uids.iter().enumerate().any(|(i, uid)| {
-                    uid.is_empty()
-                        || uid.len() > 32
-                        || !uid.bytes().all(|c| c.is_ascii_digit())
-                        || uids[..i].contains(uid)
-                })
+                || uids
+                    .iter()
+                    .enumerate()
+                    .any(|(i, uid)| !super::valid_agent_uid(uid) || uids[..i].contains(uid))
             {
                 return Err(invalid(
-                    "Provide 1–32 distinct numeric Weibo UIDs as strings.",
+                    "Provide 1–32 distinct positive numeric Weibo UIDs as strings.",
                 ));
             }
             name

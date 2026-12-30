@@ -37,6 +37,11 @@ pub use self::args::{
 };
 use self::dispatch::dispatch_with_io;
 
+/// The protocol bounds its selectors; the provider owns what constitutes a real UID.
+fn valid_agent_uid(value: &str) -> bool {
+    value.len() <= 32 && w2g_weibo::is_positive_decimal_uid(value)
+}
+
 /// Top-level `Weibo2GPhotos` Desktop Studio and CLI.
 #[derive(Debug, Parser)]
 #[command(

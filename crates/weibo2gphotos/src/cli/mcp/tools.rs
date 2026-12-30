@@ -19,7 +19,7 @@ use w2g_weibo::{
 
 use super::{Server, ToolFailure, VERSION, read_doc, tool};
 use crate::{
-    cli::{OutputFormat, agent_albums, commands},
+    cli::{OutputFormat, agent_albums, commands, valid_agent_uid},
     error::AppError,
 };
 
@@ -123,10 +123,6 @@ fn bounded(s: &str, max: usize) -> bool {
     !s.is_empty() && s.trim() == s && s.len() <= max && !s.chars().any(char::is_control)
 }
 
-fn uid(value: &str) -> bool {
-    bounded(value, 32) && value.bytes().all(|b| b.is_ascii_digit())
-}
-
 impl Server {
     pub(super) fn tools(&self) -> Vec<Tool> {
         let mut result = vec![
@@ -198,7 +194,7 @@ impl Server {
                         (Some(name), None)
                     }
                     Scope::Uid { uid: value, album }
-                        if uid(&value)
+                        if valid_agent_uid(&value)
                             && album
                                 .as_ref()
                                 .is_none_or(|name| bounded(name, 256) && !name.contains(',')) =>
@@ -227,7 +223,7 @@ impl Server {
                             ..Default::default()
                         }
                     }
-                    Lookup::Uid { uid: value } if uid(&value) => FindUidRequest {
+                    Lookup::Uid { uid: value } if valid_agent_uid(&value) => FindUidRequest {
                         uids: vec![value],
                         ..Default::default()
                     },
@@ -428,6 +424,37 @@ mod tests {
         User,
         find_uid::{FindUidOutcome, FindUidSearchEntry, FindUidUidEntry},
     };
+
+    #[test]
+    fn zero_uid_is_refused_before_a_provider_or_plan_call_exists() {
+        let home = tempfile::tempdir().unwrap();
+        let server = Server {
+            home: home.path().into(),
+            config: home.path().join("config.toml"),
+            db: home.path().join("state.sqlite3"),
+            options: super::super::McpArgs {
+                allow_network: true,
+                allow_album_writes: false,
+            },
+            pending: std::sync::Mutex::new(None),
+            slot: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        };
+        for value in ["0", "000", "1001"] {
+            for (name, args) in [
+                ("find_uid", json!({"target":{"kind":"uid","uid":value}})),
+                ("sync_plan", json!({"scope":{"kind":"uid","uid":value}})),
+            ] {
+                assert_eq!(
+                    server
+                        .parse(name, args.as_object().unwrap().clone())
+                        .is_ok(),
+                    value == "1001",
+                    "{name}: {value}"
+                );
+            }
+        }
+        assert!(!server.db.exists());
+    }
 
     #[test]
     fn anonymous_lookup_never_claims_the_operators_follow_status() {

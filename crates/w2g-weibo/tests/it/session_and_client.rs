@@ -881,7 +881,7 @@ fn get_user_by_uid_classifies_permanent_and_transient_ok_zero() {
         // Explicit not-found indicators stay permanent.
         MockResponse::json(json!({"ok": 0, "message": "用户不存在"})),
         MockResponse::json(json!({"ok": 0, "error_code": 20101})),
-        MockResponse::json(json!({"ok": 1, "data": {"user": {"idstr": "9"}}, "abnormal": true})),
+        MockResponse::json(json!({"ok": 1, "data": {"user": {"idstr": "999"}}, "abnormal": true})),
         // Malformed successful responses cannot prove absence.
         MockResponse::json(json!({"ok": 1, "data": {"user": {}}})),
         MockResponse::json(json!({"ok": 1, "data": {}})),
@@ -1002,6 +1002,94 @@ fn exact_uid_lookup_rejects_unverified_identity_without_retrying_or_claiming_abs
         ));
     }
     assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn positive_decimal_uid_is_a_string_predicate() {
+    for id in [
+        "1",
+        "0001",
+        "9007199254740993",
+        "100000000000000000000000000000000000000",
+    ] {
+        assert!(w2g_weibo::is_positive_decimal_uid(id));
+    }
+    for invalid in ["", "0000", "+77", "-77", "77 ", "٧٧", "７７", "1.0", "1e3"] {
+        assert!(!w2g_weibo::is_positive_decimal_uid(invalid));
+    }
+}
+
+#[test]
+fn profile_absence_requires_an_unambiguous_identity_envelope() {
+    use w2g_weibo::find_uid::{FindUidRequest, FindUidUidEntry, lookup_find_uid};
+
+    // A returned identity belongs to the queried account or this is not a valid absence report.
+    for payload in [
+        json!({"ok":1,"abnormal":true,"data":{"user":{"id":78}}}),
+        json!({"ok":1,"abnormal":true,"data":{"user":{"id":77,"idstr":"78"}}}),
+        json!({"ok":1,"abnormal":true,"data":{"user":{"idstr":null}}}),
+        json!({"ok":1,"abnormal":true,"user":{"idstr":"78"}}),
+        json!({"ok":1,"abnormal":true,"data":{"user":{"id":77}},"user":{"id":78}}),
+        json!({"ok":0,"error_code":20101,"data":{"user":{"id":78}}}),
+        json!({"ok":0,"error_code":20101,"user":{"idstr":false}}),
+        json!({"ok":0,"message":"用户不存在","data":{"user":{"id":77,"idstr":"other"}}}),
+        json!({"ok":0,"message":"用户不存在","uid":"78"}),
+        json!({"ok":0,"message":"用户不存在","data":{"uid":false}}),
+        json!({"ok":0,"message":"用户不存在","data":{"user":false}}),
+        json!({"ok":1,"data":{"user":{"id":77,"uid":"78"}}}),
+        json!({"ok":1,"data":{"user":{"id":77}},"user":{"id":78}}),
+    ] {
+        let server = MockHttpServer::from_queue(vec![
+            MockResponse::json(payload.clone()),
+            MockResponse::json(json!({"ok":1,"data":{"user":{"id":77}}})),
+        ]);
+        let client = WeiboClient::builder()
+            .load_cookies(false)
+            .base_urls(server.base_url(), server.base_url())
+            .build()
+            .unwrap();
+        let report = lookup_find_uid(
+            &client,
+            &FindUidRequest {
+                uids: vec!["77".into()],
+                ..Default::default()
+            },
+            &mut |_| panic!("identity rejection is not a transport retry"),
+        );
+        assert!(
+            matches!(report.uid_entries.as_slice(),
+                [FindUidUidEntry::Error {uid,error,login_required:false}]
+                    if uid == "77" && error.contains("verify") && !error.contains("not found")
+            ),
+            "misclassified {payload:?}: {report:?}"
+        );
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    for payload in [
+        json!({"ok":1,"abnormal":true,"data":{"user":{"id":77,"idstr":"77"}}}),
+        json!({"ok":1,"abnormal":true,"user":{}}),
+        json!({"ok":1,"abnormal":true,"data":{"user":null}}),
+        json!({"ok":1,"abnormal":true}),
+        json!({"ok":0,"error_code":20101,"data":{"user":{"id":77}}}),
+        json!({"ok":0,"message":"用户不存在","uid":"77"}),
+        json!({"ok":0,"error_code":20101}),
+    ] {
+        let server = MockHttpServer::from_queue(vec![MockResponse::json(payload.clone())]);
+        let client = WeiboClient::builder()
+            .load_cookies(false)
+            .base_urls(server.base_url(), server.base_url())
+            .build()
+            .unwrap();
+        assert!(
+            matches!(
+                client.get_user_by_uid("77"),
+                Err(WeiboError::UserNotFound { .. })
+            ),
+            "explicit unavailable payload changed meaning: {payload:?}"
+        );
+        assert_eq!(server.requests().len(), 1);
+    }
 }
 
 #[test]

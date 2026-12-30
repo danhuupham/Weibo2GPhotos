@@ -29,7 +29,7 @@ pub use feed::{
 };
 pub use models::{
     FeedGroup, FeedPostSummary, FeedTimelinePage, ImageWallItem, ImageWallPage, Post, User,
-    VerificationKind, WeiboError,
+    VerificationKind, WeiboError, is_positive_decimal_uid,
 };
 pub use parser::{clean_html_text, normalize_live_video_url, parse_post_str, parse_weibo_datetime};
 pub use qr_login::{

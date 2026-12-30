@@ -218,6 +218,15 @@ async fn exercise_confirmed_writes() {
     let c = TestClient::connect(&home, &["--allow-album-writes"]).await;
     let preview =
         |name: &str, uid: &str| json!({"change":{"operation":"create","name":name,"uids":[uid]}});
+    for zero in ["0", "000"] {
+        let refused = c
+            .call("preview_album_change", preview("New", zero))
+            .await
+            .unwrap();
+        assert_eq!(refused["code"], "refused", "{zero}");
+        assert!(refused["confirmation_token"].is_null());
+        assert!(!home.join("state.sqlite3").exists());
+    }
     let invalid = c
         .call("preview_album_change", preview("First,Second", "1001"))
         .await
