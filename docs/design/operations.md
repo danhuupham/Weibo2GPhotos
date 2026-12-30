@@ -550,6 +550,24 @@ hides the records it draws over.
 - [`snapshot.rs`](../../crates/w2g-sync/src/progress/snapshot.rs) owns
   `format_duration` and the snapshot shapes the report renders.
 
+### Measuring peak upload rates
+
+The [README](../../README.md#upload-performance) reports rolling peaks from one
+library, not the running average in the progress log. For each distinct
+`photos.uploaded_ms` timestamp, count rows in the window ending at that time,
+excluding the start and including the end. Keep the largest count for each
+window length and divide by its duration in seconds. For the peak by size,
+maximize the sum of `final_bytes` independently. Units are decimal (1 MB =
+1,000,000 bytes).
+
+Like **Upload activity**, the calculation includes photos later displaced or
+trashed if they retain an upload timestamp. In contrast, `stats` counts only
+rows still marked `uploaded` for the library's uploaded total, byte size and
+embedded Live Photos. A batch can share one timestamp, and the [remote
+duplicate guard](uploading-and-albums.md#the-remote-duplicate-guard) can reuse
+existing items without sending their bytes again. A one-second spike is not a
+reliable measure of transfer speed.
+
 ## Desktop Studio lifecycle and IPC control
 
 Windows ships native GPUI Studio and a windowless launcher. The Linux CLI is

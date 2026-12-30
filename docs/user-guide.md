@@ -62,6 +62,17 @@ authenticated request, a credential change or an app restart. A separate
 `auth status` command checks its own local settings. Use `status --json` to
 inspect a running Studio session. **Clear** removes only the keyring entry.
 
+### Does Google Photos count uploads against my storage?
+
+Weibo2GPhotos requests Original quality through the [unofficial mobile API](reference/gphotos-rpc.md#upload-and-album-membership).
+The maintainer reports that these uploads do not count toward their Google
+storage quota. Google decides which uploads qualify, and that can change.
+**Configured** confirms neither unlimited storage nor a particular quota.
+
+To check your account, open a recent upload in Google Photos and look at its
+**Info** panel for storage details. The size under **Uploaded total** in Studio
+is the sum of the files' sizes, not the space Google charges to your account.
+
 ## Search Studio
 
 Click the search button at the top of any workspace or press **Ctrl+K** to

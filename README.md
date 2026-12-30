@@ -41,6 +41,10 @@
 
 ## What it does
 
+- **Google Photos Unlimited.** The maintainer reports unlimited uploads in
+  Original quality through the unofficial Google Photos mobile API, as described
+  by [xob0t/gpmc](https://github.com/xob0t/gpmc). [Check how Google counts
+  uploads on your account](docs/user-guide.md#does-google-photos-count-uploads-against-my-storage).
 - **Organize by artist.** Collect a performer’s publicity and concert photos
   from several authorized Weibo sources in one
   Google Photos album, pick a [cover](docs/design/metadata-and-covers.md#the-cover-review)
@@ -57,6 +61,23 @@
 - **Pick up where you left off.** A [local queue](docs/design/storage-and-run-safety.md#the-queue)
   keeps pending photos across restarts. Review failures in **Issues** or
   [schedule a sync](docs/cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli).
+
+## Upload performance
+
+In December 2026, one Windows library tracked **1,710,720 uploaded photos
+(6.04 TB)**, including **150,843 Live Photos** with embedded video. Its
+fastest minute averaged **12.5 photos per second**.
+
+| Rolling window | Most photos uploaded | Average in that window |
+| :--- | ---: | ---: |
+| 60 seconds | 750 | 12.5 photos/s |
+| 5 minutes | 2,400 | 8.0 photos/s |
+| 1 hour | 12,840 | 3.57 photos/s |
+| 24 hours | 178,054 | 2.06 photos/s |
+
+The busiest minute by size was a different window: **3.65 GB in 60 seconds
+(60.8 MB/s)** across 539 photos. These [peaks from local upload history](docs/design/operations.md#measuring-peak-upload-rates)
+measure completed batches, not network bandwidth or Google storage usage.
 
 ## Get started
 
