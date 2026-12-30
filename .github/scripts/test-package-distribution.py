@@ -16,6 +16,9 @@ from zipfile import ZipFile
 spec = importlib.util.spec_from_file_location("distribution", Path(__file__).with_name("package-distribution.py"))
 dist = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dist)
+win_spec = importlib.util.spec_from_file_location("windows_distribution", Path(__file__).with_name("check-windows-distribution.py"))
+win = importlib.util.module_from_spec(win_spec)
+win_spec.loader.exec_module(win)
 SHA = "8e" * 20
 PIN = "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1"
 
@@ -38,7 +41,12 @@ class Packages(unittest.TestCase):
 
     def make(self, kind, verify=False):
         digest = dist.file_digest
-        with patch.object(dist, "file_digest", side_effect=lambda p: PIN if p.name == "DirectML.dll" else digest(p)):
+        def finalize(_root, original, output):
+            self.assertEqual(original, self.bins / "weibo2gphotos.exe")
+            self.assertNotEqual(original, output)
+            output.write_bytes(original.read_bytes() + b"-finalized")
+        with (patch.object(dist, "finalize_windows_host", side_effect=finalize),
+              patch.object(dist, "file_digest", side_effect=lambda p: PIN if p.name == "DirectML.dll" else digest(p))):
             archive = dist.pack(dist.ROOT, self.bins, self.temp / "out", kind, SHA, "1.2.10", verify=verify)
         expected = hashlib.sha256(archive.read_bytes()).hexdigest()
         self.assertEqual(archive.with_suffix(archive.suffix + ".sha256").read_bytes(), f"{expected}  {archive.name}\n".encode())
@@ -51,6 +59,10 @@ class Packages(unittest.TestCase):
                 members = {p.removeprefix(root + "/") for p in archive.namelist()}
                 exes = {"weibo2gphotos.exe"} | ({"weibo2gphotos-studio.exe"} if kind == "windows-legacy" else set())
                 self.assertEqual({p for p in members if p.endswith(".exe")}, exes)
+                self.assertEqual(archive.read(root + "/weibo2gphotos.exe"), b"fixture-finalized")
+                self.assertEqual((self.bins / "weibo2gphotos.exe").read_bytes(), b"fixture")
+                if kind == "windows-legacy":
+                    self.assertEqual(archive.read(root + "/weibo2gphotos-studio.exe"), b"fixture")
                 self.assertEqual({p for p in members if p.endswith(".dll")}, {"DirectML.dll"})
                 self.assertIn("licenses/runtime/directml/LICENSE.txt", members)
                 self.assertIn("licenses/themes/solarized-MIT.txt", members)
@@ -107,6 +119,31 @@ class Packages(unittest.TestCase):
         result = subprocess.run([os.sys.executable, "-I", "-B", dist.__file__, "--help"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0)
         self.assertIn("windows-legacy", result.stdout)
+
+
+class ManifestFinalization(unittest.TestCase):
+    def test_only_console_policy_may_change(self):
+        # Fixture models GPUI's embedded manifest. Test the semantic and
+        # byte-preservation checks independently of SDK/Win32 availability.
+        original = b'''<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+          <application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings>
+            <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+          </windowsSettings></application></assembly>'''
+        policy = b'<consoleAllocationPolicy xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">detached</consoleAllocationPolicy>'
+        final = original.replace(b'</windowsSettings>', policy + b'</windowsSettings>')
+        key = (24, 1, 1033)
+        old = {key: original, (3, 1, 1033): b'icon', (14, 1, 1033): b'group', (16, 1, 1033): b'version'}
+        new = {**old, key: final}
+        win.verify_finalized_resources(old, new)
+        for modified, reason in (
+            ({**new, key: original}, "console allocation"),
+            ({**new, key: final.replace(b'PerMonitorV2', b'Unaware')}, "manifest settings"),
+            ({**new, key: final.replace(policy, policy * 2)}, "single new"),
+            ({**new, (3, 1, 1033): b'changed'}, "icon or version"),
+            ({**new, (24, 1, 0): final}, "resource IDs or languages"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(RuntimeError, reason):
+                win.verify_finalized_resources(old, modified)
 
 
 if __name__ == "__main__":

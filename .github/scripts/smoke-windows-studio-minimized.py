@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import sqlite3
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -594,7 +595,7 @@ def uia_preflight():
     print("Local Framework UIA assembly preflight passed (no app launch).", flush=True)
 
 
-def run(binary, presets):
+def run(binary, presets, launcher=None):
     uia_preflight()
     print("Phase: establish native probe", flush=True)
     api, callback = native_api()
@@ -762,8 +763,18 @@ def run(binary, presets):
                 if step == "minimize":
                     public_launch("app")
                 else:
-                    # Retain the private GUI-host duplicate used by the legacy launcher.
-                    cli("app", "--gui-host", timeout=20)
+                    if launcher is None:
+                        cli("app", "--gui-host", timeout=20)
+                    else:
+                        # Only after completing the modern one-EXE journeys,
+                        # restore the compatibility sibling and launch it for real.
+                        staged_launcher = binary.with_name(launcher.name)
+                        require(not staged_launcher.exists(), "modern stage already contains legacy launcher")
+                        shutil.copyfile(launcher, staged_launcher)
+                        result = subprocess.run([str(staged_launcher), "--home", str(home)],
+                                                stdout=subprocess.DEVNULL, timeout=20,
+                                                **dict(options, creationflags=0))
+                        require(result.returncode == 0, "legacy launcher could not open Studio")
                 wait_for_window(True, False)
             print("Phase: UIA Minimize, guarded Close and Show verified; request authenticated Quit", flush=True)
             quit_reply = json.loads(cli("quit", "--json", timeout=20))
@@ -796,12 +807,18 @@ if __name__ == "__main__":
         if sys.argv[1:] == ["--uia-preflight"]:
             uia_preflight()
         else:
-            require(len(sys.argv) == 2, "expected path to built host binary")
+            require(len(sys.argv) in (2, 3), "expected path to built host and optional legacy launcher")
             binary = Path(sys.argv[1]).resolve(strict=True)
             require(binary.is_file() and binary.name == "weibo2gphotos.exe", "expected weibo2gphotos.exe")
+            launcher = None
+            if len(sys.argv) == 3:
+                launcher = Path(sys.argv[2]).resolve(strict=True)
+                require(launcher.is_file() and launcher.name == "weibo2gphotos-studio.exe"
+                        and launcher.parent != binary.parent, "expected separately built compatibility launcher")
+                require(not binary.with_name(launcher.name).exists(), "modern stage already contains legacy launcher")
             presets = load_preset_journey()
             with presets.roomy_hosted_desktop():
-                run(binary, presets)
+                run(binary, presets, launcher)
     except RuntimeError as error:
         raise SystemExit(f"Native minimized Studio smoke failed: {error}") from None
     except (OSError, ValueError, KeyError, TypeError, AttributeError, c.ArgumentError, sqlite3.Error, subprocess.TimeoutExpired) as error:

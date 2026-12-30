@@ -19,7 +19,9 @@ The modern Windows package has **one executable**, plus the DirectML runtime DLL
 and licenses. Keep them together. It uses Microsoft's
 [console allocation policy](https://learn.microsoft.com/windows/console/console-allocation-policy):
 Explorer can open Studio without a console window, while terminal commands retain
-their output and exit codes. Older Windows does not implement that policy.
+their output and exit codes. The packaged host is finalized after linking; a
+plain `cargo build` retains GPUI's original manifest. Older Windows does not
+implement that policy.
 Use the compatibility ZIP if you depend on a shortcut or login entry pointing
 to `weibo2gphotos-studio.exe`; it contains both the program and its small launcher.
 

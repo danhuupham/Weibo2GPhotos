@@ -3,7 +3,6 @@
 use std::error::Error;
 use std::path::PathBuf;
 
-const HOST_MANIFEST: &str = "assets/windows-host.manifest";
 const ICON_REL_PATH: &str = "assets/w2g_logo.ico";
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -17,19 +16,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        // Only the console-subsystem host needs this: keep normal CLI wait/exit
-        // semantics while avoiding console allocation for Explorer on 24H2+.
-        // Merge with the linker's normal manifest rather than replacing it.
-        let input = manifest_dir.join(HOST_MANIFEST);
-        println!("cargo:rerun-if-changed={HOST_MANIFEST}");
-        println!("cargo:rustc-link-arg-bin=weibo2gphotos=/MANIFEST:EMBED");
-        println!(
-            "cargo:rustc-link-arg-bin=weibo2gphotos=/MANIFESTINPUT:{}",
-            input.display()
-        );
-    }
-
+    // GPUI already links its DPI-aware RT_MANIFEST #1. Do not ask link.exe
+    // to embed a second resource with the same ID. Windows distribution staging
+    // adds the detached-console policy to a copy of the linked host instead.
     let ico_path = manifest_dir.join(ICON_REL_PATH);
     if !ico_path.is_file() {
         return Err(format!("missing static Windows icon at {}", ico_path.display()).into());

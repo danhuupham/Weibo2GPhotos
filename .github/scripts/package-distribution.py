@@ -28,6 +28,11 @@ def file_digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def finalize_windows_host(root, source, output):
+    subprocess.run([sys.executable, "-I", "-B", str(root / ".github/scripts/check-windows-distribution.py"),
+                    "--finalize", str(source), str(output)], check=True)
+
+
 def stage(root, binaries, folder, kind, commit, version):
     """Never recurse through target, user home, database, model, or configuration paths."""
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version, re.ASCII):
@@ -66,7 +71,10 @@ def stage(root, binaries, folder, kind, commit, version):
             raise ValueError(f"expected a regular build input: {rel}")
         dest = folder / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, dest)
+        if windows and rel == Path("weibo2gphotos.exe"):
+            finalize_windows_host(root, src, dest)
+        else:
+            shutil.copyfile(src, dest)
         dest.chmod(0o755 if executable else 0o644)
     docs = f"https://github.com/danhuupham/Weibo2GPhotos/blob/{commit}"
     # The source README assumes a checkout. Ship usable offline instructions and
