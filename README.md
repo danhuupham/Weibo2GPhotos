@@ -81,7 +81,7 @@ measure completed batches, not network bandwidth or Google storage usage.
 ## Get started
 
 [Download a prebuilt Studio + CLI for Windows or Linux](docs/distributions.md).
-Modern Windows ships one `weibo2gphotos.exe` for both Studio and CLI. Linux
+On modern Windows, download and run `weibo2gphotos.exe` for both Studio and CLI. Linux
 also has a [headless CLI](docs/linux.md#install-or-build-the-linux-cli).
 To update without rebuilding or replacing your library, follow
 [Update an existing installation](docs/distributions.md#update-an-existing-installation).
@@ -166,7 +166,7 @@ before falling back to Local AppData. Check the resolved paths in **Settings**
 > [Scheduled cleanup](docs/design/operations.md#scheduled-jobs) has separate rules.
 
 For Linux, follow [Linux account setup](docs/linux.md#set-up-linux-sync).
-On modern Windows, double-click `weibo2gphotos.exe` in the extracted folder;
+On modern Windows, double-click the downloaded `weibo2gphotos.exe`;
 on older Windows, use `weibo2gphotos-studio.exe` from the compatibility ZIP.
 From a Windows source build, both are in `target/release`.
 

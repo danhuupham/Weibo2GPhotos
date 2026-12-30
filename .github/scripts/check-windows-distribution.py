@@ -20,6 +20,25 @@ def require(condition, error):
         raise RuntimeError(error)
 
 
+def verify_directml_imports(report, *, legacy):
+    # DUMPBIN /IMPORTS lists both normal and delay-loaded dependencies. The
+    # modern host must reach its own System32 loader, including on old drivers.
+    names = {line.strip().lower() for line in report.splitlines()}
+    require("kernel32.dll" in names, "dumpbin returned no recognized kernel32 import")
+    require(("directml.dll" in names) == legacy, "unexpected DirectML import for this distribution")
+
+
+def check_directml_imports(exe, *, legacy):
+    locator = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
+    tools = subprocess.check_output([locator, "-latest", "-products", "*", "-requires",
+                                     "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-utf8", "-find",
+                                     r"VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe"], encoding="utf-8", timeout=15)
+    candidates = [Path(line) for line in tools.splitlines() if line.strip()]
+    require(candidates, "cannot find MSVC dumpbin to verify the final EXE")
+    report = subprocess.check_output([candidates[0], "/NOLOGO", "/IMPORTS", exe], timeout=30)
+    verify_directml_imports(report.decode("ascii", errors="replace"), legacy=legacy)
+
+
 def console_subsystem(exe):
     # PE32 and PE32+ both put Subsystem at offset 68 of the optional header.
     with exe.open("rb") as fp:
@@ -226,10 +245,15 @@ def main(args):
     require(len(args) in (1, 2), "expected extracted host path")
     exe = Path(args[-1]).resolve(strict=True)
     require(exe.name == "weibo2gphotos.exe" and console_subsystem(exe) == 3, "expected console-subsystem host")
+    if args[:-1] == ["--legacy-imports"]:
+        check_directml_imports(exe, legacy=True)
+        return
     if args[:-1] == ["--detached-probe"]:
         detached_probe(exe)
         return
     require(len(args) == 1, "unexpected probe arguments")
+    check_directml_imports(exe, legacy=False)
+    require(not (exe.parent / "DirectML.dll").exists(), "modern staged host still ships DirectML.dll")
     require(not (exe.parent / "weibo2gphotos-studio.exe").exists(), "modern package includes legacy launcher")
     with tempfile.TemporaryDirectory() as temp:
         verify_manifest(resource_bytes(exe))

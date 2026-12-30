@@ -1,24 +1,31 @@
 # Download, install and update
 
-You do not need Rust, Git or a local build. Use an archive and its matching
+You do not need Rust, Git or a local build. Use the file for your platform and its matching
 `.sha256` from the [official GitHub Releases](https://github.com/danhuupham/Weibo2GPhotos/releases).
 If no stable version has been published yet, sign in to GitHub, open a successful
 [CI run on main](https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml?query=branch%3Amain),
 choose the artifact with the matching name and unzip the **outer Actions download**
-first. Snapshot artifacts expire after 14 days. The package's `BUILD-INFO.txt`
+first. Snapshot artifacts expire after 14 days. The CI archive's `BUILD-INFO.txt`
 identifies its exact source commit; snapshots between releases can share a version.
 Each archive includes the project's `CHANGELOG.md`; the stable release page
 contains the changes for that version.
 
 | Platform | File | Run |
 | --- | --- | --- |
-| Windows 11 24H2+ / Server 2025+ x64 (build ≥26100) | `weibo2gphotos-windows-x86_64.zip` | Double-click `weibo2gphotos.exe` for Studio, or call that same EXE with CLI arguments. |
+| Windows 11 24H2+ / Server 2025+ x64 (build ≥26100) | `weibo2gphotos.exe` | Run the download directly. Double-click for Studio, or use the same EXE from a terminal. |
 | Older supported Windows x64, or existing shortcuts to the legacy launcher | `weibo2gphotos-windows-legacy-x86_64.zip` | Open `weibo2gphotos-studio.exe` for Studio; use `weibo2gphotos.exe` for CLI. |
 | Desktop Linux x86_64 | `weibo2gphotos-studio-linux-x86_64.tar.gz` | `./weibo2gphotos app` for Studio; same binary for CLI. |
 | Headless Linux x86_64 | `weibo2gphotos-linux-x86_64.tar.gz` | `./weibo2gphotos --help`; no desktop dependencies. |
 
-The modern Windows package has **one executable**, plus the DirectML runtime DLL
-and licenses. Keep them together. It uses Microsoft's
+The modern Windows **release** is one EXE. It needs no extraction or adjacent
+`DirectML.dll`. Run `weibo2gphotos.exe --licenses` to read its notices offline.
+Portrait mode still obtains the verified YuNet model on first use; the model,
+your library and settings are not part of the executable. GPU inference depends
+on the DirectML runtime included with Windows and a compatible graphics driver.
+If the required API or adapter is unavailable, face screening uses the CPU.
+Older Windows uses the compatibility ZIP and its included DirectML runtime.
+
+The modern EXE uses Microsoft's
 [console allocation policy](https://learn.microsoft.com/windows/console/console-allocation-policy):
 Explorer can open Studio without a console window, while terminal commands retain
 their output and exit codes. The packaged host is finalized after linking; a
@@ -36,23 +43,27 @@ x64-v2 and may require the Microsoft Visual C++ x64 runtime.
 
 ## Install a verified download
 
-Download the archive **and checksum for the same release**, and extract into a
-new empty program directory. Do not extract over an app home or a live installation.
+Download the file **and checksum for the same release** into a new program
+directory. For archive downloads, extract into a new empty directory, never
+over an app home or live installation.
 Use only this project's Releases or CI: a matching hash detects damaged downloads,
 not a compromised publisher.
 
-Windows PowerShell, from the download folder (adjust the name for the compatibility ZIP):
+Windows PowerShell, from the download folder:
 
 ```powershell
-$file = "weibo2gphotos-windows-x86_64.zip"
+$file = "weibo2gphotos.exe"
 $expected = (Get-Content -LiteralPath "$file.sha256" -Raw).Split(' ')[0]
 if ($expected -notmatch '^[0-9a-f]{64}$' -or
     (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $expected) {
   throw "Checksum mismatch; do not install."
 }
-$stage = Join-Path $PWD ([guid]::NewGuid().ToString())
-Expand-Archive -LiteralPath $file -DestinationPath $stage
+.\weibo2gphotos.exe --version
 ```
+
+For the Windows compatibility ZIP, check its matching `.sha256` the same way,
+then extract the entire ZIP. An Actions snapshot is also an archive; its modern
+`weibo2gphotos.exe` is the same portable binary that can be promoted for release.
 
 Linux, from the download folder:
 
@@ -62,19 +73,19 @@ stage=$(mktemp -d)
 sha256sum --check "$archive.sha256" && tar -xzf "$archive" -C "$stage"
 ```
 
-Inside the extracted folder, first run `weibo2gphotos.exe --version` on Windows
-or `./weibo2gphotos --version` on Linux. For a new installation, move the complete
-extracted folder to a stable user-writable location, separate from your data.
+Keep the verified program in a stable, user-writable location separate from
+your data. For archives, retain the complete extracted directory and check the
+program's `--version` there before starting.
 
 ## Update an existing installation
 
 In Studio, open **Settings → Storage & diagnostics → Check for updates**. If
 a newer stable release is available, select **Download update**, choose a
 folder, then **Show downloaded package**. Studio checks the size and SHA-256
-against the official release metadata before saving the archive. It does not
+against the official release metadata before saving the file. It does not
 install or execute the download, and it does not update silently. The offline
 demo makes no update requests. For an older app without this button or for a
-main-branch snapshot, download and verify the archive manually as above.
+main-branch snapshot, download and verify the file manually as above.
 
 1. In **Settings → Storage & diagnostics**, note your existing app home and
    database path. If your old source build found a library relative to your
@@ -111,9 +122,10 @@ and wait for the **main push** CI on that exact commit to finish building all fo
 packages. Tag that commit `vMAJOR.MINOR.PATCH` matching the workspace version.
 The tag workflow verifies the workspace and lockfile versions, unique changelog
 section, main ancestry, CI provenance, embedded version/commit, included
-changelog and checksums. It promotes the exact packages to a GitHub Release
-with the matching section as release notes, without recompiling or publishing PR
-artifacts. A rerun never overwrites a release or draft with different notes or
+changelog and checksums. It promotes the exact packages to a GitHub Release. For modern Windows it
+publishes only the verified archive's EXE and that EXE's SHA-256 checksum,
+not the carrier ZIP. The matching changelog section becomes the release notes;
+there is no rebuild or publication of PR artifacts. A rerun never overwrites a release or draft with different notes or
 assets.
 If tagged before CI completes, rerun the release workflow after CI succeeds.
 Do not tag a commit with expired artifacts. Repository owners should restrict

@@ -1,10 +1,11 @@
-"""Promote verified packages from one trusted main run; never execute or extract them."""
+"""Promote verified packages from one trusted main run; never execute a build or extract an archive tree."""
 
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -13,8 +14,9 @@ import tempfile
 import tomllib
 import zipfile
 
+MODERN = "weibo2gphotos-windows-x86_64"
 PACKAGES = {
-    "weibo2gphotos-windows-x86_64": ".zip",
+    MODERN: ".zip",
     "weibo2gphotos-windows-legacy-x86_64": ".zip",
     "weibo2gphotos-studio-linux-x86_64": ".tar.gz",
     "weibo2gphotos-linux-x86_64": ".tar.gz",
@@ -111,9 +113,31 @@ def verify(directory, tag, commit, changelog):
             raise ValueError(f"Wrong version, commit or platform in {archive.name}")
         if members[notes] != changelog:
             raise ValueError(f"Changelog does not match tagged source in {archive.name}")
-        files[archive] = digest
-        files[checksum] = sha256(checksum)
+        if package == MODERN:
+            # The modern ZIP is only an authenticated CI-to-promotion carrier.
+            files.update(portable_windows_host(archive, directory))
+        else:
+            files[archive] = digest
+            files[checksum] = sha256(checksum)
     return files
+
+
+def portable_windows_host(archive, directory):
+    """Release the exact modern host from the verified, Windows-smoked CI archive."""
+    host = directory / "weibo2gphotos.exe"
+    with zipfile.ZipFile(archive) as bundle:
+        matches = [m for m in bundle.infolist() if m.filename == f"{MODERN}/{host.name}"]
+        if (len(matches) != 1 or matches[0].is_dir() or stat.S_ISLNK(matches[0].external_attr >> 16)
+                or not 0 < matches[0].file_size <= 512 * 1024 * 1024):
+            raise ValueError(f"Invalid or missing exact {host.name} in {archive.name}")
+        # Never use archive-controlled names as filesystem paths. Reading the
+        # bounded member through EOF also checks its ZIP CRC.
+        with bundle.open(matches[0]) as source, host.open("wb") as target:
+            shutil.copyfileobj(source, target)
+    digest = sha256(host)
+    checksum = host.with_suffix(".exe.sha256")
+    checksum.write_bytes(f"{digest}  {host.name}\n".encode("ascii"))
+    return {host: digest, checksum: sha256(checksum)}
 
 
 def checked_assets(remote, expected):

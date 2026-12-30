@@ -35,8 +35,11 @@ pre-commit checks, independently of the application crates.
 
 - On Windows, `cargo build --release` builds the CLI and Desktop Studio. On the
   first build, `ort-sys` downloads and statically links a SHA-256-verified ONNX
-  Runtime archive. The `copy-dylibs` feature puts `DirectML.dll` beside the
-  executable, with the Windows system DLL as fallback.
+  Runtime archive. Development and legacy builds use `copy-dylibs` for their
+  pinned DirectML runtime. Modern Windows distribution builds select
+  `system-directml` for the host instead: the optional device entry point is
+  resolved from the Windows system directory at runtime. GPU initialization
+  failures take the usual CPU path; no sidecar DLL is shipped with that EXE.
 - The [headless Linux build](../linux.md#headless-linux-x86_64) builds the
   CLI and loads the system's ONNX Runtime CPU library only when needed. A
   [Linux Studio source build](../linux.md#build-linux-studio) opts in to

@@ -15,6 +15,10 @@ path = "src/main.rs"
 name = "weibo2gphotos-studio"
 path = "src/bin/weibo2gphotos-studio.rs"
 
+[[test]]
+name = "windows_system_directml"
+required-features = ["system-directml"]
+
 [[example]]
 name = "studio-demo"
 required-features = ["studio-demo"]
@@ -24,6 +28,8 @@ name = "studio-active-vacuum-close"
 required-features = ["studio-demo"]
 
 [features]
+# Modern Windows distribution only; the compatibility build keeps its pinned app-local DLL.
+system-directml = ["w2g-platform/system-directml"]
 studio-demo = ["gpui-studio", "w2g-db/demo", "w2g-desktop/demo", "w2g-studio/studio-demo"]
 # Linux headless installs do not link GPUI.
 gpui-studio = ["dep:w2g-studio", "w2g-studio/gpui-studio"]
@@ -52,6 +58,9 @@ w2g-studio = { path = "../w2g-studio", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 w2g-studio = { path = "../w2g-studio" }
+
+[target.'cfg(windows)'.dev-dependencies]
+w2g-media = { path = "../w2g-media" }
 
 [build-dependencies]
 winresource.workspace = true

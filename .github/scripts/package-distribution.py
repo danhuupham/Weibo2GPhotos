@@ -43,7 +43,7 @@ def stage(root, binaries, folder, kind, commit, version):
     if kind == "windows-legacy":
         entries.append("weibo2gphotos-studio.exe")
     files.extend((binaries / name, Path(name), True) for name in entries)
-    if windows:
+    if kind == "windows-legacy":
         # ort-sys 2.0.0-rc.15 links ONNX Runtime 1.31 statically; its signed
         # DirectML 1.15.4 x64 DLL is identical to Microsoft's NuGet binary.
         # Cargo may create a symlink to its verified runtime cache; pin content
@@ -52,6 +52,7 @@ def stage(root, binaries, folder, kind, commit, version):
         if file_digest(runtime) != "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1":
             raise ValueError("unexpected DirectML.dll; check pinned Microsoft runtime and notices")
         files.append((runtime.resolve(strict=True), Path("DirectML.dll"), False))
+    if windows:
         for rel in ("directml/LICENSE.txt", "directml/LICENSE-CODE.txt", "directml/ThirdPartyNotices.txt",
                     "onnxruntime/LICENSE.txt", "onnxruntime/ThirdPartyNotices.txt"):
             path = Path("licenses/runtime") / rel
@@ -80,7 +81,7 @@ def stage(root, binaries, folder, kind, commit, version):
     # The source README assumes a checkout. Ship usable offline instructions and
     # pin supplementary links to this build, not moving main or missing files.
     entry = {
-        "windows": "Double-click `weibo2gphotos.exe` for Studio, or run `.\\weibo2gphotos.exe --help` in a terminal. Windows 11 24H2 / Server 2025 (build 26100) or later. Keep DirectML.dll beside the EXE.",
+        "windows": "Double-click `weibo2gphotos.exe` for Studio, or run `.\\weibo2gphotos.exe --help` in a terminal. Windows 11 24H2 / Server 2025 (build 26100) or later. Uses Windows system DirectML. Run `weibo2gphotos.exe --licenses` for the embedded notices.",
         "windows-legacy": "Double-click `weibo2gphotos-studio.exe` for Studio, or run `.\\weibo2gphotos.exe --help` for the CLI. Keep both EXEs and DirectML.dll together.",
         "linux-studio": "Run `./weibo2gphotos app` for Studio and `./weibo2gphotos --help` for the CLI. A graphical X11 or Wayland session and working Vulkan driver are required.",
         "linux-cli": "Run `./weibo2gphotos --help`. This headless package does not include Studio.",
@@ -109,6 +110,11 @@ def smoke(extracted, kind, version):
     windows = kind.startswith("windows")
     binary = extracted / ("weibo2gphotos.exe" if windows else "weibo2gphotos")
     with tempfile.TemporaryDirectory() as home:
+        if kind == "windows":
+            # Smoke the actual deliverable alone, not the CI carrier's files.
+            solo = Path(home) / "program"
+            solo.mkdir()
+            binary = Path(shutil.copyfile(binary, solo / binary.name))
         env = dict(W2G_HOME=home, HOME=home, LOCALAPPDATA=home, USERPROFILE=home,
                    XDG_CONFIG_HOME=home, TMP=home, TEMP=home, LC_ALL="C")
         if windows:
@@ -126,6 +132,17 @@ def smoke(extracted, kind, version):
         for args in (("--help",), ("watch", "--help"), ("app", "--help")):
             if run(*args).returncode != 0:
                 raise ValueError(f"extracted CLI failed: {args}")
+        if kind == "windows":
+            # Verify actual text in the smoke-tested EXE without relying on any
+            # relative notice paths or a developer checkout at runtime.
+            result = run("--licenses")
+            license_files = [extracted / "LICENSE", *sorted((extracted / "licenses").rglob("*.txt")),
+                             *sorted((extracted / "crates").rglob("*OFL.txt"))]
+            if result.returncode or any(
+                f"===== {p.relative_to(extracted).as_posix()} =====\n{p.read_text(encoding='utf-8')}"
+                not in result.stdout for p in license_files
+            ):
+                raise ValueError("portable EXE did not print its complete offline license notices")
         if not windows:
             empty = Path(home) / "no-credentials"
             empty.mkdir(mode=0o700)
@@ -165,8 +182,10 @@ def pack(root, binaries, output, kind, commit, version, *, verify=True):
                 with tarfile.open(archive) as src:
                     src.extractall(target, filter="data")
             smoke(target / name, kind, version)
-            if windows and kind == "windows":
-                subprocess.run([sys.executable, "-I", "-B", str(root / ".github/scripts/check-windows-distribution.py"), str(target / name / "weibo2gphotos.exe")], check=True)
+            if windows:
+                mode = ["--legacy-imports"] if kind == "windows-legacy" else []
+                subprocess.run([sys.executable, "-I", "-B", str(root / ".github/scripts/check-windows-distribution.py"),
+                                *mode, str(target / name / "weibo2gphotos.exe")], check=True)
     archive.with_suffix(archive.suffix + ".sha256").write_text(f"{file_digest(archive)}  {archive.name}\n", encoding="ascii", newline="\n")
     return archive
 

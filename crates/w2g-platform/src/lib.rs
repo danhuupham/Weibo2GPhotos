@@ -12,6 +12,8 @@ pub mod lock;
 pub mod session;
 pub mod signal;
 pub mod startup;
+#[cfg(all(windows, feature = "system-directml"))]
+mod system_directml;
 #[cfg(windows)]
 pub mod win32;
 

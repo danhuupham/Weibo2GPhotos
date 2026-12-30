@@ -35,6 +35,17 @@ fn target_selection_preserves_legacy_launchers() {
     assert_eq!(windows_asset(Some(26_300), Some(false)), WINDOWS);
 }
 #[test]
+fn modern_windows_only_trusts_the_exe_not_the_ci_carrier_or_legacy_package() {
+    let mut r = release();
+    let mut exe = asset(WINDOWS);
+    exe["digest"] = Value::Null;
+    let carrier = asset("weibo2gphotos-windows-x86_64.zip");
+    r["assets"] = json!([carrier, exe]);
+    assert_eq!(decode(&r, "1.0.0", WINDOWS), Err(UpdateError::Verification));
+    r["assets"] = json!([carrier, asset(LEGACY)]);
+    assert_eq!(decode(&r, "1.0.0", WINDOWS), Err(UpdateError::NoPackage));
+}
+#[test]
 fn selects_only_exact_stable_version_and_native_studio_archive() {
     for target in [WINDOWS, LEGACY, LINUX] {
         let UpdateCheck::Available(p) = decode(&release(), "1.9.99", target).unwrap() else {
@@ -139,6 +150,46 @@ fn publish_verified_bytes_only_and_never_clobber() {
     );
     assert_eq!(fs::read(&path).unwrap(), b"the user's existing file");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+#[cfg(windows)]
+#[test]
+fn verified_executable_stays_in_the_internet_zone_after_staging() {
+    let UpdateCheck::Available(p) = decode(&release(), "1.9.9", WINDOWS).unwrap() else {
+        panic!("expected a standalone EXE")
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = transfer::stage(&p, dir.path(), || Ok(DATA)).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), DATA);
+    let mut zone = path.into_os_string();
+    zone.push(":Zone.Identifier");
+    assert_eq!(
+        fs::read_to_string(zone).unwrap(),
+        format!("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={}\r\n", p.url())
+    );
+}
+#[cfg(windows)]
+#[test]
+fn executable_is_not_published_if_internet_zone_cannot_be_set() {
+    let UpdateCheck::Available(p) = decode(&release(), "1.9.9", WINDOWS).unwrap() else {
+        panic!("expected a standalone EXE")
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let result = transfer::stage(&p, dir.path(), || {
+        // Occupy the staging file's zone stream to simulate a volume refusing
+        // exclusive creation. No network access or filesystem setup required.
+        let staging = fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut zone = staging.into_os_string();
+        zone.push(":Zone.Identifier");
+        fs::write(zone, b"[ZoneTransfer]\r\nZoneId=4\r\n").unwrap();
+        Ok(DATA)
+    });
+    assert_eq!(result, Err(UpdateError::InternetZone));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 #[test]
 fn failed_verification_never_leaves_a_partial_archive() {

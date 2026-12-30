@@ -6,6 +6,10 @@ copying the full commit log.
 
 ## [Unreleased]
 
+- Modern Windows releases offer a single `weibo2gphotos.exe` for Studio and
+  CLI. Portrait screening uses Windows' DirectML when available and falls back
+  to CPU. The legacy Windows ZIP still includes its pinned GPU runtime.
+
 ## [0.1.0]
 
 ### Added
