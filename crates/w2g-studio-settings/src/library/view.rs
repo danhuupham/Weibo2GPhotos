@@ -88,6 +88,7 @@ impl Scope {
 #[derive(Clone, Copy, Debug)]
 enum Part {
     Main,
+    Inference,
     More,
     Keyword(usize),
     Override(usize),
@@ -138,6 +139,9 @@ impl SettingsPane {
                 }
                 parts.extend([Part::Add, Part::More, Part::Permissions, Part::Actions]);
             } else {
+                if group == ConfigGroup::Performance {
+                    parts.push(Part::Inference);
+                }
                 parts.push(Part::More);
                 if group == ConfigGroup::Duplicates {
                     parts.extend((0..d.overrides.len()).map(Part::Override));
@@ -164,6 +168,7 @@ impl SettingsPane {
                 let disabled = !pane.library_editable(group) || modal_open(window, cx);
                 match part {
                     Part::Actions => pane.library_feedback(draft, window, cx),
+                    Part::Inference => pane.inference_settings(draft, disabled, cx),
                     Part::Permissions => pane.trash_schedule(draft, disabled, window, cx),
                     _ => draft.render_part(part, disabled, window, cx),
                 }

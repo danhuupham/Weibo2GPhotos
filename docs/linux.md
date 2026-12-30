@@ -39,9 +39,8 @@ Debian or Ubuntu, plus the stable Rust toolchain, and build from source:
 ```bash
 git clone https://github.com/danhuupham/Weibo2GPhotos.git
 cd Weibo2GPhotos
-cargo build --release --locked -p weibo2gphotos --bin weibo2gphotos
+cargo build --release --locked -p weibo2gphotos --features native-webgpu --bin weibo2gphotos
 w2g="$PWD/target/release/weibo2gphotos"
-ort_setup="$PWD/.github/requirements/install-linux-ort.py"
 ```
 
 ### Choose a Linux library
@@ -70,14 +69,16 @@ fi
 ### Set up Linux sync
 
 [Portrait mode](cli-and-automation.md#choose-a-photo-screening-mode) requires
-ONNX Runtime 1.31 CPU and the pinned YuNet model, including dry runs and syncs
-triggered by the scheduler or watcher. `all_photos` requires neither. The Linux
-binary does not bundle either dependency. In portrait mode, set
-`ORT_DYLIB_PATH` to the absolute path to the shared library. On Ubuntu 24.04
-x86_64 with CPython 3.12 and pip, install once into a new or empty directory.
-The helper verifies the wheel against the shipped requirements file, then prints
-the absolute path. Keep that path for later sessions; they do not need to
-reinstall the wheel.
+the pinned YuNet model. New x86_64 device-picker builds already link ONNX
+Runtime and ship Dawn in `lib/libwebgpu_dawn.so`. Keep that library beside
+the executable in its `lib/` subdirectory when installing. Source builds
+copy the same library next to the development binary. For a plain CPU-only source build omit `native-webgpu`.
+Physical GPU inference requires a Vulkan-capable device and driver; headless
+CPU screening does not. `all_photos` does not initialize face inference.
+
+**v0.1.0 release only:** the Linux binary loads a separate ONNX Runtime 1.31
+CPU library. On Ubuntu 24.04 x86_64 with CPython 3.12 and pip, install it
+once into a new directory using the release's hash-pinned helper:
 
 ```bash
 ORT_DYLIB_PATH=$(python3 "$ort_setup" "$HOME/.local/share/w2g-ort") && export ORT_DYLIB_PATH
@@ -125,9 +126,8 @@ sudo apt-get install git build-essential pkg-config libssl-dev libfontconfig1-de
   libvulkan1 mesa-vulkan-drivers
 git clone https://github.com/danhuupham/Weibo2GPhotos.git
 cd Weibo2GPhotos
-cargo build --locked -p weibo2gphotos --features gpui-studio
+cargo build --locked -p weibo2gphotos --features gpui-studio,native-webgpu
 w2g="$PWD/target/debug/weibo2gphotos"
-ort_setup="$PWD/.github/requirements/install-linux-ort.py"
 ```
 
 Use the same app home, configuration and

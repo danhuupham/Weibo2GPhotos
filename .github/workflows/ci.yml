@@ -71,6 +71,7 @@ jobs:
             Cargo.toml Cargo.lock crates/weibo2gphotos/Cargo.toml crates/w2g-desktop/Cargo.toml \
             crates/weibo2gphotos/build.rs crates/weibo2gphotos/assets crates/weibo2gphotos/src/bin \
             crates/w2g-platform/src/system_directml.rs crates/w2g-platform/Cargo.toml crates/w2g-media/Cargo.toml \
+            crates/w2g-native-webgpu crates/w2g-media/build.rs crates/w2g-media/src/yunet crates/w2g-media/src/yunet.rs \
             crates/w2g-media/tests/it/main.rs crates/weibo2gphotos/tests/windows_system_directml.rs \
             .github/workflows/{ci,release}.yml '.github/scripts/*distribution*' '.github/scripts/*release*' \
             '.github/requirements/*'; then
@@ -199,18 +200,22 @@ jobs:
         if: github.event_name == 'pull_request'
         run: cargo check --locked --release --all-targets
 
+      - name: Fetch the pinned synthetic-inference model for packaged CLI checks
+        if: needs.classify.outputs.distributions == 'true'
+        shell: bash
+        run: bash .github/scripts/ensure-yunet.sh
       - name: Build release binaries
         if: needs.classify.outputs.distributions == 'true'
-        run: cargo build --locked --release -p weibo2gphotos
+        run: cargo build --locked --release -p weibo2gphotos --features legacy-directml
 
-      - name: Package legacy host, then relink the modern host against system DirectML
+      - name: Package compatibility host, then link the modern WebGPU host
         if: needs.classify.outputs.distributions == 'true'
         run: |
           python -I -B .github/scripts/package-distribution.py windows-legacy target/release dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --locked --release -p weibo2gphotos --features system-directml --bin weibo2gphotos
+          cargo build --locked --release -p weibo2gphotos --features native-webgpu --bin weibo2gphotos
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -I -B .github/scripts/package-distribution.py windows target/release dist
+          python -I -B .github/scripts/package-distribution.py windows target/release dist --hardware-gate
 
       - name: Upload modern Windows Studio + CLI (single executable)
         if: needs.classify.outputs.distributions == 'true'
@@ -246,13 +251,7 @@ jobs:
       - *cargo-cache
       - name: Install native dependencies
         run: bash .github/scripts/ensure-linux-cli-dependencies.sh
-      - name: Install ONNX Runtime CPU library
-        if: env.DOCS_ONLY != 'true'
-        run: |
-          lib=$(/usr/bin/python3 .github/requirements/install-linux-ort.py "$RUNNER_TEMP/w2g-ort")
-          echo "ORT_DYLIB_PATH=$lib" >> "$GITHUB_ENV"
       - name: Fetch and verify pinned YuNet model
-        if: env.DOCS_ONLY != 'true'
         run: bash .github/scripts/ensure-yunet.sh
       - name: Lint and test workspace
         if: env.DOCS_ONLY != 'true'
@@ -263,8 +262,8 @@ jobs:
           cargo check-docs
       - name: Build, package, and smoke-test release CLI
         run: |
-          cargo build --locked --release -p weibo2gphotos --bin weibo2gphotos
-          python3 -I -B .github/scripts/package-distribution.py linux-cli target/release dist
+          cargo build --locked --release -p weibo2gphotos --features native-webgpu --bin weibo2gphotos
+          python3 -I -B .github/scripts/package-distribution.py linux-cli target/release dist --hardware-gate
       - name: Upload Linux CLI archive and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -291,10 +290,12 @@ jobs:
           sudo apt-get install -y pkg-config libssl-dev libfontconfig1-dev libwayland-dev \
             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers \
             xvfb xauth xdotool x11-utils
+      - name: Fetch pinned model for isolated inference
+        run: bash .github/scripts/ensure-yunet.sh
       - name: Build, package and open the shipped Studio offline
         run: |
-          cargo build --release --locked -p weibo2gphotos --features gpui-studio --bin weibo2gphotos
-          python3 -I -B .github/scripts/package-distribution.py linux-studio target/release dist
+          cargo build --release --locked -p weibo2gphotos --features gpui-studio,native-webgpu --bin weibo2gphotos
+          python3 -I -B .github/scripts/package-distribution.py linux-studio target/release dist --hardware-gate
           package=weibo2gphotos-studio-linux-x86_64
           cd dist
           sha256sum --check "$package.tar.gz.sha256"

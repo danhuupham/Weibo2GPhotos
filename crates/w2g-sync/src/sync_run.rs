@@ -20,7 +20,9 @@ use w2g_gphotos::metadata::favorites::apply_favorite_rows;
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_media::face_filter::ClearFaceFilter;
 pub use w2g_media::face_filter::FaceFilterError;
+pub use w2g_media::inference_check::check as check_inference;
 use w2g_media::phash_index::AlbumHashIndex;
+pub use w2g_media::yunet::inference_adapters;
 use w2g_weibo::cdn::ReqwestTransport;
 use w2g_weibo::client::WeiboClient;
 
@@ -91,6 +93,7 @@ pub fn build_face_filter(
 ) -> Result<Arc<dyn FaceAnalyzer>, SyncError> {
     let filter = ClearFaceFilter::with_model_path_and_downloader(
         &settings.yunet_model_path,
+        &settings.runtime.inference_device,
         settings.screening.face_confidence_threshold as f32,
         settings.screening.min_face_ratio,
         settings.screening.solo_only,

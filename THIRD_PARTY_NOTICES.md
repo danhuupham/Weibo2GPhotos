@@ -53,15 +53,23 @@ palette authors and their license notices are listed separately below.
 Distributions that bundle these fonts or palettes must include the applicable license
 texts and attribution notices, not only a link to this repository.
 
-## Windows inference runtime
+## Inference runtimes
 
-Windows builds statically link [ONNX Runtime 1.31.0](https://github.com/microsoft/onnxruntime/tree/402979ac1bef89dcd55add41eaa7277c407599eb)
-for face screening. The modern Windows executable uses the system DirectML
-runtime; it does not redistribute `DirectML.dll`. Use `weibo2gphotos.exe
---licenses` to read the embedded license texts. The legacy compatibility
-ZIP ships the unmodified x64 `DirectML.dll` from the locked build, matching the [Microsoft.AI.DirectML 1.15.4 redistributable](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4).
-The Windows downloads include [ONNX Runtime's license](licenses/runtime/onnxruntime/LICENSE.txt)
-and [third-party notices](licenses/runtime/onnxruntime/ThirdPartyNotices.txt),
-[Microsoft's DirectML terms](licenses/runtime/directml/LICENSE.txt),
+Current Windows and GNU/Linux x86_64 builds statically link [ONNX Runtime
+1.31.0](https://github.com/microsoft/onnxruntime/tree/402979ac1bef89dcd55add41eaa7277c407599eb).
+The native WebGPU builds use the unmodified Dawn library from the
+[ort-sys 2.0.0-rc.15 distribution](https://docs.rs/crate/ort-sys/2.0.0-rc.15/source/build/download/dist.tsv).
+See [ONNX Runtime's license](licenses/runtime/onnxruntime/LICENSE.txt) and
+[its third-party notices](licenses/runtime/onnxruntime/ThirdPartyNotices.txt).
+The bundled Dawn library and headers retain their [pinned upstream license](crates/w2g-native-webgpu/include/LICENSE).
+The single Windows EXE also carries the matching DirectX Shader Compiler
+(`dxcompiler.dll`, 1.9.0.1, source [397ffb22](https://github.com/microsoft/DirectXShaderCompiler/tree/397ffb2264b4650c97b2418ec9a0f07228719317));
+see the [DXC license](licenses/runtime/dxc/LICENSE.txt) and
+[third-party notices](licenses/runtime/dxc/ThirdPartyNotices.txt).
+Use `weibo2gphotos.exe --licenses` for its embedded notices.
+
+The older-Windows compatibility ZIP ships the unmodified x64 `DirectML.dll`
+from the locked build, matching the [Microsoft.AI.DirectML 1.15.4 redistributable](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4).
+See [Microsoft's DirectML terms](licenses/runtime/directml/LICENSE.txt),
 [code license](licenses/runtime/directml/LICENSE-CODE.txt), and [third-party notices](licenses/runtime/directml/ThirdPartyNotices.txt).
 These components retain their own terms; they are not relicensed under the project's MIT license.

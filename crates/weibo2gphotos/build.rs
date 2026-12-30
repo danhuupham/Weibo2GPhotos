@@ -15,11 +15,15 @@ fn embed_windows_notices(root: &Path) -> Result<(), Box<dyn Error>> {
         PathBuf::from("LICENSE"),
         PathBuf::from("THIRD_PARTY_NOTICES.md"),
     ];
+    if std::env::var_os("CARGO_FEATURE_NATIVE_WEBGPU").is_some() {
+        files.push(PathBuf::from("crates/w2g-native-webgpu/include/LICENSE"));
+    }
     for (dir, suffix) in [
         ("licenses", ".txt"),
         ("licenses/themes", ".txt"),
         ("licenses/runtime/onnxruntime", ".txt"),
         ("licenses/runtime/directml", ".txt"),
+        ("licenses/runtime/dxc", ".txt"),
         ("crates/w2g-studio-core/assets/fonts", "OFL.txt"),
     ] {
         let path = root.join(dir);
@@ -48,6 +52,24 @@ fn embed_windows_notices(root: &Path) -> Result<(), Box<dyn Error>> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed={ICON_REL_PATH}");
+    if std::env::var_os("CARGO_FEATURE_NATIVE_WEBGPU").is_some() {
+        match std::env::var("CARGO_CFG_TARGET_OS")?.as_str() {
+            "windows" => {
+                for target in [
+                    "cargo:rustc-link-arg-bin=weibo2gphotos=",
+                    "cargo:rustc-link-arg-tests=",
+                ] {
+                    println!("{target}/DELAYLOAD:webgpu_dawn.dll");
+                    println!("{target}delayimp.lib");
+                    println!("{target}/INCLUDE:w2g_webgpu_delay_guard");
+                }
+            }
+            "linux" => {
+                println!("cargo:rustc-link-arg-bin=weibo2gphotos=-Wl,-rpath,$ORIGIN/lib:$ORIGIN")
+            }
+            _ => {}
+        }
+    }
     println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_OS");
     let manifest_dir = PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR")

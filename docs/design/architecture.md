@@ -15,7 +15,7 @@ the checks that enforce the workspace rules.
 SQLite behind the database API and run YuNet through ONNX Runtime.
 
 **Context.** CPU-only face detection can saturate several cores during a
-background sync. Windows DirectML handles inference on the GPU when available.
+background sync. Studio and CLI share a configurable inference device for portrait screening.
 
 ### Runtime boundaries
 
@@ -23,7 +23,7 @@ background sync. Windows DirectML handles inference on the GPU when available.
 | :--- | :--- |
 | Storage | Only `w2g-db` uses bundled `rusqlite`. Other crates use its Rust API for the current `state.sqlite3` schema in WAL mode. |
 | Google Photos | `w2g-gphotos` handles the first-party RPCs. It uses `prost` derives and encoding helpers for Protobuf and encodes JSPB directly in Rust. |
-| Inference | `w2g-media` runs YuNet through `ort` with DirectML acceleration and CPU fallback on Windows, or a separately installed CPU runtime on Linux. |
+| Inference | `w2g-media` runs YuNet through `ort` using selectable WebGPU hardware or CPU in the accelerator-enabled build. The legacy Windows build keeps DirectML. |
 | Desktop Studio | Native GPUI works with in-process Rust types. Blocking work runs off the UI thread. |
 
 ### Developer tooling
@@ -33,17 +33,13 @@ pre-commit checks, independently of the application crates.
 
 **Consequences.**
 
-- On Windows, `cargo build --release` builds the CLI and Desktop Studio. On the
-  first build, `ort-sys` downloads and statically links a SHA-256-verified ONNX
-  Runtime archive. Development and legacy builds use `copy-dylibs` for their
-  pinned DirectML runtime. Modern Windows distribution builds select
-  `system-directml` for the host instead: the optional device entry point is
-  resolved from the Windows system directory at runtime. GPU initialization
-  failures take the usual CPU path; no sidecar DLL is shipped with that EXE.
-- The [headless Linux build](../linux.md#headless-linux-x86_64) builds the
-  CLI and loads the system's ONNX Runtime CPU library only when needed. A
-  [Linux Studio source build](../linux.md#build-linux-studio) opts in to
-  GPUI.
+- The modern Windows distribution is one user-facing executable; the Linux
+  Studio and headless CLI archives include native dependencies. See the
+  [distribution guide](../distributions.md) for the packaging and runtime
+  requirements of each build.
+- Production selection and CPU fallback belong to `w2g-media`. The native
+  leaf enumerates Dawn adapters and owns native handles; it never selects a
+  GPU by its position in an OS list.
 
 ## Technology and version policy
 
@@ -57,7 +53,7 @@ and use the stable toolchain in [`rust-toolchain.toml`](../../rust-toolchain.tom
 Actions updates. Review actual compatibility, security, and lockfile changes;
 different parent requirements can legitimately select different versions of a
 crate. A prerelease needs a concrete reason, such as the `ort` release
-candidate for DirectML. Upgrade blockers belong next to the requirement.
+candidate for ONNX Runtime accelerator support. Upgrade blockers belong next to the requirement.
 
 Use `rustup update stable` and `cargo update --dry-run -v` to investigate
 versions. Change version requirements and run `cargo update` when an upgrade
@@ -111,6 +107,7 @@ flowchart TD
     desktop --> core
     sync --> core
     core --> native["Native leaf · Windows time"]
+    adapters --> nativeGpu["Native leaf · Dawn GPU (media only)"]
 ```
 
 - **Layer 5** is the application composition root (`weibo2gphotos`). It owns
@@ -134,8 +131,9 @@ flowchart TD
   curation and album sharding.
 - **Layer 1** isolates adapters from one another (`w2g-db`, `w2g-media`,
   `w2g-weibo`, `w2g-gphotos`, `w2g-platform`). Network adapters enable the core
-  `net` feature; `w2g-platform` owns all non-time OS FFI (locks, keyring,
-  Win32 EcoQoS and narrow window/session helpers).
+  `net` feature; `w2g-platform` owns general OS FFI (locks, keyring,
+  Win32 EcoQoS and narrow window/session helpers). The media adapter alone
+  uses the native WebGPU leaf; no UI crate handles native GPU pointers.
 - **Layer 0** has no internal application dependencies. The core's sole
   lower-level exception is the Windows-only native time information leaf;
   no other crate may depend directly on it. The leaf depends only on
@@ -149,10 +147,11 @@ inventories.
 | Layer | Crate | Depends on | Responsibility |
 | :--- | :--- | :--- | :--- |
 | Native leaf | [`w2g-native-time`](../../crates/w2g-native-time/Cargo.toml) | None | [Read-only Windows zone flags and biases](../../crates/w2g-native-time/src/lib.rs), guarded to one read-only WinAPI call alongside [`w2g-platform`](../../crates/w2g-platform/Cargo.toml) |
+| Native leaf | [`w2g-native-webgpu`](../../crates/w2g-native-webgpu/Cargo.toml) | None | Discover and bind the same native Dawn adapter used by portrait inference |
 | 0 | [`w2g-core`](../../crates/w2g-core/Cargo.toml) | Native leaf on Windows only | [Domain types and shared primitives](../../crates/w2g-core/src/lib.rs), configuration, credentials, pacing and shared helpers |
 | 0 | [`w2g-motion-photo`](../../crates/w2g-motion-photo/Cargo.toml) | None | Dependency-free [JPEG Motion Photo muxing](media-formats.md#live-photo-muxing) |
 | 1 | [`w2g-db`](../../crates/w2g-db/Cargo.toml) | 0 | [SQLite stores](../../crates/w2g-db/src/lib.rs), schema, queries and transactions |
-| 1 | [`w2g-media`](../../crates/w2g-media/Cargo.toml) | 0 | [Image processing](../../crates/w2g-media/src/lib.rs), YuNet, screening, EXIF and perceptual hashes |
+| 1 | [`w2g-media`](../../crates/w2g-media/Cargo.toml) | 0, native GPU leaf in accelerator builds | [Image processing](../../crates/w2g-media/src/lib.rs), YuNet, screening, EXIF and perceptual hashes |
 | 1 | [`w2g-weibo`](../../crates/w2g-weibo/Cargo.toml) | 0 with `net` | [Weibo client](../../crates/w2g-weibo/src/lib.rs), sessions, discovery and media fetch |
 | 1 | [`w2g-gphotos`](../../crates/w2g-gphotos/Cargo.toml) | 0 with `net` | [Google Photos RPCs](../../crates/w2g-gphotos/src/lib.rs), authentication, uploads and library operations |
 | 1 | [`w2g-platform`](../../crates/w2g-platform/Cargo.toml) | 0 | [OS platform adapter](../../crates/w2g-platform/src/lib.rs): process locks, keyring, startup registry, signals, session-end handling and narrow Win32 FFI wrappers |
@@ -196,9 +195,10 @@ cover selection, search, restore, and shard repair separately.
 - All `state.sqlite3` schema checks, SQL queries, and transactions stay inside
   `w2g-db`. Read-only consumers use `ReadOnlyDb` or `ReadOnlyPool`, while
   writers use `SyncDatabase`.
-- Every crate except [`w2g-platform`](../../crates/w2g-platform/Cargo.toml) and
-  the guarded single-call Windows time leaf forbids unsafe code (`#![forbid(unsafe_code)]`).
-  `w2g-platform` owns all non-time OS FFI behind safe Rust APIs.
+- Application crates forbid unsafe code. The reviewed FFI boundaries are
+  [`w2g-platform`](../../crates/w2g-platform/Cargo.toml) for general OS calls,
+  the single-call Windows time leaf, and the native WebGPU leaf's private FFI
+  module for owned Dawn handles and verified runtime loading. Callers use safe APIs.
 - GPUI crates (`gpui`, `gpui-base`, `gpui-component`, `gpui_platform`, `gpui-kit-assets`)
   are confined to the Studio layers (`w2g-studio*`). Headless layers (`0`
   through `3`, including `w2g-desktop`) and the CLI host (`weibo2gphotos`)

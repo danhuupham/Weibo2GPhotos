@@ -4,7 +4,7 @@
 //! - Every workspace crate inherits `[lints] workspace = true`.
 //! - Every workspace crate declares `#![forbid(unsafe_code)]` in its crate
 //!   roots (`src/lib.rs`, `src/main.rs`, `src/bin/*.rs`), except `w2g-platform`
-//!   and the one guarded Windows native time query.
+//!   and the guarded native time and GPU inference leaves.
 //! - Data/protocol crates (`w2g-core`, `w2g-db`, `w2g-gphotos`, `w2g-weibo`)
 //!   enable lossy integer cast warnings (`cast_possible_truncation`,
 //!   `cast_sign_loss`, `cast_possible_wrap`) via `#![warn(...)]` / `#![deny(...)]`
@@ -16,8 +16,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-/// OS platform adapter crate owning all non-time FFI (Win32 lock, `EcoQoS`, session, window wrappers).
+/// OS adapter owning Win32 lock, `EcoQoS`, session, and window wrappers.
 const UNSAFE_ALLOWED_CRATE: &str = "w2g-platform";
+const GPU_ROOT: &str = "crates/w2g-native-webgpu/src/lib.rs";
 const NATIVE_TIME_SOURCE: &str = "crates/w2g-native-time/src/lib.rs";
 const NATIVE_TIME_UNSAFE_CALL: &str =
     "unsafe { ::windows_sys::Win32::System::Time::GetDynamicTimeZoneInformation(&raw mut info) }";
@@ -34,6 +35,9 @@ const REQUIRED_CAST_LINTS: &[&str] = &[
 /// Exhaustive allowlist of `(repo-relative path, expected #[ignore] count)`.
 const ALLOWED_IGNORED_TESTS: &[(&str, usize)] = &[
     ("crates/w2g-weibo/tests/it/feed.rs", 1),
+    // Requires a physical adapter; run the named test on a GPU runner, not CPU-only CI.
+    ("crates/w2g-media/tests/it/main.rs", 1),
+    ("crates/w2g-media/src/yunet/tests.rs", 1),
     // The native keyboard fixture needs a separate, guarded OS input driver.
     // The Windows and X11 jobs each run this exact ignored libtest by name.
     ("crates/w2g-studio/tests/ui/keyboard_sync/native.rs", 1),
@@ -153,7 +157,7 @@ fn check_forbid_unsafe_in_root(rel: &str, content: &str) -> Option<String> {
         None
     } else {
         Some(format!(
-            "{rel} must declare `#![forbid(unsafe_code)]` (only `{UNSAFE_ALLOWED_CRATE}` and the guarded native time query allow unsafe)"
+            "{rel} must declare `#![forbid(unsafe_code)]` (only `{UNSAFE_ALLOWED_CRATE}` and the guarded native time/GPU leaves allow unsafe)"
         ))
     }
 }
@@ -375,10 +379,10 @@ mod tests {
     use std::fs;
 
     use super::{
-        ALLOWED_IGNORED_TESTS, NATIVE_TIME_SOURCE, NATIVE_TIME_UNSAFE_CALL, STRICT_CAST_CRATES,
-        UNSAFE_ALLOWED_CRATE, check_cast_lints_in_root, check_forbid_unsafe_in_root,
-        check_ignore_allowlist, check_manifest_inherits_workspace_lints,
-        check_native_time_boundary, collect_rs_files,
+        ALLOWED_IGNORED_TESTS, GPU_ROOT, NATIVE_TIME_SOURCE, NATIVE_TIME_UNSAFE_CALL,
+        STRICT_CAST_CRATES, UNSAFE_ALLOWED_CRATE, check_cast_lints_in_root,
+        check_forbid_unsafe_in_root, check_ignore_allowlist,
+        check_manifest_inherits_workspace_lints, check_native_time_boundary, collect_rs_files,
     };
     use crate::check_docs::display_rel;
     use crate::check_docs_guards::list_crate_dirs;
@@ -618,7 +622,18 @@ mod tests {
             }
             for (rel, candidate, is_lib) in crate_roots {
                 let content = fs::read_to_string(&candidate).unwrap();
-                if crate_name != UNSAFE_ALLOWED_CRATE
+                if rel == GPU_ROOT {
+                    let source: Vec<_> = content.lines().map(str::trim).collect();
+                    if !source.contains(&"#![deny(unsafe_code)]")
+                        || !source
+                            .windows(2)
+                            .any(|pair| pair == ["#[allow(unsafe_code)]", "mod ffi;"])
+                    {
+                        issues.push(format!(
+                            "{rel}: restrict unsafe native GPU handle calls to the ffi module"
+                        ));
+                    }
+                } else if crate_name != UNSAFE_ALLOWED_CRATE
                     && rel != NATIVE_TIME_SOURCE
                     && let Some(msg) = check_forbid_unsafe_in_root(&rel, &content)
                 {

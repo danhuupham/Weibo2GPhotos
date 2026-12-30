@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use w2g_core::config::Settings;
+use w2g_core::config_profiles::InferenceDevice;
 use w2g_core::logging::set_log_job;
 use w2g_core::models::RunStatus;
 use w2g_db::watch_rechecks::WatchRecheck;
@@ -210,6 +211,14 @@ impl JobRunner {
         settings: &Settings,
         download: ModelDownloader,
     ) -> Result<Option<Arc<dyn FaceAnalyzer>>, SyncError> {
+        self.face_filter_with_builder(settings, || build_face_filter(settings, download))
+    }
+
+    pub(super) fn face_filter_with_builder(
+        &self,
+        settings: &Settings,
+        build: impl FnOnce() -> Result<Arc<dyn FaceAnalyzer>, SyncError>,
+    ) -> Result<Option<Arc<dyn FaceAnalyzer>>, SyncError> {
         if !settings.screening.uses_face_screening() {
             return Ok(None);
         }
@@ -220,12 +229,37 @@ impl JobRunner {
         {
             return Ok(Some(Arc::clone(&cached.filter)));
         }
-        let built = build_face_filter(settings, download)?;
+        let built = build()?;
         *guard = Some(CachedFaceFilter {
             model_path: settings.yunet_model_path.clone(),
+            device: settings.runtime.inference_device.clone(),
             filter: Arc::clone(&built),
         });
         Ok(Some(built))
+    }
+
+    pub(crate) fn discover_face_inference_adapters(
+        &self,
+        refresh_detector: bool,
+        discover: impl FnOnce() -> Result<Vec<(String, String)>, String>,
+    ) -> Result<Vec<(String, String)>, String> {
+        let adapters = discover()?;
+        if refresh_detector {
+            // A successful explicit rescan may reveal a reconnected GPU or repaired
+            // driver. A cached detector may have silently recovered to CPU since
+            // creation. Keep existing jobs' Arcs alive; the next job can try the
+            // requested Auto/GPU preference again. CPU-only never needs a GPU retry.
+            let mut guard = w2g_core::lock_mutex(&self.cached_face_filter);
+            if guard
+                .as_ref()
+                .is_some_and(|cached| cached.device != InferenceDevice::Cpu)
+            {
+                let retired = guard.take();
+                drop(guard);
+                drop(retired);
+            }
+        }
+        Ok(adapters)
     }
 
     // Remember unattempted work even if the worker cannot start or the active sync stops.

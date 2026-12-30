@@ -3,6 +3,8 @@ name: Windows native minimized Studio
 on:
   pull_request:
     paths:
+      - 'crates/w2g-native-webgpu/**'
+      - 'crates/w2g-media/build.rs'
       - '.github/workflows/windows-studio-minimized.yml'
       - '.github/scripts/smoke-windows-studio-minimized.py'
       - '.github/scripts/check-windows-distribution.py'
@@ -56,7 +58,7 @@ jobs:
           cache-bin: false
           cache-on-failure: true
       - name: Build native Studio host and legacy launcher
-        run: cargo build --locked -p weibo2gphotos --features gpui-studio,system-directml --bins
+        run: cargo build --locked -p weibo2gphotos --features gpui-studio,native-webgpu --bins
       - name: Stage the single executable as in the downloadable distribution
         run: |
           $stage = Join-Path $env:RUNNER_TEMP ("w2g-modern-host-" + [Guid]::NewGuid().ToString())

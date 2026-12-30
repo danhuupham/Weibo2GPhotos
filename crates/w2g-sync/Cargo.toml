@@ -6,6 +6,10 @@ license.workspace = true
 publish = false
 description = "Headless Weibo-to-Google-Photos sync engine, screening/dedup pipeline, scheduler, progress tracking, and maintenance services"
 
+[features]
+native-webgpu = ["w2g-media/native-webgpu"]
+legacy-directml = ["w2g-media/legacy-directml"]
+
 [dependencies]
 w2g-core = { path = "../w2g-core" }
 w2g-db = { path = "../w2g-db" }

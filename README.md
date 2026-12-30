@@ -194,7 +194,7 @@ management and schedules.
 <details>
 <summary>All CLI subcommands</summary>
 
-The executable `weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `config`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
+The executable `weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `config`, `inference`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
 
 </details>
 
@@ -229,12 +229,16 @@ git clone https://github.com/danhuupham/Weibo2GPhotos.git
 cd Weibo2GPhotos
 ```
 
-You can [try the demo](#try-studio-offline) now. For a real library, build
-the Windows host (and optional compatibility launcher) in `target/release`:
+You can [try the demo](#try-studio-offline) now. To build the modern
+Windows host with the same WebGPU/CPU choices as the distribution:
 
 ```powershell
-cargo build --release --locked -p weibo2gphotos
+cargo build --release --locked -p weibo2gphotos --features native-webgpu --bin weibo2gphotos
 ```
+
+The executable is in `target/release`. Omit `--features native-webgpu` for a
+CPU-only developer build. See [distributions](docs/distributions.md) for the
+separate legacy Windows build and [Linux](docs/linux.md) for Linux build options.
 
 ### Try Studio offline
 
