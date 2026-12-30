@@ -63,7 +63,7 @@ class Packages(unittest.TestCase):
                 self.assertEqual((self.bins / "weibo2gphotos.exe").read_bytes(), b"fixture")
                 if kind == "windows-legacy":
                     self.assertEqual(archive.read(root + "/weibo2gphotos-studio.exe"), b"fixture")
-                self.assertEqual({p for p in members if p.endswith(".dll")}, {"DirectML.dll"})
+                self.assertEqual({p for p in members if p.endswith(".dll")}, {"DirectML.dll"} if kind == "windows-legacy" else set())
                 self.assertEqual(archive.read(root + "/CHANGELOG.md"), (dist.ROOT / "CHANGELOG.md").read_bytes())
                 self.assertIn("licenses/runtime/directml/LICENSE.txt", members)
                 self.assertIn("licenses/themes/solarized-MIT.txt", members)
@@ -106,7 +106,7 @@ class Packages(unittest.TestCase):
 
     def test_wrong_runtime_and_malformed_build_identity_stop_before_packaging(self):
         with self.assertRaisesRegex(ValueError, "DirectML.dll"):
-            dist.pack(dist.ROOT, self.bins, self.temp / "out", "windows", SHA, "1.2.10", verify=False)
+            dist.pack(dist.ROOT, self.bins, self.temp / "out", "windows-legacy", SHA, "1.2.10", verify=False)
         for commit, version in ((SHA, "01.2.10"), ("../bad", "1.2.10"), (SHA, "dev")):
             with self.assertRaisesRegex(ValueError, "commit/version"):
                 dist.pack(dist.ROOT, self.bins, self.temp / "out", "linux-cli", commit, version, verify=False)
@@ -147,6 +147,21 @@ class ManifestFinalization(unittest.TestCase):
         ):
             with self.subTest(reason=reason), self.assertRaisesRegex(RuntimeError, reason):
                 win.verify_finalized_resources(old, modified)
+
+
+class WindowsImports(unittest.TestCase):
+    def test_portable_has_no_startup_or_delay_import_of_directml(self):
+        system = "Image has the following dependencies:\n    KERNEL32.dll\n"
+        for group in ["imports", "delay load imports"]:
+            report = f"{system}Section contains the following {group}:\n    DirectML.DLL\n"
+            with self.subTest(group=group), self.assertRaisesRegex(RuntimeError, "DirectML"):
+                win.verify_directml_imports(report, legacy=False)
+            win.verify_directml_imports(report, legacy=True)
+        win.verify_directml_imports(system, legacy=False)
+        with self.assertRaisesRegex(RuntimeError, "DirectML"):
+            win.verify_directml_imports(system, legacy=True)
+        with self.assertRaisesRegex(RuntimeError, "kernel32"):
+            win.verify_directml_imports("unrecognized output", legacy=False)
 
 
 if __name__ == "__main__":

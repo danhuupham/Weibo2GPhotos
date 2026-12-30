@@ -144,6 +144,21 @@ pub(super) fn dispatch_with_io(
     err: &mut dyn Write,
     run_sync: SyncRunner,
 ) -> i32 {
+    #[cfg(windows)]
+    if cli.licenses {
+        if cli.command.is_some() {
+            let _ = writeln!(err, "--licenses cannot be combined with a command");
+            return 2;
+        }
+        if let Err(error) = out.write_all(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/windows-notices.txt"
+        ))) {
+            let _ = writeln!(err, "Could not write license notices: {error}");
+            return 1;
+        }
+        return 0;
+    }
     let (app_home, config_path, db_path) = resolve_cli_paths(cli);
     let paths = CliPaths {
         app_home,

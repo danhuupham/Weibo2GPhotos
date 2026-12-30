@@ -321,6 +321,7 @@ impl TrashPassSpec for ArchiveTrashPass {
             SearchAction::Trash,
             stop_event,
             sleep_enabled,
+            &mut |_, _| {},
         )?;
         summary.record_apply_outcome(trashed, failed);
         Ok(summary)

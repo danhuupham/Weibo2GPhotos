@@ -8542,6 +8542,7 @@ dependencies = [
  "w2g-db",
  "w2g-desktop",
  "w2g-gphotos",
+ "w2g-media",
  "w2g-platform",
  "w2g-studio",
  "w2g-sync",

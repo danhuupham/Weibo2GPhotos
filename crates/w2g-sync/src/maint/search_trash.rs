@@ -17,7 +17,7 @@ use w2g_gphotos::error::{RpcError, is_fatal_google_error};
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_gphotos::search::{
     DEFAULT_MAX_PAGES, RpcBudget, SCOPED_KEYWORD_MAX_PAGES, SearchOptions, SearchSourceKind,
-    SearchWalkBlock, SearchWalkReport, collect_search_dedup_keys,
+    SearchWalkBlock, SearchWalkReport, collect_search_dedup_keys_with_progress,
 };
 
 use super::cleanup_provenance::{self, ARCHIVED_WITHOUT_SOURCE};
@@ -102,6 +102,21 @@ impl SearchScanStatus {
             None => Self::Complete,
         }
     }
+}
+
+/// Live observations from a single cleanup job; the total page count is unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchTrashProgress {
+    /// One result page was decoded (including optional keyword deepening).
+    PageRead,
+    /// Counts refer to eligible keys, and successful batches have been recorded locally.
+    Applying {
+        matched: usize,
+        trashed: usize,
+        failed: usize,
+    },
+    /// The independent Archive pass of a scheduled job is starting.
+    CheckingArchive,
 }
 
 /// Summary counters returned by [`search_and_trash_pass`].
@@ -259,6 +274,7 @@ fn collect_configured_search_matches(
     sleep_enabled: bool,
     stop_event: Option<&StopEvent>,
     scheduled: bool,
+    progress: &mut dyn FnMut(SearchTrashProgress),
 ) -> Result<(Vec<SearchSourceMatches>, SearchWalkReport), MaintError> {
     let mut budget = RpcBudget::default_at(Some(budget_path_for(&settings.app_home)));
     let config = &settings.search_trash;
@@ -311,7 +327,7 @@ fn collect_configured_search_matches(
     }
 
     let mut matched_by_source = Vec::with_capacity(active_sources);
-    let scan = collect_search_dedup_keys(
+    let scan = collect_search_dedup_keys_with_progress(
         client_ref,
         &active_keywords,
         collections,
@@ -323,6 +339,7 @@ fn collect_configured_search_matches(
             sleep_enabled,
             stop_event,
         },
+        &mut || progress(SearchTrashProgress::PageRead),
         |kind, label, keys| {
             let (included_albums, excluded_albums) = match kind {
                 SearchSourceKind::Keyword => config.effective_keyword_albums(&label),
@@ -447,6 +464,7 @@ pub(super) fn execute_key_batches(
     action: SearchAction,
     stop_event: Option<&StopEvent>,
     sleep_enabled: bool,
+    on_batch: &mut dyn FnMut(usize, usize),
 ) -> Result<(usize, usize), MaintError> {
     if targets.is_empty() {
         return Ok((0, 0));
@@ -458,6 +476,7 @@ pub(super) fn execute_key_batches(
     let mut succeeded = 0usize;
     let mut failed = 0usize;
 
+    on_batch(succeeded, failed);
     for chunk in targets.chunks(batch_size) {
         if stop_event.is_some_and(StopEvent::is_set) {
             break;
@@ -531,6 +550,7 @@ pub(super) fn execute_key_batches(
                 failed += keys.len();
             }
         }
+        on_batch(succeeded, failed);
     }
     Ok((succeeded, failed))
 }
@@ -577,6 +597,7 @@ fn run_search_action_pass(
     sleep_enabled: bool,
     action: SearchAction,
     scheduled: bool,
+    progress: &mut dyn FnMut(SearchTrashProgress),
 ) -> Result<SearchPassCounts, MaintError> {
     let db = DbAccess::open_existing(db_path, dry_run)?;
     if !has_search_targets(settings) {
@@ -591,8 +612,14 @@ fn run_search_action_pass(
 
     let mut owned_client = None;
     let client = resolve_client(gp_client, &settings.gp_auth_data, &mut owned_client)?;
-    let (collected, scan) =
-        collect_configured_search_matches(settings, client, sleep_enabled, stop_event, scheduled)?;
+    let (collected, scan) = collect_configured_search_matches(
+        settings,
+        client,
+        sleep_enabled,
+        stop_event,
+        scheduled,
+        progress,
+    )?;
     let BuiltSearchTargets {
         targets,
         skipped_excluded,
@@ -667,8 +694,21 @@ fn run_search_action_pass(
         return Ok(result);
     }
 
-    (result.applied, result.failed) =
-        execute_key_batches(client, rw_db, &targets, action, stop_event, sleep_enabled)?;
+    (result.applied, result.failed) = execute_key_batches(
+        client,
+        rw_db,
+        &targets,
+        action,
+        stop_event,
+        sleep_enabled,
+        &mut |trashed, failed| {
+            progress(SearchTrashProgress::Applying {
+                matched,
+                trashed,
+                failed,
+            })
+        },
+    )?;
     // A stopped mutation loop preserves settled batches and leaves the rest unconfirmed.
     result.not_completed = NonZeroUsize::new(matched - result.applied - result.failed);
     log_search_apply_result(done_event, metric, verb_past, &result);
@@ -764,6 +804,27 @@ pub fn search_and_trash_pass_with_sleep(
     stop_event: Option<&StopEvent>,
     sleep_enabled: bool,
 ) -> Result<SearchTrashSummary, MaintError> {
+    search_and_trash_pass_with_progress(
+        settings,
+        db_path,
+        gp_client,
+        dry_run,
+        stop_event,
+        sleep_enabled,
+        &mut |_| {},
+    )
+}
+
+/// Run the same pass and observe search pages and committed batch results.
+pub fn search_and_trash_pass_with_progress(
+    settings: &Settings,
+    db_path: &Path,
+    gp_client: Option<&GPhotosClient>,
+    dry_run: bool,
+    stop_event: Option<&StopEvent>,
+    sleep_enabled: bool,
+    progress: &mut dyn FnMut(SearchTrashProgress),
+) -> Result<SearchTrashSummary, MaintError> {
     run_search_action_pass(
         settings,
         db_path,
@@ -773,6 +834,7 @@ pub fn search_and_trash_pass_with_sleep(
         sleep_enabled,
         SearchAction::Trash,
         false,
+        progress,
     )
     .map(SearchPassCounts::trash_summary)
 }
@@ -806,6 +868,7 @@ pub fn search_and_archive_pass_with_sleep(
         sleep_enabled,
         SearchAction::Archive,
         false,
+        &mut |_| {},
     )?;
     Ok(SearchArchiveSummary {
         sources_checked: counts.sources_checked,
@@ -854,6 +917,25 @@ pub fn auto_trash_pass_with_sleep(
     stop_event: Option<&StopEvent>,
     sleep_enabled: bool,
 ) -> Result<AutoTrashSummary, MaintError> {
+    auto_trash_pass_with_progress(
+        settings,
+        db_path,
+        gp_client,
+        stop_event,
+        sleep_enabled,
+        &mut |_| {},
+    )
+}
+
+/// Run the same pass and observe search pages and committed batch results.
+pub fn auto_trash_pass_with_progress(
+    settings: &Settings,
+    db_path: &Path,
+    gp_client: Option<&GPhotosClient>,
+    stop_event: Option<&StopEvent>,
+    sleep_enabled: bool,
+    progress: &mut dyn FnMut(SearchTrashProgress),
+) -> Result<AutoTrashSummary, MaintError> {
     let Some(mode) = settings.search_trash.effective_scheduled_cleanup() else {
         return Ok(AutoTrashSummary::default());
     };
@@ -872,6 +954,7 @@ pub fn auto_trash_pass_with_sleep(
             sleep_enabled,
             SearchAction::Trash,
             true,
+            progress,
         )?
         .trash_summary()
     } else {
@@ -881,6 +964,7 @@ pub fn auto_trash_pass_with_sleep(
         if stop_event.is_some_and(StopEvent::is_set) {
             ArchiveTrashSummary::stopped_scan()
         } else {
+            progress(SearchTrashProgress::CheckingArchive);
             archive_to_trash_pass_with_sleep(
                 &settings.gp_auth_data,
                 db_path,

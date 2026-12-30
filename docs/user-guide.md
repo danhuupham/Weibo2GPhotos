@@ -174,6 +174,12 @@ Use the save button on the current page or **Ctrl+S** to apply its changes.
    sources, not photos. Allow unrestricted scheduled searches only if intended.
    Save the rules, then use **Edit schedule** to set the mode and timing.
 
+While Search & Trash runs, its activity row counts pages as they are read
+and reports settled trash batches. **History** records the result, including
+required pages (excluding optional deeper searches) and incomplete sources.
+Out-of-scope hits are counted per source, not as distinct photos. A preview
+does not trash anything.
+
 **Archive to Trash** covers all tracked archived photos, including manually
 archived items. Search filters do not apply. Selecting an Archive mode and
 saving the schedule grants this permission.

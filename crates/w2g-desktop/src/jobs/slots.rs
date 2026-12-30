@@ -152,11 +152,11 @@ impl JobRunner {
         let maintenance_job = active_jobs
             .iter()
             .rfind(|job| job.kind != JobKind::Sync)
-            .map(legacy_active_job);
+            .cloned();
         let active_job = active_jobs
             .iter()
             .find(|job| job.kind == JobKind::Sync)
-            .map(legacy_active_job)
+            .cloned()
             .or_else(|| maintenance_job.clone());
         let last_outcome = state.last_outcome.clone();
         let holds_process_lock =
@@ -211,13 +211,4 @@ impl JobRunner {
     pub(crate) fn is_sync_active(&self) -> bool {
         w2g_core::lock_mutex(&self.state).sync_job.is_some()
     }
-}
-
-// Older IPC clients know "starting", but not the more exact "queued" phase.
-fn legacy_active_job(job: &ActiveJobDto) -> ActiveJobDto {
-    let mut job = job.clone();
-    if job.progress.phase == JobPhase::Queued {
-        job.progress.phase = JobPhase::Starting;
-    }
-    job
 }

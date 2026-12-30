@@ -602,8 +602,8 @@ pub(super) fn photo_status(
     }
     rows.sort_by_key(|(_, total)| Reverse(*total));
     let total = summary.photos_total;
-    // Native leave can retain the last hit coordinates. Drop both the plot and
-    // legend hover state on exit. Headless GPUI sends moves without native enter.
+    // Native leave can retain the last hit coordinates. Disable the plot hitbox
+    // and forget legend hover, not the chart itself. Tests send moves without native enter.
     let hover = (window.is_window_hovered() || cx.is_test())
         .then(|| window.use_keyed_state("photo-status-hover", cx, |_, _| StatusHover::default()));
     let hovered = hover.as_ref().map(|state| state.read(cx));

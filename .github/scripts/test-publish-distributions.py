@@ -39,6 +39,7 @@ class PromotionTest(unittest.TestCase):
         (self.source / "CHANGELOG.md").write_bytes(CHANGELOG)
         self.remote, self.releases, self.publications = [], [], []
         self.archive_changelog = CHANGELOG
+        self.host_bytes = b"MZ offline fixture, not executable"
         self.tag_commit = COMMIT
         self.wrong_commit = None
         self.drop = False
@@ -50,6 +51,8 @@ class PromotionTest(unittest.TestCase):
         marker = f"{package}/BUILD-INFO.txt"
         data = f"version={TAG[1:]}\ncommit={self.wrong_commit or COMMIT}\npackage={package}\n".encode()
         entries = [(marker, data)]
+        if package == "weibo2gphotos-windows-x86_64" and self.host_bytes is not None:
+            entries.append((f"{package}/weibo2gphotos.exe", self.host_bytes))
         if self.archive_changelog is not None:
             entries.append((f"{package}/CHANGELOG.md", self.archive_changelog))
         if suffix == ".zip":
@@ -100,6 +103,45 @@ class PromotionTest(unittest.TestCase):
         self.promote()
         self.assertEqual(len(self.remote), 8)
         self.assertEqual(self.publications, ["make_latest=true"])
+
+    def test_standalone_exe_is_the_exact_smoked_archive_member_with_its_own_digest(self):
+        self.promote()
+        exe = self.root / "weibo2gphotos.exe"
+        self.assertEqual(exe.read_bytes(), self.host_bytes)
+        checksum = promote.sha256(exe)
+        self.assertEqual(exe.with_suffix(".exe.sha256").read_text(), f"{checksum}  weibo2gphotos.exe\n")
+        remote = {a["name"]: a["digest"] for a in self.remote}
+        self.assertNotIn("weibo2gphotos-windows-x86_64.zip", remote)
+        self.assertNotIn("weibo2gphotos-windows-x86_64.zip.sha256", remote)
+        self.assertEqual(remote[exe.name], f"sha256:{checksum}")
+        self.assertEqual(remote["weibo2gphotos.exe.sha256"], "sha256:" + promote.sha256(exe.with_suffix(".exe.sha256")))
+
+    def test_missing_or_empty_modern_exe_rejected_before_creating_draft(self):
+        for host in (None, b""):
+            self.host_bytes = host
+            with self.subTest(host=host), self.assertRaisesRegex(ValueError, "weibo2gphotos.exe"):
+                self.promote()
+            self.assertEqual(self.releases, [])
+
+    def test_duplicate_or_symlink_host_in_valid_carrier_is_rejected(self):
+        for kind in ("duplicate", "symlink"):
+            folder = self.root / promote.MODERN
+            folder.mkdir(exist_ok=True)
+            archive = folder / f"{promote.MODERN}.zip"
+            member = f"{promote.MODERN}/weibo2gphotos.exe"
+            with zipfile.ZipFile(archive, "w") as writer:
+                if kind == "duplicate":
+                    writer.writestr(member, self.host_bytes)
+                    with self.assertWarns(UserWarning):
+                        writer.writestr(member, b"different")
+                else:
+                    link = zipfile.ZipInfo(member)
+                    link.create_system = 3
+                    link.external_attr = 0o120777 << 16
+                    writer.writestr(link, b"unrelated.exe")
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "weibo2gphotos.exe"):
+                promote.portable_windows_host(archive, self.root)
+            self.assertFalse((self.root / "weibo2gphotos.exe").exists())
 
     def test_older_tag_never_supersedes_newer_version(self):
         self.releases.append({"tag_name": "v1.12.0", "draft": False, "prerelease": False})

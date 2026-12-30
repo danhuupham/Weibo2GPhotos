@@ -561,9 +561,9 @@ Crimson Pro. An explicitly named font still works if installed; otherwise
 Studio renders with System without clearing the preference. Only the selected value is saved,
 never the installed font list. All bundled themes work offline and each picker
 only offers themes that match its mode. `window_size` accepts `compact`,
-`standard` or `large`. A valid version 6 file retains the previous appearance
-and language and starts at Standard; unreadable or unsupported preferences
-fall back to defaults.
+`standard` or `large`. Studio accepts version 7 preferences. Unreadable or
+unsupported preferences fall back to defaults without rewriting the file on
+startup.
 
 Studio uses [`rust-i18n`](../../crates/w2g-studio-core/src/lib.rs) following GPUI
 Kit's i18n architecture (`rust_i18n::i18n!("locales", fallback = "en")`,

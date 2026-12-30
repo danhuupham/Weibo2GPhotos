@@ -50,6 +50,7 @@ impl UpdateState {
             Self::Available(p) => message("Version {} is available. Choose where to save the verified package.", &[&p.tag()]),
             Self::Choosing => tr("Choose a folder for the update.").into(),
             Self::Downloading => tr("Downloading and verifying the package…").into(),
+            Self::Saved(path) if path.extension().is_some_and(|ext| ext == "exe") => tr("Executable verified, not installed. Quit Studio and stop CLI jobs, then back up and replace the old executable, keeping its name and location. Leave your settings and library untouched.").into(),
             Self::Saved(_) => tr("Package verified, not installed. Quit Studio and extract into a temporary folder. Back up the old program files, then replace them in the install folder. Leave your settings and library untouched.").into(),
             Self::Failed(error) | Self::RetryDownload(_, error) => error_label(*error).into(),
         }
@@ -71,6 +72,9 @@ fn error_label(error: UpdateError) -> &'static str {
         }
         UpdateError::NoPackage => tr("This release has no Studio package for this platform."),
         UpdateError::Verification => tr("The package could not be verified. No package was saved."),
+        UpdateError::InternetZone => tr(
+            "Could not mark the EXE as an internet download. Choose a local NTFS folder or download it from the official GitHub Releases page.",
+        ),
         UpdateError::Destination => {
             tr("Could not save the package. Choose another folder and try again.")
         }

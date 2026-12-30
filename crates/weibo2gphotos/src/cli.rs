@@ -58,6 +58,11 @@ pub struct Cli {
     #[arg(long, help = "Launch Desktop Studio minimized to the system tray")]
     pub minimized: bool,
 
+    /// Print the license and attribution notices embedded in the Windows executable.
+    #[cfg(windows)]
+    #[arg(long, exclusive = true)]
+    pub licenses: bool,
+
     #[command(subcommand)]
     pub command: Option<Commands>,
 }

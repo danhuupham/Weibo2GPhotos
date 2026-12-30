@@ -70,6 +70,8 @@ jobs:
           if [[ "$EVENT_NAME" == pull_request ]] && git diff --quiet "$BASE_SHA...$HEAD_SHA" -- \
             Cargo.toml Cargo.lock crates/weibo2gphotos/Cargo.toml crates/w2g-desktop/Cargo.toml \
             crates/weibo2gphotos/build.rs crates/weibo2gphotos/assets crates/weibo2gphotos/src/bin \
+            crates/w2g-platform/src/system_directml.rs crates/w2g-platform/Cargo.toml crates/w2g-media/Cargo.toml \
+            crates/w2g-media/tests/it/main.rs crates/weibo2gphotos/tests/windows_system_directml.rs \
             .github/workflows/{ci,release}.yml '.github/scripts/*distribution*' '.github/scripts/*release*' \
             '.github/requirements/*'; then
             distributions=false
@@ -163,6 +165,13 @@ jobs:
       - name: Workspace tests and doctests
         run: cargo gate --tests-only
 
+      - name: Exercise optional system DirectML and offline portrait inference
+        if: needs.classify.outputs.distributions == 'true'
+        run: |
+          cargo test --locked -p w2g-platform --features system-directml --lib system_directml::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p weibo2gphotos --features system-directml --test windows_system_directml test_yunet_ort_synthetic_face_offline -- --nocapture
+
       - name: Exercise w2g-desktop demo tests
         run: cargo test --locked -p w2g-desktop --features demo --lib
 
@@ -194,12 +203,14 @@ jobs:
         if: needs.classify.outputs.distributions == 'true'
         run: cargo build --locked --release -p weibo2gphotos
 
-      - name: Package and verify extracted modern and legacy distributions
+      - name: Package legacy host, then relink the modern host against system DirectML
         if: needs.classify.outputs.distributions == 'true'
         run: |
-          python -I -B .github/scripts/package-distribution.py windows target/release dist
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -I -B .github/scripts/package-distribution.py windows-legacy target/release dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release -p weibo2gphotos --features system-directml --bin weibo2gphotos
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I -B .github/scripts/package-distribution.py windows target/release dist
 
       - name: Upload modern Windows Studio + CLI (single executable)
         if: needs.classify.outputs.distributions == 'true'

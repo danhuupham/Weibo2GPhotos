@@ -414,6 +414,15 @@ impl JobRunner {
         let details = outcome.details;
         let counts = details.map_or(JobOutcomeCounts::default(), |value| value.counts);
         let saturate = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+        // Search reports are localized receipts even when only some work completed.
+        // Keep unclassified provider diagnostics behind History's explicit disclosure.
+        let error = outcome.error.as_ref().filter(|error| {
+            !(outcome.kind == JobKind::SearchAndTrash
+                && outcome
+                    .local_summary
+                    .as_deref()
+                    .is_some_and(|text| text.english() == **error))
+        });
         let run = NewJobRun {
             kind: outcome.kind.as_str().to_owned(),
             outcome: outcome.outcome_kind().as_str().to_owned(),
@@ -422,7 +431,7 @@ impl JobRunner {
             dry_run,
             started_at: started_utc,
             finished_at: finished.strftime("%Y-%m-%d %H:%M:%S").to_string(),
-            summary: if outcome.error.is_some() {
+            summary: if error.is_some() {
                 String::new()
             } else {
                 outcome
@@ -431,7 +440,7 @@ impl JobRunner {
                     .and_then(|text| serde_json::to_string(text).ok())
                     .unwrap_or_else(|| outcome.summary.clone())
             },
-            error: outcome.error.clone(),
+            error: error.cloned(),
             scope: outcome.scope.clone(),
             phase: details
                 .and_then(|value| value.phase)

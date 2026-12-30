@@ -51,6 +51,67 @@ fn scheduled_archive_keeps_its_kind_counts_and_localized_summary() {
 }
 
 #[test]
+fn search_and_trash_history_preserves_measured_scan_results_and_private_errors() {
+    use w2g_sync::maint::search_trash::{SearchScanStatus, SearchTrashSummary};
+
+    let dir = TempDir::new().unwrap();
+    let runner = make_test_runner(dir.path());
+    let db = SyncDatabase::open(&runner.db_path).unwrap();
+    let kind = JobKind::SearchAndTrash;
+    for private_error in [false, true] {
+        let slot = runner
+            .reserve_slot(
+                JobSlotTarget::Maint {
+                    lane: MaintLane::GphotosSearch,
+                    kind,
+                },
+                false,
+            )
+            .unwrap();
+        let release =
+            start_held_fixture(&runner, slot, kind, JobPhase::SearchAndTrash, move || {
+                if private_error {
+                    return Err(DesktopJobError::Message("private provider detail".into()));
+                }
+                JobRunner::search_trash_job_result(
+                    &SearchTrashSummary {
+                        status: SearchScanStatus::Partial,
+                        sources_checked: 2,
+                        completed_sources: 1,
+                        required_pages_read: 4,
+                        matched: 3,
+                        trashed: 3,
+                        skipped_excluded: 2,
+                        ..Default::default()
+                    },
+                    false,
+                )
+            });
+        release.send(()).unwrap();
+        runner.drain_worker_blocking();
+    }
+    let rows = db.job_runs.recent(2).unwrap();
+    assert_eq!(rows[0].error.as_deref(), Some("private provider detail"));
+    assert!(rows[0].summary.is_empty());
+    let partial = &rows[1];
+    assert_eq!(partial.outcome, "rate_limited");
+    assert_eq!((partial.processed, partial.skipped), (Some(3), Some(2)));
+    let receipt: JobText = serde_json::from_str(&partial.summary)
+        .expect("a partial search must still leave a localized receipt in History");
+    assert!(receipt.english().contains("Trashed 3 of 3"));
+    assert!(
+        receipt
+            .english()
+            .contains("Sources completed: 1 of 2 checked")
+    );
+    assert!(receipt.english().contains("Required pages read: 4"));
+    assert!(
+        partial.error.is_none(),
+        "a structured receipt is not a raw diagnostic"
+    );
+}
+
+#[test]
 fn search_results_distinguish_stopped_scan_from_zero_matches_and_other_blockers() {
     use w2g_sync::maint::search_trash::{
         SearchArchiveSummary, SearchScanStatus, SearchTrashSummary,

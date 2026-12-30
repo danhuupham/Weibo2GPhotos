@@ -5,8 +5,10 @@ from contextlib import redirect_stdout
 from fnmatch import fnmatchcase
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -252,6 +254,33 @@ class FractionalTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as output:
             driver.report_unexpected_exit("Studio", process)
             self.assertEqual(output.getvalue(), "")
+
+    @unittest.skipUnless(os.name == "posix" and os.getuid() != 0, "private non-root Wayland fixture")
+    def test_dirty_close_writes_current_style_at_each_language(self):
+        binary = Mock()
+        binary.name = "weibo2gphotos"
+        binary.is_file.return_value = True
+        private_dirs = {"XDG_RUNTIME_DIR": "runtime", "XDG_CONFIG_HOME": "config",
+                        "XDG_CACHE_HOME": "cache", "XDG_DATA_HOME": "data",
+                        "TMPDIR": "tmp", "W2G_CREDENTIALS_DIR": "no-credentials"}
+        for language in driver.LABELS:
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory).resolve()
+                for relative in private_dirs.values():
+                    (home / relative).mkdir(mode=0o700)
+                env = {name: str(home / relative) for name, relative in private_dirs.items()}
+                env.update(HOME=str(home), DBUS_SESSION_BUS_ADDRESS="unused-fixture")
+                with (patch.dict(os.environ, env, clear=True),
+                      patch.object(driver, "run_fixture") as run_fixture,
+                      redirect_stdout(io.StringIO())):
+                    driver.exercise(binary, keyboard=True, dirty_language=language, fractional_percent="125")
+                    run_fixture.assert_called_once()
+                style = json.loads((home / "app/studio-preferences.json").read_text(encoding="utf-8"))
+                self.assertEqual(style, {
+                    "version": 7, "color_scheme": "dark", "light_theme": "default",
+                    "dark_theme": "default", "language": language, "font": "sans",
+                    "size": 18, "reduce_motion": True, "window_size": "standard",
+                })
 
     def test_fractional_modes_reject_wrong_binary_and_mode_before_launch(self):
         def binary(name, exists=True):

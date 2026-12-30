@@ -23,6 +23,7 @@ pub use collection_codec::{
 };
 pub use walker::{
     collect_collection_dedup_keys, collect_keyword_dedup_keys, collect_search_dedup_keys,
+    collect_search_dedup_keys_with_progress,
 };
 
 pub const SEARCH_RPC_LIMIT: usize = 55;

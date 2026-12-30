@@ -11,6 +11,7 @@ on:
       - 'crates/weibo2gphotos/assets/windows-host.manifest'
       - 'crates/w2g-platform/src/win32.rs'
       - 'crates/w2g-platform/src/session.rs'
+      - 'crates/w2g-platform/src/system_directml.rs'
       - 'crates/w2g-studio/src/root.rs'
       - 'crates/w2g-studio/src/root/**'
       - 'crates/w2g-studio/src/shell/window.rs'
@@ -55,7 +56,7 @@ jobs:
           cache-bin: false
           cache-on-failure: true
       - name: Build native Studio host and legacy launcher
-        run: cargo build --locked -p weibo2gphotos --features gpui-studio --bins
+        run: cargo build --locked -p weibo2gphotos --features gpui-studio,system-directml --bins
       - name: Stage the single executable as in the downloadable distribution
         run: |
           $stage = Join-Path $env:RUNNER_TEMP ("w2g-modern-host-" + [Guid]::NewGuid().ToString())
@@ -63,7 +64,7 @@ jobs:
           "W2G_MODERN_HOST_STAGE=$stage" >> $env:GITHUB_ENV
           python -I -B .github/scripts/check-windows-distribution.py --finalize target/debug/weibo2gphotos.exe (Join-Path $stage "weibo2gphotos.exe")
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item -LiteralPath target/debug/DirectML.dll -Destination (Join-Path $stage "DirectML.dll")
+          if (@(Get-ChildItem -LiteralPath $stage -Force).Count -ne 1) { throw "Expected the EXE alone" }
       - name: Verify native presets, minimized startup and authenticated Show
         timeout-minutes: 8
         run: python -I -B .github/scripts/smoke-windows-studio-minimized.py (Join-Path $env:W2G_MODERN_HOST_STAGE "weibo2gphotos.exe") target/debug/weibo2gphotos-studio.exe

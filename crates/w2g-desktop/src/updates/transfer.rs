@@ -95,6 +95,23 @@ pub(super) fn stage<R: Read>(
     tmp.as_file()
         .sync_all()
         .map_err(|_| UpdateError::Destination)?;
+    #[cfg(windows)]
+    if package.name == super::WINDOWS {
+        // This file is a downloaded executable, not a locally built program.
+        // Mark the private staging file before its atomic, same-folder rename.
+        // A volume without alternate data streams must not receive an unmarked EXE.
+        let mut zone = tmp.path().as_os_str().to_os_string();
+        zone.push(":Zone.Identifier");
+        let mut stream =
+            std::fs::File::create_new(Path::new(&zone)).map_err(|_| UpdateError::InternetZone)?;
+        write!(
+            stream,
+            "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={}\r\n",
+            package.url()
+        )
+        .and_then(|()| stream.sync_all())
+        .map_err(|_| UpdateError::InternetZone)?;
+    }
     tmp.persist_noclobber(&final_path).map_err(|e| {
         if e.error.kind() == std::io::ErrorKind::AlreadyExists {
             UpdateError::AlreadyExists

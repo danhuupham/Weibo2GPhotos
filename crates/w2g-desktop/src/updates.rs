@@ -19,7 +19,7 @@ const MAX_METADATA: u64 = 1024 * 1024;
 const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
 const LINUX: &str = "weibo2gphotos-studio-linux-x86_64.tar.gz";
 #[cfg(any(windows, test))]
-const WINDOWS: &str = "weibo2gphotos-windows-x86_64.zip";
+const WINDOWS: &str = "weibo2gphotos.exe";
 #[cfg(any(windows, test))]
 const LEGACY: &str = "weibo2gphotos-windows-legacy-x86_64.zip";
 
@@ -32,6 +32,7 @@ pub enum UpdateError {
     InvalidRelease,
     NoPackage,
     Verification,
+    InternetZone,
     Destination,
     AlreadyExists,
 }
