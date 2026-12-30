@@ -5,7 +5,7 @@ use gpui::{
     point, prelude::*, px, rems,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Sizable as _, WindowExt,
+    ActiveTheme, Icon, IconName, Root, Sizable as _, WindowExt,
     button::{Button, ButtonVariants as _},
     h_flex,
     notification::{Notification, NotificationDelivery},
@@ -13,6 +13,7 @@ use gpui_component::{
 };
 
 use crate::{
+    input::modal_open,
     locale::{message, tr},
     motion::HoverIconExt as _,
     route::Workspace,
@@ -233,6 +234,7 @@ pub struct Notices {
     active: Vec<Notice>,
     workspace: Workspace,
     suspended: bool,
+    overlay_subscription: Option<gpui::Subscription>,
     workspace_focus: Option<FocusHandle>,
 }
 
@@ -387,9 +389,23 @@ impl Notices {
     }
 
     fn reconcile(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.active.is_empty() {
+            return;
+        }
+        // Kit forwards dialog and sheet changes to Root, including sign-in
+        // dialogs opened outside the shell. Hiding content alone leaves its timer running.
+        if self.overlay_subscription.is_none()
+            && let Some(root) = window.root::<Root>().flatten()
+        {
+            self.overlay_subscription =
+                Some(cx.observe_in(&root, window, |notices, _, window, cx| {
+                    notices.reconcile(window, cx);
+                }));
+        }
+        let suspended = self.suspended || modal_open(window, cx);
         let owner = cx.weak_entity();
         let visible = |notice: &Notice| {
-            !self.suspended
+            !suspended
                 && notice
                     .source
                     .workspace()
@@ -409,10 +425,6 @@ impl Notices {
             notice.mount(owner.clone(), window, cx);
         }
     }
-}
-
-fn projection_visible(flag: &Cell<bool>, window: &mut Window, cx: &mut gpui::App) -> bool {
-    flag.get() && !window.has_active_dialog(cx) && !window.has_active_sheet(cx)
 }
 
 impl Notice {
@@ -461,12 +473,8 @@ impl Notice {
             .p_0()
             .content(move |note, window, cx| {
                 let _locale = super::theme::paint_scope(cx);
-                // Kit orders notifications above dialogs. Read the actual
-                // window overlay state, including dialogs owned by individual
-                // workspaces, without coupling the shell to their flows.
-                // WindowState is an observed render dependency, and opening/
-                // closing a modal also refreshes the window via focus.
-                let visible = projection_visible(&content_visible, window, cx);
+                // Redact even the first frame of an overlay, before the observer runs.
+                let visible = content_visible.get() && !modal_open(window, cx);
                 note.style().display = Some(if visible {
                     Display::Flex
                 } else {
@@ -551,7 +559,7 @@ impl Notice {
                         .icon_tooltip(tr("Dismiss"))
                         .accessibility_label(tr("Dismiss"))
                         .on_click(move |_, window, cx| {
-                            if !crate::input::modal_open(window, cx) {
+                            if !modal_open(window, cx) {
                                 dismiss(window, cx);
                             }
                         })
@@ -586,7 +594,6 @@ mod ui_tests {
         theme,
     };
     use gpui::{Entity, Render, TestAppContext, VisualTestContext};
-    use gpui_component::Root;
 
     struct Harness {
         notices: Entity<Notices>,
@@ -718,10 +725,22 @@ mod ui_tests {
             cx.debug_bounds("studio-notice-diagnostics")
                 .is_none_or(|bounds| bounds.size.height == px(0.))
         );
+        let advance = |cx: &mut VisualTestContext, seconds| {
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_secs(seconds));
+            cx.update(Window::simulate_next_frame);
+            cx.run_until_parked();
+        };
+        advance(cx, 6);
+        assert!(!tree(cx).contains("private late result"));
         cx.update(|window, app| window.close_dialog_by_id(id, app));
         let screen = tree(cx);
         assert!(screen.contains("private late result"));
         assert!(!screen.contains("private synthetic diagnostic"));
+        advance(cx, 4);
+        assert!(tree(cx).contains("private late result"));
+        advance(cx, 2);
+        assert!(!tree(cx).contains("private late result"));
     }
 
     #[gpui::test]

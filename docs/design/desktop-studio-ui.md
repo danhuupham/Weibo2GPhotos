@@ -480,8 +480,9 @@ Scroll long messages or focus the text and use Page Up and Page Down.
 Settings confirmations disappear after five seconds unless hovered or focused.
 Leaving Settings clears its receipts; a result that arrives while away appears
 on the next visit. Photo receipts stay local to Photos. Use **Dismiss** to
-clear a receipt manually. Dialogs and sheets temporarily hide receipts from
-both the screen and the accessibility tree.
+clear a receipt manually. Dialogs and sheets hide receipts from both the
+screen and the accessibility tree. When the last overlay closes, Settings
+confirmations get a fresh five seconds, including any that arrived while hidden.
 
 If no command or saved album matches, Quick Launcher also searches Settings
 pages. Enter **cleanup mode** and select **Settings · Sync & schedules** to
