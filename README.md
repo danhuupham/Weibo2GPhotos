@@ -45,34 +45,34 @@
 - **Sync automatically.** Keep Studio running for schedules and Live Feed Watch.
   The durable local queue resumes interrupted work; review failures in Issues.
 - **Use Studio, the CLI or an AI assistant.** English and Vietnamese interface,
-  structured CLI reports, and built-in MCP and public agent skills in newer
-  builds.
+  structured CLI reports, and built-in MCP and public agent skills in v0.2.0.
 
 ### What an uploaded photo looks like
 
-Suppose the second image in a Weibo post goes into the confirmed **Aster Vale**
-album as `u1000000001-p1234567890-i02.jpg` (UID, post ID, image number).
-The app requests Original quality. A compatible Live Photo becomes one
-Motion Photo: a still JPEG with its clip embedded.
+| In Google Photos | Example: the second image in a Weibo post |
+| --- | --- |
+| Album and filename | In the confirmed **Aster Vale** album: `u1000000001-p1234567890-i02.jpg` (account UID, post ID, image number). |
+| Quality and motion | The app requests Original quality. A compatible still and video clip become one JPEG Motion Photo with the clip embedded. |
+| **Original metadata** | Keeps the JPEG camera date if present; sends post time as a fallback. No automatic caption or favorite. |
+| **Weibo metadata** | Clears the JPEG camera date and sends Weibo post time as the upload timestamp. Eligible items get the post text and, when available, device, post time and source link. Qualifying portraits can be starred. |
 
-- **Original metadata:** keeps the JPEG camera time, if present, without adding
-  a caption or favorite. Post time is still sent as a fallback.
-- **Weibo metadata:** clears the JPEG camera date and sends Weibo post time as
-  the upload timestamp. Eligible items get the post text, device, post time
-  and source link where available;
-  qualifying portraits can be starred. Neither mode is a byte-for-byte backup.
+Neither metadata mode is a byte-for-byte backup. Google Photos decides which
+date to display.
 
 ### Measuring peak upload rates
 
-One Windows library tracked **1,710,720 uploaded photos (6.04 TB)**, including
-**150,843 Live Photos**, in December 2026. Its fastest minute recorded **750
-photos (12.5/s)**; its fastest five minutes recorded **2,400 (8/s)** and its
-fastest hour **12,840 (3.57/s)**. A separate minute peaked at **3.65 GB**.
+In December 2026, one Windows library recorded **1,710,720 uploaded photos
+(6.04 TB)**, including **150,843 Live Photos**.
 
-These rolling windows count completed batches by their local upload
-timestamps, not bytes crossing the network. They do not predict another
-library's speed or Google storage usage.
-[Measurement method and limitations](docs/design/operations.md#measuring-peak-upload-rates).
+| Rolling window | Completed uploads | Average rate |
+| --- | ---: | ---: |
+| Fastest minute by count | 750 photos | **12.5 photos/s** |
+| Fastest 5 minutes by count | 2,400 photos | 8.0 photos/s |
+| Fastest hour by count | 12,840 photos | 3.57 photos/s |
+| Fastest minute by size (different window) | 3.65 GB across 539 photos | 60.8 MB/s |
+
+These are completed batches in local upload history, not network bandwidth,
+storage quota or a promised speed. [How the peaks were measured](docs/design/operations.md#measuring-peak-upload-rates).
 
 > [!IMPORTANT]
 > This independent app uses unofficial Weibo and Google Photos interfaces.
@@ -98,11 +98,9 @@ before opening a different build. Keep the same library.
 Modern Windows runs the single EXE directly; the legacy ZIP includes a separate
 Studio launcher. For Linux, follow the [Linux setup guide](docs/linux.md).
 
-The documentation tracks main. **v0.1.0** predates the WebGPU device picker,
-standalone MCP and public skill export, added in v0.2.0. Check the release
-notes for your download; use a
-[verified main-branch CI snapshot](docs/distributions.md#use-a-ci-snapshot)
-for features not yet released.
+**Using v0.1.0?** The WebGPU device picker, MCP and public skill export start
+in v0.2.0. This guide tracks main; for unreleased features use a
+[verified CI snapshot](docs/distributions.md#use-a-ci-snapshot).
 
 ### Set up in Desktop Studio
 
@@ -123,7 +121,7 @@ See the full [first-sync guide](docs/user-guide.md#set-up-in-desktop-studio)
 for the Windows library, credential isolation, exact destination verification
 and default modes.
 
-## Run
+## Use the app
 
 Use **Dashboard**, **Photos**, **Albums**, **Issues** and **History** to inspect
 your library; **Ctrl+J** opens Activity. Find more in the
@@ -156,7 +154,7 @@ No separate server executable or source checkout is needed.
 
 [Connect an assistant or export skills](docs/agent-integration.md).
 
-## State database
+## Keep your library safe
 
 A sync is not a byte-for-byte backup. Deleting `state.sqlite3` loses upload
 history and album identities and can cause duplicate uploads. Keep private
@@ -166,30 +164,19 @@ before updating; never delete or modify a database to fix an incompatible schema
 
 ## Development
 
-### Build
-
-[Build from source](CONTRIBUTING.md#build-on-windows) on Windows or follow
-[Linux build instructions](docs/linux.md). Use only synthetic fixtures.
-
-### Try Studio offline
-
-From the repository root, `cargo xtask demo` opens a synthetic library
-without credentials or online actions.
-[More demo scenarios](CONTRIBUTING.md#offline-studio-demo).
-
-### Run checks
-
-Follow [development checks](CONTRIBUTING.md#development-tools) and
-[Git hooks](CONTRIBUTING.md#prepare-a-change) before publishing a change.
+[Build from source on Windows](CONTRIBUTING.md#build-on-windows) or
+[Linux](docs/linux.md). From the repository root, `cargo xtask demo` opens
+Studio with a synthetic library, no credentials and no online actions.
+Use only synthetic fixtures. See [demo scenarios](CONTRIBUTING.md#offline-studio-demo),
+[development checks](CONTRIBUTING.md#development-tools) and
+[Git hooks](CONTRIBUTING.md#prepare-a-change).
 
 ## Documentation
 
-[User guide](docs/user-guide.md) · [Downloads and updates](docs/distributions.md) ·
-[CLI and automation](docs/cli-and-automation.md) · [AI assistants](docs/agent-integration.md) ·
-[All documentation](docs/README.md)
-
-[Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) ·
-[Accessibility](ACCESSIBILITY.md) · [Security reporting](SECURITY.md)
+- **Install and update:** [Downloads](docs/distributions.md) · [Linux setup](docs/linux.md)
+- **Use and automate:** [Studio user guide](docs/user-guide.md) · [CLI](docs/cli-and-automation.md) · [AI assistants](docs/agent-integration.md)
+- **Find a reference:** [All documentation](docs/README.md) · [Accessibility](ACCESSIBILITY.md)
+- **Contribute:** [Contributor guide](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security reporting](SECURITY.md)
 
 Never share credentials, cookies, unredacted logs or your database in issues.
 

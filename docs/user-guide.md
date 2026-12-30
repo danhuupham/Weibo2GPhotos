@@ -333,7 +333,7 @@ Check the database path in **Settings** → **Storage & diagnostics**. Studio an
 the CLI need the same `state.sqlite3` to share albums. The CLI option `--db`
 selects the database file. Both `W2G_HOME` and `--home` can change the
 [application home](../crates/w2g-core/src/paths.rs). Keep your
-[existing database](../README.md#state-database) and its upload history.
+[existing database](../README.md#keep-your-library-safe) and its upload history.
 
 On Windows, if [background sync](design/operations.md#cli-ipc-control) finds
 Studio running in the same database directory, it uses Studio's paths even if

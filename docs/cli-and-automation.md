@@ -20,7 +20,7 @@ $w2g = '.\weibo2gphotos.exe'
 & $w2g --help
 ```
 
-For a [Windows source build](../README.md#build), use
+For a [Windows source build](../CONTRIBUTING.md#build-on-windows), use
 `$w2g = '.\target\release\weibo2gphotos.exe'` from the repository root instead.
 
 On **Linux**, [set `w2g` and `W2G_HOME`](linux.md#install-or-build-the-linux-cli).
@@ -262,7 +262,7 @@ is in scope.
 
 ## Keep your existing curation setup
 
-Keep your `config.toml` and [state database](../README.md#state-database).
+Keep your `config.toml` and [state database](../README.md#keep-your-library-safe).
 Existing titles, source order and valid Google Photos IDs are retained. Leave
 the mode keys unset, or choose `portrait` screening and `curate` metadata
 explicitly, to keep the existing curation behavior. Nothing requires changing
