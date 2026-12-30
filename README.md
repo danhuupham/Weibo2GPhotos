@@ -98,10 +98,11 @@ before opening a different build. Keep the same library.
 Modern Windows runs the single EXE directly; the legacy ZIP includes a separate
 Studio launcher. For Linux, follow the [Linux setup guide](docs/linux.md).
 
-The documentation tracks main. **v0.1.0** predates the WebGPU device
-picker, standalone MCP and public skill export. To try unreleased features,
-use a [verified main-branch CI snapshot](docs/distributions.md#use-a-ci-snapshot)
-or wait for the next stable release.
+The documentation tracks main. **v0.1.0** predates the WebGPU device picker,
+standalone MCP and public skill export, added in v0.2.0. Check the release
+notes for your download; use a
+[verified main-branch CI snapshot](docs/distributions.md#use-a-ci-snapshot)
+for features not yet released.
 
 ### Set up in Desktop Studio
 

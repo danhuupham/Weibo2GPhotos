@@ -28,10 +28,10 @@ can select a different home.
 
 To use the settings recommended in the [example](../config.example.toml), open
 **Settings** → **Photo defaults**, choose **All photos** and **Original
-metadata**, then press **Ctrl+S**. Studio saves the choices to
-`config.toml` in your app home. Without explicit settings, the app uses
-`portrait` and `curate`; moving displaced duplicates to Trash is off by
-default.
+metadata**, then press **Ctrl+S**. In v0.1.0, that metadata choice is called
+**Preserve original metadata**. Studio saves the choices to `config.toml` in
+your app home. Without explicit settings, the app uses `portrait` and
+`curate`; moving displaced duplicates to Trash is off by default.
 
 ### Connect and sync one album
 

@@ -42,6 +42,10 @@ fn tiny_status_bar_fits_and_opens_accounts(cx: &mut gpui::TestAppContext) {
             assert_eq!(app.theme().font_family, MONO);
         });
         let tree = studio_loader_labels(cx).unwrap();
+        assert!(
+            tree.contains(&format!("v{}", w2g_desktop::updates::CURRENT_VERSION)),
+            "The status bar must display the application version, not a leaf crate version"
+        );
         let accounts = Language::Vi.translate("Credential status on this device");
         let summary = format!(
             "Weibo: {} · Google Photos: {}",

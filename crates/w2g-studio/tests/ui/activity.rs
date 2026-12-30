@@ -352,7 +352,7 @@ fn activity_shows_all_lanes_and_partial_results_but_copies_only_typed_fields(
              Check DB · queued · preview=false · stopping=false\n\
              Search & Trash · search_and_trash · preview=false · stopping=true\n\
              Last Sort Order · outcome=apply_incomplete · job-level error=true · stage=set_sort_order · processed=7 · skipped=0 · remaining=2",
-            env!("CARGO_PKG_VERSION"),
+            w2g_desktop::updates::CURRENT_VERSION,
             std::env::consts::OS,
         ),
         "clipboard must contain all lanes exactly once, no unknown counts or private data"
@@ -458,7 +458,7 @@ fn check_terminal_states(
                 Some(format!(
                     "Studio {} · {}\nWeibo Checking · Google Photos Checking\n\
                      Last Sync · outcome=interrupted · job-level error=false · stage=uploading",
-                    env!("CARGO_PKG_VERSION"),
+                    w2g_desktop::updates::CURRENT_VERSION,
                     std::env::consts::OS,
                 ))
             );
