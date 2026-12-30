@@ -141,13 +141,13 @@ fn export(directory: &Path) -> Result<PathBuf, AppError> {
 
     // create_dir is an exclusive reservation (unlike create_dir_all). The
     // published skills/ directory appears in one rename on the same volume.
-    let mut root = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        root.mode(0o700);
+        fs::DirBuilder::new().mode(0o700).create(directory)?;
     }
-    root.create(directory)?;
+    #[cfg(not(unix))]
+    fs::create_dir(directory)?;
     let published = directory.join("skills");
     fs::rename(staging.path(), &published)?;
     Ok(published)

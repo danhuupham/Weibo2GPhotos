@@ -144,6 +144,15 @@ fn competing_exports_publish_one_complete_bundle_without_replacing_it() {
             .count()
     });
     assert_eq!(successes, 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(cwd.join("bundle"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "bundle root must be private to its owner");
+    }
     let published = cwd.join("bundle/skills");
     assert_eq!(
         names(&published),
