@@ -1,0 +1,24 @@
+---
+name: sync-ops
+description: Inspect Weibo2GPhotos sync scope, backlog and expected side effects without running discovery or uploading.
+---
+
+# Inspect a scoped run plan
+
+Use `weibo2gphotos sync --plan --album "Aster Vale" --json` with the actual
+selected local album. A UID-specific plan uses `--uids UID`. Do not drop an
+empty or unrecognized selection and fall back to a plan for all accounts.
+
+Report the plan's selected sources, saved destination identities, eligible
+backlog and blocked or deferred actions. The plan uses local records. It does
+not verify present access to either provider and cannot predict the next
+discovery results. Distinguish observed counts from estimates.
+
+`sync --plan` reads local state without starting a job. `sync --dry-run` is
+**not** a substitute: it can contact Weibo and persist discovery progress and
+pending items for later upload. A normal sync can change Google Photos and the
+local database. An inspection request authorizes neither operation.
+
+If a user asks about an interrupted run, inspect local status and history
+before proposing another run. A network failure is not evidence of deletion,
+and an unknown provider result is not proof that a write failed.

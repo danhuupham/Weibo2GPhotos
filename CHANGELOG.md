@@ -6,6 +6,11 @@ copying the full commit log.
 
 ## [Unreleased]
 
+### Added
+
+- Connect an AI assistant to the installed CLI with `mcp`, or export its
+  version-matched operational skills with `skills export`.
+
 ## [0.1.0]
 
 ### Added

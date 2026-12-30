@@ -21,6 +21,7 @@
   <a href="#set-up-in-desktop-studio">First sync</a> &nbsp;·&nbsp;
   <a href="docs/user-guide.md">User guide</a> &nbsp;·&nbsp;
   <a href="docs/cli-and-automation.md">CLI &amp; automation</a> &nbsp;·&nbsp;
+  <a href="docs/agent-integration.md">AI assistants</a> &nbsp;·&nbsp;
   <a href="docs/README.md">All docs</a>
 </p>
 
@@ -194,7 +195,7 @@ management and schedules.
 <details>
 <summary>All CLI subcommands</summary>
 
-The executable `weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `config`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
+The executable `weibo2gphotos.exe` runs all subcommands directly (`app`, `mcp`, `skills`, `album`, `auth`, `config`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
 
 </details>
 

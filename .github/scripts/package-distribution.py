@@ -39,6 +39,8 @@ def stage(root, binaries, folder, kind, commit, version):
         raise ValueError("invalid release commit/version")
     windows = kind.startswith("windows")
     files = [(root / name, Path(name), False) for name in ("LICENSE", "CHANGELOG.md", "config.example.toml")]
+    sdk_notice = Path("licenses/runtime/rmcp/LICENSE.txt")
+    files.append((root / sdk_notice, sdk_notice, False))
     entries = ["weibo2gphotos.exe" if windows else "weibo2gphotos"]
     if kind == "windows-legacy":
         entries.append("weibo2gphotos-studio.exe")
@@ -129,7 +131,7 @@ def smoke(extracted, kind, version):
         result = run("--version")
         if result.returncode != 0 or result.stdout.strip().split()[-1:] != [version]:
             raise ValueError("extracted CLI version disagrees with package version")
-        for args in (("--help",), ("watch", "--help"), ("app", "--help")):
+        for args in (("--help",), ("watch", "--help"), ("app", "--help"), ("mcp", "--help"), ("skills", "guide")):
             if run(*args).returncode != 0:
                 raise ValueError(f"extracted CLI failed: {args}")
         if kind == "windows":

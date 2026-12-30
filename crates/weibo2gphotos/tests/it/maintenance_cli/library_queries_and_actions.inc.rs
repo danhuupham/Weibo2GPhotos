@@ -36,7 +36,7 @@ fn seed_photo_cli_workspace() -> (TempDir, std::path::PathBuf, std::path::PathBu
 }
 
 #[test]
-fn output_flags_conflict_on_operational_commands_and_are_unknown_on_app() {
+fn output_flags_conflict_on_reports_and_are_unknown_on_fixed_format_commands() {
     use clap::error::ErrorKind;
 
     fn check(command: &clap::Command, path: &[&str]) {
@@ -45,10 +45,13 @@ fn output_flags_conflict_on_operational_commands_and_are_unknown_on_app() {
             args.push(child.get_name());
             if child.has_subcommands() {
                 check(child, &args);
-            } else if args == ["weibo2gphotos", "app"] {
+            } else if matches!(
+                args.as_slice(),
+                ["weibo2gphotos", "app" | "mcp"] | ["weibo2gphotos", "skills", "show" | "guide"]
+            ) {
                 for flag in ["--json", "--toon"] {
                     let err = Cli::try_parse_from(args.iter().copied().chain([flag])).unwrap_err();
-                    assert_eq!(err.kind(), ErrorKind::UnknownArgument, "app {flag}");
+                    assert_eq!(err.kind(), ErrorKind::UnknownArgument, "{args:?} {flag}");
                 }
             } else {
                 args.extend(["--json", "--toon"]);

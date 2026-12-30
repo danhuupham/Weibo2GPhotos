@@ -288,6 +288,14 @@ impl WeiboClient {
 
     /// Look up one Weibo account profile by numeric UID (`ajax/profile/info`).
     pub fn get_user_by_uid(&self, uid: &str) -> Result<User, WeiboError> {
+        if uid.is_empty()
+            || !uid.bytes().all(|b| b.is_ascii_digit())
+            || uid.bytes().all(|b| b == b'0')
+        {
+            return Err(WeiboError::parse(
+                "Weibo profile lookup requires a positive numeric UID.",
+            ));
+        }
         let url = format!("{}/ajax/profile/info", self.weibo_base_url);
         let referer = user_profile_referer(uid);
         let endpoint = format!("user profile (uid={uid})");
@@ -313,22 +321,27 @@ impl WeiboClient {
                 ))
             });
         }
-        let Some(user_info) = payload.get("data").and_then(|d| d.get("user")) else {
-            return Err(WeiboError::user_not_found(format!(
-                "Weibo user {uid} not found"
-            )));
-        };
-        let has_id = user_info.as_object().is_some_and(|u| {
-            u.get("id")
-                .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
-                || u.get("idstr")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|s| !s.is_empty())
-        });
-        if !has_id {
-            return Err(WeiboError::user_not_found(format!(
-                "Weibo user {uid} not found"
-            )));
+        let unverified =
+            || WeiboError::parse("Could not verify the requested Weibo profile identity.");
+        let user_info = payload
+            .get("data")
+            .and_then(|d| d.get("user"))
+            .ok_or_else(unverified)?;
+        // A successful HTTP/API response does not prove the requested account was returned.
+        // Require every supplied identity field to match; never infer absence from a malformed
+        // response or normalize distinct numeric-looking strings into the same identity.
+        let mut ids = ["id", "idstr"]
+            .into_iter()
+            .filter_map(|key| user_info.get(key))
+            .peekable();
+        if ids.peek().is_none()
+            || !ids.all(|value| match value {
+                Value::String(id) => id == uid,
+                Value::Number(id) => id.as_u64().is_some_and(|id| id.to_string() == uid),
+                _ => false,
+            })
+        {
+            return Err(unverified());
         }
         Ok(parse_user(user_info))
     }

@@ -177,6 +177,10 @@ pub(super) fn dispatch_with_io(
     };
 
     let res: Result<i32, AppError> = match command {
+        Commands::Mcp(args) => {
+            super::mcp::serve(args, &paths.app_home, &paths.config_path, &paths.db_path)
+        }
+        Commands::Skills(args) => super::agent_skills::run(args, io.out),
         Commands::Watch(args) => headless::watch(
             &paths.app_home,
             &paths.config_path,

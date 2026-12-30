@@ -1,5 +1,11 @@
 # Third-party notices
 
+## Model Context Protocol
+
+The CLI's local MCP server uses the [official Rust SDK](https://github.com/modelcontextprotocol/rust-sdk).
+Its [upstream license and transition notice](licenses/runtime/rmcp/LICENSE.txt)
+are included in every distribution and in the portable Windows executable.
+
 ## Studio fonts
 
 Studio bundles the following font families under the SIL Open Font License

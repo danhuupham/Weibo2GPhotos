@@ -1,0 +1,162 @@
+//! The released CLI must serve only compiled public text in a clean directory.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn cli(cwd: &Path, args: &[&str]) -> Output {
+    let executable = env!("CARGO_BIN_EXE_weibo2gphotos");
+    Command::new(executable)
+        .current_dir(cwd)
+        .arg("--home")
+        .arg(cwd.join("unused-app-home"))
+        .arg("skills")
+        .args(args)
+        .env("W2G_CREDENTIALS_DIR", cwd.join("no-credentials"))
+        .env_remove("CREDENTIALS_DIRECTORY")
+        .env_remove("WEIBO_COOKIE")
+        .env_remove("GP_AUTH_DATA")
+        .output()
+        .expect("start the installed CLI entry point")
+}
+
+fn success(output: Output) -> Vec<u8> {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+fn names(path: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path();
+    let list = success(cli(cwd, &["list", "--json"]));
+    let inventory: serde_json::Value = serde_json::from_slice(&list).unwrap();
+    let skills = ["auth-and-verify", "library-ops", "sync-ops"];
+    assert_eq!(inventory["skills"], serde_json::json!(skills));
+    assert_eq!(inventory["version"], env!("CARGO_PKG_VERSION"));
+    assert!(
+        String::from_utf8(success(cli(cwd, &["list", "--toon"])))
+            .unwrap()
+            .contains("sync-ops")
+    );
+
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&success(cli(cwd, &["export", "bundle", "--json"]))).unwrap();
+    let published = cwd.join("bundle/skills");
+    assert_eq!(
+        Path::new(receipt["directory"].as_str().unwrap()).file_name(),
+        Some(OsStr::new("skills"))
+    );
+    assert_eq!(
+        names(&published),
+        [
+            "README.md",
+            "VERSION",
+            "auth-and-verify",
+            "library-ops",
+            "sync-ops"
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(published.join("VERSION"))
+            .unwrap()
+            .trim(),
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(
+        fs::read(published.join("README.md")).unwrap(),
+        success(cli(cwd, &["guide"]))
+    );
+    for name in skills {
+        let skill = published.join(name);
+        assert_eq!(names(&skill), ["SKILL.md"]);
+        let body = fs::read(skill.join("SKILL.md")).unwrap();
+        assert_eq!(body, success(cli(cwd, &["show", name])));
+        let text = std::str::from_utf8(&body).unwrap();
+        assert!(text.starts_with(&format!("---\nname: {name}\ndescription: ")));
+        assert!(text.contains("\n---\n"));
+        assert!(!text.contains("../") && !text.contains("cargo run"));
+    }
+    // Existing files never influence skill lookup or permit path traversal.
+    fs::write(cwd.join("private-fixture"), b"synthetic-private-sentinel").unwrap();
+    for name in ["dev", "private-fixture", "../private-fixture"] {
+        let output = cli(cwd, &["show", name]);
+        assert!(!output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("synthetic-private-sentinel"));
+    }
+    assert!(!cwd.join("unused-app-home").exists());
+}
+
+#[test]
+fn export_never_merges_into_existing_targets_or_emits_partial_skills() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path();
+    fs::create_dir(cwd.join("empty")).unwrap();
+    fs::write(cwd.join("keep"), b"untouched").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(cwd.join("empty"), cwd.join("link")).unwrap();
+    for target in ["empty", "keep", "missing-parent/bundle"] {
+        assert!(!cli(cwd, &["export", target]).status.success());
+    }
+    #[cfg(unix)]
+    assert!(!cli(cwd, &["export", "link"]).status.success());
+    assert!(names(&cwd.join("empty")).is_empty());
+    assert_eq!(fs::read(cwd.join("keep")).unwrap(), b"untouched");
+    assert!(!cwd.join("missing-parent").exists());
+    assert!(
+        names(cwd)
+            .iter()
+            .all(|name| !name.starts_with(".w2g-skills-"))
+    );
+}
+
+#[test]
+fn competing_exports_publish_one_complete_bundle_without_replacing_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path();
+    let gate = std::sync::Barrier::new(2);
+    let successes = std::thread::scope(|scope| {
+        let attempts: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    gate.wait();
+                    cli(cwd, &["export", "bundle"]).status.success()
+                })
+            })
+            .collect();
+        attempts
+            .into_iter()
+            .filter_map(|t| t.join().unwrap().then_some(()))
+            .count()
+    });
+    assert_eq!(successes, 1);
+    let published = cwd.join("bundle/skills");
+    assert_eq!(
+        names(&published),
+        [
+            "README.md",
+            "VERSION",
+            "auth-and-verify",
+            "library-ops",
+            "sync-ops"
+        ]
+    );
+    let edited = published.join("library-ops/SKILL.md");
+    fs::write(&edited, b"synthetic user edit").unwrap();
+    assert!(!cli(cwd, &["export", "bundle"]).status.success());
+    assert_eq!(fs::read(edited).unwrap(), b"synthetic user edit");
+}

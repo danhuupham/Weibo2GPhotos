@@ -46,6 +46,10 @@ w2g-weibo = { path = "../w2g-weibo" }
 clap.workspace = true
 image = { workspace = true, features = ["jpeg", "png", "webp"] }
 jiff.workspace = true
+rand.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
@@ -66,6 +70,8 @@ w2g-media = { path = "../w2g-media" }
 winresource.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["process"] }
+rmcp = { workspace = true, features = ["client"] }
 insta.workspace = true
 w2g-db = { path = "../w2g-db", features = ["demo"] }
 

@@ -66,6 +66,7 @@ class Packages(unittest.TestCase):
                 self.assertEqual({p for p in members if p.endswith(".dll")}, {"DirectML.dll"} if kind == "windows-legacy" else set())
                 self.assertEqual(archive.read(root + "/CHANGELOG.md"), (dist.ROOT / "CHANGELOG.md").read_bytes())
                 self.assertIn("licenses/runtime/directml/LICENSE.txt", members)
+                self.assertIn("licenses/runtime/rmcp/LICENSE.txt", members)
                 self.assertIn("licenses/themes/solarized-MIT.txt", members)
                 self.assertTrue(any(p.endswith("OFL.txt") for p in members))
                 self.assertTrue(members.isdisjoint({"config.toml", "state.sqlite3", "weibo2gphotos.pdb"}))
@@ -80,6 +81,7 @@ class Packages(unittest.TestCase):
                 self.assertTrue(all(f.isfile() and f.name.startswith(root + "/") for f in files))
                 self.assertEqual(archive.extractfile(root + "/CHANGELOG.md").read(), (dist.ROOT / "CHANGELOG.md").read_bytes())
                 self.assertIn(root + "/support/install-linux-ort.py", archive.getnames())
+                self.assertIn(root + "/licenses/runtime/rmcp/LICENSE.txt", archive.getnames())
                 self.assertEqual(any(f.name.endswith("OFL.txt") for f in files), kind == "linux-studio")
                 self.assertFalse(any(f.name.endswith((".exe", ".dll", "state.sqlite3", "config.toml")) for f in files))
 

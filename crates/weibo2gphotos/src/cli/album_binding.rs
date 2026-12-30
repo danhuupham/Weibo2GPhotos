@@ -282,7 +282,7 @@ fn emit_binding_report(report: &BindingReport<'_>, io: &mut CliIo<'_>) -> Result
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::cli::OutputFormat;
     use std::sync::{Arc, Mutex};
@@ -393,6 +393,13 @@ mod tests {
             title: title.to_owned(),
             cover_photo_id: None,
         }
+    }
+
+    /// Same synthetic remote used by CLI and MCP exact-ID verification tests.
+    pub(in crate::cli) fn fixture_client_with_album(id: &str) -> GPhotosClient {
+        let remote = Arc::new(Remote::default());
+        remote.albums.lock().unwrap().push(album("Fixture", id));
+        GPhotosClient::with_backend("auth=mock", remote)
     }
 
     fn request(

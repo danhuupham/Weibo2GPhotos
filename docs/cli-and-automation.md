@@ -28,6 +28,11 @@ In Bash, replace `& $w2g` with `"$w2g"`, as in `"$w2g" sync --help`.
 Use the same app home throughout. Replace the fictional artist name `Aster Vale` and sample IDs
 with your own values.
 
+For an MCP-compatible assistant, [connect the installed executable over
+stdio](agent-integration.md) or export its public skills with
+`weibo2gphotos skills export <new-directory>`. Neither requires a source
+checkout. Direct CLI automation remains available independently.
+
 Use `--json` for scripts or `--toon` for compact [TOON](https://toonformat.dev/)
 reports. Both have the same fields and exit codes. Choose one or neither;
 `app` accepts neither. Check the exit code even if you get a report.

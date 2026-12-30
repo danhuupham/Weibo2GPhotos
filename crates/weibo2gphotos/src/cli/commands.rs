@@ -140,7 +140,7 @@ struct AlbumRemoveJson<'a> {
 pub(crate) fn load_configured_albums_for_settings(
     db_path: &Path,
 ) -> Result<Vec<AlbumEntry>, AppError> {
-    if db_path.is_file() {
+    if db_path.try_exists()? {
         return Ok(ReadOnlyDb::open(db_path)?.list_configured_albums()?);
     }
     Ok(Vec::new())
@@ -164,7 +164,7 @@ fn load_uid_to_album_best_effort(db_path: &Path) -> AlbumUidMap {
 }
 
 /// Refuse an album DB write when an existing config.toml cannot be read or validated.
-fn preload_config_for_album_write(config_path: &Path) -> Result<(), AppError> {
+pub(super) fn preload_config_for_album_write(config_path: &Path) -> Result<(), AppError> {
     if !config_path.exists() {
         return Ok(());
     }
