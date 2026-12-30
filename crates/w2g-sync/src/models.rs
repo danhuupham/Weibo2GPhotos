@@ -328,7 +328,7 @@ impl AlbumFilters {
         if let Some(cfg) = album_name.and_then(|name| settings.album_configs.get(name)) {
             cfg.overrides.apply_to(&mut screening, &mut favorites);
         }
-        if !screening.uses_face_screening() || !settings.metadata_mode.curates() {
+        if !screening.uses_face_screening() || !settings.metadata_mode.uses_weibo() {
             favorites.best_photos = false;
         }
         (screening, favorites)

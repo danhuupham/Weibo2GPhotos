@@ -113,9 +113,25 @@ impl AlbumsStore {
 
     /// Bind only the reviewed, still-unbound configured profile. Recheck ownership at commit.
     pub fn bind_empty_primary(&self, num: u32, name: &str, id: &str) -> Result<(), DbError> {
+        self.bind_empty_primary_if_sources(num, name, id, None)
+    }
+
+    /// Bind only if identity, ownership and (when supplied) the reviewed source list still match.
+    pub fn bind_empty_primary_if_sources(
+        &self,
+        num: u32,
+        name: &str,
+        id: &str,
+        reviewed_uids: Option<&[String]>,
+    ) -> Result<(), DbError> {
         self.handle.with_write(|conn| {
             let mut album = get_album_by_num(conn, num)?
-                .filter(|a| a.configured && a.name == name && a.album_id.is_empty())
+                .filter(|a| {
+                    a.configured
+                        && a.name == name
+                        && a.album_id.is_empty()
+                        && reviewed_uids.is_none_or(|expected| expected == a.uids)
+                })
                 .ok_or_else(|| {
                     DbError::InvalidInput(
                         "Profile or destination changed. Refresh and review again.".into(),

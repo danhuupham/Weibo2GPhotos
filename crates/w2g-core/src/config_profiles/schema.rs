@@ -243,21 +243,24 @@ impl Default for FavoritesConfig {
 }
 
 /// How sync handles source photo dates and optional Google Photos metadata.
+///
+/// Keep the established wire values for saved config, CLI, and machine-readable reports.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum MetadataMode {
     /// Use Weibo post time and apply captions and qualifying favorites.
     #[default]
-    Curate,
+    #[serde(rename = "curate")]
+    Weibo,
     /// Leave source camera time intact and skip automatic captions and favorites.
-    Preserve,
+    #[serde(rename = "preserve")]
+    Original,
 }
 
 impl MetadataMode {
-    /// Whether to apply automatic photo metadata and repair older tracked items.
+    /// Whether to apply Weibo-derived photo metadata and repair older tracked items.
     #[must_use]
-    pub const fn curates(self) -> bool {
-        matches!(self, Self::Curate)
+    pub const fn uses_weibo(self) -> bool {
+        matches!(self, Self::Weibo)
     }
 }
 

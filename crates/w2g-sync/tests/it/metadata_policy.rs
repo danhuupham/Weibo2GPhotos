@@ -111,7 +111,7 @@ mod tests {
                 .map(|(album, uid)| (album.to_owned(), vec![uid.to_owned()]))
                 .collect(),
         );
-        settings.metadata_mode = MetadataMode::Preserve;
+        settings.metadata_mode = MetadataMode::Original;
         settings.favorites.min_score = 0.0;
         for (album, uids) in &settings.albums {
             db.albums
@@ -190,7 +190,7 @@ mod tests {
             let album = "Watch album";
             let (mut settings, db) =
                 temp_settings_and_db(dir.path(), vec![(album.to_owned(), vec![uid.to_owned()])]);
-            settings.metadata_mode = MetadataMode::Curate;
+            settings.metadata_mode = MetadataMode::Weibo;
             settings.safety.trash_displaced_duplicates = true;
             settings.favorites.best_photos = true;
             settings.favorites.min_score = 0.0;
@@ -390,7 +390,7 @@ mod tests {
                 .map(|(album, uid)| (album.to_owned(), vec![uid.to_owned()]))
                 .collect(),
         );
-        full.metadata_mode = MetadataMode::Curate;
+        full.metadata_mode = MetadataMode::Weibo;
         full.favorites.min_score = 0.0;
         for (album, uids) in &full.albums {
             db.albums
@@ -534,7 +534,7 @@ mod tests {
                 ("Selected".to_owned(), vec!["200".to_owned()]),
             ],
         );
-        settings.metadata_mode = MetadataMode::Curate;
+        settings.metadata_mode = MetadataMode::Weibo;
         settings.favorites.min_score = 0.0;
         for (name, uids) in &settings.albums {
             db.albums.ensure_runtime_album_for_uids(name, uids).unwrap();

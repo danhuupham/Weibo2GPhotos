@@ -140,12 +140,16 @@ include!("maintenance_cli/album_shards.inc.rs");
 include!("maintenance_cli/library_queries_and_actions.inc.rs");
 
 #[test]
-fn readme_subcommand_list_matches_clap_cli() {
-    let readme = std::fs::read_to_string("../../README.md").expect("read workspace README.md");
-    let line = readme
+fn cli_guide_subcommand_list_matches_clap_cli() {
+    let readme = include_str!("../../../../README.md");
+    assert!(
+        readme.contains("](docs/cli-and-automation.md)"),
+        "README must link the CLI guide"
+    );
+    let line = include_str!("../../../../docs/cli-and-automation.md")
         .lines()
         .find(|line| line.contains("runs all subcommands directly ("))
-        .expect("README.md must list CLI subcommands");
+        .expect("CLI guide must list CLI subcommands");
     let (_, after_open) = line.split_once('(').expect("opening paren");
     let (inside, _) = after_open.split_once(')').expect("closing paren");
     let documented: BTreeSet<String> = inside
@@ -160,7 +164,7 @@ fn readme_subcommand_list_matches_clap_cli() {
         .collect();
     assert_eq!(
         documented, actual,
-        "README.md CLI subcommand list drifted from Cli"
+        "CLI guide subcommand list drifted from Cli"
     );
 }
 

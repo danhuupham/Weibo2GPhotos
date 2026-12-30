@@ -190,7 +190,7 @@ mod tests {
         // Match the new-library example policy; do not enable any automatic cleanup.
         settings.scoped = true;
         settings.screening.mode = ScreeningMode::AllPhotos;
-        settings.metadata_mode = MetadataMode::Preserve;
+        settings.metadata_mode = MetadataMode::Original;
         assert!(!settings.safety.trash_displaced_duplicates);
         assert!(
             settings

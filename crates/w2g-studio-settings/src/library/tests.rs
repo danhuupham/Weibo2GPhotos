@@ -1,7 +1,9 @@
 use super::*;
 use gpui::{Modifiers, VisualTestContext, point, px, size};
 use std::sync::Arc;
-use w2g_core::{config::load_config_doc, credentials::MemoryCredentialStore};
+use w2g_core::{
+    config::load_config_doc, config_profiles::MetadataMode, credentials::MemoryCredentialStore,
+};
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_studio_core::preferences::{Language, Style};
 
@@ -132,12 +134,32 @@ fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui
     });
     assert_eq!(load_config_doc(&path).unwrap(), saved);
     open(ConfigGroup::Photos, cx);
+    let labels = tree(cx);
+    assert!(labels.contains("Original metadata"));
+    assert!(labels.contains("Weibo metadata"));
+    click(cx, "preserve");
+    assert_eq!(
+        load_config_doc(&path).unwrap().metadata.mode,
+        MetadataMode::Weibo
+    );
     click(cx, "solo_only");
     pane.update_in(cx, |pane, window, cx| pane.save(window, cx));
     draw(cx);
     assert_ne!(
         load_config_doc(&path).unwrap().screening.solo_only,
         saved.screening.solo_only
+    );
+    assert_eq!(
+        load_config_doc(&path).unwrap().metadata.mode,
+        MetadataMode::Original
+    );
+
+    click(cx, "curate");
+    pane.update_in(cx, |pane, window, cx| pane.save(window, cx));
+    draw(cx);
+    assert_eq!(
+        load_config_doc(&path).unwrap().metadata.mode,
+        MetadataMode::Weibo
     );
     open(ConfigGroup::Duplicates, cx);
     let range = format!("0–{} bits", w2g_core::constants::PIGEONHOLE_MAX_DISTANCE);

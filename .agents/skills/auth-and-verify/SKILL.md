@@ -145,4 +145,4 @@ contact either service or confirm that credentials are still valid.
   that requires a personal session verifies personal access.
 - Reserve live sync for authorized uploads. Even a
   [limited sync](../sync-ops/SKILL.md#scope-a-sync) can upload pending photos
-  and [move older copies to Trash](../../../README.md#run).
+  and [move older copies to Trash](../../../README.md#use-the-app).

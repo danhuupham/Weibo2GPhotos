@@ -881,9 +881,10 @@ fn get_user_by_uid_classifies_permanent_and_transient_ok_zero() {
         // Explicit not-found indicators stay permanent.
         MockResponse::json(json!({"ok": 0, "message": "用户不存在"})),
         MockResponse::json(json!({"ok": 0, "error_code": 20101})),
+        MockResponse::json(json!({"ok": 1, "data": {"user": {"idstr": "999"}}, "abnormal": true})),
+        // Malformed successful responses cannot prove absence.
         MockResponse::json(json!({"ok": 1, "data": {"user": {}}})),
         MockResponse::json(json!({"ok": 1, "data": {}})),
-        MockResponse::json(json!({"ok": 1, "data": {"user": {"idstr": "9"}}, "abnormal": true})),
         // Generic/transient failures are retryable.
         MockResponse::json(json!({"ok": 0, "message": "系统繁忙，请稍后再试"})),
         MockResponse::json(json!({"ok": 0, "message": "rate limit exceeded"})),
@@ -896,16 +897,198 @@ fn get_user_by_uid_classifies_permanent_and_transient_ok_zero() {
         .build()
         .expect("build client");
 
-    for _ in 0..5 {
+    for _ in 0..3 {
         let err = client.get_user_by_uid("999").expect_err("permanent");
         assert!(
             matches!(err, WeiboError::UserNotFound { .. }),
             "err={err:?}"
         );
     }
+    for _ in 0..2 {
+        let err = client.get_user_by_uid("999").expect_err("unverified");
+        assert!(matches!(err, WeiboError::Parse { .. }), "err={err:?}");
+    }
     for _ in 0..3 {
         let err = client.get_user_by_uid("999").expect_err("transient");
         assert!(matches!(err, WeiboError::Network { .. }), "err={err:?}");
+    }
+}
+
+#[test]
+fn exact_uid_lookup_rejects_unverified_identity_without_retrying_or_claiming_absence() {
+    use w2g_weibo::find_uid::{FindUidRequest, FindUidUidEntry, lookup_find_uid};
+
+    // Match either integer or decimal string representation (even above f64 precision).
+    let uid = "9007199254740993";
+    for user in [
+        json!({"id": 9007199254740993_u64}),
+        json!({"id": uid}),
+        json!({"idstr": uid}),
+        json!({"id": 9007199254740993_u64, "idstr": uid}),
+    ] {
+        let server = MockHttpServer::from_queue(vec![MockResponse::json(
+            json!({"ok": 1, "data": {"user": user}}),
+        )]);
+        let client = WeiboClient::builder()
+            .load_cookies(false)
+            .base_urls(server.base_url(), server.base_url())
+            .build()
+            .unwrap();
+        assert_eq!(client.get_user_by_uid(uid).unwrap().id, uid);
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    for user in [
+        json!({"id": "78"}),
+        json!({"id": 78}),
+        json!({"idstr": "78"}),
+        json!({"id": "77", "idstr": "78"}),
+        json!({"id": 78, "idstr": "77"}),
+        json!({"id": 77, "idstr": false}),
+        json!({"id": null, "idstr": "77"}),
+        json!({"id": 77.0, "idstr": "77"}),
+        json!({"idstr": " 77 "}),
+        json!({"idstr": "-77"}),
+        json!({"id": true}),
+        json!({"id": ""}),
+        json!({"id": 77, "idstr": ""}),
+        json!({"id": 77, "idstr": {"id": "77"}}),
+        json!({"id": -77}),
+        json!({"screen_name":"missing"}),
+        json!(null),
+    ] {
+        let server = MockHttpServer::from_queue(vec![
+            MockResponse::json(json!({"ok":1,"data":{"user":user}})),
+            // This response would make a retry appear to have been successful.
+            MockResponse::json(json!({"ok":1,"data":{"user":{"id":77,"screen_name":"Correct"}}})),
+        ]);
+        let client = WeiboClient::builder()
+            .load_cookies(false)
+            .base_urls(server.base_url(), server.base_url())
+            .build()
+            .unwrap();
+        let report = lookup_find_uid(
+            &client,
+            &FindUidRequest {
+                uids: vec!["77".into()],
+                ..Default::default()
+            },
+            &mut |_| panic!("identity rejection is not a transport retry"),
+        );
+        assert!(
+            matches!(report.uid_entries.as_slice(),
+                [FindUidUidEntry::Error {uid,error,login_required:false}]
+                    if uid == "77" && error.contains("verify") && !error.contains("not found")
+            ),
+            "invalid user identity must produce an unverified result"
+        );
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    let server = MockHttpServer::from_queue(vec![MockResponse::json(json!({"ok":1,"data":{}}))]);
+    let client = WeiboClient::builder()
+        .load_cookies(false)
+        .base_urls(server.base_url(), server.base_url())
+        .build()
+        .unwrap();
+    assert!(matches!(
+        client.get_user_by_uid("77"),
+        Err(WeiboError::Parse { .. })
+    ));
+    for invalid in ["", "0", "000", "77 ", "7/7", "7.7", "not-an-id"] {
+        assert!(matches!(
+            client.get_user_by_uid(invalid),
+            Err(WeiboError::Parse { .. })
+        ));
+    }
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn positive_decimal_uid_is_a_string_predicate() {
+    for id in [
+        "1",
+        "0001",
+        "9007199254740993",
+        "100000000000000000000000000000000000000",
+    ] {
+        assert!(w2g_weibo::is_positive_decimal_uid(id));
+    }
+    for invalid in ["", "0000", "+77", "-77", "77 ", "٧٧", "７７", "1.0", "1e3"] {
+        assert!(!w2g_weibo::is_positive_decimal_uid(invalid));
+    }
+}
+
+#[test]
+fn profile_absence_requires_an_unambiguous_identity_envelope() {
+    use w2g_weibo::find_uid::{FindUidRequest, FindUidUidEntry, lookup_find_uid};
+
+    // A returned identity belongs to the queried account or this is not a valid absence report.
+    for payload in [
+        json!({"ok":1,"abnormal":true,"data":{"user":{"id":78}}}),
+        json!({"ok":1,"abnormal":true,"data":{"user":{"id":77,"idstr":"78"}}}),
+        json!({"ok":1,"abnormal":true,"data":{"user":{"idstr":null}}}),
+        json!({"ok":1,"abnormal":true,"user":{"idstr":"78"}}),
+        json!({"ok":1,"abnormal":true,"data":{"user":{"id":77}},"user":{"id":78}}),
+        json!({"ok":0,"error_code":20101,"data":{"user":{"id":78}}}),
+        json!({"ok":0,"error_code":20101,"user":{"idstr":false}}),
+        json!({"ok":0,"message":"用户不存在","data":{"user":{"id":77,"idstr":"other"}}}),
+        json!({"ok":0,"message":"用户不存在","uid":"78"}),
+        json!({"ok":0,"message":"用户不存在","data":{"uid":false}}),
+        json!({"ok":0,"message":"用户不存在","data":{"user":false}}),
+        json!({"ok":1,"data":{"user":{"id":77,"uid":"78"}}}),
+        json!({"ok":1,"data":{"user":{"id":77}},"user":{"id":78}}),
+    ] {
+        let server = MockHttpServer::from_queue(vec![
+            MockResponse::json(payload),
+            MockResponse::json(json!({"ok":1,"data":{"user":{"id":77}}})),
+        ]);
+        let client = WeiboClient::builder()
+            .load_cookies(false)
+            .base_urls(server.base_url(), server.base_url())
+            .build()
+            .unwrap();
+        let report = lookup_find_uid(
+            &client,
+            &FindUidRequest {
+                uids: vec!["77".into()],
+                ..Default::default()
+            },
+            &mut |_| panic!("identity rejection is not a transport retry"),
+        );
+        assert!(
+            matches!(report.uid_entries.as_slice(),
+                [FindUidUidEntry::Error {uid,error,login_required:false}]
+                    if uid == "77" && error.contains("verify") && !error.contains("not found")
+            ),
+            "a conflicting identity must not be reported as a missing account"
+        );
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    for payload in [
+        json!({"ok":1,"abnormal":true,"data":{"user":{"id":77,"idstr":"77"}}}),
+        json!({"ok":1,"abnormal":true,"user":{}}),
+        json!({"ok":1,"abnormal":true,"data":{"user":null}}),
+        json!({"ok":1,"abnormal":true}),
+        json!({"ok":0,"error_code":20101,"data":{"user":{"id":77}}}),
+        json!({"ok":0,"message":"用户不存在","uid":"77"}),
+        json!({"ok":0,"error_code":20101}),
+    ] {
+        let server = MockHttpServer::from_queue(vec![MockResponse::json(payload)]);
+        let client = WeiboClient::builder()
+            .load_cookies(false)
+            .base_urls(server.base_url(), server.base_url())
+            .build()
+            .unwrap();
+        assert!(
+            matches!(
+                client.get_user_by_uid("77"),
+                Err(WeiboError::UserNotFound { .. })
+            ),
+            "an explicit unavailable account must remain not found"
+        );
+        assert_eq!(server.requests().len(), 1);
     }
 }
 

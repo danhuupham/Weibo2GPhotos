@@ -16,12 +16,11 @@
 </p>
 
 <p align="center">
-  <a href="#get-started"><strong>Get started</strong></a> &nbsp;·&nbsp;
-  <a href="#try-studio-offline">Offline demo</a> &nbsp;·&nbsp;
-  <a href="#set-up-in-desktop-studio">First sync</a> &nbsp;·&nbsp;
+  <a href="https://github.com/danhuupham/Weibo2GPhotos/releases/latest"><strong>Download</strong></a> &nbsp;·&nbsp;
+  <a href="#get-started">Get started</a> &nbsp;·&nbsp;
   <a href="docs/user-guide.md">User guide</a> &nbsp;·&nbsp;
-  <a href="docs/cli-and-automation.md">CLI &amp; automation</a> &nbsp;·&nbsp;
-  <a href="docs/README.md">All docs</a>
+  <a href="docs/cli-and-automation.md">CLI</a> &nbsp;·&nbsp;
+  <a href="docs/agent-integration.md">AI assistants</a>
 </p>
 
 <picture>
@@ -32,272 +31,151 @@
   <sub>Desktop Studio on Windows · Offline sample library · <a href="docs/assets/studio-light.png">Light</a> / <a href="docs/assets/studio-dark.png">Dark</a></sub>
 </p>
 
-> [!IMPORTANT]
-> Weibo2GPhotos is an independent project using unofficial Weibo and Google
-> Photos interfaces that can change without notice. Use only accounts and media
-> you have permission to access and copy, and review the
-> [account and library precautions](SECURITY.md#protect-your-account-and-library)
-> before connecting accounts.
-
 ## What it does
 
-- **Google Photos Unlimited.** The maintainer reports unlimited uploads in
-  Original quality through the unofficial Google Photos mobile API.
-  [Check how Google counts uploads on your account](docs/user-guide.md#does-google-photos-count-uploads-against-my-storage).
-- **Organize by artist.** Collect a performer’s publicity and concert photos
-  from several authorized Weibo sources in one
-  Google Photos album, pick a [cover](docs/design/metadata-and-covers.md#the-cover-review)
-  and [split large albums by year](docs/design/uploading-and-albums.md#year-sharded-overflow-albums).
-- **Keep the better copy.** When accounts post similar images, Studio and the
-  CLI [compare them within the album](docs/design/screening-and-deduplication.md#visual-deduplication-via-phash),
-  preferring Live Photos and then higher resolutions.
-- **Keep motion with the photo.** When a Weibo Live Photo has a companion clip,
-  the app [embeds it in the still](docs/design/media-formats.md#live-photo-muxing)
-  so Google Photos can play it as one item.
-- **Choose what to import.** Import all supported photos or
-  [screen for portraits](docs/cli-and-automation.md#choose-a-photo-screening-mode).
-  [Keep camera timestamps or add Weibo captions and favorites](docs/cli-and-automation.md#choose-a-photo-metadata-mode).
-- **Pick up where you left off.** A [local queue](docs/design/storage-and-run-safety.md#the-queue)
-  keeps pending photos across restarts. Review failures in **Issues** or
-  [schedule a sync](docs/cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli).
+- **Original-quality uploads.** The app requests Original quality through an
+  unofficial mobile API. The maintainer reports uploads not counting toward
+  Google storage quota; Google decides what qualifies.
+  [Check your account](docs/user-guide.md#does-google-photos-count-uploads-against-my-storage).
+- **Organize by artist.** Group multiple Weibo accounts into one Google Photos
+  album, choose covers and [split large albums by year](docs/design/uploading-and-albums.md#year-sharded-overflow-albums).
+- **Keep the best photos.** Import all supported photos or screen for portraits,
+  prefer better copies of visual duplicates, preserve Live Photos as motion
+  photos and choose between Original metadata and Weibo metadata.
+- **Sync automatically.** Keep Studio running for schedules and Live Feed Watch.
+  The durable local queue resumes interrupted work; review failures in Issues.
+- **Use Studio, the CLI or an AI assistant.** English and Vietnamese interface,
+  structured CLI reports, and built-in MCP and public agent skills in v0.2.0.
 
-## Upload performance
+### What an uploaded photo looks like
 
-In December 2026, one Windows library tracked **1,710,720 uploaded photos
-(6.04 TB)**, including **150,843 Live Photos** with embedded video. Its
-fastest minute averaged **12.5 photos per second**.
+| In Google Photos | Example: the second image in a Weibo post |
+| --- | --- |
+| Album and filename | In the confirmed **Aster Vale** album: `u1000000001-p1234567890-i02.jpg` (account UID, post ID, image number). |
+| Quality and motion | The app requests Original quality. A compatible still and video clip become one JPEG Motion Photo with the clip embedded. |
+| **Original metadata** | Keeps the JPEG camera date if present; sends post time as a fallback. No automatic caption or favorite. |
+| **Weibo metadata** | Clears the JPEG camera date and sends Weibo post time as the upload timestamp. Eligible items get the post text and, when available, device, post time and source link. Qualifying portraits can be starred. |
 
-| Rolling window | Most photos uploaded | Average in that window |
-| :--- | ---: | ---: |
-| 60 seconds | 750 | 12.5 photos/s |
-| 5 minutes | 2,400 | 8.0 photos/s |
-| 1 hour | 12,840 | 3.57 photos/s |
+Neither metadata mode is a byte-for-byte backup. Google Photos decides which
+date to display.
 
-The busiest minute by size was a different window: **3.65 GB in 60 seconds
-(60.8 MB/s)** across 539 photos. These [peaks from local upload history](docs/design/operations.md#measuring-peak-upload-rates)
-measure completed batches, not network bandwidth or Google storage usage.
+### Measuring peak upload rates
+
+In December 2026, one Windows library recorded **1,710,720 uploaded photos
+(6.04 TB)**, including **150,843 Live Photos**.
+
+| Rolling window | Completed uploads | Average rate |
+| --- | ---: | ---: |
+| Fastest minute by count | 750 photos | **12.5 photos/s** |
+| Fastest 5 minutes by count | 2,400 photos | 8.0 photos/s |
+| Fastest hour by count | 12,840 photos | 3.57 photos/s |
+| Fastest minute by size (different window) | 3.65 GB across 539 photos | 60.8 MB/s |
+
+These are completed batches in local upload history, not network bandwidth,
+storage quota or a promised speed. [How the peaks were measured](docs/design/operations.md#measuring-peak-upload-rates).
+
+> [!IMPORTANT]
+> This independent app uses unofficial Weibo and Google Photos interfaces.
+> They can change without notice. Only access accounts and media you have
+> permission to use. Read the [account and library precautions](SECURITY.md)
+> before connecting.
 
 ## Get started
 
-[Download the latest stable release](https://github.com/danhuupham/Weibo2GPhotos/releases/latest).
-You do not need Rust or Git.
+[**Download the latest stable release**](https://github.com/danhuupham/Weibo2GPhotos/releases/latest).
+No Git, Rust or source checkout required.
 
-**Already have a library?** Before opening a new build, stop running jobs,
-quit Studio and [back up your library and update in place](docs/distributions.md#update-an-existing-installation).
-Reopen the same app home; skip first-time setup.
+**Updating?** Stop jobs and quit Studio, [back up and update](docs/distributions.md#update-an-existing-installation)
+before opening a different build. Keep the same library.
 
-- **Windows 11 24H2+ or Server 2025+ (x64):** Download
-  `weibo2gphotos.exe` and its `.sha256` file.
-  [Verify the download](docs/distributions.md#install-a-verified-download),
-  then double-click the EXE for Studio. Use that same EXE for the CLI.
-- **Older supported Windows x64:** Choose the
-  `weibo2gphotos-windows-legacy-x86_64.zip` and its checksum. After
-  verification, extract the whole ZIP and open `weibo2gphotos-studio.exe`.
-- **Linux x86_64:** Choose [Studio or the headless CLI](docs/distributions.md)
-  and follow the [Linux setup](docs/linux.md).
+| Platform | What to download |
+| --- | --- |
+| Windows 11 24H2+ / Server 2025+ x64 (build ≥26100) | `weibo2gphotos.exe` |
+| Older supported Windows x64 | `weibo2gphotos-windows-legacy-x86_64.zip` |
+| Linux x86_64 | Studio or headless CLI archive |
 
-### Choose a Windows library
-
-**New library:** There is no `config.example.toml` beside the single EXE,
-and you do not need to download one. Open Studio. Under **Settings** →
-**Storage & diagnostics**, confirm the app home before setting up accounts.
-Windows normally uses `%LOCALAPPDATA%\Weibo2GPhotos`. An explicit `--home`
-or `W2G_HOME` takes precedence; otherwise an existing `config.toml` or
-`state.sqlite3` in the working directory or
-[near the executable](docs/design/operations.md#window-tray-and-job-lanes)
-can select a different home.
-
-To use the settings recommended in the [example](config.example.toml), open
-**Settings** → **Photo defaults**, choose **All photos** and **Preserve
-original metadata**, then press **Ctrl+S**. Studio saves the choices to
-`config.toml` in your app home. Without explicit settings, the app uses
-`portrait` and `curate`; moving displaced duplicates to Trash is off by
-default.
+[Verify your download and install](docs/distributions.md#install-a-verified-download).
+Modern Windows runs the single EXE directly; the legacy ZIP includes a separate
+Studio launcher. For Linux, follow the [Linux setup guide](docs/linux.md).
 
 ### Set up in Desktop Studio
 
-> [!IMPORTANT]
-> A sync is not a byte-for-byte backup. Sync moves displaced duplicates to
-> Google Photos Trash only if `[safety].trash_displaced_duplicates` is enabled.
-> [Scheduled cleanup](docs/design/operations.md#scheduled-jobs) has separate rules.
+On Linux, [mount credentials before starting](docs/linux.md#set-up-linux-sync).
 
-For Linux, follow [Linux account setup](docs/linux.md#set-up-linux-sync).
-On modern Windows, double-click the downloaded `weibo2gphotos.exe`;
-on older Windows, use `weibo2gphotos-studio.exe` from the compatibility ZIP.
-From a Windows source build, both are in `target/release`.
+1. Check **Settings → Storage & diagnostics** for the app home. For a new
+   library, choose All photos and Original metadata in **Photo
+   defaults** if desired, then save.
+2. Open **Settings → Accounts**. On Windows, connect the correct Google Photos
+   account; Weibo sign-in is optional for public posts. On Linux, check your
+   mounted credentials there.
+3. Under **Albums → New**, save a local profile with its Weibo UIDs.
+   Review and confirm the exact Google Photos destination.
+4. Select **Inspect plan** to check the saved scope and queue without network
+   access. Then choose **Sync Album** to start a live upload.
 
-1. **Connect accounts.** Open **Settings** → **Accounts** or click the service
-   statuses at the bottom of any workspace. Leave Weibo blank for public posts
-   in Visitor mode, or choose **Sign in with QR…**. Select **Connect Google
-   Photos…** and confirm the destination account. Windows Credential Manager
-   shares the Google credential across app homes for the same Windows user.
-   [Configured](docs/user-guide.md#check-your-settings) means the credentials
-   passed local checks, not that the session is still valid.
-2. **Save a local profile.** Open **Albums** → **New**, enter a title and one
-   or more Weibo user IDs (UIDs), then choose **Save profile**. Each UID belongs
-   to one profile. [Look up a UID by name](docs/user-guide.md#i-cant-find-an-account).
-3. **Link the destination.** Under **Albums** → **Profile**, paste an existing
-   Google Photos album ID. Choose **Review destination…** to check access
-   online, verify the title and ID, then confirm. To find, create or replace a
-   destination, use [`album bind`](docs/cli-and-automation.md#bind-a-google-photos-destination).
-4. **Inspect the plan.** Select **Inspect plan** to review the saved sources,
-   destination and queue locally. It does not contact either service. The
-   optional **Check Weibo photos** action reads the first page of each source
-   online without uploading anything.
-5. **Sync one album.** Choose **Sync Album** to upload from the selected profile.
-   Open **Activity** to follow the job and **Issues** to review failures.
+See the full [first-sync guide](docs/user-guide.md#set-up-in-desktop-studio)
+for the Windows library, credential isolation, exact destination verification
+and default modes.
 
-## Run
+## Use the app
 
-### Desktop Studio
-
-- Open a status on the [Dashboard](docs/user-guide.md#read-the-dashboard) to
-  browse matching photos. **Sync all albums** in the toolbar starts a live
-  sync across profiles, even when you are viewing just one album.
-- Use **Ctrl+K** for Quick Launcher, **Ctrl+J** for Activity and **Alt+1**
-  through **Alt+6** to switch workspaces. [All shortcuts](docs/design/desktop-studio-ui.md#shell-layout-and-shortcuts)
-- [Customize Studio](docs/user-guide.md#customize-studio) in English or
-  Vietnamese. Under **Settings** → **Appearance & accessibility**, choose
-  light and dark themes, adjust text size or enable **Reduce motion**.
-- Keep Studio running for built-in schedules and Live Feed Watch. On Windows,
-  you can [start Studio in the tray at sign-in](docs/cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli).
+Use **Dashboard**, **Photos**, **Albums**, **Issues** and **History** to inspect
+your library; **Ctrl+J** opens Activity. Find more in the
+[Studio user guide](docs/user-guide.md).
 
 ### Command line
 
-Open PowerShell in the folder containing the verified EXE. Replace
-`Aster Vale` with your saved album title. For Bash, see [Linux setup](docs/linux.md#install-or-build-the-linux-cli).
+Open PowerShell in the folder containing the verified EXE, or use the
+[Linux CLI](docs/linux.md#install-or-build-the-linux-cli):
 
 ```powershell
 $w2g = '.\weibo2gphotos.exe'
-& $w2g sync --plan --album "Aster Vale"
+& $w2g --help
+& $w2g sync --plan --album "Aster Vale" --json
 ```
 
-**`sync --plan` reads local state only.** [`sync --dry-run`](docs/cli-and-automation.md#inspect-one-album)
-contacts Weibo and can queue photos for a later upload. The sync commands below
-start **live uploads**.
+Replace Aster Vale with a saved album. The plan reads local data only.
+`sync --dry-run` can contact Weibo and queue photos. A live sync can move
+displaced duplicates to Google Photos Trash only if explicitly enabled;
+scheduled cleanup has separate permissions. See the
+[CLI and automation guide](docs/cli-and-automation.md).
 
-| Action | PowerShell |
-| :--- | :--- |
-| Sync one album | `& $w2g sync --album "Aster Vale"` |
-| Sync all albums in this terminal | `& $w2g sync` |
-| Sync all albums in Studio (Windows only) | `& $w2g sync --background` |
-| Inspect Studio, locks and runs | `& $w2g status` |
-| Start Studio in the tray (Windows only) | `& $w2g app --minimized` |
-| Stop the active Studio job | `& $w2g stop` |
-| Quit Studio | `& $w2g quit` |
+### AI assistants
 
-Use **Ctrl+C** to stop a foreground job in its terminal. Run `& $w2g --help`
-to list commands or `& $w2g sync --help` for sync options. See
-[CLI & automation](docs/cli-and-automation.md) for structured reports, album
-management and schedules.
+With a build that includes MCP (`weibo2gphotos mcp --help`), connect the
+installed app to your own AI client using stdio. It starts offline and
+read-only. Public skills describe how to verify credentials, manage albums
+and inspect syncs; use `weibo2gphotos skills list` to see them.
+No separate server executable or source checkout is needed.
 
-<details>
-<summary>All CLI subcommands</summary>
+[Connect an assistant or export skills](docs/agent-integration.md).
 
-The executable `weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `config`, `inference`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
+## Keep your library safe
 
-</details>
-
-## State database
-
-> [!WARNING]
-> Studio and the CLI require schema v21. If the version differs, keep the file
-> and use a compatible build or restore a compatible backup.
-> Deleting `state.sqlite3` loses local upload history and
-> album IDs, which can cause duplicates on a fresh sync.
-
-Before changing builds, stop all jobs, quit Studio and pause scheduled starts.
-Back up the entire app home, including `state.sqlite3` and any SQLite WAL/SHM
-sidecars. Include any files stored elsewhere through custom paths. Keep the
-backup private. See [storage and run safety](docs/design/storage-and-run-safety.md#the-state-database)
-and the [rollback procedure](docs/design/storage-and-run-safety.md#rollback-to-a-previous-build).
+A sync is not a byte-for-byte backup. Deleting `state.sqlite3` loses upload
+history and album identities and can cause duplicate uploads. Keep private
+backups of the entire app home and any custom paths, including SQLite sidecars,
+before updating; never delete or modify a database to fix an incompatible schema.
+[Storage and rollback guidance](docs/design/storage-and-run-safety.md).
 
 ## Development
 
-Studio uses Rust and GPUI Kit. Use the [offline demo](#try-studio-offline) and
-synthetic fixtures for development. The [codebase map](docs/CODEBASE_MAP.md)
-links features to their owning crates and tests.
-
-### Build
-
-Building is optional. On **Windows**, install Git, Rust with the
-`x86_64-pc-windows-msvc` toolchain, Visual Studio Build Tools for C++ and the
-Windows SDK. In PowerShell:
-
-```powershell
-git clone https://github.com/danhuupham/Weibo2GPhotos.git
-cd Weibo2GPhotos
-```
-
-You can [try the demo](#try-studio-offline) now. To build the modern
-Windows host with the same WebGPU/CPU choices as the distribution:
-
-```powershell
-cargo build --release --locked -p weibo2gphotos --features native-webgpu --bin weibo2gphotos
-```
-
-The executable is in `target/release`. Omit `--features native-webgpu` for a
-CPU-only developer build. See [distributions](docs/distributions.md) for the
-separate legacy Windows build and [Linux](docs/linux.md) for Linux build options.
-
-### Try Studio offline
-
-From the repository root, run:
-
-```sh
-cargo xtask demo
-```
-
-Open **Albums** → **Aster Vale** → **View Photos** to browse a fictional
-artist’s stage portraits. The demo creates a temporary library with 20 artist
-albums and 500 locally illustrated photos, not photos of real celebrities. It skips
-the credential store, blocks online actions and discards changes when you
-close the window. The first build may download dependencies.
-[More demo scenarios](CONTRIBUTING.md#offline-studio-demo).
-
-If you already have a separate CLI home seeded with the normal demo, these
-read-only examples find **Aster Vale** and list the artist’s 19 uploaded photos.
-Use the [CLI setup](docs/cli-and-automation.md#run-the-examples) and point
-`$fixture` at that synthetic home, not your personal library:
-
-```powershell
-& $w2g --home "$fixture" album list --filter "Aster" --json
-& $w2g --home "$fixture" photo list --album "Aster Vale" --status uploaded --toon
-```
-
-### Run checks
-
-Enable Git hooks once per trusted checkout (check
-`git config --get core.hooksPath` first, and keep any existing delegating
-wrapper intact):
-
-```powershell
-git config core.hooksPath .githooks
-```
-
-Use [scoped checks](CONTRIBUTING.md#development-tools) while editing.
-Before pushing, run `cargo gate` for code changes or `cargo gate --docs-only`
-for documentation alone.
+[Build from source on Windows](CONTRIBUTING.md#build-on-windows) or
+[Linux](docs/linux.md). From the repository root, `cargo xtask demo` opens
+Studio with a synthetic library, no credentials and no online actions.
+Use only synthetic fixtures. See [demo scenarios](CONTRIBUTING.md#offline-studio-demo),
+[development checks](CONTRIBUTING.md#development-tools) and
+[Git hooks](CONTRIBUTING.md#prepare-a-change).
 
 ## Documentation
 
-[User guide](docs/user-guide.md) ·
-[CLI & automation](docs/cli-and-automation.md) ·
-[Linux setup](docs/linux.md) ·
-[Troubleshooting](docs/user-guide.md#troubleshooting) ·
-[Design decisions](docs/README.md#design-decisions) ·
-[Reference](docs/README.md#reference) ·
-[For agents](docs/README.md#for-agents)
+- **Install and update:** [Downloads](docs/distributions.md) · [Linux setup](docs/linux.md)
+- **Use and automate:** [Studio user guide](docs/user-guide.md) · [CLI](docs/cli-and-automation.md) · [AI assistants](docs/agent-integration.md)
+- **Find a reference:** [All documentation](docs/README.md) · [Accessibility](ACCESSIBILITY.md)
+- **Contribute:** [Contributor guide](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security reporting](SECURITY.md)
 
-## Contributing and security
-
-See [Contributing](CONTRIBUTING.md), [Code of Conduct](CODE_OF_CONDUCT.md), and
-[accessibility statement](ACCESSIBILITY.md).
-[Report vulnerabilities privately](SECURITY.md) — never share credentials,
-session cookies, unredacted logs, or `state.sqlite3` in issues.
+Never share credentials, cookies, unredacted logs or your database in issues.
 
 ## License
 
-Weibo2GPhotos is available under the [MIT License](LICENSE). See
-[third-party notices](THIRD_PARTY_NOTICES.md) for the bundled Studio fonts,
-theme palettes and YuNet model.
+[MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md).

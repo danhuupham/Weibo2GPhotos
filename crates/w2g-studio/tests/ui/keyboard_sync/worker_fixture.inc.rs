@@ -21,7 +21,7 @@ impl JourneyFixture {
         let config = home.path().join("config.toml");
         let mut doc = ConfigDocument::default();
         doc.screening.mode = ScreeningMode::AllPhotos;
-        doc.metadata.mode = MetadataMode::Preserve;
+        doc.metadata.mode = MetadataMode::Original;
         doc.discovery.feed_discovery = false;
         doc.discovery.wall_page_delay = 0.0;
         save_config_doc(&config, &doc)?;

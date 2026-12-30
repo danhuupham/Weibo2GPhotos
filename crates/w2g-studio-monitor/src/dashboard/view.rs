@@ -15,6 +15,7 @@ use gpui_component::status_bar::StatusBar;
 use gpui_component::{ActiveTheme, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use std::time::Duration;
 use w2g_desktop::types::{AppStateDto, ConnectionStatus};
+use w2g_desktop::updates::CURRENT_VERSION;
 use w2g_studio_core::input::{content_viewport, number};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::{self, HoverIcon, HoverIconExt as _, MotionOffset};
@@ -35,14 +36,18 @@ impl DashboardPane {
         // Budget the bar after the rail, allowing for long localized statuses at larger zoom.
         let rem = cx.theme().font_size;
         let tiny = width < rem * 48.;
+        let version = format!("v{CURRENT_VERSION}");
         let mut details = h_flex()
             .debug_selector(|| "studio-status-details".into())
             .gap_4()
             .whitespace_nowrap()
             .child(
                 div()
+                    .id("studio-status-version")
+                    .role(Role::Label)
+                    .aria_label(version.clone())
                     .text_color(muted_on_tint(cx))
-                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                    .child(version),
             );
         let metric = |label: &'static str, value: String| {
             h_flex().gap_1p5().child(label).child(numeric_font_in(

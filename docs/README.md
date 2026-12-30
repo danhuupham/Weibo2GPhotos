@@ -15,8 +15,8 @@
 | Run a sync | [First sync in Studio](../README.md#set-up-in-desktop-studio) · [CLI examples](cli-and-automation.md#run-the-examples) · [Plan vs. dry run](cli-and-automation.md#inspect-one-album) · [Linux sync](linux.md#set-up-linux-sync) · [Schedules](cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli) |
 | Fix a problem | [Check settings](user-guide.md#check-your-settings) · [Troubleshooting](user-guide.md#troubleshooting) |
 | Manage a library | [Album commands](user-guide.md#inspect-albums-and-photos) · [Preview changes](user-guide.md#preview-album-and-photo-changes) · [State database](design/storage-and-run-safety.md#the-state-database) |
-| Change the code | [Find the owning module](CODEBASE_MAP.md#task-map) · [Choose offline tests](CODEBASE_MAP.md#offline-tests) · [Run checks](../README.md#run-checks) |
-| Work with an agent | [Agent workflow](#for-agents) · [Shared skills](#shared-agent-skills) |
+| Change the code | [Find the owning module](CODEBASE_MAP.md#task-map) · [Choose offline tests](CODEBASE_MAP.md#offline-tests) · [Run checks](../CONTRIBUTING.md#development-tools) |
+| Work with an agent | [Connect the release to a local AI assistant](agent-integration.md) · [Agent workflow](#for-agents) · [Shared skills](#shared-agent-skills) |
 
 ## Design decisions
 
@@ -60,7 +60,13 @@ and schema definitions.
 
 ## For agents
 
-Start with [AGENTS.md](../AGENTS.md). For development, use the single
+**Using a downloaded app?** In builds with public skills (added after v0.1.0),
+run `weibo2gphotos skills guide` or read
+[Use an AI assistant with the installed app](agent-integration.md). The
+embedded MCP server and three public operating skills do not require this
+checkout or the workspace development tools below.
+
+**Working on the code?** Start with [AGENTS.md](../AGENTS.md). Use the single
 [task map](CODEBASE_MAP.md#task-map) for source and test entry points instead
 of reading this entire index. For local inspection, use
 [bounded CLI reports](cli-and-automation.md#inspect-local-state-with-small-reports).

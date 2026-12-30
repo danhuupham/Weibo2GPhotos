@@ -74,6 +74,23 @@ pub(crate) fn album_uploaded_count_tx(conn: &Connection, name: &str) -> Result<i
     Ok(count)
 }
 
+/// Agent-driven creation must not adopt even an unconfigured (historical) owner.
+fn ensure_new_profile_tx(conn: &Connection, name: &str, uids: &[String]) -> Result<(), DbError> {
+    if album_num_for_name_tx(conn, name)?.is_some() {
+        return Err(DbError::InvalidInput(
+            "That album name is already in use.".into(),
+        ));
+    }
+    for uid in uids {
+        if get_user(conn, uid)?.is_some_and(|user| user.album_num.is_some()) {
+            return Err(DbError::InvalidInput(
+                "A requested UID already has a local album owner.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn ensure_no_configured_uid_conflict(
     conn: &Connection,
     target_album_num: Option<u32>,
@@ -396,6 +413,26 @@ impl AlbumsStore {
                 )));
             }
             upsert_album_entry_tx(conn, None, entry)
+        })
+    }
+
+    /// Return only whether this new profile could claim its exact name and UIDs.
+    pub(crate) fn check_new_profile(&self, name: &str, uids: &[String]) -> Result<(), DbError> {
+        self.handle
+            .with_read(|conn| ensure_new_profile_tx(conn, name, uids))
+    }
+
+    /// Create a new configured profile only when it would not reassign any existing UID.
+    /// Validation/normalization and the final ownership check are inside the transaction.
+    pub fn create_album_with_unowned_uids(
+        &self,
+        entry: &AlbumEntry,
+    ) -> Result<AlbumEntry, DbError> {
+        self.handle.with_write(|conn| {
+            let (normalized, _) = validate_album_entry(entry, &default_aspect_ratios())
+                .map_err(|e| DbError::InvalidInput(e.to_string()))?;
+            ensure_new_profile_tx(conn, &normalized.name, &normalized.uids)?;
+            upsert_album_entry_tx(conn, None, &normalized)
         })
     }
 
