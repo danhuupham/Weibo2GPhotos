@@ -77,6 +77,7 @@ pub struct SettingsPane {
     sidebar_slots: w2g_studio_core::motion::RailSlots,
     original: Option<Style>,
     runtime: DesktopRuntime,
+    updates: view::UpdateState,
     library: Vec<library::Draft>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub app: Option<AppStateDto>,

@@ -29,6 +29,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       studio_perf_base: ${{ steps.benchmark.outputs.base }}
+      distributions: ${{ steps.diff.outputs.distributions }}
       docs_only: ${{ steps.diff.outputs.scope == 'docs' && 'true' || 'false' }}
     steps:
       - name: Checkout Git history for the diff
@@ -63,6 +64,17 @@ jobs:
           scope=$(bash .github/scripts/classify-ci.sh "$EVENT_NAME" "$BASE_SHA" "$HEAD_SHA")
           [[ $scope == docs || $scope == rust ]] || scope=full
           echo "scope=$scope" >> "$GITHUB_OUTPUT"
+          # Every main push has snapshot packages. PRs only pay for native release
+          # linking when they touch packaging, the application manifest, or release metadata.
+          distributions=true
+          if [[ "$EVENT_NAME" == pull_request ]] && git diff --quiet "$BASE_SHA...$HEAD_SHA" -- \
+            Cargo.toml Cargo.lock crates/weibo2gphotos/Cargo.toml crates/w2g-desktop/Cargo.toml \
+            crates/weibo2gphotos/build.rs crates/weibo2gphotos/assets crates/weibo2gphotos/src/bin \
+            .github/workflows/{ci,release}.yml '.github/scripts/*distribution*' '.github/scripts/*release*' \
+            '.github/requirements/*'; then
+            distributions=false
+          fi
+          echo "distributions=$distributions" >> "$GITHUB_OUTPUT"
       - name: Set up the supported JavaScript runtime
         if: steps.diff.outputs.scope == 'full'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -101,7 +113,7 @@ jobs:
     if: >-
       ${{ !cancelled() && github.event_name != 'push' &&
       (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
-    runs-on: windows-latest
+    runs-on: windows-2025-vs2026
     steps:
       - *checkout
       - *rust
@@ -128,7 +140,7 @@ jobs:
     if: >-
       ${{ !cancelled() && github.event_name != 'push' &&
       (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
-    runs-on: windows-latest
+    runs-on: windows-2025-vs2026
     steps:
       - *checkout
       - *rust
@@ -169,7 +181,7 @@ jobs:
     if: >-
       ${{ !cancelled() && (github.event_name == 'push' ||
       needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
-    runs-on: windows-latest
+    runs-on: windows-2025-vs2026
     steps:
       - *checkout
       - *rust
@@ -179,9 +191,34 @@ jobs:
         run: cargo check --locked --release --all-targets
 
       - name: Build release binaries
-        if: github.event_name != 'pull_request'
+        if: needs.classify.outputs.distributions == 'true'
         run: cargo build --locked --release -p weibo2gphotos
 
+      - name: Package and verify extracted modern and legacy distributions
+        if: needs.classify.outputs.distributions == 'true'
+        run: |
+          python -I -B .github/scripts/package-distribution.py windows target/release dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I -B .github/scripts/package-distribution.py windows-legacy target/release dist
+
+      - name: Upload modern Windows Studio + CLI (single executable)
+        if: needs.classify.outputs.distributions == 'true'
+        uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: weibo2gphotos-windows-x86_64
+          path: dist/weibo2gphotos-windows-x86_64.zip*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Upload Windows compatibility build
+        if: needs.classify.outputs.distributions == 'true'
+        uses: *upload
+        with:
+          name: weibo2gphotos-windows-legacy-x86_64
+          path: dist/weibo2gphotos-windows-legacy-x86_64.zip*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
   linux-cli:
     name: Headless CLI (Linux x86_64)
     needs: classify
@@ -216,7 +253,7 @@ jobs:
       - name: Build, package, and smoke-test release CLI
         run: |
           cargo build --locked --release -p weibo2gphotos --bin weibo2gphotos
-          bash .github/scripts/package-linux-cli.sh target/release/weibo2gphotos dist
+          python3 -I -B .github/scripts/package-distribution.py linux-cli target/release dist
       - name: Upload Linux CLI archive and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -226,6 +263,42 @@ jobs:
           path: |
             dist/weibo2gphotos-linux-x86_64.tar.gz
             dist/weibo2gphotos-linux-x86_64.tar.gz.sha256
+
+  linux-release:
+    name: Release Studio + CLI (Linux x86_64)
+    needs: classify
+    if: needs.classify.outputs.distributions == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - *checkout
+      - *rust
+      - *cargo-cache
+      - name: Install native build and isolated X11 smoke dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev libfontconfig1-dev libwayland-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers \
+            xvfb xauth xdotool x11-utils
+      - name: Build, package and open the shipped Studio offline
+        run: |
+          cargo build --release --locked -p weibo2gphotos --features gpui-studio --bin weibo2gphotos
+          python3 -I -B .github/scripts/package-distribution.py linux-studio target/release dist
+          package=weibo2gphotos-studio-linux-x86_64
+          cd dist
+          sha256sum --check "$package.tar.gz.sha256"
+          tar -xzf "$package.tar.gz"
+          icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          VK_DRIVER_FILES="${icd[0]}" xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' \
+            bash ../.github/scripts/smoke-linux-studio.sh "$package/weibo2gphotos" ipc
+      - name: Upload Linux Studio archive and checksum
+        uses: *upload
+        with:
+          name: weibo2gphotos-studio-linux-x86_64
+          path: dist/weibo2gphotos-studio-linux-x86_64.tar.gz*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
 
   linux-gpui:
     name: Native Studio smoke (Linux x86_64, X11)
@@ -333,7 +406,7 @@ jobs:
   required-lints:
     # Keep the exact context required by the main ruleset. Linux failures now block a full PR.
     name: Lints, docs and dependencies (Windows MSVC)
-    needs: [classify, docs, checks, linux-cli, linux-gpui]
+    needs: [classify, docs, checks, linux-cli, linux-gpui, linux-release, release]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
@@ -342,6 +415,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           DOCS_ONLY: ${{ needs.classify.outputs.docs_only }}
           CLASSIFIER_RESULT: ${{ needs.classify.result }}
+          DISTRIBUTIONS: ${{ needs.classify.outputs.distributions }}
+          WINDOWS_DIST_RESULT: ${{ needs.release.result }}
+          LINUX_DIST_RESULT: ${{ needs.linux-release.result }}
           DOCS_RESULT: ${{ needs.docs.result }}
           WINDOWS_RESULT: ${{ needs.checks.result }}
           LINUX_RESULT: ${{ needs.linux-cli.result }}
@@ -349,6 +425,10 @@ jobs:
         run: |
           echo "CI results: classifier=$CLASSIFIER_RESULT, docs=$DOCS_RESULT, Windows=$WINDOWS_RESULT, Linux CLI=$LINUX_RESULT, Linux Studio=$STUDIO_RESULT"
           test "$CLASSIFIER_RESULT" = success
+          if [[ "$DISTRIBUTIONS" == true ]]; then
+            test "$WINDOWS_DIST_RESULT" = success
+            test "$LINUX_DIST_RESULT" = success
+          fi
           if [[ "$DOCS_ONLY" == true ]]; then
             test "$DOCS_RESULT" = success
           elif [[ "$EVENT_NAME" != push ]]; then
@@ -363,7 +443,7 @@ jobs:
 
   secret-scan:
     name: Betterleaks (git history)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout (full history)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

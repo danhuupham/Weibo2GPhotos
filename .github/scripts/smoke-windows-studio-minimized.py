@@ -601,6 +601,7 @@ def run(binary, presets):
     with tempfile.TemporaryDirectory(prefix="w2g-minimized-") as temp:
         home = Path(temp).resolve()
         env = fixture_environment(home)
+        env["W2G_HOME"] = str(home)
         args = [str(binary), "--home", str(home)]
         options = dict(cwd=home, env=env, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        creationflags=subprocess.CREATE_NO_WINDOW)
@@ -609,6 +610,11 @@ def run(binary, presets):
             result = subprocess.run(args + list(command), stdout=subprocess.PIPE, timeout=timeout, **options)
             require(result.returncode == 0, "synthetic CLI command failed")
             return result.stdout
+
+        def public_launch(*command):
+            result = subprocess.run([str(binary), *command], stdout=subprocess.PIPE,
+                                    timeout=20, **dict(options, creationflags=0))
+            require(result.returncode == 0, "public single-EXE launch failed")
 
         def check_auth():
             auth = json.loads(cli("auth", "status", "--json"))
@@ -659,10 +665,12 @@ def run(binary, presets):
 
             require(owned_window(api, callback, child.pid) == hwnd and not api.IsWindowVisible(hwnd),
                     "Studio is not the same hidden owned window before Show")
-            # This is a real duplicate GUI-host launch, exactly as the launcher
-            # forwards it. Its contended instance lock sends authenticated Show.
-            print("Phase: hidden IPC ready; send Show through duplicate launch", flush=True)
-            cli("app", "--gui-host", timeout=20)
+            # Execute the public host directly with no arguments, as when opened
+            # in Explorer. W2G_HOME and cwd isolate it in our disposable library.
+            # The ordinary entrypoint must route to the existing Studio, not
+            # launch a second instance or require the legacy sibling executable.
+            print("Phase: hidden IPC ready; send Show through bare single-EXE launch", flush=True)
+            public_launch()
             print("Phase: Show returned; await owned visible UIA navigation", flush=True)
             deadline = time.monotonic() + 30
             last_uia = "window not yet presented"
@@ -751,7 +759,11 @@ def run(binary, presets):
                 assert_owned_normal()
                 presets.perform_action(step, sys.modules[__name__], home, uia_env, client_box(api, hwnd))
                 wait_for_window(visible, iconic)
-                cli("app", "--gui-host", timeout=20)
+                if step == "minimize":
+                    public_launch("app")
+                else:
+                    # Retain the private GUI-host duplicate used by the legacy launcher.
+                    cli("app", "--gui-host", timeout=20)
                 wait_for_window(True, False)
             print("Phase: UIA Minimize, guarded Close and Show verified; request authenticated Quit", flush=True)
             quit_reply = json.loads(cli("quit", "--json", timeout=20))

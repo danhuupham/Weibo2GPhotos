@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Verify archive contents, permissions, provenance and offline CLI exit/stdio contracts."""
+
+import hashlib
+import importlib.util
+import os
+import re
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+spec = importlib.util.spec_from_file_location("distribution", Path(__file__).with_name("package-distribution.py"))
+dist = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dist)
+SHA = "8e" * 20
+PIN = "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1"
+
+
+class Packages(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.temp = Path(tmp.name)
+        self.bins = self.temp / "target"
+        self.bins.mkdir()
+        for f in ("weibo2gphotos.exe", "weibo2gphotos-studio.exe", "DirectML.dll", "weibo2gphotos.pdb", "state.sqlite3", "config.toml", "not-an-app.dll"):
+            (self.bins / f).write_bytes(b"fixture")
+        (self.bins / "weibo2gphotos").write_text(
+            '#!/bin/sh\ncase "$1" in\n--version) echo "weibo2gphotos 1.2.10";;\n'
+            '--not-a-weibo2gphotos-option) echo "parse error" >&2; exit 2;;\n'
+            '--home) test -d "$W2G_CREDENTIALS_DIR" && test "$2" = "$HOME";;\n*) exit 0;;\nesac\n',
+            encoding="ascii")
+        (self.bins / "weibo2gphotos").chmod(0o755)
+
+    def make(self, kind, verify=False):
+        digest = dist.file_digest
+        with patch.object(dist, "file_digest", side_effect=lambda p: PIN if p.name == "DirectML.dll" else digest(p)):
+            archive = dist.pack(dist.ROOT, self.bins, self.temp / "out", kind, SHA, "1.2.10", verify=verify)
+        expected = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertEqual(archive.with_suffix(archive.suffix + ".sha256").read_bytes(), f"{expected}  {archive.name}\n".encode())
+        return archive
+
+    def test_windows_packages_keep_one_or_two_executables_and_consistent_notices(self):
+        for kind in ("windows", "windows-legacy"):
+            with self.subTest(kind=kind), ZipFile(self.make(kind)) as archive:
+                root = dist.PACKAGES[kind]
+                members = {p.removeprefix(root + "/") for p in archive.namelist()}
+                exes = {"weibo2gphotos.exe"} | ({"weibo2gphotos-studio.exe"} if kind == "windows-legacy" else set())
+                self.assertEqual({p for p in members if p.endswith(".exe")}, exes)
+                self.assertEqual({p for p in members if p.endswith(".dll")}, {"DirectML.dll"})
+                self.assertIn("licenses/runtime/directml/LICENSE.txt", members)
+                self.assertIn("licenses/themes/solarized-MIT.txt", members)
+                self.assertTrue(any(p.endswith("OFL.txt") for p in members))
+                self.assertTrue(members.isdisjoint({"config.toml", "state.sqlite3", "weibo2gphotos.pdb"}))
+                self.assertEqual(archive.read(root + "/BUILD-INFO.txt").decode(), f"version=1.2.10\ncommit={SHA}\npackage={root}\n")
+
+    def test_linux_variants_support_files_and_executable_mode_only_on_binary(self):
+        for kind in ("linux-studio", "linux-cli"):
+            with self.subTest(kind=kind), tarfile.open(self.make(kind, verify=os.name == "posix")) as archive:
+                root = dist.PACKAGES[kind]
+                files = archive.getmembers()
+                self.assertEqual({f.name for f in files if f.mode & 0o111}, {root + "/weibo2gphotos"})
+                self.assertTrue(all(f.isfile() and f.name.startswith(root + "/") for f in files))
+                self.assertIn(root + "/support/install-linux-ort.py", archive.getnames())
+                self.assertEqual(any(f.name.endswith("OFL.txt") for f in files), kind == "linux-studio")
+                self.assertFalse(any(f.name.endswith((".exe", ".dll", "state.sqlite3", "config.toml")) for f in files))
+
+    def test_shipped_guides_only_link_to_packaged_files_or_source_docs(self):
+        for kind in dist.PACKAGES:
+            with self.subTest(kind=kind):
+                archive = self.make(kind)
+                root = dist.PACKAGES[kind] + "/"
+                if kind.startswith("windows"):
+                    with ZipFile(archive) as z:
+                        names = z.namelist()
+                        guides = [z.read(root + file).decode() for file in ("README.md", "THIRD_PARTY_NOTICES.md")]
+                else:
+                    with tarfile.open(archive) as t:
+                        names = t.getnames()
+                        guides = [t.extractfile(root + file).read().decode() for file in ("README.md", "THIRD_PARTY_NOTICES.md")]
+                self.assertIn(f"/blob/{SHA}/docs/distributions.md", guides[0])
+                self.assertIn(f"/blob/{SHA}/docs/linux.md", guides[0])
+                for guide in guides:
+                    for dest in re.findall(r"\]\(([^)]+)\)", guide):
+                        if not dest.startswith("https://"):
+                            self.assertIn(root + dest, names)
+
+    def test_wrong_runtime_and_malformed_build_identity_stop_before_packaging(self):
+        with self.assertRaisesRegex(ValueError, "DirectML.dll"):
+            dist.pack(dist.ROOT, self.bins, self.temp / "out", "windows", SHA, "1.2.10", verify=False)
+        for commit, version in ((SHA, "01.2.10"), ("../bad", "1.2.10"), (SHA, "dev")):
+            with self.assertRaisesRegex(ValueError, "commit/version"):
+                dist.pack(dist.ROOT, self.bins, self.temp / "out", "linux-cli", commit, version, verify=False)
+
+    @unittest.skipUnless(os.name == "posix", "shell stand-in")
+    def test_bad_cli_version_prevents_checksum_and_publish(self):
+        (self.bins / "weibo2gphotos").write_text("#!/bin/sh\necho 1.2.9\n", encoding="ascii")
+        with self.assertRaisesRegex(ValueError, "CLI version"):
+            self.make("linux-cli", verify=True)
+        self.assertFalse(list((self.temp / "out").glob("*.sha256")))
+
+    def test_packaging_help(self):
+        result = subprocess.run([os.sys.executable, "-I", "-B", dist.__file__, "--help"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("windows-legacy", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

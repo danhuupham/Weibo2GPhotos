@@ -2,7 +2,10 @@ mod accounts;
 mod diagnostics;
 mod general;
 pub(super) mod schedule;
+mod updates;
 mod widgets;
+
+pub(super) use updates::UpdateState;
 
 pub(super) use widgets::{button, feedback, note, pending_line, signin_body, title, warning};
 

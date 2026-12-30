@@ -8,7 +8,7 @@
 
 The CLI runs without a display server. Ubuntu 24.04 x86_64 is the CI-tested
 target for the prebuilt archive. Other distributions and ARM64 are not covered
-by that check. The archive does not contain Studio. Windows tray, login startup
+by that check. The headless archive does not contain Studio; [a separate prebuilt Studio package](distributions.md) includes both Studio and CLI. Windows tray, login startup
 and `sync --background` are not available on Linux.
 
 ### Install or build the Linux CLI
@@ -109,7 +109,7 @@ Give the service the same app home and runtime environment as your shell.
 
 ## Build Linux Studio
 
-Linux Studio is a separate source build with the `gpui-studio` feature. It needs
+[Download prebuilt Linux Studio](distributions.md) or build it from source with the `gpui-studio` feature. It needs
 a graphical session and a working Vulkan driver. On Ubuntu 24.04 x86_64, install
 a stable Rust toolchain and these packages:
 
@@ -134,7 +134,7 @@ Run Studio in the foreground:
 "$w2g" app
 ```
 
-The sibling `weibo2gphotos-studio` uses the same app home without `app`.
+Only the optional source-built sibling `weibo2gphotos-studio` uses the same app home without `app`; the Studio download needs just one executable.
 **Settings** → **Accounts** shows mounted credential status; rotate the files
 outside the app and restart. Do not run Studio, the foreground scheduler and a
 standalone watcher on the same state at the same time.

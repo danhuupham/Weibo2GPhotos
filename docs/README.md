@@ -10,7 +10,7 @@
 
 | I want to… | Start here |
 | :--- | :--- |
-| Set up the app | [Windows x64 Studio and CLI](../README.md#build) · [Linux x86_64 CLI](linux.md#headless-linux-x86_64) · [Linux Studio](linux.md#build-linux-studio) · [Check credentials](user-guide.md#check-your-settings) |
+| Set up the app | [Prebuilt Windows/Linux downloads and updates](distributions.md) · [Linux x86_64 CLI](linux.md#headless-linux-x86_64) · [Linux Studio](linux.md#build-linux-studio) · [Check credentials](user-guide.md#check-your-settings) |
 | Read or adjust Studio | [Dashboard totals and filters](user-guide.md#read-the-dashboard) · [Window size, themes and text](user-guide.md#customize-studio) · [Activity and recovery](user-guide.md#review-activity-and-recover-photos) |
 | Run a sync | [First sync in Studio](../README.md#set-up-in-desktop-studio) · [CLI examples](cli-and-automation.md#run-the-examples) · [Plan vs. dry run](cli-and-automation.md#inspect-one-album) · [Linux sync](linux.md#set-up-linux-sync) · [Schedules](cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli) |
 | Fix a problem | [Check settings](user-guide.md#check-your-settings) · [Troubleshooting](user-guide.md#troubleshooting) |

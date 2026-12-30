@@ -6,6 +6,8 @@ on:
       - '.github/workflows/windows-studio-minimized.yml'
       - '.github/scripts/smoke-windows-studio-minimized.py'
       - '.github/scripts/windows-studio-presets.py'
+      - 'crates/weibo2gphotos/build.rs'
+      - 'crates/weibo2gphotos/assets/windows-host.manifest'
       - 'crates/w2g-platform/src/win32.rs'
       - 'crates/w2g-platform/src/session.rs'
       - 'crates/w2g-studio/src/root.rs'
@@ -31,7 +33,7 @@ jobs:
       ${{ github.repository == 'danhuupham/Weibo2GPhotos' &&
       (github.event_name == 'workflow_dispatch' ||
       github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: windows-latest
+    runs-on: windows-2025-vs2026
     timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: 0

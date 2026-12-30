@@ -1,0 +1,71 @@
+name: Publish desktop distributions
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+# Serialize publication, especially updates to the repository's latest release.
+concurrency:
+  group: publish-desktop-distributions
+  cancel-in-progress: false
+
+jobs:
+  provenance:
+    if: github.repository == 'danhuupham/Weibo2GPhotos' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      run: ${{ steps.source.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Match stable version, tagged commit and successful main CI
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          n='(0|[1-9][0-9]*)'
+          [[ "$GITHUB_REF_NAME" =~ ^v${n}\.${n}\.${n}$ ]]
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          commit=$(git rev-parse "$GITHUB_REF^{commit}")
+          [[ "$commit" == "$(git rev-parse HEAD)" ]]
+          git merge-base --is-ancestor "$commit" origin/main
+          run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f branch=main -f event=push -f status=success -f head_sha="$commit" |
+            jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$commit" '
+              [.workflow_runs[] | select(.head_repository.full_name == $repo and .head_sha == $sha
+                and .path == ".github/workflows/ci.yml" and .head_branch == "main"
+                and .event == "push" and .conclusion == "success")] | first | .id // empty')
+          if [[ ! "$run" =~ ^[0-9]+$ ]]; then
+            echo "::error::No successful main push CI for $commit. Rerun after that CI finishes."
+            exit 1
+          fi
+          printf 'commit=%s\nrun=%s\n' "$commit" "$run" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: provenance
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.provenance.outputs.commit }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Publish verified packages without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_COMMIT: ${{ needs.provenance.outputs.commit }}
+          SOURCE_RUN: ${{ needs.provenance.outputs.run }}
+        run: python3 -I -B .github/scripts/publish-distributions.py
