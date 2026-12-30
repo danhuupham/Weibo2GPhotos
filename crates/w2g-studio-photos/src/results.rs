@@ -22,36 +22,18 @@ impl PhotosPane {
     pub fn new(runtime: DesktopRuntime, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         init_kit(cx);
         let note = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find by note…")));
-        let jump = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value("1")
-                .placeholder(tr("Page"))
-        });
-        let mut subscriptions = vec![
-            cx.subscribe_in(
-                &note,
-                window,
-                |this, field, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change => this.note_changed(field, window, cx),
-                    InputEvent::PressEnter {
-                        secondary: false,
-                        shift: false,
-                    } => this.submit_note(field, window, cx),
-                    _ => {}
-                },
-            ),
-            cx.subscribe_in(&jump, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(
-                    event,
-                    InputEvent::PressEnter {
-                        secondary: false,
-                        shift: false,
-                    }
-                ) {
-                    this.jump_to_page(window, cx);
-                }
-            }),
-        ];
+        let mut subscriptions = vec![cx.subscribe_in(
+            &note,
+            window,
+            |this, field, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => this.note_changed(field, window, cx),
+                InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                } => this.submit_note(field, window, cx),
+                _ => {}
+            },
+        )];
         let pickers = PhotoPickers::new(window, cx, &mut subscriptions);
         let data = Arc::new(DashboardState::new(
             runtime.db_path().to_path_buf(),
@@ -91,7 +73,6 @@ impl PhotosPane {
             picker_choices: PickerChoices::Loading,
             note,
             pickers,
-            jump,
             picker_choices_revision: 0,
             selection: Selection::default(),
             workspace_active: true,
@@ -106,8 +87,10 @@ impl PhotosPane {
             focus: cx.focus_handle(),
             loupe_focus: cx.focus_handle(),
             gallery_scroll: ScrollHandle::new(),
-            wide_gallery_chrome: None,
-            body_scroll: ScrollHandle::new(),
+            cleanup_dialog: None,
+            layout: Default::default(),
+            extending: None,
+            extension_failed: false,
             loupe_details_scroll,
             loupe_opener: None,
             loupe_surface: None,
@@ -151,12 +134,12 @@ impl PhotosPane {
         self.search_id = self.search_id.wrapping_add(1);
         self.selection.clear();
         self.reset_scroll();
+        self.dismiss_cleanup(window, cx);
         self.dismiss_loupe(window, cx);
     }
 
     fn reset_scroll(&self) {
         self.gallery_scroll.set_offset(gpui::Point::default());
-        self.body_scroll.set_offset(gpui::Point::default());
     }
 
     fn note_pending(&self, cx: &Context<'_, Self>) -> bool {
@@ -233,15 +216,14 @@ impl PhotosPane {
         if refresh_choices {
             self.picker_choices = PickerChoices::Loading;
         }
+        self.extending = None;
+        self.extension_failed = false;
         self.previews.next_row.clear();
         self.query_id = self.query_id.wrapping_add(1);
         let query_id = self.query_id;
         self.loading = true;
         self.retaining_refresh = false;
         self.error = None;
-        self.jump.update(cx, |input, cx| {
-            input.set_value(self.filters.page.to_string(), window, cx);
-        });
         let data = Arc::clone(&self.data);
         let filters = self.filters.clone();
         #[cfg(test)]
@@ -295,9 +277,7 @@ impl PhotosPane {
                             }
                             this.hovered_photo = None;
                         }
-                        this.jump.update(cx, |input, cx| {
-                            input.set_value(page.page.to_string(), window, cx);
-                        });
+                        this.layout = Default::default();
                         this.selection.update_statuses(&page.items);
                         this.page = Some(page);
                         this.prepare_thumbnails(cx);
@@ -309,6 +289,7 @@ impl PhotosPane {
                         }
                     }
                     Err(error) => {
+                        this.layout = Default::default();
                         this.page = None;
                         this.loaded_filters = None;
                         this.hovered_photo = None;
@@ -415,6 +396,7 @@ impl PhotosPane {
         self.workspace_active = false;
         self.hovered_photo = None;
         self.invalidate_workspace_actions(cx);
+        self.dismiss_cleanup(window, cx);
         self.dismiss_loupe(window, cx);
     }
 }

@@ -89,6 +89,7 @@ impl SettingsPane {
         let demo = self.runtime.is_demo();
         let disabled = demo || modal_open(window, cx) || self.updates.busy();
         v_flex()
+            .pt_2()
             .gap_2()
             .child(title(tr("Studio updates")))
             .child(note(

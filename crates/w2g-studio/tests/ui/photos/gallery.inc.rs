@@ -66,7 +66,7 @@ fn check_grid_position(
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn studio_photo_grid_renders_square_media_and_first_row_actions(cx: &mut TestAppContext) {
+fn studio_photo_grid_preserves_aspects_and_first_row_actions(cx: &mut TestAppContext) {
     use gpui::{Decorations, Tiling, px, size};
 
     let temp = tempfile::tempdir().unwrap();
@@ -98,18 +98,14 @@ fn studio_photo_grid_renders_square_media_and_first_row_actions(cx: &mut TestApp
         assert!(studio.dashboard.read(cx).has_loaded_state());
         studio.photos.as_ref().unwrap().clone()
     });
-    let four = ("photos-media-3", "photos-select-3");
-    let five = ("photos-media-4", "photos-select-4");
-    let six = ("photos-media-5", "photos-select-5");
-    let seven = ("photos-media-6", "photos-select-6");
-    for (width, height, client, compact, (last_tile, last_select)) in [
-        (960., 560., false, true, four),
-        (1024., 768., false, true, five),
-        (1100., 660., false, true, four),
-        (1280., 720., false, false, five),
-        (1440., 900., false, false, six),
-        (1600., 900., false, false, seven),
-        (960., 560., true, true, four),
+    for (width, height, client, compact) in [
+        (960., 560., false, true),
+        (1024., 768., false, true),
+        (1100., 660., false, true),
+        (1280., 720., false, false),
+        (1440., 900., false, false),
+        (1600., 900., false, false),
+        (960., 560., true, true),
     ] {
         cx.simulate_resize(size(px(width), px(height)));
         platform.simulate_window_decorations_change(
@@ -134,8 +130,9 @@ fn studio_photo_grid_renders_square_media_and_first_row_actions(cx: &mut TestApp
                 .unwrap_or_else(|| panic!("{width}x{height}: missing rendered {id}"))
         };
         let first = bounds("photos-media-0");
-        let last = bounds(last_tile);
-        let select = bounds(last_select);
+        let middle = bounds("photos-media-1");
+        let last = bounds("photos-media-2");
+        let select = bounds("photos-select-2");
         let body = bounds("photos-body");
         let gallery = bounds("photos-gallery");
         let footer = bounds("photos-pagination");
@@ -146,8 +143,15 @@ fn studio_photo_grid_renders_square_media_and_first_row_actions(cx: &mut TestApp
             cx.debug_bounds("photos-status").is_some() && cx.debug_bounds("photos-sort").is_some(),
             "unified status and sort pickers should stay visible at {width}x{height}, scale {scale}"
         );
-        assert_eq!(first.size.width, first.size.height);
-        assert_eq!(first.size, last.size);
+        for (tile, ratio) in [(first, 2. / 3.), (middle, 0.75), (last, 1.5)] {
+            assert!(
+                (tile.size.width - tile.size.height * ratio).abs() <= px(2.),
+                "{width}×{height}: {tile:?}"
+            );
+            assert_eq!(tile.size.height, first.size.height);
+        }
+        assert_eq!(middle.left() - first.right(), px(4.));
+        assert_eq!(last.left() - middle.right(), px(4.));
         assert_eq!(first.origin.y, last.origin.y);
         assert!(first.origin.x < last.origin.x && last.right() <= body.right());
         assert_eq!(last.intersect(&select), select);
@@ -273,7 +277,17 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
             assert!(close(body.left() - toolbar.left(), inset));
             assert!(close(toolbar.right() - body.right(), inset));
             assert!(close(heading.left(), body.left()));
-            assert_eq!(media.size.width, media.size.height);
+            assert!(media.size.width < media.size.height);
+            assert!(visual.debug_bounds("photos-caption-0").is_none());
+            assert!(visual.debug_bounds("photos-score-0").is_none());
+            visual.simulate_mouse_move(media.center(), None, gpui::Modifiers::none());
+            visual.run_until_parked();
+            let caption = visual.debug_bounds("photos-caption-0").unwrap();
+            assert_eq!(media.intersect(&caption), caption);
+            assert_eq!(visual.debug_bounds("photos-media-0"), Some(media));
+            visual.simulate_mouse_move(heading.center(), None, gpui::Modifiers::none());
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("photos-caption-0").is_none());
             let labels = tree(visual);
             assert!(!labels.contains("100.0"));
             assert!(labels.contains(language.translate("Uploaded")));
@@ -288,11 +302,10 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
             );
             assert_eq!(visual.debug_bounds("photos-media-0"), Some(media));
 
-            let before = footer_text_node_ids(&tree(visual));
             pane.update(visual, |pane, cx| {
                 pane.filters.order = PhotoSortOrder::Score;
                 let page = pane.page.as_mut().unwrap();
-                page.items[1].status = "no_face".to_owned();
+                page.items[1].status = "failed".to_owned();
                 page.items[2].status = "multi_face".to_owned();
                 cx.notify();
             });
@@ -301,21 +314,13 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
             assert!(labels.contains(language.translate("Uploaded")));
             assert!(labels.contains("★") && labels.contains("Live"));
             assert!(labels.contains("Mùa thu Hà Nội 微博精选"));
-            assert!(!labels.contains("score-summary"));
-            assert_eq!(footer_text_node_ids(&labels), before);
-            assert_score_footer_fit(visual, language, &labels);
-            for (selector, status) in [
-                ("photos-footer-heading-1", "No face found"),
-                ("photos-footer-heading-2", "Many faces"),
-            ] {
-                assert_score_status_fit(visual, selector, language.translate(status));
-            }
+            assert_score_and_failure_fit(visual, language, &labels);
             assert_eq!(
                 pane.read_with(visual, |pane, _| pane.selection.selected.len()),
                 1
             );
         }
-        // Moving the selection control frees the entire footer for the score.
+        // A portrait on a narrow screen must fit the score and the selection target.
         visual.simulate_resize(size(px(640.), px(480.)));
         visual.run_until_parked();
         pane.update(visual, |pane, cx| {
@@ -323,100 +328,34 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
             pane.filters.order = PhotoSortOrder::Score;
             populate_grid(pane, &fixture).unwrap();
             let page = pane.page.as_mut().unwrap();
-            page.items[1].status = "no_face".to_owned();
+            page.items[1].status = "failed".to_owned();
             page.items[2].status = "multi_face".to_owned();
             cx.notify();
         });
         settle_gallery_layout(visual);
-        let media = visual.debug_bounds("photos-media-0").unwrap();
-        assert_eq!(media.size.width, px(128.));
         let labels = tree(visual);
-        assert_score_footer_fit(visual, language, &labels);
-        assert_score_status_fit(
-            visual,
-            "photos-footer-heading-1",
-            language.translate("No face found"),
-        );
-        assert_score_status_fit(
-            visual,
-            "photos-footer-heading-2",
-            language.translate("Many faces"),
-        );
+        assert_score_and_failure_fit(visual, language, &labels);
     }
 }
 
 #[cfg(debug_assertions)]
-fn footer_text_node_ids(tree: &str) -> std::collections::BTreeSet<String> {
-    let tree: serde_json::Value = serde_json::from_str(tree).unwrap();
-    let element_ids =
-        ["tile-heading", "tile-details"].map(|id| format!("{:?}", gpui::ElementId::from(id)));
-    let ids: std::collections::BTreeSet<_> = tree["nodes"]
-        .as_object()
-        .unwrap()
-        .values()
-        .filter(|node| {
-            element_ids
-                .iter()
-                .any(|element| node["element_id"].as_str() == Some(element))
-        })
-        .map(|node| {
-            assert_eq!(node["aria"]["role"], "Label");
-            // The JSON object's short keys are ephemeral traversal aliases.
-            // Compare the actual platform accessibility node IDs instead.
-            node["accesskit_id"].as_str().unwrap().to_owned()
-        })
-        .collect();
-    assert!(ids.len() >= 2);
-    ids
+fn assert_score_and_failure_fit(cx: &mut VisualTestContext, language: Language, tree: &str) {
+    assert!(tree.contains(language.translate("Photo score")) && tree.contains("100.0"));
+    assert!(tree.contains(language.translate("Failed")));
+    let media = cx.debug_bounds("photos-media-0").unwrap();
+    let score = cx.debug_bounds("photos-score-0").unwrap();
+    assert_eq!(media.intersect(&score), score);
+    assert!(cx.debug_bounds("photos-select-0").unwrap().bottom() <= score.top());
+    let failed = cx.debug_bounds("photos-failed-1").unwrap();
+    let tile = cx.debug_bounds("photos-media-1").unwrap();
+    assert_eq!(tile.intersect(&failed), failed);
+    assert!(failed.right() <= cx.debug_bounds("photos-select-1").unwrap().left());
+    assert!(cx.debug_bounds("photos-failed-2").is_none());
+    assert_score_text_fits(cx, score, "100.0");
 }
 
 #[cfg(debug_assertions)]
-fn assert_score_footer_fit(cx: &mut VisualTestContext, language: Language, tree: &str) {
-    let details = cx.debug_bounds("photos-footer-details-0").unwrap();
-    let select = cx.debug_bounds("photos-select-0").unwrap();
-    assert!(select.bottom() <= details.top());
-    // AccessKit keeps the full string, so apply GPUI's ellipsis to the actual text slot.
-    let tree: serde_json::Value = serde_json::from_str(tree).unwrap();
-    let id = format!("{:?}", gpui::ElementId::from("tile-details"));
-    let score = tree["nodes"]
-        .as_object()
-        .unwrap()
-        .values()
-        .find(|node| node["element_id"] == id)
-        .and_then(|node| node["aria"]["value"].as_str())
-        .unwrap();
-    let label = language.translate("Score");
-    assert!(score == format!("{label} 100.0") || score == format!("100.0 {label}"));
-    let visible = cx.update(|window, app| {
-        let family = gpui_component::Theme::global(app).font_family.clone();
-        app.text_system()
-            .line_wrapper(gpui::font(family), window.rem_size() * 0.75)
-            .truncate_line(
-                score.to_owned().into(),
-                details.size.width,
-                "…",
-                &[],
-                gpui::TruncateFrom::End,
-            )
-            .0
-    });
-    assert_eq!(visible, score, "{score} in {details:?}");
-    assert_footer_text_fits(cx, details, &visible);
-    assert_score_status_fit(
-        cx,
-        "photos-footer-heading-0",
-        language.translate("Uploaded"),
-    );
-}
-
-#[cfg(debug_assertions)]
-fn assert_score_status_fit(cx: &mut VisualTestContext, selector: &'static str, text: &str) {
-    let status = cx.debug_bounds(selector).unwrap();
-    assert_footer_text_fits(cx, status, text);
-}
-
-#[cfg(debug_assertions)]
-fn assert_footer_text_fits(
+fn assert_score_text_fits(
     cx: &mut VisualTestContext,
     bounds: gpui::Bounds<gpui::Pixels>,
     text: &str,
@@ -529,7 +468,7 @@ fn photos_gallery_fills_viewport_height_without_bottom_void(cx: &mut TestAppCont
                 "{width}x{height}: last tile {last_tile:?} overflows gallery {gallery:?} (per_page={count})"
             );
             assert!(
-                slack <= px(64.),
+                slack <= gallery.size.height * 0.25,
                 "{width}x{height}: gallery {gallery:?}, last_tile {last_tile:?}, slack {slack:?} (per_page={count})"
             );
             let viewport_height = cx.update(|window, _| content_viewport(window).height);

@@ -106,34 +106,6 @@ impl Selection {
         self.anchor = Some(target.clone());
     }
 
-    pub(super) fn page_counts(&self, photos: &[PhotoItem]) -> (usize, usize) {
-        let mut selected = 0;
-        let mut uploaded = 0;
-        for photo in photos {
-            if self.selected.contains_key(&photo_key(photo)) {
-                selected += 1;
-                uploaded += usize::from(photo.status == "uploaded");
-            }
-        }
-        (selected, uploaded)
-    }
-
-    pub(super) fn toggle_page(&mut self, photos: &[PhotoItem]) {
-        if !photos.is_empty() && self.page_counts(photos).0 == photos.len() {
-            for photo in photos {
-                self.selected.remove(&photo_key(photo));
-            }
-            if self.selected.is_empty() {
-                self.anchor = None;
-            }
-        } else {
-            for photo in photos {
-                self.selected.insert(photo_key(photo), photo.status.clone());
-            }
-            self.anchor = photos.last().map(photo_key);
-        }
-    }
-
     pub(super) fn update_statuses(&mut self, photos: &[PhotoItem]) {
         for photo in photos {
             if let Some(status) = self.selected.get_mut(&photo_key(photo)) {

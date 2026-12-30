@@ -17,29 +17,21 @@ use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::{self, HoverIcon, MotionOffset};
 use w2g_studio_core::route::{PHOTO_STATUSES, StudioRoute, Workspace};
 use w2g_studio_core::theme::{
-    card_hover_surface, card_surface, muted_on_tint, numeric_font_in, recessed_well_surface,
-    section_title, segmented_active_surface, segmented_track_surface,
+    card_hover_surface, muted_on_tint, numeric_font_in, section_title, segmented_track_surface,
 };
 
 mod status_ring;
 use status_ring::{StatusHover, StatusRing, StatusSlice};
 
-// Put the outline on the flex item itself so both panels stretch with the row.
-fn dashboard_panel(id: &'static str, compact: bool, cx: &App) -> Stateful<Div> {
+fn chart_section(id: &'static str, compact: bool) -> Stateful<Div> {
     v_flex()
         .id(id)
         .debug_selector(move || id.into())
         .min_w_0()
         .gap_4()
-        .p_4()
-        .when(compact, |panel| {
-            panel.gap_1().p_2().line_height(gpui::relative(1.25))
+        .when(compact, |section| {
+            section.gap_1().line_height(gpui::relative(1.25))
         })
-        .rounded_lg()
-        .bg(card_surface(cx))
-        .border_1()
-        .border_color(cx.theme().border)
-        .text_color(cx.theme().group_box_foreground)
 }
 
 impl DashboardPane {
@@ -51,14 +43,13 @@ impl DashboardPane {
         cx: &App,
     ) -> Stateful<Div> {
         let range_pane = entity.clone();
-        let accent = cx.theme().list_highlight_foreground;
         let ranges = ButtonGroup::new("dashboard-chart-ranges")
             .small()
             .ghost()
             .flex_none()
             .p_0p5()
             .gap_0p5()
-            .rounded_lg()
+            .rounded_full()
             .bg(segmented_track_surface(cx))
             .children(RANGES.into_iter().map(|range @ (label, days, hours)| {
                 let selected = range == self.range;
@@ -71,31 +62,17 @@ impl DashboardPane {
                     .w_10()
                     .h_7()
                     .px_1()
-                    .rounded_md()
+                    .rounded_full()
+                    .label(label)
                     .tooltip(hint)
                     .selected(selected)
                     .aria_selected(selected)
-                    .when_else(
-                        selected,
-                        |button| {
-                            // Retain a tinted rim around the raised, high-contrast selection.
-                            button
-                                .accessibility_label(label)
-                                .p_0p5()
-                                .bg(cx.theme().muted.blend(accent.opacity(0.16)))
-                                .text_color(cx.theme().foreground)
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(
-                                    h_flex()
-                                        .size_full()
-                                        .justify_center()
-                                        .rounded_sm()
-                                        .bg(segmented_active_surface(cx))
-                                        .child(label),
-                                )
-                        },
-                        |button| button.label(label),
-                    )
+                    .when(selected, |button| {
+                        button
+                            .bg(cx.theme().primary)
+                            .text_color(cx.theme().primary_foreground)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                    })
                     .debug_selector(move || format!("dashboard-chart-{label}"))
             }))
             .on_click(move |indices, _, cx| {
@@ -116,7 +93,7 @@ impl DashboardPane {
                 .iter()
                 .fold(0_i64, |sum, bucket| sum.saturating_add(bucket.count.max(0)))
         });
-        let mut plot = dashboard_panel("dashboard-upload-activity", compact, cx)
+        let mut plot = chart_section("dashboard-upload-activity", compact)
             .child(
                 div()
                     .flex()
@@ -188,8 +165,9 @@ fn range_total(total: Option<i64>, loading: bool, cx: &App) -> Stateful<Div> {
         .debug_selector(|| "dashboard-range-total".into())
         .role(Role::Group)
         .aria_label(accessible)
-        .h_6()
-        .gap_2()
+        .min_h_6()
+        .flex_wrap()
+        .gap_x_2()
         .text_sm()
         .child(div().text_color(cx.theme().muted_foreground).child(label))
         .when_else(
@@ -226,9 +204,10 @@ pub(super) fn backlog_eta(days: f64) -> String {
     }
 }
 
-pub(super) fn summary_cards(
+pub(super) fn summary_strip(
     pane: &DashboardPane,
     placeholder: Option<gpui::Hsla>,
+    columns: u16,
     compact: bool,
     window: &mut Window,
     cx: &mut Context<'_, DashboardPane>,
@@ -322,7 +301,7 @@ pub(super) fn summary_cards(
             StudioRoute::Workspace(Workspace::Albums),
         ),
     ];
-    let cards = metrics.into_iter().enumerate().map(
+    let buttons = metrics.into_iter().enumerate().map(
         |(ix, (id, label, icon, color, value, badge, detail, route))| {
             let detail = detail.unwrap_or_default();
             let counts = value.map(|target| {
@@ -374,9 +353,10 @@ pub(super) fn summary_cards(
                     cx,
                 );
             }
-            let card = route_control(&entity, id.into(), title, route, cx)
-                .when(summary.is_some() && !cx.reduce_motion(), |card| {
-                    card.on_hover(cx.listener(move |pane, inside: &bool, window, cx| {
+            let button = route_control(&entity, id.into(), title, route, cx)
+                .w_full()
+                .when(summary.is_some() && !cx.reduce_motion(), |button| {
+                    button.on_hover(cx.listener(move |pane, inside: &bool, window, cx| {
                         animate_icon(inside, window, cx);
                         if *inside || pane.hovered_metric == Some(ix) {
                             pane.hovered_metric = inside.then_some(ix);
@@ -385,25 +365,39 @@ pub(super) fn summary_cards(
                     }))
                 })
                 .debug_selector(move || format!("dashboard-metric-{ix}"))
-                .flex_1()
-                .min_w(rems(11.))
-                .p_4()
-                .when(compact, |card| card.px_2().py_1p5())
-                .rounded_lg()
-                .bg(card_surface(cx))
-                .border_1()
-                .border_color(cx.theme().border)
+                .min_w_0()
+                .p_3()
+                .when(compact, |button| button.px_2().py_1p5())
+                .rounded_md()
                 .opacity(sample.opacity)
                 .child(content);
-            MotionOffset::new(card, sample.offset)
+            // Anchor the rule to its column, independent of the button's hover lift.
+            div()
+                .relative()
+                .flex()
+                .min_w_0()
+                .child(MotionOffset::new(button, sample.offset))
+                .when(!ix.is_multiple_of(usize::from(columns)), |slot| {
+                    slot.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_2()
+                            .bottom_2()
+                            .border_l_1()
+                            .border_color(cx.theme().border),
+                    )
+                })
         },
     );
     div()
-        .flex()
-        .flex_wrap()
+        .grid()
+        .grid_cols(columns)
         .items_stretch()
-        .gap_4()
-        .children(cards)
+        .mx_neg_3()
+        .when(compact, Styled::mx_neg_2)
+        .gap_y_2()
+        .children(buttons)
 }
 
 pub(super) fn daily_rate(rate: f64) -> String {
@@ -430,19 +424,11 @@ fn metric_heading(
 ) -> Div {
     h_flex()
         .gap_2()
-        .when(compact, Styled::gap_1)
+        .min_h_6()
+        .when(compact, |heading| heading.gap_1().min_h_5())
         .text_sm()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(
-            h_flex()
-                .flex_none()
-                .size_6()
-                .when(compact, Styled::size_5)
-                .justify_center()
-                .rounded_md()
-                .bg(color.opacity(0.14))
-                .child(icon.size_4().text_color(color)),
-        )
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .child(icon.size_4().flex_none().text_color(color))
         .child(div().flex_1().min_w_0().child(label))
         .child(
             Icon::new(IconName::ChevronRight)
@@ -487,8 +473,8 @@ fn metric_value(value: String, badge: Option<String>, cx: &App) -> Div {
         .items_baseline()
         .min_h_10()
         .flex_wrap()
-        .gap_x_3()
-        .child(display_number(value, cx))
+        .gap_x_2()
+        .child(display_number(value, cx).min_w_0().max_w_full())
         .when_some(badge, |row, text| {
             row.child(numeric_font_in(
                 div()
@@ -538,7 +524,7 @@ pub(super) fn count(summary: &OverviewSummary, key: &str) -> i64 {
 
 fn status_color(key: &str, cx: &App) -> gpui::Hsla {
     match key {
-        "uploaded" => cx.theme().blue,
+        "uploaded" => cx.theme().primary,
         "pending" => cx.theme().warning,
         "failed" => cx.theme().danger,
         "no_face" => cx.theme().chart_2,
@@ -575,7 +561,7 @@ pub(super) fn photo_status(
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
-    let widget = dashboard_panel("dashboard-photo-status", compact, cx);
+    let widget = chart_section("dashboard-photo-status", compact);
     let title = section_title(tr("Photo status")).debug_selector(|| "photo-status-heading".into());
     let Some(summary) = summary else {
         let widget = widget.child(title);
@@ -791,7 +777,7 @@ fn upload_chart(
     peak: i64,
     cx: &App,
 ) -> BarChart<UploadBucket, String, f64> {
-    let color = cx.theme().blue;
+    let color = cx.theme().primary;
     BarChart::new(buckets.iter().cloned())
         .id("dashboard-upload-bar-chart")
         .appear(true)
@@ -841,8 +827,6 @@ fn render_uploads(
             .max_h(CHART_PLOT_HEIGHT)
             .items_center()
             .justify_center()
-            .rounded_md()
-            .bg(recessed_well_surface(cx))
             .p_6()
             .text_sm()
             .text_color(cx.theme().muted_foreground)

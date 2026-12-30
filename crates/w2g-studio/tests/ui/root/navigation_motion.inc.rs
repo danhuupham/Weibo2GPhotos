@@ -417,7 +417,7 @@ fn gallery_selection_scroll_and_io_stay_stable_during_navigation_and_overlays(
         photos.read_with(cx, |p, _| {
             (
                 p.query_id,
-                p.body_scroll.offset(),
+                p.gallery_scroll.offset(),
                 p.selection.selected.clone(),
                 p.thumbnails.len(),
                 cdn.0.load(Ordering::Relaxed),

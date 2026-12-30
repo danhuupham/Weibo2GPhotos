@@ -4,11 +4,10 @@ mod pickers;
 mod selection;
 
 use super::{PhotosPane, STATUSES};
-use gallery::{PHOTO_BOTTOM_INSET, PHOTO_GUTTER_REM, fit_wide_tile, gallery_width};
+use gallery::{PHOTO_BOTTOM_INSET, PHOTO_GUTTER_REM, gallery_width};
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Focusable as _, KeyDownEvent, Role, SharedString, Window, div, px};
 use gpui_component::ActiveTheme as _;
-use gpui_component::scroll::ScrollableElement as _;
 use std::borrow::Cow;
 use w2g_studio_core::input::content_viewport;
 use w2g_studio_core::locale::tr;
@@ -21,8 +20,6 @@ pub use loupe::{
     LOUPE_PREVIEW_LOADING_SELECTOR, LOUPE_WELL_LOADING_SELECTOR, LOUPE_WELL_SELECTOR,
 };
 pub use pickers::{PhotoChoice, PhotoPickerList, PhotoPickers, Picker, PickerSnapshot};
-
-const FILTER_GAP: gpui::Rems = gpui::rems(0.5);
 
 fn row() -> Div {
     div().flex().items_center().flex_wrap().gap_2()
@@ -77,14 +74,18 @@ impl PhotosPane {
                     .note
                     .read(cx)
                     .focus_handle(cx)
-                    .contains_focused(window, cx)
-                && !self
-                    .jump
-                    .read(cx)
-                    .focus_handle(cx)
                     .contains_focused(window, cx);
             match key {
                 "f" if ctrl => self.focus_search(window, cx),
+                "pageup" | "pagedown" if plain => {
+                    let height = self.gallery_scroll.bounds().size.height;
+                    let delta = if key == "pageup" { height } else { -height };
+                    let y = (self.gallery_scroll.offset().y + delta)
+                        .clamp(-self.gallery_scroll.max_offset().y, px(0.));
+                    self.gallery_scroll.set_offset(gpui::point(px(0.), y));
+                    self.focus.focus(window, cx);
+                    cx.notify();
+                }
                 "left" | "right" if plain || ctrl => {
                     let delta = if key == "left" { -1 } else { 1 };
                     self.focus.focus(window, cx);
@@ -103,34 +104,26 @@ impl Render for PhotosPane {
         let viewport = content_viewport(window);
         let width = f32::from(viewport.width);
         let rem_size = f32::from(window.rem_size());
-        let (cols, rows, mut tile, compact) =
+        let (cols, rows, tile, compact) =
             gallery_metrics(width, f32::from(viewport.height), rem_size);
         let available = gallery_width(width, rem_size);
-        // A zoomed desktop grid may fit fewer page links alongside the jump and retry controls.
-        let compact_pager = compact || available < rem_size * 60.;
-        // Keep the page shape stable when filter controls wrap. The
-        // last measured chrome also seeds the first frame of a window resize.
-        if !compact && let Some(chrome) = self.wide_gallery_chrome {
-            let inset = window.pixel_snap(FILTER_GAP.to_pixels(window.rem_size()));
-            let height = f32::from(viewport.height - chrome - inset);
-            tile = fit_wide_tile(available, height, cols, rows, tile);
-        }
         let columns = usize::try_from(cols).unwrap_or_default();
         if self.visible_columns != columns {
             self.visible_columns = columns;
             self.prefetch_first_row(cx);
         }
-        if self.filters.resize_page(cols * rows) {
+        let single_batch = self.page_items().len() as i64 <= self.filters.per_page;
+        if single_batch && self.filters.resize_page(cols * rows) {
             self.load(false, window, cx);
         }
         self.sync_pickers(window, cx);
-        let content = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .when_else(compact, |body| body.gap(FILTER_GAP), Styled::size_full)
-            .child(self.filter_card(compact, window, cx))
-            .child(self.gallery(columns, tile, compact, window, cx));
+        let gap = window.pixel_snap(window.rem_size() * 0.25);
+        let tile_width = ((px(available) + gap) / columns as f32 - gap).floor();
+        let items = self
+            .page
+            .as_ref()
+            .map_or(&[][..], |page| page.items.as_slice());
+        self.layout.fit(items, columns, tile_width, gap);
         div()
             .id("photos-pane")
             .track_focus(&self.focus)
@@ -148,24 +141,9 @@ impl Render for PhotosPane {
             .pb(px(PHOTO_BOTTOM_INSET))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .id("photos-body")
-                            .debug_selector(|| "photos-body".to_owned())
-                            .size_full()
-                            .when(compact, |body| {
-                                body.overflow_y_scroll().track_scroll(&self.body_scroll)
-                            })
-                            .child(content),
-                    )
-                    .when(compact, |wrap| wrap.vertical_scrollbar(&self.body_scroll)),
-            )
-            .child(self.footer(compact_pager, window, cx))
+            .child(self.filter_bar(compact, window, cx))
+            .child(self.gallery(columns, tile, window, cx))
+            .child(self.footer(compact, window, cx))
     }
 }
 

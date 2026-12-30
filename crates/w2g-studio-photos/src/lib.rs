@@ -5,7 +5,9 @@
 
 mod cleanup;
 mod faces;
+mod feed;
 mod loupe;
+mod masonry;
 mod previews;
 mod results;
 mod state;
@@ -95,7 +97,7 @@ pub struct PhotosPane {
     loaded_filters: Option<Filters>,
     hovered_photo: Option<PhotoKey>,
     visible_columns: usize,
-    prefetched_query: Option<(u64, usize)>,
+    prefetched_query: Option<(u64, usize, i64)>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub albums: Vec<AlbumRow>,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
@@ -116,10 +118,6 @@ pub struct PhotosPane {
     pub pickers: PhotoPickers,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pickers: PhotoPickers,
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub jump: Entity<InputState>,
-    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    jump: Entity<InputState>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub picker_choices_revision: u64,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
@@ -161,14 +159,10 @@ pub struct PhotosPane {
     pub gallery_scroll: ScrollHandle,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     gallery_scroll: ScrollHandle,
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub wide_gallery_chrome: Option<gpui::Pixels>,
-    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    wide_gallery_chrome: Option<gpui::Pixels>,
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub body_scroll: ScrollHandle,
-    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    body_scroll: ScrollHandle,
+    cleanup_dialog: Option<gpui_component::dialog::DialogId>,
+    layout: masonry::Masonry,
+    extending: Option<i64>,
+    extension_failed: bool,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub loupe_details_scroll: LoupeDetailsScroll,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]

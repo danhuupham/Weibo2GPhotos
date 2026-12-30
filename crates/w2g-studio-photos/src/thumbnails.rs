@@ -71,29 +71,31 @@ impl PhotosPane {
     }
 
     pub(super) fn prefetch_first_row(&mut self, cx: &mut Context<'_, Self>) {
-        let query = (self.query_id, self.visible_columns);
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let next = crate::feed::last_page(page) + 1;
+        let query = (self.query_id, self.visible_columns, next);
         if !self.workspace_active
             || self.loading
             || self.visible_columns == 0
             || self.prefetched_query == Some(query)
             || !self.queue.is_empty()
             || !self.fetching.is_empty()
-            || !self
-                .page
-                .as_ref()
-                .is_some_and(|page| !page.items.is_empty() && page.page < page.pages)
+            || page.items.is_empty()
+            || next > page.pages
         {
             return;
         }
         self.prefetched_query = Some(query);
         let data = Arc::clone(&self.data);
         let mut filters = self.filters.clone();
-        filters.page = filters.page.saturating_add(1);
+        filters.page = next;
         let task = cx.background_spawn(async move { data.photos_blocking(&filters.query()) });
         cx.spawn(async move |this, cx| {
             let Ok(page) = task.await else { return };
             let _ = this.update(cx, |this, cx| {
-                if this.query_id != query.0 || this.visible_columns != query.1 {
+                if this.query_id != query.0 || this.prefetched_query != Some(query) {
                     return;
                 }
                 this.previews.next_row = page

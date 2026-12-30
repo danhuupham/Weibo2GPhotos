@@ -10,7 +10,7 @@ use gpui_component::{ActiveTheme as _, IconName, Sizable as _};
 use w2g_studio_core::input::{number, studio_input};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::HoverIconExt as _;
-use w2g_studio_core::theme::{rail_surface, section_title};
+use w2g_studio_core::theme::section_title;
 
 impl AlbumsPane {
     pub(crate) fn render_roster(
@@ -68,14 +68,17 @@ impl AlbumsPane {
                     .h((row * rows).min(slot.height))
                     .child(List::new(&roster).size_full())
             }));
-        let roster = div()
-            .size_full()
+        div()
+            .debug_selector(|| "album-roster-surface".into())
+            .w(px(ROSTER_WIDTH))
+            .when(window.rem_size() > px(16.), |rail| rail.w(rems(14.5)))
+            .h_full()
+            .flex_none()
             .flex()
             .flex_col()
             .gap_2()
-            .py_2()
-            .px_1p5()
-            .bg(rail_surface(cx))
+            .p_2()
+            .bg(cx.theme().background)
             .border_r_1()
             .border_color(cx.theme().border)
             .child(
@@ -127,15 +130,7 @@ impl AlbumsPane {
                         .child(list)
                 },
             )
-            .child(self.roster_footer(visible, initial_load, cx));
-        div()
-            .debug_selector(|| "album-roster-surface".into())
-            .w(px(ROSTER_WIDTH))
-            .when(window.rem_size() > px(16.), |rail| rail.w(rems(14.5)))
-            .h_full()
-            .flex_none()
-            .bg(cx.theme().background)
-            .child(roster)
+            .child(self.roster_footer(visible, initial_load, cx))
     }
 
     pub(crate) fn roster_footer(&self, visible: usize, initial_load: bool, cx: &gpui::App) -> Div {
@@ -226,7 +221,7 @@ pub(crate) fn roster_monogram(name: &str, active: bool, cx: &gpui::App) -> Div {
     div()
         .size_8()
         .flex_none()
-        .rounded_md()
+        .rounded(cx.theme().radius_full())
         .flex()
         .items_center()
         .justify_center()
@@ -257,11 +252,11 @@ fn roster_placeholder(cx: &gpui::App) -> Stateful<Div> {
                     div()
                         .h(rems(ROSTER_ROW_REM))
                         .flex_none()
-                        .px_1p5()
+                        .px_2()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().size_8().rounded_md().bg(color))
+                        .child(div().size_8().rounded(cx.theme().radius_full()).bg(color))
                         .child(
                             div()
                                 .flex()

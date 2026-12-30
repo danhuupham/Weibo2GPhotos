@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Context, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px, rems,
+    App, Context, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, rems,
 };
 use gpui_component::{
     ActiveTheme, IconName, Selectable, Sizable,
@@ -15,7 +15,6 @@ use gpui_component::{
     h_flex,
     scroll::ScrollableElement,
     skeleton::Skeleton,
-    tag::Tag,
     v_flex,
 };
 use w2g_core::datetime::parse_stored_datetime;
@@ -31,8 +30,8 @@ use w2g_studio_core::{
     motion,
     route::StudioRoute,
     theme::{
-        card_hover_surface, card_surface, empty_state as themed_empty_state, numeric_font_in,
-        paint_scope,
+        card_hover_surface, empty_state as themed_empty_state, muted_on_tint, numeric_font_in,
+        paint_scope, segmented_active_surface,
     },
 };
 
@@ -435,17 +434,15 @@ impl HistoryPane {
                 move || format!("history-run-{key}")
             })
             .min_w_0()
-            .gap_2()
-            .px_4()
-            .py_3()
-            .rounded_lg()
-            .border_1()
+            .gap_1p5()
+            .py_4()
+            .border_t_1()
             .border_color(cx.theme().border)
-            .bg(card_surface(cx))
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap_2()
+                    .gap_x_3()
+                    .gap_y_1()
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -465,25 +462,22 @@ impl HistoryPane {
                             .id(format!("history-status-{}", entry.key))
                             .role(Role::Status)
                             .aria_label(status)
-                            .rounded_full()
-                            .bg(color.opacity(0.12))
-                            .px_2()
-                            .py_0p5()
-                            .text_xs()
-                            .whitespace_nowrap()
+                            .min_w_0()
+                            .text_sm()
                             .gap_1p5()
                             .when_else(
                                 running && !cx.reduce_motion(),
-                                |pill| {
-                                    pill.child(motion::live_pulse_dot(
+                                |status| {
+                                    status.child(motion::live_pulse_dot(
                                         format!("history-pulse-{}", entry.key),
                                         true,
                                         color,
                                         cx,
                                     ))
                                 },
-                                |pill| {
-                                    pill.child(div().flex_none().size_2().rounded_full().bg(color))
+                                |status| {
+                                    status
+                                        .child(div().flex_none().size_2().rounded_full().bg(color))
                                 },
                             )
                             .font_weight(gpui::FontWeight::MEDIUM)
@@ -492,7 +486,7 @@ impl HistoryPane {
                     .child(numeric_font_in(
                         note(time)
                             .ml_auto()
-                            .whitespace_nowrap()
+                            .min_w_0()
                             .text_color(cx.theme().muted_foreground),
                         cx,
                     )),
@@ -509,7 +503,7 @@ impl HistoryPane {
                     }),
             );
         if !counts.is_empty() {
-            // Present the chips as a single accessible summary, as before.
+            // Keep each count together when wrapping, but announce one summary.
             let metrics = h_flex()
                 .id(if summary.is_some() {
                     "counts"
@@ -519,14 +513,11 @@ impl HistoryPane {
                 .role(Role::Label)
                 .aria_value(counts.join(" · "))
                 .flex_wrap()
-                .gap_1p5()
-                .children(counts.into_iter().map(|label| {
-                    Tag::secondary()
-                        .px_2()
-                        .py_0p5()
-                        .whitespace_nowrap()
-                        .child(label)
-                }));
+                .gap_x_4()
+                .gap_y_1()
+                .text_sm()
+                .text_color(muted_on_tint(cx))
+                .children(counts.into_iter().map(|label| div().min_w_0().child(label)));
             row = row.child(numeric_font_in(metrics, cx));
         }
         if let Some(error) = &entry.error {
@@ -565,9 +556,9 @@ impl HistoryPane {
                     .title(title)
                     .accessibility_label(label)
                     .accessibility_id(selector)
-                    .bg(card_surface(cx))
+                    .bg(cx.theme().transparent)
                     .hover(|style| style.bg(card_hover_surface(cx)))
-                    .title_style(gpui::StyleRefinement::default().py_0p5().rounded_md())
+                    .title_style(gpui::StyleRefinement::default().py_1().rounded_md())
                     .content_style(gpui::StyleRefinement::default().p_0().pt_1())
                     // Kit can keep a closing panel mounted. Never build a hidden diagnostic.
                     .when(open, |item| {
@@ -597,7 +588,7 @@ impl HistoryPane {
             })
     }
 
-    fn filter_row(&self, entries: &[HistoryEntry], entity: &Entity<Self>) -> Option<Div> {
+    fn filter_row(&self, entries: &[HistoryEntry], entity: &Entity<Self>, cx: &App) -> Option<Div> {
         let mut kinds = entries.iter().map(|entry| entry.kind).collect::<Vec<_>>();
         kinds.sort_by_key(|kind| kind.display_label());
         kinds.dedup_by_key(|kind| kind.as_str());
@@ -613,8 +604,15 @@ impl HistoryPane {
             ))
             .label(label)
             .ghost()
+            .rounded_full()
             .selected(selected)
             .toggled(selected)
+            .when(selected, |button| {
+                button
+                    .bg(segmented_active_surface(cx))
+                    .text_color(cx.theme().foreground)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+            })
             .on_click(move |_, _, cx| {
                 entity.update(cx, |pane, cx| {
                     pane.filter = value;
@@ -636,7 +634,7 @@ impl HistoryPane {
     }
 
     fn list(&self, entity: &Entity<Self>, cx: &App) -> Div {
-        let surface = v_flex().w_full().gap_3();
+        let surface = v_flex().w_full();
         match &self.report {
             None if self.error.is_some() => surface.child(themed_empty_state(
                 IconName::TriangleAlert,
@@ -674,7 +672,7 @@ impl Render for HistoryPane {
         let filters = self
             .report
             .as_ref()
-            .and_then(|report| self.filter_row(&report.entries, &entity));
+            .and_then(|report| self.filter_row(&report.entries, &entity, cx));
         let count = self.report.as_ref().map(|report| {
             report
                 .entries
@@ -746,14 +744,8 @@ fn placeholder(id: &'static str, cx: &App) -> gpui::Stateful<Div> {
         .role(Role::Status)
         .w_full()
         .gap_2()
-        .child(Skeleton::new().h(px(30.)).rounded_md())
-        .child(
-            div()
-                .w_full()
-                .h(px(30.))
-                .rounded_md()
-                .bg(cx.theme().skeleton),
-        )
+        .child(Skeleton::new().h_8().rounded_md())
+        .child(div().w_full().h_8().rounded_md().bg(cx.theme().skeleton))
 }
 
 fn note(text: impl IntoElement) -> Div {
@@ -780,6 +772,8 @@ fn elapsed_seconds(started: &str, finished: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "gpui-ui-test", feature = "studio-demo", debug_assertions))]
+    use gpui::px;
 
     fn sync_run(run_id: i64, started_at: &str) -> SyncRunRecord {
         SyncRunRecord {
@@ -1064,7 +1058,7 @@ mod tests {
         assert_tree(cx, false);
         let run = cx
             .debug_bounds("history-run-sync-18")
-            .expect("latest run card");
+            .expect("latest run row");
         assert!(run.size.width <= cx.update(|window, _| window.rem_size() * 68.));
         for expanded in [true, false] {
             let toggle = cx
@@ -1102,6 +1096,10 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
+        let first = cx.debug_bounds("history-run-sync-2").unwrap();
+        let next = cx.debug_bounds("history-run-sync-1").unwrap();
+        assert_eq!(first.bottom(), next.top());
+        assert_eq!((first.left(), first.right()), (next.left(), next.right()));
         let press = |cx: &mut gpui::VisualTestContext, key: &'static str| {
             let focus = cx
                 .update(|window, app| window.focused(app))

@@ -304,7 +304,7 @@ impl SettingsPane {
         };
         panel = panel.children(feedback(id, Some(summary), window, cx));
         panel = panel
-            .child(title(tr("Archive to Trash")))
+            .child(title(tr("Archive to Trash")).mt_4())
             .children(feedback(
                 "trash-archive-warning",
                 (mode.includes_archive() || search.scheduled_archive_allow_all_albums)

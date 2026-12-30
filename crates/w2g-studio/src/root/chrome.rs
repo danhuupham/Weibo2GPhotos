@@ -16,7 +16,7 @@ use w2g_studio_core::input::{
     COMPACT_RAIL_BREAKPOINT, STUDIO_HEADER_HEIGHT_REM, STUDIO_RAIL_WIDTH, content_viewport,
 };
 use w2g_studio_core::locale::tr;
-use w2g_studio_core::motion::{HoverIcon, HoverIconExt as _, LiveIndicator, RailSlots};
+use w2g_studio_core::motion::{HoverIcon, HoverIconExt as _, LiveIndicator};
 use w2g_studio_core::route::{
     ALBUM_TABS, AlbumsTab, DashboardTab, FocusNext, FocusPrev, HistoryTab, IssuesTab, PhotosTab,
     RefreshStudio, SaveWorkspace, SettingsSection, SettingsTab, StudioRoute, ToggleActivity,
@@ -43,7 +43,6 @@ struct RailEntry {
     item: SidebarMenuItem,
     ix: usize,
     active: bool,
-    slots: RailSlots,
 }
 
 impl Collapsible for RailEntry {
@@ -65,30 +64,34 @@ impl SidebarItem for RailEntry {
         cx: &mut App,
     ) -> impl IntoElement {
         let compact = self.is_collapsed();
-        let ix = self.ix;
-        let page = Workspace::MAIN[ix];
-        let number = ix + 1;
+        let page = Workspace::MAIN[self.ix];
+        let number = self.ix + 1;
+        let row_height = if compact { 2. } else { 2.5 };
+        let row_gap = 0.5;
         let (icon, hover) = HoverIcon::from(page.icon()).bind(page.label(), window, cx);
-        let icon = icon.size_4().text_color(if self.active {
-            cx.theme().primary
-        } else {
-            theme::muted_on_tint(cx)
-        });
-        let menu = SidebarMenu::new()
-            .collapsed(compact)
-            .child(self.item.icon(icon));
+        let icon = icon
+            .when_else(compact, Styled::size_4, Styled::size_5)
+            .when(!self.active, |icon| {
+                icon.text_color(theme::muted_on_tint(cx))
+            });
+        let item = self
+            .item
+            .icon(icon)
+            .rounded(cx.theme().radius_full())
+            .min_h(gpui::rems(row_height))
+            .when_else(compact, Styled::px_1, |item| item.px_2p5().gap_x_3());
+        let menu = SidebarMenu::new().collapsed(compact).child(item);
         let row = div()
             .id("rail-entry")
             .debug_selector(move || format!("kbd:{number}"))
             .on_hover(hover)
             .when(!compact, |row| {
-                row.on_prepaint(move |bounds, _, _| self.slots.record_item(ix, bounds))
-                    .tooltip(move |window, cx| {
-                        Tooltip::element(move |_, _| {
-                            theme::shortcut_hint(format!("Alt+{number}"), tr(page.label()))
-                        })
-                        .build(window, cx)
+                row.tooltip(move |window, cx| {
+                    Tooltip::element(move |_, _| {
+                        theme::shortcut_hint(format!("Alt+{number}"), tr(page.label()))
                     })
+                    .build(window, cx)
+                })
             })
             .child(menu.render(id, window, cx));
         let group = div().flex().flex_col();
@@ -101,17 +104,17 @@ impl SidebarItem for RailEntry {
                 .border_color(cx.theme().sidebar_border),
             Workspace::Settings => {
                 // Allocate the surplus to Settings while keeping short rails scrollable.
-                let row_height = if compact { 2. } else { 2.25 };
                 let insets = if compact { 2.5 } else { 1.5 };
-                let above = STUDIO_HEADER_HEIGHT_REM + insets + 5. * row_height + 3. * 0.25 + 1.5;
+                let above =
+                    STUDIO_HEADER_HEIGHT_REM + insets + 5. * row_height + 3. * row_gap + 1.5;
                 group
                     .min_h(
                         (content_viewport(window).height - window.rem_size() * above - px(1.))
-                            .max(window.rem_size() * (row_height + 0.25)),
+                            .max(window.rem_size() * (row_height + row_gap)),
                     )
                     .justify_end()
             }
-            _ => group.pt_1(),
+            _ => group.pt(gpui::rems(row_gap)),
         }
         .child(row)
     }
@@ -140,12 +143,11 @@ impl StudioRoot {
             })
             .flex_none()
             .h(gpui::rems(STUDIO_HEADER_HEIGHT_REM))
-            // Continue the edge drawn by Kit's sidebar below the brand.
             .border_b_1()
-            .border_r_1()
-            .border_color(cx.theme().sidebar_border)
-            .gap_2()
-            .when_else(compact, Styled::justify_center, Styled::pl_3)
+            .border_color(cx.theme().border.opacity(0.5))
+            .text_color(cx.theme().sidebar_foreground)
+            .gap_1p5()
+            .when_else(compact, Styled::justify_center, Styled::pl_4)
             .child(gpui::img(logo).size_8().flex_none())
             .when(!compact, |row| {
                 row.child(
@@ -158,11 +160,10 @@ impl StudioRoot {
             })
     }
 
-    fn render_rail(&self, compact: bool, cx: &Context<'_, Self>) -> gpui::Div {
-        let active_ix = Self::rail_index(self.page);
+    fn render_rail(&self, compact: bool, cx: &Context<'_, Self>) -> Sidebar<RailEntry> {
         let entries = Workspace::MAIN.into_iter().enumerate().map(|(ix, page)| {
             let label = tr(page.label());
-            let active = ix == active_ix;
+            let active = page == self.page.tab();
             // Kit uses the item text as the collapsed icon's tooltip.
             let title = if compact {
                 format!("{label}  Alt+{}", ix + 1).into()
@@ -172,47 +173,27 @@ impl StudioRoot {
             let item = SidebarMenuItem::new(title)
                 .id(page.label())
                 .accessibility_label(label)
-                .when(!compact, |item| item.min_h_9().text_sm().px_2().gap_x_2())
                 .when(active, |item| {
                     item.label_style(
-                        gpui::StyleRefinement::default()
-                            .text_color(cx.theme().foreground)
-                            .font_weight(gpui::FontWeight::SEMIBOLD),
+                        gpui::StyleRefinement::default().font_weight(gpui::FontWeight::SEMIBOLD),
                     )
                 })
                 .active(active)
                 .on_click(cx.listener(move |root, _, window, cx| {
                     root.navigate(StudioRoute::Workspace(page), window, cx);
                 }));
-            RailEntry {
-                item,
-                ix,
-                active,
-                slots: self.rail_slots.clone(),
-            }
+            RailEntry { item, ix, active }
         });
-        let sidebar = Sidebar::new("studio-navigation")
+        Sidebar::new("studio-navigation")
             .bg(theme::rail_surface(cx))
+            .border_0()
             // Snap to the same width the gallery uses, without Kit's animated pixel wrapper.
             .when_else(
                 compact,
                 |rail| rail.w_auto().collapsed(true),
                 |rail| rail.w(px(STUDIO_RAIL_WIDTH)).collapsible(false),
             )
-            .children(entries);
-        let slots = self.rail_slots.clone();
-        div()
-            .relative()
-            .flex_none()
-            .h_full()
-            .child(sidebar)
-            .on_prepaint(move |bounds, _, _| slots.record_container(bounds))
-            .child(motion::RailIndicator::new(
-                "studio-rail-indicator",
-                self.rail_slots.clone(),
-                active_ix,
-                cx.theme().primary,
-            ))
+            .children(entries)
     }
 
     fn launcher_button(&self, compact: bool, cx: &Context<'_, Self>) -> Button {
@@ -223,25 +204,22 @@ impl StudioRoot {
         };
         Button::new("open-studio-launcher")
             .debug_selector(|| "studio-search".into())
-            .outline()
+            .secondary()
+            .rounded(cx.theme().radius_full())
+            .bg(theme::segmented_track_surface(cx))
+            .text_color(theme::muted_on_tint(cx))
             .flex_1()
+            .when(!compact, Styled::px_4)
             .min_w(gpui::rems(if compact { 7. } else { 12. }))
-            .max_w(gpui::rems(22.5))
+            .max_w(gpui::rems(32.))
             .track_focus(&self.launcher_button_focus)
             .accessibility_label(tr("Quick launcher"))
             .icon_tooltip(tr("Quick launcher"))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(theme::muted_on_tint(cx))
-                    .child(if compact {
-                        tr("Search Studio…")
-                    } else {
-                        tr("Search albums and commands…")
-                    }),
-            )
+            .child(div().flex_1().min_w_0().truncate().child(if compact {
+                tr("Search Studio…")
+            } else {
+                tr("Search albums and commands…")
+            }))
             .child(Kbd::label(launcher_hint).outline())
             .on_click(cx.listener(|studio, _, window, cx| {
                 studio.toggle_launcher(window, cx);
@@ -283,7 +261,7 @@ impl StudioRoot {
                     .role(Role::Heading)
                     .text_xl()
                     .line_height(gpui::relative(1.25))
-                    .font_weight(gpui::FontWeight::BOLD)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(tr(self.page.tab().label())),
             )
             .when(self.page.tab() == Workspace::Albums, |row| {
@@ -297,7 +275,7 @@ impl StudioRoot {
             .items_stretch()
             .flex_none()
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.theme().border.opacity(0.5))
             .child(
                 div()
                     .flex_1()
@@ -329,6 +307,7 @@ impl StudioRoot {
                                     .content(
                                         Button::new("studio-theme")
                                             .ghost()
+                                            .rounded(cx.theme().radius_full())
                                             .occlude()
                                             .accessibility_label(theme_label)
                                             .icon_tooltip(theme_label)
@@ -341,6 +320,7 @@ impl StudioRoot {
                                     .content(
                                         Button::new("refresh-studio")
                                             .ghost()
+                                            .rounded(cx.theme().radius_full())
                                             .occlude()
                                             .track_focus(&self.dashboard.read(cx).refresh_focus)
                                             .accessibility_label(tr("Refresh Studio"))
@@ -389,6 +369,7 @@ impl StudioRoot {
     ) -> gpui::AnyElement {
         let button = Button::new("open-activity")
             .ghost()
+            .rounded(cx.theme().radius_full())
             .occlude()
             .track_focus(&self.activity_button_focus)
             .accessibility_label(tr("Activity"))

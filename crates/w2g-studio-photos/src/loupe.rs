@@ -201,7 +201,7 @@ impl PhotosPane {
 
     #[must_use]
     pub const fn dialog_is_open(&self) -> bool {
-        self.loupe_is_open()
+        self.loupe_is_open() || self.cleanup_dialog.is_some()
     }
 
     #[must_use]
@@ -216,6 +216,7 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.dismiss_cleanup(window, cx);
         // A first-entry deep link also needs a gallery behind its dialog.
         if self.query_id == 0 {
             self.refresh(window, cx);
@@ -492,7 +493,11 @@ impl PhotosPane {
         {
             return Some(LoupeStep::Photo(photo_key(photo)));
         }
-        let next = page.page.checked_add(delta as i64)?;
+        let next = if delta > 0 {
+            crate::feed::last_page(page).checked_add(1)?
+        } else {
+            page.page.checked_sub(1)?
+        };
         (1..=page.pages)
             .contains(&next)
             .then_some(LoupeStep::Page(next))

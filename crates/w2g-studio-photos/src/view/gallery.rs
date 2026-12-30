@@ -8,7 +8,6 @@ use gpui::{
 };
 use gpui_component::alert::Alert;
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::pagination::Pagination;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::skeleton::Skeleton;
 use gpui_component::spinner::Spinner;
@@ -18,45 +17,26 @@ use gpui_component::{
 use std::sync::Arc;
 use w2g_db::queries::{PhotoItem, PhotoSortOrder};
 use w2g_studio_core::input::{
-    COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport, modal_open, number,
-    studio_input_with_inert,
+    COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport, number,
 };
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::{self, HoverIconExt as _, MotionOffset};
 use w2g_studio_core::theme::{
-    card_hover_surface, card_surface, empty_state, media_selection_mark, numeric_font_in,
-    recessed_well_surface,
+    empty_state, media_selection_mark, numeric_font_in, recessed_well_surface,
 };
 
-pub(super) const GRID_GAP: f32 = 10.;
 // Match the Studio toolbar's px_5 (1.25 rem), at every base text size.
 pub(super) const PHOTO_GUTTER_REM: f32 = 1.25;
 pub(super) const PHOTO_BOTTOM_INSET: f32 = 12.;
-pub(super) const TILE_FOOTER_HEIGHT: f32 = 46.;
-pub(super) const WIDE_CHROME_HEIGHT: f32 = 180.;
-const WIDE_MIN_TILE: f32 = 148.;
-const WIDE_MAX_TILE: f32 = 224.;
 pub(super) const GRID_IMAGE_FIT: ObjectFit = ObjectFit::Cover;
 
-fn photo_grid(columns: usize, card_width: f32, compact: bool) -> Div {
-    let grid_width = columns as f32 * card_width + columns.saturating_sub(1) as f32 * GRID_GAP;
-    div()
-        .w(px(grid_width))
-        .max_w_full()
-        .when(compact, Styled::pb_1)
-        .flex()
-        .flex_wrap()
-        .gap(px(GRID_GAP))
-}
-
-fn loading_photo_grid(columns: usize, card_width: f32, compact: bool, cx: &App) -> Stateful<Div> {
+fn loading_photo_grid(columns: usize, card_width: f32, cx: &App) -> Stateful<Div> {
     let background = cx.theme().skeleton;
     let squares = (0..columns).map(|index| {
         let square = div()
             .id(("photos-loading-tile", index))
             .size(px(card_width))
             .flex_none()
-            .rounded_lg()
             .overflow_hidden();
         // One Kit pulse is enough. Other cells use the same theme color without animating.
         if index == 0 {
@@ -74,7 +54,8 @@ fn loading_photo_grid(columns: usize, card_width: f32, compact: bool, cx: &App) 
         .w_full()
         .flex()
         .justify_center()
-        .child(photo_grid(columns, card_width, compact).children(squares))
+        .gap_1()
+        .children(squares)
 }
 
 pub(super) fn gallery_width(viewport_width: f32, rem_size: f32) -> f32 {
@@ -93,72 +74,19 @@ pub fn gallery_metrics(
     rem_size: f32,
 ) -> (i64, i64, f32, bool) {
     let width = gallery_width(viewport_width, rem_size);
-    // Compact filters scroll with results, but leave room for a full initial
-    // square plus the pager even inside the client-drawn frame.
-    // The search controls and the sort group share a row above this width.
+    // The SQL batch is only an estimate of one screen. Item heights do not
+    // participate in query sizing, so decoding images cannot trigger a reload.
     let compact = width < 992. || viewport_height < 660.;
-    if compact {
-        let first_row_budget = (viewport_height - 300.).max(180.);
-        let columns = ((width / 176.).floor() as i64).clamp(2, 10);
-        let max_tile =
-            (first_row_budget - TILE_FOOTER_HEIGHT - 2. * GRID_GAP).clamp(130., WIDE_MAX_TILE);
-        let tile = ((width - GRID_GAP * (columns as f32 - 1.)) / columns as f32)
-            .floor()
-            .clamp(130., max_tile);
-        let visible_height = (viewport_height - 176.).max(180.);
-        let row_stride = tile + TILE_FOOTER_HEIGHT + GRID_GAP;
-        let rows = ((visible_height / row_stride).ceil() as i64).clamp(2, 10);
-        return (columns, rows, tile, true);
-    }
-    let visible_height = (viewport_height - WIDE_CHROME_HEIGHT).max(200.);
-    // Choose complete (columns, rows) that fit entirely inside the gallery without
-    // scrolling while maximizing filled card area across standard desktop windows.
-    let mut best: Option<(i64, i64, f32, f32)> = None;
-    for rows in 1_i64..=6 {
-        let tile_h = ((visible_height - GRID_GAP * (rows - 1) as f32) / rows as f32
-            - TILE_FOOTER_HEIGHT)
-            .floor();
-        if tile_h < WIDE_MIN_TILE {
-            continue;
-        }
-        for cols in 2_i64..=10 {
-            let tile_w = ((width - GRID_GAP * (cols - 1) as f32) / cols as f32).floor();
-            let tile = tile_w.min(tile_h).min(WIDE_MAX_TILE);
-            if tile < WIDE_MIN_TILE {
-                continue;
-            }
-            let filled = (cols * rows) as f32 * tile * (tile + TILE_FOOTER_HEIGHT);
-            if best.is_none_or(|(_, _, _, best_filled)| filled > best_filled) {
-                best = Some((cols, rows, tile, filled));
-            }
-        }
-    }
-    best.map_or((2, 1, WIDE_MIN_TILE, false), |(cols, rows, tile, _)| {
-        (cols, rows, tile, false)
-    })
-}
-
-pub(super) fn fit_wide_tile(width: f32, height: f32, cols: i64, rows: i64, fallback: f32) -> f32 {
-    let tile_w = (width - GRID_GAP * (cols - 1) as f32) / cols as f32;
-    let tile_h = (height - GRID_GAP * (rows - 1) as f32) / rows as f32 - TILE_FOOTER_HEIGHT;
-    let tile = tile_w.min(tile_h).min(WIDE_MAX_TILE).floor();
-    // Extremely short viewports still scroll rather than crushing the image.
-    if tile < TILE_FOOTER_HEIGHT {
-        fallback
-    } else {
-        tile
-    }
+    let columns = ((width / (rem_size * 11.)).floor() as i64).clamp(2, 10);
+    let tile = ((width + rem_size * 0.25) / columns as f32 - rem_size * 0.25).floor();
+    let rows =
+        (((viewport_height - 11. * rem_size) / (tile + rem_size * 2.5)).ceil() as i64).clamp(2, 6);
+    (columns, rows, tile, compact)
 }
 
 impl PhotosPane {
     fn no_results(&self, cx: &Context<'_, Self>) -> Stateful<Div> {
-        let out_of_range = self.page.as_ref().is_some_and(|page| page.total > 0);
-        let (title, description) = if out_of_range {
-            (
-                tr("This page is empty"),
-                tr("Go back to the first page to see available photos."),
-            )
-        } else if self.has_filters() {
+        let (title, description) = if self.has_filters() {
             (
                 tr("No photos match these filters"),
                 tr("Try fewer filters or a different search."),
@@ -183,30 +111,26 @@ impl PhotosPane {
                 description,
                 cx,
             ))
-            .when(
-                !out_of_range && !self.filters.note.trim().is_empty(),
-                |panel| {
-                    panel.child(
-                        Button::new("clear-note")
-                            .label(tr("Clear note search"))
-                            .debug_selector(|| "clear-note".into())
-                            .on_click(cx.listener(|pane, _, window, cx| {
-                                pane.search_id = pane.search_id.wrapping_add(1);
-                                pane.note
-                                    .update(cx, |input, cx| input.set_value("", window, cx));
-                                pane.filters.note.clear();
-                                pane.change_filter(window, cx);
-                            })),
-                    )
-                },
-            )
+            .when(!self.filters.note.trim().is_empty(), |panel| {
+                panel.child(
+                    Button::new("clear-note")
+                        .label(tr("Clear note search"))
+                        .debug_selector(|| "clear-note".into())
+                        .on_click(cx.listener(|pane, _, window, cx| {
+                            pane.search_id = pane.search_id.wrapping_add(1);
+                            pane.note
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            pane.filters.note.clear();
+                            pane.change_filter(window, cx);
+                        })),
+                )
+            })
     }
 
     pub(super) fn gallery(
         &self,
         columns: usize,
         card_width: f32,
-        compact: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
@@ -215,32 +139,24 @@ impl PhotosPane {
             .debug_selector(|| "photos-gallery".to_owned())
             .role(Role::Region)
             .aria_label(tr("Photo results"))
-            .w_full()
-            .when_else(compact, Styled::flex_none, |gallery| {
-                gallery
-                    .size_full()
-                    // Keep the filter gap inside the scroll mask so first-row cards can lift.
-                    .pt(super::FILTER_GAP)
-                    .overflow_y_scroll()
-                    .track_scroll(&self.gallery_scroll)
-            });
-        // Measure the frame, not the padded scroller: Kit's full-size measurement
-        // canvas would otherwise count toward the scroll range as well as the gap.
-        let frame = div()
-            .w_full()
-            .when_else(compact, Styled::flex_none, |frame| {
-                self.observe_gallery_height(frame.relative().flex_1().min_h_0(), window, cx)
-            });
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.gallery_scroll);
         let wrap = |content: Stateful<Div>| {
-            frame.child(content).when(!compact, |frame| {
-                frame.vertical_scrollbar(&self.gallery_scroll)
-            })
+            div()
+                .debug_selector(|| "photos-body".to_owned())
+                .relative()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .child(content)
+                .vertical_scrollbar(&self.gallery_scroll)
         };
         if self.results_loading(cx)
             && !self.retaining_refresh_results(cx)
             && self.page_items().is_empty()
         {
-            return wrap(scroll.child(loading_photo_grid(columns, card_width, compact, cx)));
+            return wrap(scroll.child(loading_photo_grid(columns, card_width, cx)));
         }
         if let Some(error) = &self.error {
             return wrap(
@@ -274,44 +190,61 @@ impl PhotosPane {
         if self.page_items().is_empty() {
             return wrap(scroll.child(self.no_results(cx)));
         }
-        let items = self.page_items();
-        let grid = photo_grid(columns, card_width, compact).children(
-            items
-                .iter()
-                .enumerate()
-                .map(|(index, photo)| self.tile(index, card_width, photo, window, cx)),
-        );
-        wrap(scroll.child(div().w_full().flex().justify_center().child(grid)))
-    }
-
-    fn observe_gallery_height(&self, gallery: Div, window: &Window, cx: &Context<'_, Self>) -> Div {
-        let prior = self.wide_gallery_chrome;
-        let viewport = content_viewport(window);
         let pane = cx.weak_entity();
-        gallery.on_prepaint(move |bounds, window, _| {
-            let chrome = viewport.height - bounds.size.height;
-            if bounds.size.height <= px(0.) || prior == Some(chrome) {
-                return;
-            }
-            // Kit drops notifications during prepaint. Apply the sample
-            // outside drawing, only if no newer sample has replaced it.
-            window.on_next_frame(move |window, cx| {
-                if content_viewport(window) == viewport {
-                    let _ = pane.update(cx, |pane, cx| {
-                        if pane.wide_gallery_chrome == prior {
-                            pane.wide_gallery_chrome = Some(chrome);
-                            cx.notify();
-                        }
-                    });
-                }
-            });
-        })
+        let height = self.layout.height;
+        let handle = self.gallery_scroll.clone();
+        let may_extend = !self.loading
+            && !self.extension_failed
+            && self.extending.is_none()
+            && !self.dialog_is_open()
+            && self.workspace_active
+            && !self.busy
+            && !self.results_loading(cx)
+            && !w2g_studio_core::input::modal_open(window, cx);
+        let page = self.page.as_ref().expect("non-empty gallery");
+        let before = page.page > 1;
+        let after = crate::feed::last_page(page) < page.pages;
+        let grid = div()
+            .relative()
+            .w_full()
+            .h(height)
+            .flex_none()
+            .when(may_extend && (before || after), |grid| {
+                grid.on_prepaint(move |_, window, _| {
+                    let view = handle.bounds().size.height;
+                    let top = -handle.offset().y;
+                    let bottom = height - top - view;
+                    if (before && top < view * 0.35)
+                        || (after && (bottom <= px(1.) || top > px(0.) && bottom < view * 0.75))
+                    {
+                        window.on_next_frame(move |window, cx| {
+                            let _ = pane.update(cx, |pane, cx| pane.extend_gallery(window, cx));
+                        });
+                    }
+                })
+            })
+            .children(page.items.iter().zip(&self.layout.tiles).enumerate().map(
+                |(index, (photo, frame))| {
+                    div()
+                        .absolute()
+                        .left(frame.left())
+                        .top(frame.top())
+                        .child(self.tile(
+                            index,
+                            (f32::from(frame.size.width), f32::from(frame.size.height)),
+                            photo,
+                            window,
+                            cx,
+                        ))
+                },
+            ));
+        wrap(scroll.child(grid))
     }
 
-    pub(super) fn tile(
+    fn tile(
         &self,
         index: usize,
-        size: f32,
+        size: (f32, f32),
         photo: &PhotoItem,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -326,7 +259,7 @@ impl PhotosPane {
         let card_id = ElementId::from((tile_id.clone(), "card"));
         let hover_key = key.clone();
         let hovered = enabled && self.hovered_photo.as_ref() == Some(&key);
-        let mut enter = if self.page_epoch == 0 || index >= motion::STAGGER_CAP_GRID {
+        let enter = if self.page_epoch == 0 || index >= motion::STAGGER_CAP_GRID {
             motion::SlideFadeSample::default()
         } else {
             motion::stagger_enter(
@@ -344,14 +277,6 @@ impl PhotosPane {
         let selection = if cx.reduce_motion() {
             selection_target
         } else {
-            let lift = motion::transition(
-                (tile_id.clone(), "hover"),
-                if hovered { 1_f32 } else { 0. },
-                motion::fast_enter_transition(cx),
-                window,
-                cx,
-            );
-            enter.offset.y -= window.rem_size() * motion::HOVER_LIFT_REM * lift;
             motion::spring(
                 (tile_id.clone(), "selection"),
                 selection_target,
@@ -369,29 +294,44 @@ impl PhotosPane {
         let opener = focus.downgrade();
         let keyboard_focused =
             enabled && focus.is_focused(window) && window.last_input_was_keyboard();
-        // Only the card owns a border. The entire inner square is the crop viewport.
-        let media_side = size - 2.;
         let (preview, description) = match self.thumbnails.get(&key) {
             Some(Ok(render)) => {
                 let opacity =
                     motion::thumb_fade_opacity((tile_id.clone(), "thumbnail"), window, cx);
-                (thumbnail(render, media_side, photo, opacity, index), None)
+                (thumbnail(render, size, photo, opacity, index), None)
             }
             Some(Err(_)) => {
                 let label = tr("Thumbnail unavailable");
                 (thumbnail_message(label, cx), Some(label))
             }
             None => (
-                div()
-                    .size_full()
-                    .rounded_t_md()
-                    .bg(cx.theme().skeleton)
-                    .into_any_element(),
+                div().size_full().bg(cx.theme().skeleton).into_any_element(),
                 Some(tr("Loading thumbnail…")),
             ),
         };
         let identify = photo.filename.as_deref().unwrap_or(&photo.pid);
         let album = photo.album_name.as_deref().unwrap_or_default();
+        let title = if album.trim().is_empty() {
+            identify
+        } else {
+            album
+        };
+        let flags = match (photo.is_favorite != 0, photo.live_video_url.is_some()) {
+            (true, true) => " · ★ · Live",
+            (true, false) => " · ★",
+            (false, true) => " · Live",
+            (false, false) => "",
+        };
+        let status = format!("{}{flags}", photo_status_label(&photo.status));
+        let score = (self.filters.order == PhotoSortOrder::Score)
+            .then(|| format!("{:.1}", photo.photo_score));
+        let mut summary = status.clone();
+        if let Some(value) = &score {
+            summary.push_str(&format!(" · {}: {value}", tr("Photo score")));
+        }
+        if let Some(label) = description {
+            summary.push_str(&format!(" · {label}"));
+        }
         let select_label = if selected {
             tr("Deselect")
         } else {
@@ -435,15 +375,86 @@ impl PhotosPane {
             .debug_selector(|| format!("photos-media-{index}"))
             .role(Role::Button)
             .aria_label(message("Inspect {} {}", &[&identify, &album]))
-            .when_some(description, StatefulInteractiveElement::aria_description)
+            .aria_description(summary)
             .relative()
-            .size(px(media_side))
+            .size_full()
             .flex_none()
             .overflow_hidden()
-            .rounded_t_md()
             .bg(recessed_well_surface(cx))
             .track_focus(&focus)
             .child(preview)
+            .when(photo.status == "failed", |tile| {
+                tile.child(
+                    div()
+                        .debug_selector(move || format!("photos-failed-{index}"))
+                        .absolute()
+                        .top_1()
+                        .left_1()
+                        .size_6()
+                        .rounded_full()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .bg(cx.theme().background)
+                        .text_color(cx.theme().danger)
+                        .child(Icon::new(IconName::TriangleAlert).size_4()),
+                )
+            })
+            .when_some(score, |tile, value| {
+                tile.child(
+                    numeric_font_in(div(), cx)
+                        .debug_selector(move || format!("photos-score-{index}"))
+                        .absolute()
+                        .bottom_1()
+                        .left_1()
+                        .rounded_md()
+                        .px_1()
+                        .py_0p5()
+                        .text_xs()
+                        .whitespace_nowrap()
+                        .bg(cx.theme().background.opacity(0.94))
+                        .text_color(cx.theme().foreground)
+                        .child(gpui::text!(id = "tile-score", value)),
+                )
+            })
+            .when(hovered || keyboard_focused, |tile| {
+                tile.child(
+                    div()
+                        .debug_selector(move || format!("photos-caption-{index}"))
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .when_else(
+                            self.filters.order == PhotoSortOrder::Score,
+                            Styled::bottom_7,
+                            Styled::bottom_0,
+                        )
+                        .bg(cx.theme().background.opacity(0.95))
+                        .text_color(cx.theme().foreground)
+                        .flex()
+                        .flex_col()
+                        .px_2()
+                        .py_1()
+                        .line_height(gpui::relative(1.25))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title.to_owned()),
+                        )
+                        .child(div().truncate().text_xs().child(status)),
+                )
+            })
+            .when(selected, |tile| {
+                tile.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_2()
+                        .border_color(cx.theme().primary),
+                )
+            })
             .when(keyboard_focused, |el| {
                 // A two-tone inset frame stays distinct from selection's accent
                 // border and arbitrary image colors without changing tile layout.
@@ -494,156 +505,12 @@ impl PhotosPane {
             .relative()
             .flex()
             .flex_col()
-            .w(px(size))
+            .w(px(size.0))
+            .h(px(size.1))
             .flex_none()
-            .rounded_lg()
-            .bg(card_surface(cx))
-            .border_1()
-            .border_color(cx.theme().border)
-            .when(selected, |card| {
-                card.bg(cx.theme().list_active)
-                    .border_color(cx.theme().primary)
-            })
-            .when(enabled && !selected, |card| {
-                card.hover(|style| {
-                    style
-                        .bg(card_hover_surface(cx))
-                        .border_color(cx.theme().primary)
-                })
-            })
             .child(open)
-            .child(div().absolute().top_0().right_0().child(select_button))
-            .child(Self::tile_footer(
-                index,
-                photo,
-                self.filters.order,
-                size < f32::from(window.rem_size()) * 10.,
-                cx,
-            ));
+            .child(div().absolute().top_0().right_0().child(select_button));
         MotionOffset::new(card.opacity(enter.opacity), enter.offset)
-    }
-
-    fn tile_footer(
-        index: usize,
-        photo: &PhotoItem,
-        order: PhotoSortOrder,
-        narrow: bool,
-        cx: &mut Context<'_, Self>,
-    ) -> Stateful<Div> {
-        let identify = photo.filename.as_deref().unwrap_or(&photo.pid);
-        let title = photo
-            .album_name
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(identify);
-        let key = photo_key(photo);
-        let footer_id = ElementId::from((
-            ElementId::from((ElementId::from("photo-tile-footer"), key.0)),
-            key.1,
-        ));
-        let status_dot = match photo.status.as_str() {
-            "uploaded" => cx.theme().blue,
-            "pending" => cx.theme().warning,
-            "failed" => cx.theme().danger,
-            _ => cx.theme().muted_foreground,
-        };
-        let status = photo_status_label(&photo.status);
-        let short_status = match photo.status.as_str() {
-            "no_face" => tr("No face found"),
-            "multi_face" => tr("Many faces"),
-            "trashed" => tr("Trash"),
-            _ => status.as_ref(),
-        };
-        let flags = match (photo.is_favorite != 0, photo.live_video_url.is_some()) {
-            (true, true) => " · ★ · Live",
-            (true, false) => " · ★",
-            (false, true) => " · Live",
-            (false, false) => "",
-        };
-        let scored = order == PhotoSortOrder::Score;
-        let color = if photo.status == "failed" {
-            cx.theme().danger
-        } else {
-            cx.theme().muted_foreground
-        };
-        // Keep the same two accessible text nodes for every sort. In the
-        // narrowest cards, the status takes precedence over secondary context.
-        let (heading, details, tooltip) = if scored {
-            let heading = format!("{short_status}{flags} · {title}");
-            let value = format!("{:.1}", photo.photo_score);
-            let label = tr("Score");
-            // On narrow tiles, let the ellipsis shorten the label instead of the number.
-            let details = if narrow {
-                format!("{value} {label}")
-            } else {
-                format!("{label} {value}")
-            };
-            (
-                heading,
-                details,
-                Some(format!(
-                    "{title} · {status}{flags} · {}: {value}",
-                    tr("Photo score"),
-                )),
-            )
-        } else {
-            (title.to_owned(), format!("{status}{flags}"), None)
-        };
-        div()
-            .id(footer_id)
-            .when_some(tooltip, |footer, summary| {
-                footer.tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(summary.clone()).build(window, cx)
-                })
-            })
-            .flex()
-            .h(px(TILE_FOOTER_HEIGHT))
-            .flex_none()
-            .flex_col()
-            .justify_center()
-            .gap_0p5()
-            .line_height(gpui::relative(1.25))
-            .px_1p5()
-            .child(
-                div()
-                    .debug_selector(move || format!("photos-footer-heading-{index}"))
-                    .min_w_0()
-                    .when_else(
-                        scored && narrow,
-                        // Do not let an ellipsis consume the final glyph of
-                        // the status when it just fits a 130 px tile.
-                        |header| header.whitespace_nowrap().overflow_hidden(),
-                        Styled::truncate,
-                    )
-                    .when_else(
-                        scored,
-                        |header| header.text_xs().text_color(color),
-                        |header| header.text_sm().font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(gpui::text!(id = "tile-heading", heading)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .min_w_0()
-                    .when(!scored, |row| {
-                        row.child(div().size_1p5().flex_none().rounded_full().bg(status_dot))
-                    })
-                    .child(
-                        div()
-                            .debug_selector(move || format!("photos-footer-details-{index}"))
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_xs()
-                            .text_color(color)
-                            .when(!scored, |element| numeric_font_in(element, cx))
-                            .child(gpui::text!(id = "tile-details", details)),
-                    ),
-            )
     }
 
     fn select_tile(&mut self, key: &PhotoKey, range: bool, cx: &mut Context<'_, Self>) {
@@ -666,41 +533,27 @@ impl PhotosPane {
 
     pub(super) fn footer(
         &self,
-        compact_pager: bool,
+        compact: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
-        let (pages, total) = self
-            .page
-            .as_ref()
-            .map_or((1, 0), |page| (page.pages.max(1), page.total));
-        let current = self.filters.page;
+        let total = self.page.as_ref().map_or(0, |page| page.total);
         let available = gallery_width(
             f32::from(content_viewport(window).width),
             f32::from(window.rem_size()),
         );
-        // Give cross-page action labels priority over numbered links. The jump
-        // field and arrow buttons stay in place even at the smallest width.
         let available_rem = available / f32::from(window.rem_size());
         let selection_bar = self.selection_bar(available_rem, window, cx);
         let selecting = selection_bar.is_some();
-        let compact_pager = compact_pager || (selecting && available_rem < 96.);
+        let compact = compact || (selecting && available_rem < 96.);
         let load_failed = self.page_items().iter().any(|photo| {
             self.thumbnails
                 .get(&photo_key(photo))
                 .is_some_and(Result::is_err)
         });
         let pending = self.results_loading(cx);
-        let retaining = self.retaining_refresh_results(cx);
-        let summary: SharedString = message(
-            if total == 1 {
-                "{} photo · Page {} of {}"
-            } else {
-                "{} photos · Page {} of {}"
-            },
-            &[&number(total), &number(current), &number(pages)],
-        )
-        .into();
+        let retaining = self.retaining_refresh_results(cx) || self.extending.is_some();
+        let summary: SharedString = format!("{}: {}", tr("Total photos"), number(total)).into();
         let announcement = if retaining {
             format!("{summary} · {}", tr("Loading photos…")).into()
         } else if pending {
@@ -710,13 +563,11 @@ impl PhotosPane {
         };
         let placeholder = pending && !retaining;
         h_flex()
-            .debug_selector(|| "photos-pagination".to_owned())
+            .debug_selector(|| "photos-footer".to_owned())
             .gap_2()
             .flex_none()
             .min_w_0()
-            .pt_1p5()
-            .border_t_1()
-            .border_color(cx.theme().border)
+            .h_8()
             .children(selection_bar)
             .child(
                 h_flex()
@@ -725,12 +576,12 @@ impl PhotosPane {
                     .gap_2()
                     .child(
                         div()
-                            .id("photos-page-summary")
-                            .debug_selector(|| "photos-page-summary".to_owned())
+                            .id("photos-summary")
+                            .debug_selector(|| "photos-summary".to_owned())
                             .min_w_0()
                             .role(Role::Status)
                             .aria_label(announcement)
-                            .when(!placeholder && (compact_pager || selecting), |el| {
+                            .when(!placeholder && (compact || selecting), |el| {
                                 let summary = summary.clone();
                                 el.tooltip(move |window, cx| {
                                     gpui_component::tooltip::Tooltip::new(summary.clone())
@@ -775,6 +626,16 @@ impl PhotosPane {
                                 )
                             }),
                     )
+                    .when(self.extension_failed, |el| {
+                        el.child(
+                            Button::new("photos-retry-feed")
+                                .small()
+                                .label(tr("Retry loading"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.refresh(window, cx);
+                                })),
+                        )
+                    })
                     .when(load_failed, |el| {
                         el.child(
                             Button::new("photos-retry")
@@ -782,7 +643,7 @@ impl PhotosPane {
                                 .accessibility_label(tr("Retry thumbnails"))
                                 .on_click(cx.listener(|this, _, _, cx| this.retry_thumbnails(cx)))
                                 .map(|button| {
-                                    if compact_pager || selecting {
+                                    if compact || selecting {
                                         button
                                             .icon_tooltip(tr("Retry thumbnails"))
                                             .hover_icon(IconName::RefreshCw)
@@ -793,64 +654,6 @@ impl PhotosPane {
                         )
                     }),
             )
-            .child(self.pagination_controls(current, pages, compact_pager, window, cx))
-    }
-
-    fn pagination_controls(
-        &self,
-        current: i64,
-        pages: i64,
-        compact: bool,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Div {
-        let modal_inert = self.dialog_is_open() || modal_open(window, cx);
-        let jump_input = studio_input_with_inert(
-            &self.jump,
-            "Page",
-            "Page",
-            false,
-            modal_inert,
-            gpui_component::Size::Medium,
-            window,
-            cx,
-        );
-        h_flex()
-            .debug_selector(|| "photos-pager".to_owned())
-            .flex_none()
-            .gap_2()
-            .child(
-                Pagination::new("photos-pages")
-                    .current_page(usize::try_from(current).unwrap_or(1))
-                    .total_pages(usize::try_from(pages).unwrap_or(1))
-                    .p_0()
-                    .when(compact, Pagination::compact)
-                    .disabled(modal_inert)
-                    .on_click(cx.listener(|this, page: &usize, window, cx| {
-                        if let Ok(page) = i64::try_from(*page) {
-                            this.set_page(page, window, cx);
-                        }
-                    })),
-            )
-            .child(div().w(gpui::rems(4.5)).flex_none().child(jump_input))
-            .child(
-                Button::new("photos-page-go")
-                    .label(tr("Go"))
-                    .accessibility_label(tr("Go to page"))
-                    .debug_selector(|| "photos-page-go".into())
-                    .on_click(cx.listener(|this, _, window, cx| this.jump_to_page(window, cx))),
-            )
-    }
-
-    pub(crate) fn jump_to_page(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let value = self.jump.read(cx).value().trim().parse::<i64>();
-        if let Ok(page) = value {
-            self.set_page(page, window, cx);
-        }
-        self.jump.update(cx, |input, cx| {
-            input.set_value(self.filters.page.to_string(), window, cx);
-        });
-        cx.notify();
     }
 }
 
@@ -873,16 +676,17 @@ fn thumbnail_message(label: &'static str, cx: &App) -> AnyElement {
 
 pub(super) fn thumbnail(
     render: &Arc<gpui::RenderImage>,
-    square_edge: f32,
+    viewport: (f32, f32),
     photo: &PhotoItem,
     opacity: f32,
     index: usize,
 ) -> AnyElement {
     let source = render.size(0);
     let source_dimensions = (source.width.0 as f32, source.height.0 as f32);
-    let Some((left, top, width, height)) = photo.face_box_norm.and_then(|focus| {
-        crate::faces::cover_geometry(source_dimensions, (square_edge, square_edge), focus)
-    }) else {
+    let Some((left, top, width, height)) = photo
+        .face_box_norm
+        .and_then(|focus| crate::faces::cover_geometry(source_dimensions, viewport, focus))
+    else {
         return img(Arc::clone(render))
             .opacity(opacity)
             .debug_selector(|| {
@@ -896,26 +700,21 @@ pub(super) fn thumbnail(
                 format!("photos-thumb-{index}-{phase}")
             })
             .size_full()
-            .rounded_t_md()
             .object_fit(GRID_IMAGE_FIT)
             .into_any_element();
     };
-    // Round the visible square, not the oversized, offset image behind a rectangular clip.
+    // When the stored aspect is missing or extreme, keep the face in the visible crop.
     let render = Arc::clone(render);
     let crop = gpui::canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
-            let radius = window.rem_size() * 0.375; // Match rounded_t_md on uncropped images.
-            let corners = gpui::Corners {
-                top_left: radius,
-                top_right: radius,
-                ..Default::default()
-            };
             let image = gpui::Bounds::new(
                 bounds.origin + gpui::point(px(left), px(top)),
                 gpui::size(px(width), px(height)),
             );
-            if let Err(error) = window.paint_image(bounds, image, corners, render, 0, false) {
+            if let Err(error) =
+                window.paint_image(bounds, image, gpui::Corners::default(), render, 0, false)
+            {
                 w2g_core::logging::log_error(
                     "desktop.window",
                     Some("thumbnail_paint_failed"),

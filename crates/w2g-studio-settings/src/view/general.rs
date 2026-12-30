@@ -1,6 +1,6 @@
 use crate::search::SectionExt;
 use crate::state::Toggle;
-use crate::view::{button, feedback, note, warning};
+use crate::view::{button, feedback, note, title, warning};
 use crate::{DEFAULT_FONT_LABEL, RESET_STYLE_LABEL, SettingsPane};
 use gpui::prelude::*;
 use gpui::{Context, Div, Entity, Window, div};
@@ -13,7 +13,7 @@ use w2g_studio_core::locale::tr;
 use w2g_studio_core::motion::{self, MotionOffset};
 use w2g_studio_core::preferences::Style;
 use w2g_studio_core::route::SettingsSection as Section;
-use w2g_studio_core::theme::{card_surface, paint_scope};
+use w2g_studio_core::theme::paint_scope;
 
 impl SettingsPane {
     pub(crate) fn general(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
@@ -54,8 +54,9 @@ impl SettingsPane {
                 ("idle", String::new(), cx.theme().muted_foreground)
             };
             result
+                .child(title(tr("Startup and window")))
                 .child(
-                    v_flex().gap_2().items_start()
+                    v_flex().gap_3().items_start()
                         .child(div().debug_selector(|| "settings-at-login".into()).child(
                             self.toggle_control(
                                 "at-login",
@@ -164,7 +165,6 @@ impl SettingsPane {
             .flex_wrap()
             .border_t_1()
             .border_color(cx.theme().border)
-            .bg(card_surface(cx))
             .gap_2()
             .px_4()
             .py_2()

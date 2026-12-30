@@ -1,6 +1,7 @@
 #[gpui::test]
 fn roster_keyboard_highlight_and_confirmation_keep_the_dirty_profile(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);
+    cx.update(|app| app.set_reduce_motion(true));
     let (_home, runtime) =
         preview_test_runtime(&[("A synthetic", "123456"), ("B synthetic", "987654")])
             .expect("offline fixture");
@@ -49,6 +50,18 @@ fn roster_keyboard_highlight_and_confirmation_keep_the_dirty_profile(cx: &mut Te
     assert!(pane.read_with(cx, |pane, _| pane.selected.as_deref()
         == Some("A synthetic")
         && pane.is_dirty()));
+    cx.update(|window, app| {
+        window.refresh();
+        window.draw(app).clear(app);
+        let active = row.scale(window.scale_factor());
+        let tint = gpui_component::Theme::global(app).sidebar_accent;
+        let pill = window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| quad.bounds == active && quad.background.as_solid() == Some(tint))
+            .expect("moving the keyboard cursor must leave the open album tinted");
+        assert!(pill.corner_radii.top_left.0 >= active.size.height.0 / 2.);
+    });
     press_keyboard_key(cx, "enter").expect("review roster selection");
     assert!(pane.read_with(cx, |pane, _| matches!(
         pane.confirmation,

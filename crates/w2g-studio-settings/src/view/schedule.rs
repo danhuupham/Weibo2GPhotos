@@ -370,6 +370,7 @@ impl SettingsPane {
             .child(
                 div()
                     .debug_selector(|| "settings-watch-switch".into())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(self.toggle_control(
                         "watch-toggle",
                         tr("Live Feed Watch"),
@@ -461,13 +462,17 @@ impl SettingsPane {
             }
         });
         let mut rule = v_flex()
+            .pt_2()
             .gap_2()
             .child(
                 h_flex()
                     .gap_2()
                     .flex_wrap()
                     .justify_between()
-                    .child(self.toggle_control(id, label, toggle, window, cx))
+                    .child(
+                        self.toggle_control(id, label, toggle, window, cx)
+                            .font_weight(gpui::FontWeight::SEMIBOLD),
+                    )
                     .when(cleanup.is_some(), |row| {
                         row.child(
                             button(

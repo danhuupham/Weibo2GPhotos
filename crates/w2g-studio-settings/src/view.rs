@@ -15,13 +15,13 @@ use gpui::prelude::*;
 use gpui::{Context, Div, ElementId, IntoElement, Render, Window, div, point};
 use gpui_component::live_region::LiveRegion;
 use gpui_component::setting::Settings;
-use gpui_component::{ActiveTheme, ElementExt as _, IconName, h_flex, v_flex};
+use gpui_component::{ActiveTheme, IconName, h_flex, v_flex};
 use std::rc::Rc;
 use w2g_studio_core::input::{inert_text_mirror, modal_open};
-use w2g_studio_core::motion::{self, RailIndicator};
+use w2g_studio_core::motion;
 use w2g_studio_core::preferences::Style;
 use w2g_studio_core::route::SettingsSection as Section;
-use w2g_studio_core::theme::{card_surface, paint_scope, rail_surface};
+use w2g_studio_core::theme::{paint_scope, rail_surface};
 use widgets::{SETTINGS_ID, settings_resizable_state, settings_sidebar_width};
 
 pub(crate) const FORM_WIDTH: gpui::Rems = gpui::rems(48.);
@@ -78,7 +78,6 @@ impl SettingsPane {
                         .size_full()
                         .border_t_1()
                         .border_color(cx.theme().border)
-                        .bg(card_surface(cx))
                         .child(div().w(sidebar).min_w_0())
                         .child(actions.flex_none().px_4())
                 })),
@@ -107,10 +106,6 @@ impl Render for SettingsPane {
             sidebar_style.margin.top = Some(gpui::rems(2.75).into());
             sidebar_style.size.height = Some(gpui::Length::Auto);
         }
-        let active_ix = self.settings.read(cx).selected_index().page_ix;
-        let slots = self.sidebar_slots.clone();
-        let sidebar_page = visible.clone();
-        let state = self.settings.clone();
         if self.section_epoch != 0 && self.section_direction != 0 {
             let dy =
                 window.rem_size() * motion::SUBTAB_SLIDE_REM * f32::from(self.section_direction);
@@ -143,24 +138,6 @@ impl Render for SettingsPane {
                     .min_h_0()
                     .debug_selector(|| "settings-form-viewport".into())
                     .child(settings)
-                    .on_prepaint(move |bounds, window, cx| {
-                        if let Some(page) = sidebar_page.get() {
-                            widgets::record_sidebar_item(
-                                &slots,
-                                bounds,
-                                page,
-                                state.read(cx).query(cx),
-                                window,
-                                cx,
-                            );
-                        }
-                    })
-                    .child(RailIndicator::new(
-                        "settings-rail-indicator",
-                        self.sidebar_slots.clone(),
-                        active_ix,
-                        cx.theme().primary,
-                    ))
                     .when(modal_inert, |viewport| {
                         let query = self.settings.read(cx).query(cx);
                         let placeholder = gpui_component::_rust_i18n_translate(

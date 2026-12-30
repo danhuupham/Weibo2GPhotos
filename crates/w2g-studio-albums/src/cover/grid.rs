@@ -10,8 +10,7 @@ use gpui_component::pagination::Pagination;
 use gpui_component::skeleton::Skeleton;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Selectable as _,
-    Sizable as _,
+    ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _,
 };
 use std::sync::Arc;
 use w2g_db::records::CoverSlotKey;
@@ -234,9 +233,6 @@ impl AlbumsPane {
                     .flex_none()
                     .overflow_hidden()
                     .rounded_sm()
-                    .border_1()
-                    .border_color(cx.theme().primary)
-                    .bg(cx.theme().muted)
                     .child(current_cover_thumbnail(thumbnail, opacity, cx)),
             )
             .child(
@@ -256,12 +252,18 @@ impl AlbumsPane {
                         .child(pill_label),
                 )
             });
+        let tint = cx
+            .theme()
+            .background
+            .blend(cx.theme().primary.opacity(0.14));
         let pill = if let Some(target_page) = jump_page {
             let enabled = !self.cover_review_open();
             Button::new("cover-jump-saved")
+                .ghost()
                 .compact()
                 .h_7()
-                .selected(true)
+                .rounded(cx.theme().radius_full())
+                .bg(tint)
                 .disabled(!enabled)
                 .when(!enabled, |pill| pill.role(Role::Label).tab_stop(false))
                 .accessibility_label(caption)
@@ -282,11 +284,9 @@ impl AlbumsPane {
                 .flex()
                 .items_center()
                 .h_7()
-                .px_1p5()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().primary)
-                .bg(cx.theme().list_active)
+                .px_2()
+                .rounded(cx.theme().radius_full())
+                .bg(tint)
                 .child(content)
                 .into_any_element()
         };
@@ -366,65 +366,40 @@ impl AlbumsPane {
     }
 
     fn render_cover_empty(&self, cx: &mut Context<'_, Self>) -> Div {
-        let card = if self.is_settled_empty_library() {
-            div()
-                .id("album-cover-status")
-                .role(Role::Status)
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(self.render_empty_library_cta(cx))
+        let status = div().id("album-cover-status").role(Role::Status);
+        let status = if self.is_settled_empty_library() {
+            status.child(self.render_empty_library_cta(cx))
         } else if self.creating || self.selected.is_none() {
-            div()
-                .id("album-cover-status")
-                .role(Role::Status)
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(w2g_studio_core::theme::empty_state(
-                    IconName::FolderOpen,
-                    tr("No album selected"),
-                    tr("Choose a saved album from the library to view its cover candidates."),
-                    cx,
-                ))
+            status.child(w2g_studio_core::theme::empty_state(
+                IconName::FolderOpen,
+                tr("No album selected"),
+                tr("Choose a saved album from the library to view its cover candidates."),
+                cx,
+            ))
         } else if let Some(error) = &self.covers.focus_error {
             use gpui_component::empty::{
                 Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
             };
-            div()
-                .id("album-cover-status")
-                .role(Role::Status)
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(
-                    Empty::new().flex_none().py_6().header(
-                        EmptyHeader::new()
-                            .media(
-                                EmptyMedia::new()
-                                    .with_variant(EmptyMediaVariant::Icon)
-                                    .bg(cx.theme().secondary)
-                                    .text_color(cx.theme().danger)
-                                    .child(IconName::TriangleAlert),
-                            )
-                            .title(
-                                EmptyTitle::new().child(tr("Cover candidates could not be read")),
-                            )
-                            .description(
-                                EmptyDescription::new()
-                                    .text_color(cx.theme().danger)
-                                    .child(error.clone()),
-                            ),
-                    ),
-                )
+            status.child(
+                Empty::new().flex_none().py_6().header(
+                    EmptyHeader::new()
+                        .media(
+                            EmptyMedia::new()
+                                .with_variant(EmptyMediaVariant::Icon)
+                                .bg(cx.theme().secondary)
+                                .text_color(cx.theme().danger)
+                                .child(IconName::TriangleAlert),
+                        )
+                        .title(EmptyTitle::new().child(tr("Cover candidates could not be read")))
+                        .description(
+                            EmptyDescription::new()
+                                .text_color(cx.theme().danger)
+                                .child(error.clone()),
+                        ),
+                ),
+            )
         } else {
-            div()
-                .id("album-cover-status")
-                .role(Role::Status)
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(w2g_studio_core::theme::empty_state(
+            status.child(w2g_studio_core::theme::empty_state(
                     IconName::GalleryVerticalEnd,
                     tr("No uploaded cover candidates"),
                     tr(
@@ -433,7 +408,7 @@ impl AlbumsPane {
                     cx,
                 ))
         };
-        div().child(card)
+        div().child(status)
     }
 
     fn render_cover_grid(
@@ -876,7 +851,8 @@ fn current_cover_thumbnail(
                 .opacity(opacity)
                 .size_full()
                 .aspect_square()
-                .object_fit(ObjectFit::Cover),
+                .object_fit(ObjectFit::Cover)
+                .rounded_sm(),
         ),
         _ => div().flex().items_center().justify_center().child(
             Icon::new(IconName::GalleryVerticalEnd)
@@ -888,7 +864,8 @@ fn current_cover_thumbnail(
         .size_full()
         .flex_none()
         .overflow_hidden()
-        .bg(cx.theme().list_hover)
+        .rounded_sm()
+        .bg(cx.theme().muted)
 }
 
 fn cover_grid_placeholder(available: CoverGrid, cx: &gpui::App) -> Div {
@@ -960,5 +937,7 @@ pub(crate) fn cover_candidate_preview(
         .text_center()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .bg(recessed_well_surface(cx))
+        .when(!matches!(thumbnail, Some(Some(_))), |preview| {
+            preview.bg(recessed_well_surface(cx))
+        })
 }

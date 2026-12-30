@@ -44,6 +44,7 @@ impl SettingsPane {
             status.status == ConnectionStatus::Checking && (auth.is_some() || self.refreshing);
         let mut section = v_flex()
             .gap_2()
+            .when(matches!(service, Service::GooglePhotos), Styled::pt_2)
             .when(matches!(service, Service::Weibo), |section| {
                 section
                     .debug_selector(|| "settings-connections-content".to_owned())

@@ -30,7 +30,7 @@ use w2g_studio_core::route::{
     FocusNext, FocusPrev, RefreshStudio, SaveWorkspace, StudioRoute, ToggleActivity,
     ToggleLauncher, Workspace, bind_workspace_keys,
 };
-use w2g_studio_core::{motion, preferences, theme};
+use w2g_studio_core::{preferences, theme};
 use w2g_studio_monitor::album_status::AlbumStatusPane;
 use w2g_studio_monitor::dashboard::DashboardPane;
 use w2g_studio_monitor::history::HistoryPane;
@@ -102,7 +102,6 @@ pub struct StudioRoot {
     pub render_count: usize,
     workspace_epoch: u64,
     workspace_direction: i8,
-    rail_slots: motion::RailSlots,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     #[doc(hidden)]
     pub page: Workspace,
@@ -308,7 +307,6 @@ impl StudioRoot {
             render_count: 0,
             workspace_epoch: 0,
             workspace_direction: 0,
-            rail_slots: motion::RailSlots::default(),
             page: Workspace::Dashboard,
             pending_route: None,
             close_review: None,

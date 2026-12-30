@@ -142,6 +142,7 @@ impl PhotosPane {
                                 };
                                 let (icon, hover) = HoverIcon::from(arrow).bind(id, window, cx);
                                 Button::new(id)
+                                    .ghost()
                                     .label(label)
                                     .accessibility_label(format!("{label} ({key})"))
                                     .debug_selector(|| format!("kbd:{key}"))
@@ -163,6 +164,7 @@ impl PhotosPane {
                     )
                     .child(
                         Button::new("photos-loupe-close")
+                            .ghost()
                             .label(tr("Close"))
                             .debug_selector(|| "photos-loupe-close".to_owned())
                             .disabled(!active)
@@ -556,9 +558,6 @@ fn loupe_media_well(
         .relative()
         .flex_1()
         .min_h_0()
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded_lg()
         .overflow_hidden()
         .bg(recessed_well_surface(cx))
         .debug_selector(|| LOUPE_WELL_SELECTOR.to_owned())

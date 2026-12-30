@@ -1,10 +1,17 @@
-use crate::{PhotosPane, photo_key};
-use gpui::{AppContext as _, Context, Window};
+use crate::{PhotoDialogChanged, PhotoKey, PhotosPane};
+use gpui::{AppContext as _, Context, Window, prelude::*};
+use gpui_component::WindowExt as _;
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::dialog::{DialogEntrance, DialogFooter};
+use std::cell::OnceCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use w2g_core::shutdown::StopEvent;
 use w2g_desktop::runtime::DesktopRuntime;
-use w2g_studio_core::locale::tr;
+use w2g_studio_core::input::modal_open;
+use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText};
+use w2g_studio_core::theme::paint_scope;
 use w2g_sync::maint::photo_actions::{
     PhotoActionKind, PhotoActionOutcome, PhotoActionSummary, preview_photo_cleanup,
 };
@@ -16,31 +23,126 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.busy || self.loading || self.dialog_is_open() {
+        if !self.workspace_active
+            || self.busy
+            || self.results_loading(cx)
+            || self.dialog_is_open()
+            || modal_open(window, cx)
+        {
             return;
         }
-        let page_only = matches!(kind, PhotoActionKind::Archive | PhotoActionKind::Trash);
-        let targets: Vec<_> = if page_only {
-            if self.results_loading(cx) {
+        let targets: Vec<_> = self.selection.targets(kind).cloned().collect();
+        let eligible = targets.len();
+        if eligible == 0 {
+            return;
+        }
+        let visible = self.visible_photos();
+        let outside = targets.iter().filter(|key| !visible.contains(*key)).count();
+        if outside == 0 {
+            self.apply_selection(kind, targets, window, cx);
+            return;
+        }
+
+        self.invalidate_workspace_actions(cx);
+        let generation = self.workspace_generation;
+        let query = self.query_id;
+        let search = self.search_id;
+        let selected = self.selection.selected.clone();
+        let identity = Rc::new(OnceCell::new());
+        let review = Rc::clone(&identity);
+        let answer = Rc::new(cx.listener(move |pane, accepted: &bool, window, cx| {
+            let Some(&id) = review.get() else { return };
+            // A release from an exiting dialog cannot answer a replacement.
+            if pane.cleanup_dialog != Some(id)
+                || window.active_dialog(cx) != Some(id)
+                || window.has_active_sheet(cx)
+            {
                 return;
             }
-            self.page_items()
-                .iter()
-                .filter(|photo| photo.status == "uploaded")
-                .map(photo_key)
-                .filter(|key| self.selection.selected.contains_key(key))
-                .collect()
-        } else {
-            self.selection.targets(kind).cloned().collect()
-        };
-        if targets.is_empty() {
-            return;
+            let apply = *accepted
+                && pane.workspace_active
+                && pane.workspace_generation == generation
+                && pane.query_id == query
+                && pane.search_id == search
+                && !pane.busy
+                && !pane.results_loading(cx)
+                && pane.selection.selected == selected
+                && pane.visible_photos() == visible;
+            pane.dismiss_cleanup(window, cx);
+            if apply {
+                pane.apply_selection(kind, targets.clone(), window, cx);
+            }
+        }));
+        let id = window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let _palette = paint_scope(cx);
+            let cancel = Rc::clone(&answer);
+            let escape = Rc::clone(&answer);
+            let confirm = Rc::clone(&answer);
+            let title = match kind {
+                PhotoActionKind::Archive => tr("Archive selected photos?"),
+                PhotoActionKind::Trash => tr("Move selected photos to Trash?"),
+                PhotoActionKind::Unarchive => tr("Unarchive selected photos?"),
+                PhotoActionKind::Restore => tr("Restore selected photos?"),
+            };
+            dialog
+                .entrance(DialogEntrance::FadeSlide)
+                .centered()
+                .title(title)
+                .description(message(
+                    "This affects {} of the selected photos, including {} outside the current view.",
+                    &[&eligible, &outside],
+                ))
+                // Cancel is the first tab stop. Only the explicit action can approve.
+                .on_ok(|_, _, _| false)
+                .on_cancel(move |_, window, cx| {
+                    escape(&false, window, cx);
+                    false
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("photos-cleanup-cancel")
+                                .debug_selector(|| "photos-cleanup-cancel".into())
+                                .label(tr("Cancel"))
+                                .on_click(move |_, window, cx| cancel(&false, window, cx)),
+                        )
+                        .child(
+                            Button::new("photos-cleanup-confirm")
+                                .debug_selector(|| "photos-cleanup-confirm".into())
+                                .when_else(
+                                    kind == PhotoActionKind::Trash,
+                                    |button| button.danger().label(tr("Move to Trash")),
+                                    |button| button.label(tr(kind.display_label())),
+                                )
+                                .on_click(move |_, window, cx| confirm(&true, window, cx)),
+                        ),
+                )
+        });
+        let _ = identity.set(id);
+        self.cleanup_dialog = Some(id);
+        cx.emit(PhotoDialogChanged);
+    }
+
+    pub(super) fn dismiss_cleanup(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(id) = self.cleanup_dialog.take() {
+            window.close_dialog_by_id(id, cx);
+            self.invalidate_workspace_actions(cx);
+            cx.emit(PhotoDialogChanged);
         }
+    }
+
+    fn apply_selection(
+        &mut self,
+        kind: PhotoActionKind,
+        targets: Vec<PhotoKey>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         // The action button can disappear on success. Never move focus on completion.
         self.focus.focus(window, cx);
-        let unavailable = tr("No eligible photos on this page.");
+        let unavailable = tr("No eligible photos selected.");
         self.run_action(kind, window, cx, move |runtime, stop| {
-            if page_only {
+            if matches!(kind, PhotoActionKind::Archive | PhotoActionKind::Trash) {
                 // Keep the owner and destination checks, including the locked recheck.
                 let preview = preview_photo_cleanup(runtime.db_path(), kind, targets)
                     .map_err(|err| err.to_string())?;

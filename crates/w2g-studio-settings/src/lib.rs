@@ -74,7 +74,6 @@ pub struct SettingsPane {
     section_epoch: u64,
     section_direction: i8,
     section_slide: w2g_studio_core::motion::SlideFadeSample,
-    sidebar_slots: w2g_studio_core::motion::RailSlots,
     original: Option<Style>,
     runtime: DesktopRuntime,
     updates: view::UpdateState,
