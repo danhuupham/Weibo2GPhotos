@@ -22,6 +22,7 @@ fn embed_windows_notices(root: &Path) -> Result<(), Box<dyn Error>> {
         ("licenses", ".txt"),
         ("licenses/themes", ".txt"),
         ("licenses/runtime/onnxruntime", ".txt"),
+        ("licenses/runtime/rmcp", ".txt"),
         ("licenses/runtime/directml", ".txt"),
         ("licenses/runtime/dxc", ".txt"),
         ("crates/w2g-studio-core/assets/fonts", "OFL.txt"),

@@ -9,6 +9,15 @@ use serde_json::{Map, Value};
 use w2g_core::datetime::ArchiveTimestamp;
 use w2g_core::pacing::RetryErrorInfo;
 
+/// Test whether a value is a nonzero decimal Weibo UID without parsing or normalizing it.
+///
+/// Callers can separately bound the input length. Leading zeroes are preserved as part of the
+/// exact string identity; "0", empty, whitespace and non-ASCII digits are not valid.
+#[must_use]
+pub fn is_positive_decimal_uid(uid: &str) -> bool {
+    !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()) && uid.bytes().any(|b| b != b'0')
+}
+
 /// Return the first string value matching any key in `keys` on `obj`.
 pub(crate) fn first_json_str<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
     keys.iter()

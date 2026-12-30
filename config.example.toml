@@ -7,7 +7,7 @@
 #   [screening]    photo selection mode and portrait filters
 #   [phash]        perceptual deduplication thresholds and UID overrides
 #   [favorites]    aesthetic scoring thresholds
-#   [metadata]     preserve camera time or curate photo metadata
+#   [metadata]     Original metadata or Weibo metadata
 #   [safety]       consent to move displaced duplicates to Trash
 #   [desktop]      tray behavior, built-in schedules, and Live Feed Watch
 #   [search_trash] Google Photos utility collections and keyword trash rules
@@ -52,8 +52,8 @@ best_photos = true # Used in portrait mode only
 min_score = 75.0
 
 [metadata]
-# New setups keep camera timestamps and do not automatically set captions or favorites.
-# Use "curate" for the legacy post-time normalization and remote caption/favorite backfill.
+# Original metadata ("preserve"): keep camera time; skip automatic captions and favorites.
+# Weibo metadata ("curate"): use post time; add eligible captions and favorites.
 mode = "preserve"
 
 [safety]

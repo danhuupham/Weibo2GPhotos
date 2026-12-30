@@ -1,5 +1,7 @@
 //! Unified Clap CLI parser and process entrypoints.
 
+mod agent_albums;
+mod agent_skills;
 mod album_binding;
 pub(crate) mod album_shards;
 mod args;
@@ -12,6 +14,7 @@ pub(crate) mod foreground;
 mod headless;
 mod inference;
 pub mod maintenance;
+mod mcp;
 pub(crate) mod photo;
 mod schedule;
 pub mod weibo;
@@ -34,6 +37,11 @@ pub use self::args::{
     SetSortOrderArgs, SinoVietnameseArgs, StopArgs, SyncArgs, WeiboFollowArgs,
 };
 use self::dispatch::dispatch_with_io;
+
+/// The protocol bounds its selectors; the provider owns what constitutes a real UID.
+fn valid_agent_uid(value: &str) -> bool {
+    value.len() <= 32 && w2g_weibo::is_positive_decimal_uid(value)
+}
 
 /// Top-level `Weibo2GPhotos` Desktop Studio and CLI.
 #[derive(Debug, Parser)]
@@ -70,6 +78,10 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Serve typed local agent tools on standard input/output (no network listener).
+    Mcp(mcp::McpArgs),
+    /// Read or export the public, version-matched operational Agent Skills.
+    Skills(agent_skills::SkillsArgs),
     /// Launch Desktop Studio (Windows, or a Linux build with gpui-studio).
     #[cfg_attr(windows, doc = " This is the default command on Windows.")]
     App(AppArgs),
@@ -136,7 +148,8 @@ pub enum Commands {
 impl Commands {
     const fn output_format(&self) -> Option<OutputFormat> {
         match self {
-            Self::App(_) => return None,
+            Self::App(_) | Self::Mcp(_) => return None,
+            Self::Skills(args) => return args.output_format(),
             Self::Sync(args) => &args.output,
             Self::Stop(args) => &args.output,
             Self::Watch(args) => args.output(),

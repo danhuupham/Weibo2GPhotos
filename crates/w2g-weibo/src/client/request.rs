@@ -13,7 +13,9 @@ use w2g_core::models::normalize_cursor_str;
 
 use super::throttle::extract_retry_after_from_headers;
 use super::{DEFAULT_WEIBO_BASE_URL, MAX_WEIBO_TEXT_BYTES, WeiboClient};
-use crate::models::{ImageWallPage, Post, User, WeiboError, first_json_str};
+use crate::models::{
+    ImageWallPage, Post, User, WeiboError, first_json_str, is_positive_decimal_uid,
+};
 use crate::parser::{parse_image_wall_response, parse_post};
 use crate::user_parser::{parse_user, parse_user_search, parse_user_search_html};
 
@@ -288,10 +290,16 @@ impl WeiboClient {
 
     /// Look up one Weibo account profile by numeric UID (`ajax/profile/info`).
     pub fn get_user_by_uid(&self, uid: &str) -> Result<User, WeiboError> {
+        if !is_positive_decimal_uid(uid) {
+            return Err(WeiboError::parse(
+                "Weibo profile lookup requires a positive numeric UID.",
+            ));
+        }
         let url = format!("{}/ajax/profile/info", self.weibo_base_url);
         let referer = user_profile_referer(uid);
         let endpoint = format!("user profile (uid={uid})");
         let payload = self.get_json(&url, &[("uid", uid)], Some(&referer), &endpoint)?;
+        let user_info = verified_profile_identity(&payload, uid)?;
 
         let ok = payload.get("ok").and_then(Value::as_i64);
         let abnormal = payload
@@ -313,23 +321,9 @@ impl WeiboClient {
                 ))
             });
         }
-        let Some(user_info) = payload.get("data").and_then(|d| d.get("user")) else {
-            return Err(WeiboError::user_not_found(format!(
-                "Weibo user {uid} not found"
-            )));
-        };
-        let has_id = user_info.as_object().is_some_and(|u| {
-            u.get("id")
-                .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
-                || u.get("idstr")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|s| !s.is_empty())
-        });
-        if !has_id {
-            return Err(WeiboError::user_not_found(format!(
-                "Weibo user {uid} not found"
-            )));
-        }
+        // A successful response must include an exact identity in the requested profile.
+        // Unlike an explicit unavailable response, an empty or malformed success proves neither.
+        let user_info = user_info.ok_or_else(unverified_profile)?;
         Ok(parse_user(user_info))
     }
 
@@ -538,6 +532,49 @@ pub(super) fn decode_json_body(body: &str, endpoint: &str) -> Result<Value, Weib
     }
 
     Ok(payload)
+}
+
+fn unverified_profile() -> WeiboError {
+    WeiboError::parse("Could not verify the requested Weibo profile identity.")
+}
+
+/// Validate all supplied profile identity fields before either success or absence is classified.
+/// Weibo's error envelope may carry a top-level `user` instead of the normal `data.user`.
+/// An absent/null user can occur in explicit unavailable responses; a malformed non-null user
+/// or conflicting/malformed identity anywhere in these envelope objects proves nothing.
+fn verified_profile_identity<'a>(
+    payload: &'a Value,
+    uid: &str,
+) -> Result<Option<&'a Value>, WeiboError> {
+    let data = payload.get("data");
+    let profile = data.and_then(|d| d.get("user"));
+    let error_profile = payload.get("user");
+    if [profile, error_profile]
+        .into_iter()
+        .flatten()
+        .any(|user| !user.is_object() && !user.is_null())
+    {
+        return Err(unverified_profile());
+    }
+    for object in [Some(payload), data, profile, error_profile]
+        .into_iter()
+        .flatten()
+    {
+        for field in ["id", "idstr", "uid"]
+            .into_iter()
+            .filter_map(|key| object.get(key))
+        {
+            let matches = match field {
+                Value::String(id) => id == uid,
+                Value::Number(id) => id.as_u64().is_some_and(|id| id.to_string() == uid),
+                _ => false,
+            };
+            if !matches {
+                return Err(unverified_profile());
+            }
+        }
+    }
+    Ok(profile.filter(|user| user.get("id").is_some() || user.get("idstr").is_some()))
 }
 
 /// Return `true` when a Weibo payload explicitly reports the post or account as gone.

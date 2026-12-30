@@ -111,6 +111,15 @@ fn search_finds_group_titles_and_controls_in_either_language() {
             ],
         ),
         (
+            Section::Library(w2g_desktop::config_service::ConfigGroup::Photos),
+            &[
+                "Original metadata",
+                "Weibo metadata",
+                "Siêu dữ liệu gốc",
+                "Siêu dữ liệu Weibo",
+            ],
+        ),
+        (
             Section::Storage,
             &[
                 "Storage & diagnostics",

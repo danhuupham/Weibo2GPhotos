@@ -114,6 +114,7 @@ impl SectionExt for Section {
                 "Search & Trash",
                 "Archive to Trash",
             ],
+            Self::Library(ConfigGroup::Photos) => &["Original metadata", "Weibo metadata"],
             Self::Library(ConfigGroup::Search) => &w2g_core::config_profiles::COLLECTION_CHOICES,
             Self::Library(_) => &[],
             Self::Storage => &[

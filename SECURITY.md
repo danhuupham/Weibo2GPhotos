@@ -26,5 +26,5 @@ details.
   Test untrusted changes in an isolated environment without access to
   credentials, browser sessions or your library. Keep live checks separate.
 - Keep independent backups of your photos and
-  [local state](README.md#state-database). A live sync can move older copies to
+  [local state](README.md#keep-your-library-safe). A live sync can move older copies to
   Google Photos Trash.

@@ -322,6 +322,34 @@ pub struct ReadOnlyDb {
 }
 
 impl ReadOnlyDb {
+    /// Check the proposed profile against all owners, including historical, unconfigured rows.
+    pub fn check_new_profile(&self, name: &str, uids: &[String]) -> Result<(), DbError> {
+        self.albums.check_new_profile(name, uids)
+    }
+
+    /// Snapshot only the requested configured, unbound profile and its reviewed sources.
+    /// Reject ID conflicts across both primary and year-shard ownership.
+    pub fn preview_empty_primary(
+        &self,
+        name: &str,
+        id: &str,
+    ) -> Result<(u32, Vec<String>), DbError> {
+        self.with_read(|conn| {
+            let changed =
+                || DbError::InvalidInput("Choose an existing, unbound local profile.".into());
+            let number = album_num_for_name_tx(conn, name)?.ok_or_else(changed)?;
+            let row = crate::rows::get_album_by_num(conn, number)?
+                .filter(|row| row.configured && row.album_id.is_empty())
+                .ok_or_else(changed)?;
+            if id.trim().is_empty() || conflicting_album_binding_tx(conn, id, None)?.is_some() {
+                return Err(DbError::InvalidInput(
+                    "Choose a distinct, unused Google Photos album ID.".into(),
+                ));
+            }
+            Ok((number, row.uids))
+        })
+    }
+
     /// Read plan inputs in one transaction; counts are unnecessary on the execution path.
     pub fn sync_plan_inventory(
         &self,

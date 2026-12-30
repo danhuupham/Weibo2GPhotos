@@ -355,18 +355,18 @@ photos stay at the top.
 
 ## Captions and favorites
 
-**Policy.** `[metadata].mode = "preserve"` skips inline captions, later
-caption/favorite writes, and their startup repair, including when the upload
-reuses an existing Google Photos item. Local source metadata and pending repair
-state remain. `"curate"` (the default when omitted) applies the behavior below.
-Scoped runs normalize JPEG time in curate mode but defer new metadata until an
-eligible ownership-filtered startup. On a full live run, a new attachment's
-Google media key is authoritative only after upload. Captions therefore do not
-travel in the upload request. After attachment, an
-item tracked only by the verified album receives its caption and favorite in
-the same run. Shared keys wait for startup verification of all owners. This
-costs one request for a non-empty caption on a fresh upload, not an album
-read for each configured destination.
+**Policy.** Original metadata (`[metadata].mode = "preserve"`) skips inline
+captions, later caption/favorite writes, and their startup repair, including
+when the upload reuses an existing Google Photos item. Local source metadata
+and pending repair state remain. Weibo metadata (`"curate"`, the default when
+omitted) applies the behavior below. Scoped Weibo metadata runs normalize JPEG
+time but defer new metadata until an eligible ownership-filtered startup. On a
+full live run, a new attachment's Google media key is authoritative only after
+upload. Captions therefore do not travel in the upload request. After
+attachment, an item tracked only by the verified album receives its caption and
+favorite in the same run. Shared keys wait for startup verification of all
+owners. This costs one request for a non-empty caption on a fresh upload, not
+an album read for each configured destination.
 
 **Context.** The crawler knows more about a photo than its pixels. The post
 text, the device, and the timestamp are indexed in `posts`, but without a

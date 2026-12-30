@@ -75,7 +75,7 @@ fn scoped_replacement_and_late_watch_follow_the_same_rules() {
             temp_settings_and_db(dir.path(), vec![(album.to_owned(), selected)]);
         settings.scoped = scoped;
         settings.safety.trash_displaced_duplicates = true;
-        settings.metadata_mode = w2g_core::config_profiles::MetadataMode::Preserve;
+        settings.metadata_mode = w2g_core::config_profiles::MetadataMode::Original;
         db.albums
             .upsert_album_preserving_metadata(
                 None,

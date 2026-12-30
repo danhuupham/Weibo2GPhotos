@@ -4,6 +4,7 @@ use crate::locale::tr;
 use gpui::{ClipboardItem, InteractiveElement as _};
 use gpui_component::button::Button;
 use w2g_desktop::types::{AppStateDto, JobKind, JobOutcomeCounts};
+use w2g_desktop::updates::CURRENT_VERSION;
 
 /// User-facing disclosure explaining what the diagnostics clipboard copy contains.
 pub const DIAGNOSTICS_DISCLOSURE: &str = "Includes version, connection states, job phase and counts. Excludes names, paths, IDs and raw errors.";
@@ -43,7 +44,7 @@ pub fn diagnostics(app: &AppStateDto) -> String {
     // Use only typed fields. Provider errors and progress messages can contain private data.
     let mut lines = vec![format!(
         "Studio {} · {}\nWeibo {:?} · Google Photos {:?}",
-        env!("CARGO_PKG_VERSION"),
+        CURRENT_VERSION,
         std::env::consts::OS,
         app.auth.weibo_status,
         app.auth.gp_auth_status

@@ -6,10 +6,40 @@ copying the full commit log.
 
 ## [Unreleased]
 
+## [0.2.0]
+
 ### Added
 
-- Settings → Performance lets you select Auto, CPU or an available hardware GPU
-  for portrait screening. CLI sync and Studio use the same saved preference.
+- Select Automatic, CPU or an identifiable GPU for portrait screening in
+  Settings → Performance. Studio and CLI use the same saved preference;
+  offline CLI diagnostics report the effective inference backend and device.
+- Connect an AI assistant to the installed app using the local stdio MCP server,
+  or list, read and export version-matched public operating skills. MCP is
+  offline and read-only by default; network access and scoped local album
+  writes are separate opt-ins.
+
+### Changed
+
+- The modern Windows single EXE and Linux packages use WebGPU or CPU for portrait
+  inference. Windows stages its bundled GPU runtime only when needed; Linux
+  ships the Dawn library with the package. The legacy Windows ZIP retains
+  DirectML. CPU remains available when acceleration fails. The Windows GPU
+  path has been tested on physical hardware; physical Linux GPU and selection
+  across distinct hardware adapters are not yet verified.
+- Studio calls its metadata modes **Original metadata** and **Weibo metadata**,
+  and the guides explain upload filenames, JPEG timestamps and optional
+  captions/favorites. Existing TOML and machine-readable mode values
+  (`preserve` and `curate`) stay compatible.
+- A shorter README prioritizes the download, first sync, CLI and AI setup.
+  Detailed steps and safety guidance are in the linked guides.
+
+### Fixed
+
+- Settings confirmations clear when leaving Settings and expire only after
+  becoming visible, not while obscured by a dialog or sheet. Notice layouts
+  keep icons, messages and dismiss controls aligned without shifting content.
+- First-row Photos hover borders remain visible. Filters use compact,
+  text-scaled menus without shrinking their toolbar controls.
 
 ## [0.1.0]
 

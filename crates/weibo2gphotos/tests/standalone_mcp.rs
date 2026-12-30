@@ -1,0 +1,389 @@
+//! The official MCP client connects to the real executable outside a source checkout.
+//! No test uses a live provider, personal state or external MCP host installation.
+use rmcp::{
+    RoleClient, ServiceExt,
+    model::{CallToolRequestParams, ReadResourceRequestParams},
+    service::{RunningService, ServiceError},
+};
+use serde_json::{Value, json};
+use std::{path::Path, process::Stdio, time::Duration};
+use tokio::{
+    process::{Child, Command},
+    time::timeout,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+struct TestClient {
+    service: RunningService<RoleClient, ()>,
+    child: Child,
+}
+
+fn command(home: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_weibo2gphotos"));
+    cmd.arg("--home")
+        .arg(home)
+        .current_dir(home.parent().unwrap())
+        .env("W2G_CREDENTIALS_DIR", home.join("missing-credentials"))
+        .env_remove("CREDENTIALS_DIRECTORY")
+        .env_remove("WEIBO_COOKIE")
+        .env_remove("GP_AUTH_DATA");
+    cmd
+}
+
+impl TestClient {
+    async fn connect(home: &Path, flags: &[&str]) -> Self {
+        let mut child = command(home)
+            .arg("mcp")
+            .args(flags)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pipes = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+        let service = ().serve(pipes).await.expect("stdio handshake");
+        Self { service, child }
+    }
+    async fn call(&self, name: &str, args: Value) -> Result<Value, ServiceError> {
+        self.service
+            .call_tool(
+                CallToolRequestParams::new(name.to_owned())
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .map(|v| v.structured_content.expect("structured MCP result"))
+    }
+    async fn stop(mut self) {
+        self.service.close().await.unwrap();
+        drop(self.service);
+        let res = timeout(TIMEOUT, self.child.wait_with_output())
+            .await
+            .expect("exit on pipe closure")
+            .unwrap();
+        assert!(res.status.success(), "{:?}", res.stderr);
+        assert!(
+            res.stderr.is_empty(),
+            "no unsolicited diagnostic/payload: {:?}",
+            res.stderr
+        );
+    }
+}
+
+#[test]
+fn official_client_reads_same_cli_plan_without_side_effects() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            timeout(TIMEOUT, async {
+                let work = tempfile::tempdir().unwrap();
+                let home = work.path().join("library");
+                let c = TestClient::connect(&home, &[]).await;
+                let peer = c.service.peer_info().unwrap();
+                let info = peer.server_info.as_ref().expect("server identity");
+                assert_eq!(info.name, "weibo2gphotos");
+                assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+                let tools = c.service.list_all_tools().await.unwrap();
+                let names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
+                assert!(names.contains(&"sync_plan") && names.contains(&"list_albums"));
+                assert!(!names.contains(&"apply_album_change") && !names.contains(&"find_uid"));
+                let schema = &tools
+                    .iter()
+                    .find(|t| t.name == "sync_plan")
+                    .unwrap()
+                    .input_schema;
+                assert_eq!(schema["additionalProperties"], false);
+                for (name, args) in [
+                    ("sync_plan", json!({})),
+                    (
+                        "sync_plan",
+                        json!({"scope":{"kind":"all_configured","uid":"100","album":"Solo"}}),
+                    ),
+                    ("sync_plan", json!({"scope":{"kind":"uid","uid":""}})),
+                    ("sync_plan", json!({"scope":{"kind":"album","name":"A,B"}})),
+                    ("list_albums", json!({"limit":101})),
+                    ("library_status", json!({"db":"other.sqlite3"})),
+                    (
+                        "apply_album_change",
+                        json!({"confirmation_token":"invented"}),
+                    ),
+                    (
+                        "find_uid",
+                        json!({"target":{"kind":"name","name":"synthetic"}}),
+                    ),
+                ] {
+                    assert!(c.call(name, args).await.is_err(), "must reject {name}");
+                }
+                assert_eq!(
+                    c.call("library_status", json!({})).await.unwrap()["initialized"],
+                    false
+                );
+                let list = c.call("list_albums", json!({})).await.unwrap();
+                assert_eq!(list["total"], 0);
+                let hidden = c
+                    .call(
+                        "preview_album_change",
+                        json!({"change":{"operation":"create","name":"Synthetic","uids":["1001"]}}),
+                    )
+                    .await
+                    .unwrap();
+                assert!(hidden["confirmation_token"].is_null());
+                let resources = c.service.list_all_resources().await.unwrap();
+                assert_eq!(resources.len(), 4);
+                let resource = resources.iter().find(|r| r.name == "sync-ops").unwrap();
+                let content = c
+                    .service
+                    .read_resource(ReadResourceRequestParams::new(resource.uri.clone()))
+                    .await
+                    .unwrap();
+                assert!(
+                    serde_json::to_string(&content)
+                        .unwrap()
+                        .contains("sync --plan")
+                );
+                assert!(
+                    c.service
+                        .read_resource(ReadResourceRequestParams::new("file:///private"))
+                        .await
+                        .is_err()
+                );
+                let direct = command(&home)
+                    .args(["sync", "--plan", "--json"])
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(direct.status.success(), "{:?}", direct.stderr);
+                let expected: Value = serde_json::from_slice(&direct.stdout).unwrap();
+                assert_eq!(
+                    c.call("sync_plan", json!({"scope":{"kind":"all_configured"}}))
+                        .await
+                        .unwrap(),
+                    expected
+                );
+                c.stop().await;
+                assert!(
+                    !home.exists(),
+                    "connecting, reading skills and planning must not initialize a home"
+                );
+            })
+            .await
+            .expect("bounded test");
+        });
+}
+
+#[test]
+fn an_existing_unreadable_database_is_not_an_empty_library() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            timeout(TIMEOUT, async {
+                let work = tempfile::tempdir().unwrap();
+                let home = work.path().join("library");
+                std::fs::create_dir_all(home.join("state.sqlite3")).unwrap();
+                let c = TestClient::connect(&home, &[]).await;
+                for tool in ["library_status", "list_albums"] {
+                    let reply = c.call(tool, json!({})).await.unwrap();
+                    assert_eq!(reply["code"], "local_unavailable", "{tool}: {reply}");
+                    assert!(reply.get("total").is_none());
+                }
+                c.stop().await;
+            })
+            .await
+            .expect("bounded test")
+        });
+}
+
+#[test]
+fn only_the_latest_confirmed_local_preview_can_write_once() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            timeout(TIMEOUT, exercise_confirmed_writes())
+                .await
+                .expect("bounded test");
+        });
+}
+
+async fn exercise_confirmed_writes() {
+    let work = tempfile::tempdir().unwrap();
+    let home = work.path().join("library");
+    std::fs::create_dir(&home).unwrap();
+    let c = TestClient::connect(&home, &["--allow-album-writes"]).await;
+    let preview =
+        |name: &str, uid: &str| json!({"change":{"operation":"create","name":name,"uids":[uid]}});
+    for zero in ["0", "000"] {
+        let refused = c
+            .call("preview_album_change", preview("New", zero))
+            .await
+            .unwrap();
+        assert_eq!(refused["code"], "refused", "{zero}");
+        assert!(refused["confirmation_token"].is_null());
+        assert!(!home.join("state.sqlite3").exists());
+    }
+    let invalid = c
+        .call("preview_album_change", preview("First,Second", "1001"))
+        .await
+        .unwrap();
+    assert_eq!(invalid["code"], "refused");
+    assert!(invalid["confirmation_token"].is_null());
+    let token = c
+        .call("preview_album_change", preview("First", "1001"))
+        .await
+        .unwrap()["confirmation_token"]
+        .clone();
+    let token2 = c
+        .call("preview_album_change", preview("Second", "1002"))
+        .await
+        .unwrap()["confirmation_token"]
+        .clone();
+    assert!(token.is_string() && token2.is_string() && token != token2);
+    assert!(
+        !home.join("state.sqlite3").exists(),
+        "preview must not initialize the database"
+    );
+    assert_eq!(
+        c.call("apply_album_change", json!({"confirmation_token":token}))
+            .await
+            .unwrap()["code"],
+        "invalid_preview"
+    );
+    let apply = json!({"confirmation_token":token2});
+    let saved = c.call("apply_album_change", apply.clone()).await.unwrap();
+    assert!(saved.get("code").is_none(), "{saved}");
+    assert_eq!(
+        c.call("apply_album_change", apply).await.unwrap()["code"],
+        "invalid_preview"
+    );
+    let list = c.call("list_albums", json!({})).await.unwrap();
+    assert_eq!(list["albums"][0]["name"], "Second");
+    assert_eq!(list["count"], 1);
+    let bind=c.call("preview_album_change",json!({"change":{"operation":"bind","name":"Second","album_id":"synthetic-destination"}})).await.unwrap();
+    assert!(
+        bind["confirmation_token"].is_null(),
+        "network verification not authorized"
+    );
+    assert_eq!(
+        c.call(
+            "sync_plan",
+            json!({"scope":{"kind":"uid","uid":"1002","album":"Wrong"}})
+        )
+        .await
+        .unwrap()["code"],
+        "plan_unavailable"
+    );
+    let plan = c
+        .call(
+            "sync_plan",
+            json!({"scope":{"kind":"uid","uid":"1002","album":"Second"}}),
+        )
+        .await
+        .unwrap();
+    let direct = command(&home)
+        .args([
+            "sync", "--plan", "--uids", "1002", "--album", "Second", "--json",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(direct.status.success());
+    assert_eq!(
+        plan,
+        serde_json::from_slice::<Value>(&direct.stdout).unwrap()
+    );
+    c.stop().await;
+}
+
+/// A FIFO is an external, synthetic configuration file: its open file descriptor proves
+/// the executable is *inside* the validation step, without adding a test hook to the server.
+#[cfg(target_os = "linux")]
+#[test]
+fn stdio_cancellation_during_config_validation_prevents_commit() {
+    use rmcp::{
+        model::{ClientRequest, Request},
+        service::PeerRequestOptions,
+    };
+    use tokio::net::unix::pipe;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            timeout(TIMEOUT, async {
+                let work = tempfile::tempdir().unwrap();
+                let home = work.path().join("library");
+                std::fs::create_dir(&home).unwrap();
+                let fifo = home.join("config.toml");
+                assert!(
+                    std::process::Command::new("mkfifo")
+                        .arg(&fifo)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+                let client = TestClient::connect(&home, &["--allow-album-writes"]).await;
+                let p = client
+                    .call(
+                        "preview_album_change",
+                        json!({"change":{"operation":"create","name":"Cancel me","uids":["1001"]}}),
+                    )
+                    .await
+                    .unwrap();
+                let args = json!({"confirmation_token":p["confirmation_token"]})
+                    .as_object()
+                    .unwrap()
+                    .clone();
+                let live = client
+                    .service
+                    .send_request_with_option(
+                        ClientRequest::CallToolRequest(Request::new(
+                            CallToolRequestParams::new("apply_album_change").with_arguments(args),
+                        )),
+                        PeerRequestOptions::no_options(),
+                    )
+                    .await
+                    .unwrap();
+                let writer = loop {
+                    match pipe::OpenOptions::new().open_sender(&fifo) {
+                        Ok(writer) => break writer,
+                        Err(e) if e.raw_os_error() == Some(6) => {
+                            tokio::time::sleep(Duration::from_millis(5)).await
+                        } // Linux ENXIO: no reader yet.
+                        Err(e) => panic!("unexpected FIFO error: {e}"),
+                    }
+                };
+                assert_eq!(
+                    client.call("library_status", json!({})).await.unwrap()["code"],
+                    "busy"
+                );
+                live.cancel(Some("cancel synthetic operation".into()))
+                    .await
+                    .unwrap();
+                // Round trip past the cancellation on the same stream before allowing the read to finish.
+                client
+                    .service
+                    .send_request(ClientRequest::PingRequest(Default::default()))
+                    .await
+                    .unwrap();
+                drop(writer);
+                loop {
+                    let status = client.call("library_status", json!({})).await.unwrap();
+                    if status["code"] != "busy" {
+                        assert_eq!(status["initialized"], false);
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                assert!(!home.join("state.sqlite3").exists());
+                client.stop().await;
+            })
+            .await
+            .expect("bounded cancellation proof");
+        });
+}
