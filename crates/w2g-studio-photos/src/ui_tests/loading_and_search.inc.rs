@@ -2,12 +2,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct SyntheticThumbs {
     requests: AtomicUsize,
+    previews: std::sync::Mutex<Vec<String>>,
     png: Vec<u8>,
 }
 
 impl w2g_desktop::dashboard_cache::CdnFetcher for SyntheticThumbs {
-    fn fetch_bytes(&self, _: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
+    fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
         self.requests.fetch_add(1, Ordering::SeqCst);
+        if let Some((_, filename)) = url.split_once("/mw1024/") {
+            self.previews.lock().unwrap().push(filename.to_owned());
+        }
         Ok(self.png.clone())
     }
 }
@@ -28,10 +32,61 @@ fn synthetic_thumbnails(home: &tempfile::TempDir) -> (DesktopRuntime, Arc<Synthe
         .unwrap();
     let cdn = Arc::new(SyntheticThumbs {
         requests: AtomicUsize::new(0),
+        previews: Default::default(),
         png: png.into_inner(),
     });
     runtime.fixture_cdn = Some(Arc::<SyntheticThumbs>::clone(&cdn));
     (runtime, cdn)
+}
+
+#[gpui::test]
+fn loupe_preloads_nearby_images_across_pages_and_evicts_old_previews(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    seed_cleanup_pages(&home.path().join("state.sqlite3"), 47).unwrap();
+    let (runtime, cdn) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    cx.run_until_parked();
+    assert!(cdn.previews.lock().unwrap().is_empty());
+    let expected = pane.update_in(cx, |pane, window, cx| {
+        let items = pane.page_items();
+        let last = items.len() - 1;
+        let (uid, pid) = photo_key(&items[last]);
+        let [((_, next), _), ((_, second), _), ..] = pane.previews.next_row.as_slice() else {
+            panic!("gallery did not prepare the next page");
+        };
+        let expected = [&pid, next, &items[last - 1].pid, second].map(|id| format!("{id}.jpg"));
+        pane.open_photo(uid, pid, window, cx);
+        expected
+    });
+    cx.run_until_parked();
+    assert_eq!(*cdn.previews.lock().unwrap(), expected);
+    let first = pane.read_with(cx, |pane, _| {
+        Arc::downgrade(pane.loupe.preview.as_ref().unwrap().as_ref().unwrap())
+    });
+    cx.simulate_keystrokes("right");
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.filters.page, 2);
+        assert!(matches!(pane.loupe.preview, Some(Ok(_))));
+    });
+    assert_eq!(
+        cdn.previews.lock().unwrap().len(),
+        5,
+        "only one new neighbor"
+    );
+    for _ in 0..crate::previews::MAX_PREVIEWS {
+        cx.simulate_keystrokes("right");
+    }
+    assert!(
+        first.upgrade().is_none(),
+        "the oldest decoded preview was evicted"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(!pane.read_with(cx, |pane, _| pane.loupe_is_open()));
 }
 
 #[gpui::test]

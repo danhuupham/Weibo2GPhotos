@@ -21,7 +21,7 @@ fn cover_workers_pause_off_workspace_and_resume_the_same_queue(cx: &mut TestAppC
             })
             .collect();
         pane.next_thumbnail(cx);
-        assert_eq!(pane.covers.thumbnails_running, 4);
+        assert_eq!(pane.covers.thumbnails_running.len(), 4);
         pane.leave_workspace(cx);
     });
     cx.run_until_parked();

@@ -100,8 +100,7 @@ impl PhotosPane {
             action_gate: None,
             busy: false,
             loupe: Loupe::default(),
-            preview_active: false,
-            preview_pending: None,
+            previews: Default::default(),
             focus: cx.focus_handle(),
             loupe_focus: cx.focus_handle(),
             gallery_scroll: ScrollHandle::new(),
@@ -232,6 +231,7 @@ impl PhotosPane {
         if refresh_choices {
             self.picker_choices = PickerChoices::Loading;
         }
+        self.previews.next_row.clear();
         self.query_id = self.query_id.wrapping_add(1);
         let query_id = self.query_id;
         self.loading = true;
@@ -296,6 +296,8 @@ impl PhotosPane {
                             && let Some(photo) = this.page_items().get(index)
                         {
                             this.load_loupe_photo(photo.uid.clone(), photo.pid.clone(), cx);
+                        } else {
+                            this.queue_nearby_previews(cx);
                         }
                     }
                     Err(error) => {

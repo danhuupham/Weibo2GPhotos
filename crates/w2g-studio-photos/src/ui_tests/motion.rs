@@ -159,7 +159,7 @@ fn loupe_exit_keeps_its_own_texture_until_unmount_during_reopen(cx: &mut TestApp
     assert!(cx.debug_bounds("dialog-1").is_none());
     assert_eq!(bounds(cx, "dialog-0"), dialog);
     assert!(!cx.update(|window, _| window.has_image_atlas_entry(&preview)));
-    assert_eq!(Arc::strong_count(&preview), 1);
+    assert_eq!(Arc::strong_count(&preview), 2, "test and CPU cache only");
     let replacement = cx.update(|window, app| {
         let pane = pane.read(app);
         assert_eq!(pane.loupe.target.as_ref(), Some(&target));
@@ -176,21 +176,35 @@ fn loupe_exit_keeps_its_own_texture_until_unmount_during_reopen(cx: &mut TestApp
     cx.simulate_keystrokes("escape");
     assert!(cx.debug_bounds("dialog-0").is_none());
     assert!(!cx.update(|window, _| window.has_image_atlas_entry(&replacement)));
-    assert_eq!(Arc::strong_count(&replacement), 1);
+    assert_eq!(
+        Arc::strong_count(&replacement),
+        2,
+        "test and CPU cache only"
+    );
 }
 
 #[gpui::test]
 fn loupe_arrows_redirect_motion_without_moving_the_dialog_or_losing_focus(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
-    let (pane, _, cx) = mount(cx, &home);
+    let (pane, cdn, cx) = mount(cx, &home);
     tick(cx, 500);
     click_cleanup_control(cx, "photos-media-0").unwrap();
     tick(cx, 220);
     let dialog = bounds(cx, "dialog-0");
     let well = bounds(cx, LOUPE_WELL_SELECTOR);
     let image = bounds(cx, LOUPE_IMAGE_SELECTOR);
+    let first = pane.read_with(cx, |pane, _| pane.loupe.preview.clone().unwrap().unwrap());
+    assert_eq!(
+        cdn.requests.load(Ordering::SeqCst),
+        4,
+        "the next preview is ready before Right"
+    );
     let details = bounds(cx, LOUPE_DETAILS_SELECTOR);
     cx.simulate_keystrokes("right");
+    assert!(
+        cx.debug_bounds("photos-loupe-underlay").is_none(),
+        "a preloaded image skips the thumbnail fade"
+    );
     let next = bounds(cx, LOUPE_IMAGE_SELECTOR);
     let delta = bounds(cx, LOUPE_DETAILS_SELECTOR).left() - details.left();
     assert!(px(0.) < delta && delta < next.left() - image.left());
@@ -207,6 +221,18 @@ fn loupe_arrows_redirect_motion_without_moving_the_dialog_or_losing_focus(cx: &m
     assert_eq!(bounds(cx, LOUPE_IMAGE_SELECTOR), image);
     assert_eq!(bounds(cx, LOUPE_DETAILS_SELECTOR), details);
     assert!(cx.update(|window, app| pane.read(app).loupe_focus.is_focused(window)));
+    pane.read_with(cx, |pane, _| {
+        let returned = pane.loupe.preview.as_ref().unwrap().as_ref().unwrap();
+        assert!(Arc::ptr_eq(&first, returned), "reuse the decoded preview");
+    });
+    assert_eq!(
+        cdn.requests.load(Ordering::SeqCst),
+        4,
+        "two tiles and two previews"
+    );
     cx.simulate_keystrokes("right escape");
     assert!(!pane.read_with(cx, |pane, _| pane.loupe_is_open()));
+    tick(cx, 220);
+    click_cleanup_control(cx, "photos-media-0").unwrap();
+    assert_eq!(cdn.requests.load(Ordering::SeqCst), 4, "reopening uses RAM");
 }

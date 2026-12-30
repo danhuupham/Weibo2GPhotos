@@ -94,7 +94,7 @@ pub struct CoverSheet {
     pub(crate) page: usize,
     pub(crate) page_size: usize,
     pub(crate) tile_generation: u64,
-    pub(crate) thumbnails_running: usize,
+    pub(crate) thumbnails_running: HashMap<String, u64>,
     pub(crate) thumbnail_queue: Vec<PickerCell>,
     pub(crate) thumbnails: HashMap<String, Option<Arc<RenderImage>>>,
     tile_focus: HashMap<ElementId, gpui::FocusHandle>,
@@ -137,7 +137,7 @@ impl CoverSheet {
             page: 0,
             page_size: MAX_COVER_PAGE_SIZE,
             tile_generation: 0,
-            thumbnails_running: 0,
+            thumbnails_running: HashMap::new(),
             thumbnail_queue: Vec::new(),
             thumbnails: HashMap::new(),
             tile_focus: HashMap::new(),
@@ -219,12 +219,29 @@ impl CoverSheet {
         &self,
         album: &'a PickerAlbum,
     ) -> (usize, usize, &'a [PickerCell]) {
+        self.page_window(album, 0)
+    }
+
+    fn thumbnail_window<'a>(
+        &self,
+        album: &'a PickerAlbum,
+    ) -> (Option<&'a PickerCell>, &'a [PickerCell]) {
+        const PREFETCH: usize = 4;
+        let (_, _, cells) = self.page_window(album, PREFETCH);
+        (album.cover_cell.as_ref(), cells)
+    }
+
+    fn page_window<'a>(
+        &self,
+        album: &'a PickerAlbum,
+        lookahead: usize,
+    ) -> (usize, usize, &'a [PickerCell]) {
         let total_pages = album.cells.len().div_ceil(self.page_size).max(1);
         let page = self.page.min(total_pages - 1);
         let start = page * self.page_size;
-        let end = (start + self.page_size).min(album.cells.len());
-        let visible = album.cells.get(start..end).unwrap_or_default();
-        (page, total_pages, visible)
+        let end = (start + self.page_size + lookahead).min(album.cells.len());
+        let cells = album.cells.get(start..end).unwrap_or_default();
+        (page, total_pages, cells)
     }
 }
 

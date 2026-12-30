@@ -304,17 +304,21 @@ Photos before releasing the mouse button, Studio cancels the click.
 By default each tile shows the album name when available. When sorting by
 score, the footer prioritizes status and score. Narrow tiles show the number
 before the score label so that an ellipsis cannot hide a digit. Open the photo
-for its full frame, identifiers and filename when available. **Copy PID**,
+for its full frame, identifiers and metadata. **Copy PID**,
 **Copy Post ID** and **Copy Media key** copy the complete value even if
 the preview is truncated.
 Grid thumbnails are 1:1 visual crops, centered on a known face when available.
 A keyboard-focused photo has a wider two-tone inset frame separate from the
 selection border; its tile and controls keep the same size.
-The preview is a Kit dialog with the filename and navigation controls in one
-header. Its recessed image area sits beside a scrollable metadata panel with
+The Photo Loupe header shows the album name without a hover tooltip. **View
+album** closes the viewer and opens the first page of that album in Photos,
+clearing other filters and the selection. For an unassigned photo, the heading
+is **Photo preview** and the button is disabled. The dialog's recessed image
+area sits beside a scrollable metadata panel with
 independent Copy commands. The thumbnail and full preview share the same
-centered frame when only raster rounding differs. The full preview fades in
-over the thumbnail. Left/Right and the viewer's Previous/Next buttons slide
+centered frame when only raster rounding differs. A newly downloaded preview
+fades in over the thumbnail; a cached preview appears immediately.
+Left/Right and the viewer's Previous/Next buttons slide
 the photo and details in the direction of travel without resizing the dialog.
 They continue across page boundaries and stop at the ends
 of the filtered results. If a resize changes the page size mid-turn, the
@@ -595,8 +599,13 @@ by name. Options include Aurora Light; Ayu, Catppuccin, Everforest, Flexoki,
 Mellifluous and Solarized; and Tokyo Moon, Night and Storm (dark). See the [asset notices](../../THIRD_PARTY_NOTICES.md).
 Workspaces run
 blocking queries, thumbnail fetches and cover work on the background
-executor. Photos limits in-flight thumbnail work and drops evicted images
-from the GPU cache. The
+executor. Photos limits in-flight thumbnail work, drops evicted images from the
+GPU cache and preloads the first row of the next page after the visible grid.
+Photo Loupe keeps up to eight decoded previews in memory, not on disk. After
+the current preview loads, it requests up to two photos in the direction of
+travel and one in the opposite direction, one at a time. It can reuse the
+next page's first row. Navigating replaces queued work; closing the viewer
+stops further requests. Failed previews are not cached. The
 [shared loader](../../crates/w2g-studio-core/src/thumbnails.rs)
 uses the [Sina CDN sizes](../reference/sina-cdn.md#where-the-sizes-are-set).
 

@@ -40,6 +40,45 @@ fn activate_pager_button(
 }
 
 #[gpui::test]
+fn loupe_view_album_opens_its_photos_and_returns_focus_to_the_gallery(cx: &mut TestAppContext) {
+    let _locale = locale::lock_component_locale_for_test();
+    cx.update(|app| {
+        app.set_global(w2g_studio_core::preferences::Style::default().with_language(Language::En));
+    });
+    let (temp, _studio, pane, cx) = fixture(cx, [1600., 900.]).unwrap();
+    seed_cleanup_pages(&temp.path().join("empty.sqlite3"), 2).unwrap();
+    cx.simulate_accessibility_activation();
+    for keyboard in [false, true] {
+        pane.update_in(cx, |pane, window, cx| {
+            pane.show_status("uploaded".into(), window, cx)
+        });
+        cx.run_until_parked();
+        open_first_tile(cx).unwrap();
+        cx.run_until_parked();
+        crate::settle_dialog_motion(cx);
+        assert!(loupe_has_status(cx, "Heading", "Album A"));
+        if keyboard {
+            focus_named_control(cx, "Button", "View album").unwrap();
+            activate_focused_control(cx).unwrap();
+        } else {
+            let button = cx.debug_bounds("photos-loupe-album").unwrap();
+            cx.simulate_click(button.center(), Modifiers::none());
+        }
+        cx.run_until_parked();
+        crate::settle_dialog_motion(cx);
+        cx.update(|window, app| {
+            let pane = pane.read(app);
+            assert!(!pane.loupe_is_open());
+            assert!(pane.focus.is_focused(window));
+            assert_eq!(pane.filters.album, "Album A");
+            assert!(pane.filters.status.is_empty());
+            assert_eq!(pane.filters.page, 1);
+            assert_eq!(pane.page_items().len(), 3);
+        });
+    }
+}
+
+#[gpui::test]
 fn photos_and_loupe_arrows_cross_pages_without_wrapping_or_stealing_input(cx: &mut TestAppContext) {
     let (temp, _studio, pane, cx) = fixture(cx, [1600., 900.]).unwrap();
     let db = temp.path().join("empty.sqlite3");

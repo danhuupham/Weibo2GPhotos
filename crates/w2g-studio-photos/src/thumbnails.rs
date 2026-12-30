@@ -96,16 +96,23 @@ impl PhotosPane {
                 if this.query_id != query.0 || this.visible_columns != query.1 {
                     return;
                 }
+                this.previews.next_row = page
+                    .items
+                    .into_iter()
+                    .take(query.1)
+                    .map(|photo| (photo_key(&photo), photo.ext))
+                    .collect();
                 this.queue.extend(
-                    page.items
-                        .into_iter()
-                        .take(query.1)
-                        .map(|photo| (photo_key(&photo), photo.ext))
+                    this.previews
+                        .next_row
+                        .iter()
                         .filter(|(key, _)| {
                             !this.thumbnails.contains_key(key) && !this.fetching.contains(key)
-                        }),
+                        })
+                        .cloned(),
                 );
                 this.load_next_thumbnails(cx);
+                this.queue_nearby_previews(cx);
             });
         })
         .detach();

@@ -287,10 +287,12 @@ fn cover_pagination_reaches_every_candidate_resets_on_album_switch_and_keeps_sav
             assert_eq!(album.cells.len(), 96);
             let (current, total, visible) = pane.covers.page_slice(album);
             assert_eq!((current, total), (page, 6));
-            assert_eq!(visible.len(), (96 - page * 18).min(18));
-            assert_eq!(pane.covers.thumbnails.len(), visible.len());
-            for (index, cell) in visible.iter().enumerate() {
-                assert_eq!(cell.pid, format!("full-pid-{:02}", page * 18 + index + 1));
+            let start = page * 18;
+            assert_eq!(visible, &album.cells[start..(start + 18).min(96)]);
+            let cached = &album.cells[start..(start + 18 + 4).min(96)];
+            assert_eq!(pane.covers.thumbnails.len(), cached.len());
+            for (index, cell) in cached.iter().enumerate() {
+                assert_eq!(cell.pid, format!("full-pid-{:02}", start + index + 1));
                 assert!(
                     pane.covers
                         .thumbnails
@@ -339,7 +341,9 @@ fn cover_pagination_reaches_every_candidate_resets_on_album_switch_and_keeps_sav
     assert_off_page_cover_visible(&albums, cx, "full-pid-96", "cover-candidate-36")
         .expect("page 2 off-page saved cover");
 
-    albums.read_with(cx, |pane, _| assert_eq!(pane.covers.thumbnails.len(), 19));
+    albums.read_with(cx, |pane, _| {
+        assert_eq!(pane.covers.thumbnails.len(), 18 + 4 + 1);
+    });
     click_cover_control(cx, "cover-jump-saved");
     albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 5));
     assert!(cx.debug_bounds("cover-current-saved").is_none());
@@ -369,6 +373,31 @@ fn cover_pagination_reaches_every_candidate_resets_on_album_switch_and_keeps_sav
     click_cover_page(cx, "prev");
     albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 0));
     assert!(cx.debug_bounds("cover-current-saved").is_some());
+}
+
+#[gpui::test]
+fn cover_paging_reuses_running_and_cached_next_page_thumbnails(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (_home, db_path, albums, cx) =
+        open_cover_fixture(cx, &[("Prefetch", "222222")]).expect("open Cover");
+    seed_cover_sheet_candidates(&db_path, "Prefetch", &albums, cx).expect("seed covers");
+    let requests = Arc::new(AtomicUsize::new(0));
+    let page_size = albums.update(cx, |pane, cx| {
+        let count = Arc::clone(&requests);
+        pane.covers.thumbnail_stub = Some(Arc::new(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Some(border_fixture(24, 24))
+        }));
+        // Page three's first four requests are still running when page two needs them.
+        pane.set_cover_page(2, cx);
+        pane.set_cover_page(1, cx);
+        pane.covers.page_size
+    });
+    cx.run_until_parked();
+    assert_eq!(requests.load(Ordering::Relaxed), page_size + 4);
+    click_cover_page(cx, "next");
+    assert_eq!(requests.load(Ordering::Relaxed), 2 * page_size + 4);
 }
 
 fn seed_year_photos(
@@ -537,6 +566,10 @@ fn cover_pagination_boundary_keyboard_and_shard_reset(cx: &mut TestAppContext) {
     albums.update_in(cx, AlbumsPane::refresh);
     cx.run_until_parked();
     assert!(cx.debug_bounds("cover-pagination").is_some());
+    assert!(cx.debug_bounds("cover-candidate-19").is_none());
+    albums.read_with(cx, |pane, _| {
+        assert!(pane.covers.thumbnails["extra-pid-01"].is_some());
+    });
 
     // Keyboard Enter on Next, disabled button no-ops, Space on Previous, Enter on Show page 2.
     let enter = Keystroke::parse("enter").expect("enter");

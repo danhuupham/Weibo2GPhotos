@@ -6,6 +6,7 @@
 mod cleanup;
 mod faces;
 mod loupe;
+mod previews;
 mod results;
 mod state;
 mod thumbnails;
@@ -145,8 +146,7 @@ pub struct PhotosPane {
     pub loupe: Loupe,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     loupe: Loupe,
-    preview_active: bool,
-    preview_pending: Option<(String, String, u64)>,
+    previews: previews::Previews,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub focus: FocusHandle,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]

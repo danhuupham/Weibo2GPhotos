@@ -585,6 +585,7 @@
 "Verify results before adding them to your draft. Lookups never save a profile.": "Kiểm tra kết quả trước khi thêm vào bản nháp. Tra cứu không lưu hồ sơ."
 "Verify the chosen ID using --id and --json without --apply first. Apply only the verified ID, or deliberately choose --create with --apply. Changing an existing ID also requires --replace.": "Xác minh ID bằng --id và --json trước khi dùng --apply. Chỉ áp dụng ID đã xác minh hoặc dùng --create với --apply để tạo mới. Cần thêm --replace để đổi ID đã lưu."
 "View": "Xem"
+"View album": "Xem album"
 "View all history": "Xem toàn bộ lịch sử"
 "View Photos": "Xem ảnh"
 "Violet": "Tím"
