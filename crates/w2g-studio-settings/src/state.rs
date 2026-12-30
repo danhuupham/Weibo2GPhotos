@@ -344,6 +344,14 @@ impl SettingsPane {
                 pane.section_epoch = pane.section_epoch.wrapping_add(1);
                 pane.section_direction = if next > previous { 1 } else { -1 };
             }
+            if next != previous
+                && Section::ALL.get(next)
+                    == Some(&Section::Library(
+                        w2g_desktop::config_service::ConfigGroup::Performance,
+                    ))
+            {
+                pane.discover_inference_devices(cx);
+            }
             previous = next;
             cx.notify();
         }));
@@ -393,6 +401,7 @@ impl SettingsPane {
         let mut pane = Self {
             updates: Default::default(),
             library: Vec::new(),
+            devices: Default::default(),
             settings,
             pickers,
             visible_page: Rc::default(),

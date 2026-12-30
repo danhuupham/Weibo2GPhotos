@@ -28,6 +28,20 @@ def verify_directml_imports(report, *, legacy):
     require(("directml.dll" in names) == legacy, "unexpected DirectML import for this distribution")
 
 
+def verify_webgpu_imports(report, *, legacy):
+    delayed = False
+    found_delay = False
+    for raw in report.splitlines():
+        line = raw.strip().lower()
+        if "section contains the following" in line:
+            delayed = "delay load imports" in line
+        if line == "webgpu_dawn.dll":
+            require(not legacy and delayed, "unexpected eager/legacy Dawn import")
+            found_delay = True
+        require(line != "dxcompiler.dll", "host must not import DXC by name")
+    require(found_delay != legacy, "missing portable Dawn delay import or unexpected legacy import")
+
+
 def check_directml_imports(exe, *, legacy):
     locator = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
     tools = subprocess.check_output([locator, "-latest", "-products", "*", "-requires",
@@ -36,7 +50,9 @@ def check_directml_imports(exe, *, legacy):
     candidates = [Path(line) for line in tools.splitlines() if line.strip()]
     require(candidates, "cannot find MSVC dumpbin to verify the final EXE")
     report = subprocess.check_output([candidates[0], "/NOLOGO", "/IMPORTS", exe], timeout=30)
-    verify_directml_imports(report.decode("ascii", errors="replace"), legacy=legacy)
+    text = report.decode("ascii", errors="replace")
+    verify_directml_imports(text, legacy=legacy)
+    verify_webgpu_imports(text, legacy=legacy)
 
 
 def console_subsystem(exe):

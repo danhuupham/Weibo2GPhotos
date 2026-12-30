@@ -148,6 +148,7 @@ takes a TOML value. Arrays and tables replace the entire field. Use
 
 ```powershell
 & $w2g config set runtime.cpu_threads=4 "metadata.mode='preserve'"
+& $w2g config set "runtime.inference_device='cpu'"
 ```
 
 `--collection` replaces the **entire** list and can affect the next scheduled
@@ -157,6 +158,25 @@ in selection order. Use `--unset search_trash.collections` to clear the list.
 ```powershell
 & $w2g config set --collection "Screenshots & recordings" --collection "Receipts"
 ```
+
+To check the processor independently of a library, use `inference list --json`
+for individually selectable hardware, or run the bundled geometric test drawing
+through an existing, verified YuNet file. Neither command uses an account or
+downloads a model. Cached GPU runtime components may be initialized. These are
+diagnostics, not performance benchmarks.
+
+```powershell
+& $w2g inference list --json
+& $w2g inference check --model $modelPath --device cpu --json
+& $w2g inference check --model $modelPath --device auto --json
+```
+
+The report includes the requested preference, effective backend and effective
+device **after** inference (including fallback), plus the face count. A WebGPU
+device key comes from the allocated device, not from the requested preference.
+If Automatic uses a GPU without a persistent identifier, `effective_backend`
+is `webgpu` and `effective_device` is null. To check a particular card,
+use the exact `gpu:…` value returned by `inference list`.
 
 ## Choose a photo screening mode
 

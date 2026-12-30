@@ -39,6 +39,21 @@ album renames O(1).
 - `save_config_doc` validates and re-parses the rendered TOML before writing
   `config.toml` atomically with `w2g_core::paths::write_bytes_atomic`.
 
+**Settings → Performance** exposes portrait inference device, workers, memory,
+page delay and feed discovery (`[runtime]` and `[discovery]`). Portrait inference
+is global. An existing configuration without `runtime.inference_device` means
+`"auto"`;
+`"cpu"` forces CPU. Studio writes the opaque `"gpu:<adapter-key>"` for a
+selected GPU model at its OS-reported location (Windows adapter interface or
+Linux PCI slot). This distinguishes identical models in separate slots without
+storing a raw device path. If that location disappears, the preference is kept
+and screening tries CPU. Replacing a card with the same model in the same slot
+can look unchanged: this is a location preference, not a hardware serial.
+A GPU without a unique reported location can still be used by Auto, but is
+not offered individually. Menu order and driver names are never device IDs.
+This changes portrait inference, not Studio rendering, the number of CPU
+workers, or which photos pass the configured filters.
+
 #### Album records
 
 - Each `StoredAlbum` record in the `albums` table (keyed by the monotonic
@@ -62,7 +77,7 @@ Find each section's keys and recommended setup in
 
 | Section | Purpose |
 | :--- | :--- |
-| `[runtime]` | Auto-balancer ceilings, CPU screening cap, and in-memory `ReadyPool` byte cap (`0` = auto/default resolution) |
+| `[runtime]` | Portrait inference device, auto-balancer ceilings, CPU screening cap, and in-memory `ReadyPool` byte cap (`0` = auto/default resolution) |
 | `[discovery]` | Wall crawl pacing and fast-feed trigger discovery |
 | `[screening]` | Choose `all_photos` or `portrait` mode and tune the portrait filters |
 | `[phash]` | Perceptual deduplication distances and UID overrides |

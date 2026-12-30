@@ -21,6 +21,7 @@
 download_ceiling = 0 # 0 = auto ceiling (12); > 0 = max download concurrency ceiling for auto-balancer
 upload_ceiling = 0 # 0 = auto ceiling (8); > 0 = max upload concurrency ceiling for auto-balancer
 cpu_threads = 0 # 0 = auto (available_parallelism / 8, clamped 2..=3)
+inference_device = "auto" # Portrait inference: auto, cpu, or the gpu:<adapter-key> saved by Studio
 ready_pool_mb = 1024 # In-memory byte cap (MiB) for upload-ready screened photos (0 = default 1024)
 
 [discovery]

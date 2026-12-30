@@ -668,12 +668,7 @@ pub fn load_sync_policy_settings(
     let max_wall_pages = resolve_max_wall_pages(args)?;
     let yunet_model_path = resolve_path_from_root(project_root, Path::new(YUNET_DEFAULT_REL_PATH));
 
-    let runtime = RuntimeConfig {
-        download_ceiling: doc.runtime.download_ceiling,
-        upload_ceiling: doc.runtime.upload_ceiling,
-        cpu_threads: doc.runtime.cpu_threads,
-        ready_pool_mb: doc.runtime.ready_pool_mb,
-    };
+    let runtime = doc.runtime;
     let discovery = DiscoveryConfig {
         feed_group_id: doc.discovery.feed_group_id.trim().to_owned(),
         ..doc.discovery

@@ -40,6 +40,7 @@ impl DesktopRuntime {
         let settings = Settings {
             yunet_model_path: model,
             screening: doc.screening,
+            runtime: doc.runtime,
             ..Settings::default()
         };
         let detector = self

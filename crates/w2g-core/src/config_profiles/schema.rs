@@ -8,7 +8,48 @@ use crate::constants::{
     DEFAULT_FAVORITE_MIN_SCORE, DEFAULT_READY_POOL_MB,
 };
 
-/// `[runtime]` worker pool and in-memory `ReadyPool` settings.
+/// Preferred processor for portrait inference. Persist adapter identity, never its position in a list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum InferenceDevice {
+    /// Choose an available hardware accelerator, otherwise CPU.
+    #[default]
+    Auto,
+    /// Do not request a GPU session.
+    Cpu,
+    /// A stable adapter key obtained from the runtime, not a driver display name.
+    Gpu(String),
+}
+
+impl TryFrom<String> for InferenceDevice {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "auto" => Ok(Self::Auto),
+            "cpu" => Ok(Self::Cpu),
+            _ => value
+                .strip_prefix("gpu:")
+                .filter(|key| {
+                    !key.is_empty() && key.len() <= 256 && key.bytes().all(|b| b.is_ascii_graphic())
+                })
+                .map(|key| Self::Gpu(key.to_owned()))
+                .ok_or("inference_device must be auto, cpu, or gpu:<adapter-key> from Studio"),
+        }
+    }
+}
+
+impl From<InferenceDevice> for String {
+    fn from(value: InferenceDevice) -> Self {
+        match value {
+            InferenceDevice::Auto => "auto".to_owned(),
+            InferenceDevice::Cpu => "cpu".to_owned(),
+            InferenceDevice::Gpu(key) => format!("gpu:{key}"),
+        }
+    }
+}
+
+/// `[runtime]` worker pool, inference device and in-memory `ReadyPool` settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RuntimeConfig {
@@ -18,6 +59,8 @@ pub struct RuntimeConfig {
     pub upload_ceiling: usize,
     /// CPU screening worker limit (`0` = automatic based on core count).
     pub cpu_threads: usize,
+    /// Shared by CLI sync and Studio portrait screening; omitted legacy values use Auto.
+    pub inference_device: InferenceDevice,
     /// Byte budget (MiB) for screened, upload-ready items held in RAM (`0` = default 1024 MiB).
     pub ready_pool_mb: usize,
 }
@@ -28,6 +71,7 @@ impl Default for RuntimeConfig {
             download_ceiling: 0,
             upload_ceiling: 0,
             cpu_threads: 0,
+            inference_device: InferenceDevice::Auto,
             ready_pool_mb: DEFAULT_READY_POOL_MB,
         }
     }

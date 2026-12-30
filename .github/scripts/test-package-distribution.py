@@ -3,6 +3,7 @@
 
 import hashlib
 import importlib.util
+import json
 import os
 import re
 from pathlib import Path
@@ -30,7 +31,7 @@ class Packages(unittest.TestCase):
         self.temp = Path(tmp.name)
         self.bins = self.temp / "target"
         self.bins.mkdir()
-        for f in ("weibo2gphotos.exe", "weibo2gphotos-studio.exe", "DirectML.dll", "weibo2gphotos.pdb", "state.sqlite3", "config.toml", "not-an-app.dll"):
+        for f in ("weibo2gphotos.exe", "weibo2gphotos-studio.exe", "DirectML.dll", "libwebgpu_dawn.so", "weibo2gphotos.pdb", "state.sqlite3", "config.toml", "not-an-app.dll"):
             (self.bins / f).write_bytes(b"fixture")
         (self.bins / "weibo2gphotos").write_text(
             '#!/bin/sh\ncase "$1" in\n--version) echo "weibo2gphotos 1.2.10";;\n'
@@ -46,7 +47,7 @@ class Packages(unittest.TestCase):
             self.assertNotEqual(original, output)
             output.write_bytes(original.read_bytes() + b"-finalized")
         with (patch.object(dist, "finalize_windows_host", side_effect=finalize),
-              patch.object(dist, "file_digest", side_effect=lambda p: PIN if p.name == "DirectML.dll" else digest(p))):
+              patch.object(dist, "file_digest", side_effect=lambda p: {"DirectML.dll": PIN, "libwebgpu_dawn.so": dist.DAWN_LINUX_SHA256}.get(p.name) or digest(p))):
             archive = dist.pack(dist.ROOT, self.bins, self.temp / "out", kind, SHA, "1.2.10", verify=verify)
         expected = hashlib.sha256(archive.read_bytes()).hexdigest()
         self.assertEqual(archive.with_suffix(archive.suffix + ".sha256").read_bytes(), f"{expected}  {archive.name}\n".encode())
@@ -65,6 +66,9 @@ class Packages(unittest.TestCase):
                     self.assertEqual(archive.read(root + "/weibo2gphotos-studio.exe"), b"fixture")
                 self.assertEqual({p for p in members if p.endswith(".dll")}, {"DirectML.dll"} if kind == "windows-legacy" else set())
                 self.assertEqual(archive.read(root + "/CHANGELOG.md"), (dist.ROOT / "CHANGELOG.md").read_bytes())
+                if kind != "windows-legacy":
+                    self.assertEqual(archive.read(root + "/" + dist.DAWN_LICENSE.as_posix()),
+                                     (dist.ROOT / dist.DAWN_LICENSE).read_bytes())
                 self.assertIn("licenses/runtime/directml/LICENSE.txt", members)
                 self.assertIn("licenses/themes/solarized-MIT.txt", members)
                 self.assertTrue(any(p.endswith("OFL.txt") for p in members))
@@ -79,7 +83,10 @@ class Packages(unittest.TestCase):
                 self.assertEqual({f.name for f in files if f.mode & 0o111}, {root + "/weibo2gphotos"})
                 self.assertTrue(all(f.isfile() and f.name.startswith(root + "/") for f in files))
                 self.assertEqual(archive.extractfile(root + "/CHANGELOG.md").read(), (dist.ROOT / "CHANGELOG.md").read_bytes())
-                self.assertIn(root + "/support/install-linux-ort.py", archive.getnames())
+                self.assertIn(root + "/lib/libwebgpu_dawn.so", archive.getnames())
+                self.assertEqual(archive.extractfile(root + "/" + dist.DAWN_LICENSE.as_posix()).read(),
+                                 (dist.ROOT / dist.DAWN_LICENSE).read_bytes())
+                self.assertIn(root + "/licenses/runtime/onnxruntime/LICENSE.txt", archive.getnames())
                 self.assertEqual(any(f.name.endswith("OFL.txt") for f in files), kind == "linux-studio")
                 self.assertFalse(any(f.name.endswith((".exe", ".dll", "state.sqlite3", "config.toml")) for f in files))
 
@@ -124,6 +131,36 @@ class Packages(unittest.TestCase):
         self.assertIn("windows-legacy", result.stdout)
 
 
+class InferenceSmoke(unittest.TestCase):
+    def fixture(self, root, devices, *, silently_cpu=False, wrong_gpu=False, anonymous_auto=False):
+        def run(*args):
+            if args[:2] == ("inference", "list"):
+                payload = devices
+            else:
+                device = args[args.index("--device") + 1]
+                backend = "webgpu" if device.startswith("gpu:") and not silently_cpu else "cpu"
+                actual = ("gpu:5678-dcba" if wrong_gpu else device) if backend == "webgpu" else "cpu"
+                if device == "auto" and anonymous_auto:
+                    backend, actual = "webgpu", None
+                payload = {"effective_backend": backend, "effective_device": actual, "requested_device": device, "face_count": 1}
+            return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
+        return dist.smoke_inference(run, root, root / "synthetic-only.onnx", "linux-cli")
+
+    def test_physical_gate_uses_actual_backend_even_without_persistable_identity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertFalse(self.fixture(Path(folder), []))
+            self.assertTrue(self.fixture(Path(folder), [], anonymous_auto=True))
+
+    def test_advertised_gpu_cannot_fall_back_and_count_as_passing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cards = [{"name": "Test only", "device": "gpu:1234-abcd"}]
+            self.assertTrue(self.fixture(Path(folder), cards))
+            with self.assertRaisesRegex(ValueError, "advertised adapter"):
+                self.fixture(Path(folder), cards, silently_cpu=True)
+            with self.assertRaisesRegex(ValueError, "advertised adapter"):
+                self.fixture(Path(folder), cards, wrong_gpu=True)
+
+
 class ManifestFinalization(unittest.TestCase):
     def test_only_console_policy_may_change(self):
         # Fixture models GPUI's embedded manifest. Test the semantic and
@@ -150,6 +187,16 @@ class ManifestFinalization(unittest.TestCase):
 
 
 class WindowsImports(unittest.TestCase):
+    def test_webgpu_uses_only_modern_delay_import(self):
+        system = "Section contains the following imports:\n   KERNEL32.dll\n"
+        delayed = "Section contains the following delay load imports:\n   WEBGPU_DAWN.DLL\n"
+        win.verify_webgpu_imports(system + delayed, legacy=False)
+        win.verify_webgpu_imports(system, legacy=True)
+        for report, legacy in [(system, False), (system + delayed, True), (system + "  WEBGPU_DAWN.DLL", False),
+                               (system + delayed + "  DXCOMPILER.DLL", False)]:
+            with self.subTest(report=report, legacy=legacy), self.assertRaises(RuntimeError):
+                win.verify_webgpu_imports(report, legacy=legacy)
+
     def test_portable_has_no_startup_or_delay_import_of_directml(self):
         system = "Image has the following dependencies:\n    KERNEL32.dll\n"
         for group in ["imports", "delay load imports"]:

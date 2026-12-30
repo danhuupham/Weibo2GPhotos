@@ -20,3 +20,14 @@ pub mod services;
 pub mod types;
 pub mod updates;
 pub mod watcher;
+
+/// Discover portrait inference adapters without opening a library or using account credentials.
+///
+/// The first tuple element is the persistent adapter key; the second is the display label.
+/// This can initialize GPU drivers and must run off the Studio UI thread.
+///
+/// # Errors
+/// Returns a diagnostic when the runtime cannot enumerate adapters.
+pub fn inference_adapters() -> Result<Vec<(String, String)>, String> {
+    w2g_sync::sync_run::inference_adapters().map_err(|error| error.to_string())
+}

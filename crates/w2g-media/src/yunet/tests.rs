@@ -14,6 +14,7 @@ fn has_part_file(dir: &Path) -> bool {
 #[test]
 fn yunet_backend_labels_are_stable() {
     assert_eq!(YunetBackend::DirectMl.as_str(), "directml");
+    assert_eq!(YunetBackend::WebGpu.as_str(), "webgpu");
     assert_eq!(YunetBackend::Cpu.as_str(), "cpu");
 }
 
@@ -218,4 +219,94 @@ fn test_ensure_yunet_model_validation_and_callback_download() {
     assert_eq!(got_url.borrow().as_str(), "https://example/yunet.onnx");
     assert_eq!(fs::read(&dl_target).unwrap(), payload);
     assert!(!has_part_file(dl_target.parent().expect("target parent")));
+}
+
+fn test_model_path() -> PathBuf {
+    std::env::var_os("W2G_YUNET_MODEL_PATH").map_or_else(
+        || {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(YUNET_DEFAULT_REL_PATH)
+        },
+        PathBuf::from,
+    )
+}
+
+#[test]
+fn injected_session_error_retries_current_frame_and_stays_on_cpu() {
+    // No physical GPU is required. The injected ORT session has the wrong input
+    // shape, so the recovery path must re-run the original 96x96 tensor using
+    // the valid dynamic model rather than losing or misclassifying this frame.
+    let path = verify_yunet_model(&test_model_path()).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let env = ort_environment().unwrap();
+    let fixed = Session::builder(&env)
+        .unwrap()
+        .with_dimension_override("width", 64)
+        .unwrap()
+        .with_dimension_override("height", 64)
+        .unwrap()
+        .with_execution_providers([ep::CPU::default().build()])
+        .unwrap()
+        .commit_from_memory(&bytes)
+        .unwrap();
+    let mut state = OrtSessionState::new(fixed, YunetBackend::WebGpu);
+    let data = vec![128.0; 3 * 96 * 96];
+    assert!(
+        run_and_decode_yunet(&mut state.session, &data, 96, 96, 0.6).is_err(),
+        "injection must really fail before testing fallback"
+    );
+    let detector = OrtYunetDetector {
+        model_path: path,
+        recovery_model: Some(bytes.into_boxed_slice()),
+        state: Mutex::new(state),
+    };
+    let frame = vec![128u8; 3 * 96 * 96];
+    assert!(detector.detect_rgb(&frame, 96, 96, 0.6).unwrap().is_empty());
+    assert_eq!(detector.backend(), YunetBackend::Cpu);
+    assert!(detector.detect_rgb(&frame, 96, 96, 0.6).unwrap().is_empty());
+}
+
+#[cfg(feature = "native-webgpu")]
+#[test]
+#[ignore = "requires a physical WebGPU adapter and the pinned offline YuNet model"]
+fn physical_webgpu_executes_yunet_nodes_not_just_session_registration() {
+    // An explicit hardware acceptance test must fail when hardware is absent --
+    // it must never count an unexecuted, mock or CPU-only graph as a pass.
+    let cards = inference_adapters().unwrap();
+    let model = fs::read(verify_yunet_model(&test_model_path()).unwrap()).unwrap();
+    let environment = ort_environment().unwrap();
+    let input = vec![0.0; 3 * 320 * 320];
+    let temp = TempDir::new().unwrap();
+    let mut effective = std::collections::BTreeSet::new();
+    // Always check Auto, even if the OS cannot identify a stable slot.
+    let routes = std::iter::once(None).chain(cards.iter().map(|(key, _)| Some(key.as_str())));
+    for (index, key) in routes.enumerate() {
+        let prefix = temp.path().join(format!("execution-{index}"));
+        let mut state =
+            build_webgpu(&environment, &model, key, Some(&prefix)).unwrap_or_else(|error| {
+                panic!("could not create a real GPU session for {key:?}: {error}")
+            });
+        run_and_decode_yunet(&mut state.session, &input, 320, 320, 0.6).unwrap();
+        let device = state.device.as_ref().expect("missing native WebGPU device");
+        if let Some(key) = key {
+            let actual = device
+                .effective_key()
+                .expect("selected GPU lost instance identity");
+            assert_eq!(actual, key, "wrong physical device ran YuNet");
+            assert!(
+                effective.insert(actual.to_owned()),
+                "different selections resolved to the same physical GPU"
+            );
+        }
+        let profile = state.session.end_profiling().unwrap();
+        let events: Vec<serde_json::Value> =
+            serde_json::from_slice(&fs::read(profile).unwrap()).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e["cat"] == "Node" && e["args"]["provider"] == "WebGpuExecutionProvider"),
+            "no YuNet node ran on hardware route {key:?}"
+        );
+    }
 }

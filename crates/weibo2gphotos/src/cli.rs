@@ -10,6 +10,7 @@ pub(crate) mod covers;
 pub(crate) mod dispatch;
 pub(crate) mod foreground;
 mod headless;
+mod inference;
 pub mod maintenance;
 pub(crate) mod photo;
 mod schedule;
@@ -86,6 +87,8 @@ pub enum Commands {
     Schedule(schedule::ScheduleArgs),
     /// Inspect or edit local config.toml without starting a job.
     Config(config::ConfigArgs),
+    /// Diagnose local portrait inference without opening a library or connecting to an account.
+    Inference(inference::InferenceArgs),
     /// Inspect or manage Windows run-at-login registration.
     Startup(schedule::StartupArgs),
     /// Read dashboard totals and upload activity without opening Studio.
@@ -139,6 +142,7 @@ impl Commands {
             Self::Watch(args) => args.output(),
             Self::Schedule(args) => args.output(),
             Self::Config(args) => args.output(),
+            Self::Inference(args) => args.output(),
             Self::Startup(args) => args.output(),
             Self::Dashboard(args) => &args.output,
             Self::Quit(args)

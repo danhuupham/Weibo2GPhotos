@@ -2,6 +2,44 @@ use super::super::slots::{JobSlotTarget, MaintLane, SpawnJobMeta};
 use super::*;
 
 #[test]
+fn changing_portrait_device_invalidates_the_cached_detector() {
+    use w2g_core::config_profiles::InferenceDevice;
+    use w2g_sync::ports::{FaceAnalysis, FacePolicy};
+
+    struct FixtureAnalyzer;
+    impl FaceAnalyzer for FixtureAnalyzer {
+        fn analyze_rgb(&self, _: &[u8], _: u32, _: u32, _: FacePolicy) -> FaceAnalysis {
+            FaceAnalysis::default()
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let runner = make_test_runner(dir.path());
+    let mut settings = Settings {
+        yunet_model_path: dir.path().join("offline-model.onnx"),
+        ..Settings::default()
+    };
+    let detector: Arc<dyn FaceAnalyzer> = Arc::new(FixtureAnalyzer);
+    *w2g_core::lock_mutex(&runner.cached_face_filter) = Some(CachedFaceFilter {
+        model_path: settings.yunet_model_path.clone(),
+        device: InferenceDevice::Auto,
+        filter: Arc::clone(&detector),
+    });
+    let cached = runner
+        .get_or_build_face_filter(&settings, |_, _| unreachable!("cache hit"))
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&cached, &detector));
+    settings.runtime.inference_device = InferenceDevice::Cpu;
+    let result = runner.get_or_build_face_filter(&settings, |_, _| {
+        Err(w2g_sync::sync_run::FaceFilterError::DownloadFailed(
+            "fixture: rebuild".to_owned(),
+        ))
+    });
+    assert!(result.is_err_and(|error| error.to_string().contains("fixture: rebuild")));
+}
+
+#[test]
 fn changed_sources_block_a_reviewed_sync_before_a_worker_starts() {
     let dir = TempDir::new().unwrap();
     let runner = make_test_runner(dir.path());

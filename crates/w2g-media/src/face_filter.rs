@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::io::Write;
 use std::path::Path;
 
-use w2g_core::config_profiles::ScreeningConfig;
+use w2g_core::config_profiles::{InferenceDevice, ScreeningConfig};
 use w2g_core::logging::{LogFieldValue, log_warn};
 use w2g_core::models::NormalizedFaceBox;
 
@@ -331,13 +331,20 @@ impl<D: YunetDetector> std::fmt::Debug for ClearFaceFilter<D> {
 }
 
 impl ClearFaceFilter<OrtYunetDetector> {
-    /// Build a `ClearFaceFilter` backed by ONNX Runtime (`ort` + `DirectML` GPU with CPU fallback),
+    /// Report the configured session backend, including a switch to CPU after a device failure.
+    #[must_use]
+    pub fn backend(&self) -> YunetBackend {
+        self.detector.backend()
+    }
+
+    /// Build a `ClearFaceFilter` backed by ONNX Runtime with a processor preference and CPU fallback,
     /// invoking `download` if `model_path` is missing.
     ///
     /// # Errors
     /// Returns [`FaceFilterError`] if downloading, verifying, or loading the model fails.
     pub fn with_model_path_and_downloader<F>(
         model_path: &Path,
+        preference: &InferenceDevice,
         face_confidence_threshold: f32,
         min_face_ratio: f64,
         solo_only: bool,
@@ -347,7 +354,8 @@ impl ClearFaceFilter<OrtYunetDetector> {
     where
         F: FnOnce(&str, &mut dyn Write) -> Result<(), FaceFilterError>,
     {
-        let detector = OrtYunetDetector::from_path_with_downloader(model_path, download)?;
+        let detector =
+            OrtYunetDetector::from_path_with_downloader(model_path, preference, download)?;
         Ok(Self::with_detector(
             detector,
             face_confidence_threshold,

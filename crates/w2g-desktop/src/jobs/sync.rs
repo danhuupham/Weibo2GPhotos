@@ -223,6 +223,7 @@ impl JobRunner {
         let built = build_face_filter(settings, download)?;
         *guard = Some(CachedFaceFilter {
             model_path: settings.yunet_model_path.clone(),
+            device: settings.runtime.inference_device.clone(),
             filter: Arc::clone(&built),
         });
         Ok(Some(built))
