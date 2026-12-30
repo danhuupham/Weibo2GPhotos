@@ -91,15 +91,15 @@ impl WeiboClient {
         let Some(session) = &self.keyring_session else {
             return Ok(false);
         };
-        if self.weibo_base_url != DEFAULT_WEIBO_BASE_URL {
-            return Ok(false);
-        }
         let mut state = w2g_core::lock_mutex(&self.personal_recovery);
         if self.stop_event.as_ref().is_some_and(StopEvent::is_set) {
             return Err(WeiboError::aborted("Session recovery canceled"));
         }
         if state.generation != gen_before || self.login_id() != login_before {
             return Ok(true);
+        }
+        if self.weibo_base_url != DEFAULT_WEIBO_BASE_URL {
+            return Ok(false);
         }
         if session.adopt_rotation(&self.cookie_jar, self.stop_event.as_ref()) {
             state.generation = state.generation.wrapping_add(1);
@@ -202,20 +202,20 @@ impl WeiboClient {
         let Some(session) = &self.keyring_session else {
             return Ok(());
         };
-        if self.weibo_base_url != DEFAULT_WEIBO_BASE_URL || session.login_id() != Some(confirmed) {
-            return Ok(());
+        if session.login_id() != Some(confirmed) {
+            return Err(WeiboError::login_required(
+                "Weibo session changed during the personal feed request",
+            ));
         }
         let saved = session.saved_credential();
         if let Some(expected) = stored_session(&saved)?.uid {
             if expected != uid {
-                return Err(Self::with_cookie_hint(
-                    Some(confirmed),
-                    WeiboError::login_required(
-                        "Weibo returned a different account for the personal feed",
-                    ),
+                return Err(WeiboError::login_required(
+                    "Weibo returned a different account for the personal feed",
                 ));
             }
-        } else if saved.source == CredentialSource::Keyring
+        } else if self.weibo_base_url == DEFAULT_WEIBO_BASE_URL
+            && saved.source == CredentialSource::Keyring
             && self
                 .cookie_jar
                 .store_guard()

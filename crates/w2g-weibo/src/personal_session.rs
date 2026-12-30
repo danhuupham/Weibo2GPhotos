@@ -115,7 +115,8 @@ impl StoredSession {
     }
 
     fn serialize_entry(&self) -> Result<String, WeiboError> {
-        if self.uid.is_some() {
+        // A companion refresh can precede the first authenticated feed read.
+        if self.uid.is_some() || self.rotation.is_some() {
             serde_json::to_string(self)
         } else {
             serde_json::to_string(&self.cookies)
@@ -181,11 +182,13 @@ pub(crate) fn stored_session(resolved: &ResolvedCredential) -> Result<StoredSess
         let mut session = if raw.starts_with('[') {
             StoredSession::new(serde_json::from_str(raw).map_err(|_| invalid())?, None)
         } else {
-            let bound: StoredSession = serde_json::from_str(raw).map_err(|_| invalid())?;
-            if !bound.uid.as_deref().is_some_and(is_valid_account_uid) {
-                return Err(invalid());
+            let entry: StoredSession = serde_json::from_str(raw).map_err(|_| invalid())?;
+            match entry.uid.as_deref() {
+                Some(uid) if is_valid_account_uid(uid) => {}
+                None if entry.rotation.is_some_and(|r| r.since < r.at) => {}
+                _ => return Err(invalid()),
             }
-            bound
+            entry
         };
         let cookies = &mut session.cookies;
         if cookies.iter().any(|c| {
@@ -196,16 +199,18 @@ pub(crate) fn stored_session(resolved: &ResolvedCredential) -> Result<StoredSess
         }) {
             return Err(invalid());
         }
-        let usable = |cookies: &[StorageCookie]| {
-            cookies.iter().any(is_desktop_sub_cookie)
-                || (resolved.source == CredentialSource::Keyring && sso_anchor(cookies).is_some())
+        let has_sso = |cookies: &[StorageCookie]| {
+            resolved.source == CredentialSource::Keyring && sso_anchor(cookies).is_some()
         };
-        if !usable(cookies) || cookies.iter().filter(|c| is_desktop_sub_cookie(c)).count() > 1 {
+        let desktop_count = cookies.iter().filter(|c| is_desktop_sub_cookie(c)).count();
+        if desktop_count > 1 || (desktop_count == 0 && !has_sso(cookies)) {
             return Err(invalid());
         }
         let now = current_epoch_seconds();
         cookies.retain(|c| c.expires.is_none_or(|exp| exp > now));
-        if !usable(cookies) {
+        // SSO alone cannot establish which account a legacy desktop login belonged to.
+        let can_restore = session.uid.is_some() && has_sso(cookies);
+        if !can_restore && !cookies.iter().any(is_desktop_sub_cookie) {
             return Err(WeiboError::LoginRequired {
                 message: "WEIBO_COOKIE expired. Sign in to Weibo and copy a fresh cookie."
                     .to_owned(),
@@ -301,10 +306,10 @@ impl KeyringSession {
         jar: &WeiboCookieJar,
         url: &Url,
         headers: &HeaderMap,
-        payload: &serde_json::Value,
+        ok: Option<i64>,
     ) {
         if !headers.contains_key(SET_COOKIE)
-            || payload.get("ok").and_then(serde_json::Value::as_i64) != Some(1)
+            || ok != Some(1)
             || url.scheme() != "https"
             || url.host_str() != Some("weibo.com")
             || url.port().is_some()
@@ -354,7 +359,8 @@ impl KeyringSession {
         let Some(rotation) = next.rotation else {
             return false;
         };
-        if rotation.since > revision
+        if next.uid.is_none()
+            || rotation.since > revision
             || rotation.at != current.revision()
             || !next.cookies.iter().any(is_desktop_sub_cookie)
             || stored_session(&state.credential)
@@ -548,7 +554,6 @@ pub(crate) fn persistent_updates(
 #[cfg(test)]
 mod tests {
     use reqwest::cookie::CookieStore as _;
-    use serde_json::json;
     use w2g_core::credentials::MemoryCredentialStore;
 
     use super::*;
@@ -583,7 +588,7 @@ mod tests {
             headers.append(SET_COOKIE, value.parse().unwrap());
         }
         jar.set_cookies(&mut headers.get_all(SET_COOKIE).iter(), &url);
-        session.record(jar, &url, &headers, &json!({"ok": ok}));
+        session.record(jar, &url, &headers, Some(ok));
     }
 
     #[test]
@@ -792,10 +797,29 @@ mod tests {
         ])
         .unwrap();
 
-        // Keyring sessions retain unexpired SSO cookies so WeiboClient can silently restore SUB.
-        let keyring_cookies = personal_cookies(&ResolvedCredential {
+        // An older cookie array cannot prove the original account once the desktop SUB expires.
+        let unbound = ResolvedCredential {
             source: CredentialSource::Keyring,
             value: Some(stored.clone()),
+        };
+        assert!(matches!(
+            personal_cookies(&unbound),
+            Err(WeiboError::LoginRequired { expired: true, .. })
+        ));
+        let sso_only = ResolvedCredential {
+            source: CredentialSource::Keyring,
+            value: Some(
+                r#"[{"name":"SRT","value":"sso-only","domain":"passport.weibo.com"}]"#.into(),
+            ),
+        };
+        assert!(matches!(
+            personal_cookies(&sso_only),
+            Err(WeiboError::LoginRequired { expired: true, .. })
+        ));
+        let bound = format!(r#"{{"uid":"42","cookies":{stored}}}"#);
+        let keyring_cookies = personal_cookies(&ResolvedCredential {
+            source: CredentialSource::Keyring,
+            value: Some(bound.clone()),
         })
         .unwrap();
         assert!(!keyring_cookies.iter().any(is_desktop_sub_cookie));
@@ -805,7 +829,7 @@ mod tests {
         // Read-only credential files cannot write back rotated SUB tokens, so expired SUB stays fatal.
         let file_err = personal_cookies(&ResolvedCredential {
             source: CredentialSource::CredentialFile,
-            value: Some(stored),
+            value: Some(bound),
         })
         .unwrap_err();
         assert!(matches!(

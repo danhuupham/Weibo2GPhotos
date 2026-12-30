@@ -430,19 +430,27 @@ mod tests {
     }
 
     #[test]
-    fn multidomain_sso_status_deduplicates_cookie_names_and_stays_configured_when_recoverable() {
+    fn expired_desktop_sub_needs_a_verified_uid_for_sso_readiness() {
         let dir = tempfile::tempdir().unwrap();
-        let future = (w2g_core::datetime::now_unix_seconds() + 30 * 86_400).to_string();
-        let credential = ResolvedCredential {
-            source: CredentialSource::Keyring,
-            value: Some(format!(
-                r#"[{{"name":"SUB","value":"expired_sub","domain":".weibo.com","expires":1}},{{"name":"SUBP","value":"0033subp","domain":".weibo.com","expires":{future}}},{{"name":"SRT","value":"srt_tok","domain":".passport.weibo.com","expires":{future}}},{{"name":"SUB","value":"sina_sub","domain":".sina.com.cn","expires":{future}}}]"#
-            )),
-        };
-        let (status, detail, _) = format_weibo_status(&credential, dir.path());
-        assert_eq!(status, ConnectionStatus::Configured);
+        let probe = AuthProbe::new(dir.path().to_owned());
+        let store = probe.credential_store();
+        let key = CredentialKey::WeiboCookie;
+        let cookies = r#"[{"name":"SUB","value":"expired_sub","domain":".weibo.com","expires":1},{"name":"SUBP","value":"0033subp","domain":".weibo.com"},{"name":"SRT","value":"srt_tok","domain":".passport.weibo.com"},{"name":"SUB","value":"sina_sub","domain":".sina.com.cn"}]"#;
+        store.set(key, cookies).unwrap();
+        let expired = probe.check_cached();
+        assert_eq!(expired.weibo_status, ConnectionStatus::Expired);
+        assert!(!expired.weibo_ok && !expired.weibo_personal);
+        assert!(expired.weibo_keyring_configured);
+        assert!(!expired.weibo_detail.contains("srt_tok"));
+
+        let bound = format!(r#"{{"uid":"42","cookies":{cookies}}}"#);
+        store.set(key, &bound).unwrap();
+        probe.invalidate();
+        let ready = probe.check_cached();
+        assert_eq!(ready.weibo_status, ConnectionStatus::Configured);
+        assert!(ready.weibo_ok && ready.weibo_personal);
         assert_eq!(
-            detail,
+            ready.weibo_detail,
             "Personal cookie configured (SUB, SUBP, SRT). Checked locally."
         );
     }

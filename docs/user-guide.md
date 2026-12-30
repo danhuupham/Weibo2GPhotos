@@ -53,7 +53,7 @@ to open **Accounts**. Opening Accounts sends no requests to either service.
 | **Configured** | The personal cookie or Google Photos credentials passed local checks. The service can still ask you to sign in. |
 | **Missing** | No Google Photos credentials are configured. |
 | **Invalid Cookie** or **Invalid** | Check the Weibo cookie format or the required Google Photos fields. |
-| **Expired** | The saved Weibo login has passed its known expiry time. |
+| **Expired** | The saved Weibo login has expired and cannot be restored automatically. Sign in again with QR. |
 | **Login Required** | A service rejected the current login. [Replace the Weibo cookie](#weibo-asks-me-to-sign-in-again) or update the Google Photos credentials. |
 | **Read Error** | The app could not read the credential. Check the Windows keyring or Linux file permissions. |
 

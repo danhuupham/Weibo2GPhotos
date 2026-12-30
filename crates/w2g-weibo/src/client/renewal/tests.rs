@@ -254,12 +254,11 @@ fn a_newer_passive_rotation_wins_while_verifying_the_home_response() {
         client
             .cookie_jar
             .set_cookies(&mut headers.get_all(SET_COOKIE).iter(), url);
-        client.keyring_session.as_ref().unwrap().record(
-            &client.cookie_jar,
-            url,
-            &headers,
-            &serde_json::json!({"ok": 1}),
-        );
+        client
+            .keyring_session
+            .as_ref()
+            .unwrap()
+            .record(&client.cookie_jar, url, &headers, Some(1));
         Ok(response(GROUPS, &[]))
     })
     .unwrap();
@@ -760,16 +759,135 @@ fn final_groups_rotation_requires_its_own_proof_and_never_discards_a_read() {
 }
 
 #[test]
+fn get_feed_groups_rechecks_the_login_after_a_guest_response() {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::feed::GUEST_TEMPLATE_UID;
+
+    for outcome in ["personal", "guest", "other", "unknown"] {
+        let (first, store, _) = fixture(&format!("SUB=before-{outcome}"));
+        let reader = Arc::new(OnceLock::<WeiboClient>::new());
+        let during_request = Arc::clone(&reader);
+        let calls = AtomicUsize::new(0);
+        let server = MockHttpServer::with_handler(move |_| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                // Another read finishes adopting a verified sibling rotation while this GET is in flight.
+                let client = during_request.get().unwrap();
+                assert!(
+                    client
+                        .keyring_session
+                        .as_ref()
+                        .unwrap()
+                        .adopt_rotation(&client.cookie_jar, None)
+                );
+                return MockResponse::json(
+                    json!({"ok":1,"groups":[{"gid":"123","uid":GUEST_TEMPLATE_UID}]}),
+                );
+            }
+            let group = match outcome {
+                "personal" => json!({"gid":"110001000000042","uid":"42"}),
+                "guest" => json!({"gid":"123","list_id":format!("11000{GUEST_TEMPLATE_UID}")}),
+                "other" => json!({"gid":"110001000000043","uid":"43"}),
+                _ => json!({"gid":"110001000000042"}),
+            };
+            MockResponse::json(json!({"ok":1,"groups":[group]}))
+        });
+        reader
+            .set(
+                WeiboClient::builder()
+                    .credential_store(Arc::clone(&store))
+                    .base_urls(server.base_url(), server.base_url())
+                    .build()
+                    .unwrap(),
+            )
+            .unwrap();
+        let reader = reader.get().unwrap();
+        let sub = format!("after-{outcome}");
+        attempt(&first, &Mutex::new(None), Instant::now(), |url, _| {
+            Ok(match url.as_str() {
+                DESKTOP_HOME_URL => response(
+                    "<html></html>",
+                    &[&format!("SUB={sub}; Path=/; Max-Age=600")],
+                ),
+                GROUPS_URL => response(GROUPS, &[]),
+                _ => panic!("unexpected renewal request"),
+            })
+        })
+        .unwrap();
+        let rotated = store.get(KEY).unwrap();
+        let result = reader.get_feed_groups();
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2, "{outcome}");
+        assert!(
+            requests
+                .iter()
+                .all(|r| r.method == "GET" && r.path == "/ajax/feed/allGroups")
+        );
+        let login = KEY.login_id(&sub);
+        assert_eq!(reader.login_id(), Some(login));
+        if outcome == "personal" {
+            assert_eq!(personal_group_uid(&result.unwrap()), Some("42"));
+            assert!(!login.is_rejected());
+        } else {
+            assert!(result.unwrap_err().is_login_required());
+            assert!(login.is_rejected());
+            login.set_rejected(false);
+        }
+        assert_eq!(store.get(KEY).unwrap(), rotated);
+    }
+}
+
+#[test]
 fn stale_client_adopts_only_a_verified_sibling_rotation() {
-    let (first, store, _) = fixture("SUB=shared-old; WBPSESS=obsolete; XSRF-TOKEN=old");
+    let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
+    let legacy = r#"[{"name":"SUB","value":"shared-old","domain":".weibo.com"},{"name":"WBPSESS","value":"obsolete","domain":".weibo.com"},{"name":"XSRF-TOKEN","value":"old","domain":".weibo.com"}]"#;
+    store.set(KEY, legacy).unwrap();
     let build = || {
         WeiboClient::builder()
             .credential_store(Arc::clone(&store))
             .build()
             .unwrap()
     };
+    let first = build();
     let sibling = build();
     let stale = build();
+    let url = Url::parse(GROUPS_URL).unwrap();
+    let (headers, _) = response(
+        GROUPS,
+        &[
+            "SUBP=refreshed; Path=/; Max-Age=600",
+            "SUB=unverified; Path=/; Max-Age=600",
+        ],
+    );
+    first
+        .cookie_jar
+        .set_cookies(&mut headers.get_all(SET_COOKIE).iter(), &url);
+    first
+        .keyring_session
+        .as_ref()
+        .unwrap()
+        .record(&first.cookie_jar, &url, &headers, Some(1));
+    let passive = stored_session(&first.saved_weibo_credential().unwrap()).unwrap();
+    assert!(passive.uid.is_none());
+    assert!(passive.cookies.iter().any(|c| c.value == "refreshed"));
+    assert_eq!(first.login_id(), Some(KEY.login_id("shared-old")));
+    assert!(
+        !stale
+            .keyring_session
+            .as_ref()
+            .unwrap()
+            .adopt_rotation(&stale.cookie_jar, None)
+    );
+    assert_eq!(
+        stale.saved_weibo_credential().unwrap().value.as_deref(),
+        Some(legacy)
+    );
+    // Reload so lineage must survive serialization, not just the original client.
+    let first = build();
+    first
+        .confirm_feed_account(first.login_id().unwrap(), "42")
+        .unwrap();
     attempt(&first, &Mutex::new(None), Instant::now(), |url, _| {
         Ok(match url.as_str() {
             DESKTOP_HOME_URL => response(
@@ -827,6 +945,13 @@ fn stale_client_adopts_only_a_verified_sibling_rotation() {
         assert_eq!(request.header("x-xsrf-token"), Some(token));
     }
     assert_eq!(sibling.login_id(), Some(KEY.login_id("shared-new")));
+    assert!(
+        sibling
+            .cookie_jar
+            .snapshot()
+            .iter()
+            .any(|c| c.value == "refreshed")
+    );
     assert!(
         !sibling
             .cookie_jar

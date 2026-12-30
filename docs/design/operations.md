@@ -83,14 +83,17 @@ Mode variants and error types in
   `WeiboError::LoginRequired` on a login challenge.
 
 Both modes recognize HTTP 401/403, `ok: -100` and `Sina Visitor System` HTML.
-Personal mode also treats login redirects as `WeiboError::LoginRequired`.
+Personal mode also treats login redirects and the known guest timeline in an
+`allGroups` response as `WeiboError::LoginRequired`, even with `ok: 1`. The
+single retry must identify the same personal account before Watch can use it.
 Callers check this error with `WeiboError::is_login_required`.
 
 #### Personal cookie updates
 
 Studio and `auth status` show **Configured** for a personal cookie that passes
-local checks and **Expired** when the stored login has a known past expiry. If
-Weibo challenges the session, Studio shows **Login Required** and directs the
+local checks. An expired desktop `SUB` is **Expired** unless a verified UID
+and an unexpired SSO cookie allow keyring recovery. If Weibo challenges the
+session, Studio shows **Login Required** and directs the
 user to [replace the cookie](../user-guide.md#weibo-asks-me-to-sign-in-again).
 
 The [credential module](../../crates/w2g-core/src/credentials.rs) tracks
@@ -132,8 +135,9 @@ in the keyring. Clear keeps the revision even when no login exists. A pending QR
 sign-in checks both the revision and stored value under the lock; a newer Clear
 or replacement in either Studio or the CLI wins. A client records the keyring
 revision it loaded. Automatic writes carry the first and current revisions of
-that login so another client can adopt the complete verified cookie set after a
-challenge. A manual sign-in starts a new sequence; Clear or restoring an older
+that login, including companion updates before the first UID confirmation.
+Another client can adopt the session after a challenge only once its UID has
+been verified. A manual sign-in starts a new sequence; Clear or restoring an older
 entry breaks the sequence.
 
 **Active SSO renewal and 7-day auto-recovery (Windows keyring only).** Weibo

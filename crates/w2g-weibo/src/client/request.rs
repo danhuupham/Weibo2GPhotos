@@ -61,19 +61,38 @@ impl WeiboClient {
         endpoint: &str,
     ) -> Result<Value, WeiboError> {
         self.execute_visitor_request(|| {
-            let resp =
-                self.send_get_with_headers(url, query, referer, None, with_xsrf, endpoint)?;
-            self.json_response(resp, endpoint)
+            self.get_json_once(url, query, referer, with_xsrf, endpoint, Ok)
         })
     }
 
-    fn json_response(&self, mut resp: Response, endpoint: &str) -> Result<Value, WeiboError> {
+    /// Validate the response inside the read's retry budget, before persisting its cookies.
+    pub(crate) fn get_json_once<T>(
+        &self,
+        url: &str,
+        query: &[(&str, &str)],
+        referer: Option<&str>,
+        with_xsrf: bool,
+        endpoint: &str,
+        parse: impl FnOnce(Value) -> Result<T, WeiboError>,
+    ) -> Result<T, WeiboError> {
+        let resp = self.send_get_with_headers(url, query, referer, None, with_xsrf, endpoint)?;
+        self.json_response(resp, endpoint, parse)
+    }
+
+    fn json_response<T>(
+        &self,
+        mut resp: Response,
+        endpoint: &str,
+        parse: impl FnOnce(Value) -> Result<T, WeiboError>,
+    ) -> Result<T, WeiboError> {
         let body = handle_response(&mut resp, endpoint)?;
         let payload = decode_json_body(&body, endpoint)?;
+        let ok = payload["ok"].as_i64();
+        let result = parse(payload)?;
         if let Some(session) = &self.keyring_session {
-            session.record(&self.cookie_jar, resp.url(), resp.headers(), &payload);
+            session.record(&self.cookie_jar, resp.url(), resp.headers(), ok);
         }
-        Ok(payload)
+        Ok(result)
     }
 
     fn wait_for_request(&self) -> Result<(), WeiboError> {
@@ -189,7 +208,7 @@ impl WeiboClient {
             let err = redirect_error(resp.headers(), resp.url(), endpoint);
             return Err(Self::with_cookie_hint(login, err));
         }
-        self.json_response(resp, endpoint)
+        self.json_response(resp, endpoint, Ok)
             .map_err(|err| Self::with_cookie_hint(login, err))
     }
 

@@ -443,6 +443,9 @@ fn personal_weibo_cookie_sends_sub_and_propagates_fatal_login_required() {
         MockResponse::status(503, "Service Unavailable"),
         MockResponse::json(json!({"ok": 1, "data": {"list": []}})),
         MockResponse::json(json!({"ok": 1, "groups": []})),
+        MockResponse::json(json!({"ok": 1, "groups": [{
+            "gid": format!("11000{}", w2g_weibo::feed::GUEST_TEMPLATE_UID)
+        }]})),
         MockResponse::json(json!({"ok": 1, "groups": [{"gid": "123", "uid": "42"}]})),
     ]);
 
@@ -487,9 +490,14 @@ fn personal_weibo_cookie_sends_sub_and_propagates_fatal_login_required() {
     );
     client.get_feed_groups().unwrap();
     assert!(login.is_rejected(), "Empty groups cannot confirm a login");
+    assert!(client.get_feed_groups().unwrap_err().is_login_required());
+    assert!(
+        login.is_rejected(),
+        "A guest timeline cannot confirm a login"
+    );
     client.get_feed_groups().unwrap();
     assert!(!login.is_rejected());
-    assert_eq!(api_server.requests().len(), 6);
+    assert_eq!(api_server.requests().len(), 7);
     assert_eq!(unused_gen.requests().len(), 0);
 }
 

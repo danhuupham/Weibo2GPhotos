@@ -184,7 +184,7 @@ impl WeiboClient {
         }
     }
 
-    pub(super) fn execute_visitor_request<T>(
+    pub(crate) fn execute_visitor_request<T>(
         &self,
         mut op: impl FnMut() -> Result<T, WeiboError>,
     ) -> Result<T, WeiboError> {

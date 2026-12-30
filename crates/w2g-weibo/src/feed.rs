@@ -88,7 +88,8 @@ fn collect_groups_recursive(
     }
 }
 
-/// Parse an `ajax/feed/allGroups` JSON response into deduplicated [`FeedGroup`] entries.
+/// Parse `ajax/feed/allGroups` into deduplicated [`FeedGroup`] entries.
+/// The known guest template is a login challenge, even when the response says `ok: 1`.
 pub fn parse_all_groups_response(payload: &Value) -> Result<Vec<FeedGroup>, WeiboError> {
     let Some(obj) = payload.as_object() else {
         return Err(WeiboError::network(
@@ -111,6 +112,14 @@ pub fn parse_all_groups_response(payload: &Value) -> Result<Vec<FeedGroup>, Weib
     let mut groups = Vec::new();
     let mut seen = HashSet::new();
     collect_groups_recursive(root, &mut seen, &mut groups);
+    // Weibo can return an apparently successful latest timeline for a guest.
+    if groups.iter().any(|g| {
+        g.uid.as_deref() == Some(GUEST_TEMPLATE_UID)
+            || g.gid.ends_with(GUEST_TEMPLATE_UID)
+            || g.list_id.ends_with(GUEST_TEMPLATE_UID)
+    }) {
+        return Err(WeiboError::login_required("Weibo returned the guest feed"));
+    }
     Ok(groups)
 }
 
@@ -137,12 +146,7 @@ pub fn select_latest_weibo_group(groups: &[FeedGroup]) -> Option<&FeedGroup> {
 pub(crate) fn personal_group_uid(groups: &[FeedGroup]) -> Option<&str> {
     let mut uids = groups.iter().filter_map(|g| g.uid.as_deref());
     let uid = uids.next()?;
-    (is_valid_account_uid(uid)
-        && uids.all(|other| other == uid)
-        && !groups.iter().any(|g| {
-            g.gid.ends_with(GUEST_TEMPLATE_UID) || g.list_id.ends_with(GUEST_TEMPLATE_UID)
-        }))
-    .then_some(uid)
+    (is_valid_account_uid(uid) && uids.all(|other| other == uid)).then_some(uid)
 }
 
 fn status_has_photos(obj: &Map<String, Value>) -> bool {
@@ -289,22 +293,38 @@ impl WeiboClient {
         if self.is_visitor_mode() {
             return Err(WeiboError::login_required(FEED_LOGIN_REQUIRED_MSG));
         }
-        let login = self.login_id();
         let url = format!("{}/ajax/feed/allGroups", self.weibo_base_url());
         let referer = format!("{}/mygroups", self.weibo_base_url());
-        let payload = self.get_json(
-            &url,
-            &[("is_new_segment", "1"), ("fetch_hot", "1")],
-            Some(&referer),
-            "allGroups",
-        )?;
-        // Public pages can succeed without a login. The personal feed requires one.
-        let groups = parse_all_groups_response(&payload)?;
-        if let Some(id) = login
-            && payload["ok"].as_i64() == Some(1)
-            && let Some(uid) = personal_group_uid(&groups)
-        {
-            self.confirm_feed_account(id, uid)?;
+        let mut attempted = false;
+        let (groups, renew) = self.execute_visitor_request(|| {
+            let login = self.login_id();
+            let retry = std::mem::replace(&mut attempted, true);
+            self.get_json_once(
+                &url,
+                &[("is_new_segment", "1"), ("fetch_hot", "1")],
+                Some(&referer),
+                false,
+                "allGroups",
+                |payload| {
+                    let groups = parse_all_groups_response(&payload)?;
+                    if let Some(id) = login
+                        && payload["ok"].as_i64() == Some(1)
+                        && let Some(uid) = personal_group_uid(&groups)
+                    {
+                        self.confirm_feed_account(id, uid)?;
+                        // The retry already used a verified rotation; don't start another one.
+                        return Ok((groups, (!retry).then_some(id)));
+                    }
+                    if retry {
+                        return Err(WeiboError::login_required(
+                            "Could not verify the restored personal feed",
+                        ));
+                    }
+                    Ok((groups, None))
+                },
+            )
+        })?;
+        if let Some(id) = renew {
             id.set_rejected(false);
             self.renew_personal_session(id)?;
         }
