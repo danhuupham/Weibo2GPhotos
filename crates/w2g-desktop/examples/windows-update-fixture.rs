@@ -18,7 +18,10 @@ fn main() -> std::process::ExitCode {
     match fixture::run(&args) {
         Ok(result) => result,
         Err(error) => {
-            eprintln!("Native update fixture failed: {error}");
+            eprintln!(
+                "Native update fixture failed: {}",
+                fixture::safe_error(&*error)
+            );
             ExitCode::FAILURE
         }
     }
@@ -28,6 +31,7 @@ fn main() -> std::process::ExitCode {
 mod fixture {
     use std::error::Error;
     use std::ffi::{OsStr, OsString};
+    use std::fmt;
     use std::fs::{self, File, OpenOptions};
     use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
     use std::net::TcpListener;
@@ -70,13 +74,60 @@ mod fixture {
         PathBuf::from(name)
     }
 
+    #[derive(Debug)]
+    enum FixtureError {
+        Assertion(&'static str),
+        Timeout(&'static str),
+        Cases(Vec<&'static str>),
+    }
+
+    impl fmt::Display for FixtureError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::Assertion(message) => f.write_str(message),
+                Self::Timeout(label) => write!(
+                    f,
+                    "timeout waiting for {label}; Windows prompts are not bypassed"
+                ),
+                Self::Cases(cases) => write!(
+                    f,
+                    "{} fixture cases failed: {}",
+                    cases.len(),
+                    cases.join(", ")
+                ),
+            }
+        }
+    }
+
+    impl Error for FixtureError {}
+
+    // Only controlled fixture labels and numerical OS errors go to CI output.
+    // Other errors may carry a temp path or a lock's holder metadata.
+    pub(super) fn safe_error(error: &(dyn Error + 'static)) -> String {
+        if let Some(error) = error.downcast_ref::<FixtureError>() {
+            error.to_string()
+        } else if let Some(error) = error.downcast_ref::<std::io::Error>() {
+            format!(
+                "I/O error {:?} (OS code {:?})",
+                error.kind(),
+                error.raw_os_error()
+            )
+        } else {
+            "unexpected fixture error (details omitted)".into()
+        }
+    }
+
     fn require(test: bool, error: &'static str) -> Result<()> {
-        if test { Ok(()) } else { Err(error.into()) }
+        if test {
+            Ok(())
+        } else {
+            Err(FixtureError::Assertion(error).into())
+        }
     }
 
     fn wait<T>(
         limit: Duration,
-        label: &str,
+        label: &'static str,
         mut ready: impl FnMut() -> Result<Option<T>>,
     ) -> Result<T> {
         let start = Instant::now();
@@ -85,10 +136,7 @@ mod fixture {
                 return Ok(value);
             }
             if start.elapsed() >= limit {
-                return Err(format!(
-                    "timeout waiting for {label}; Windows prompts are not bypassed"
-                )
-                .into());
+                return Err(FixtureError::Timeout(label).into());
             }
             thread::sleep(Duration::from_millis(50));
         }
@@ -98,6 +146,7 @@ mod fixture {
         let exe = std::env::current_exe()?;
         if exe.file_name() != Some(OsStr::new(APP)) {
             require(args.len() == 1, "fixture controller takes no inputs")?;
+            let mut failures = Vec::new();
             for case in [
                 "wrong-digest",
                 "missing-zone",
@@ -109,17 +158,30 @@ mod fixture {
                 "early-exit",
                 "success",
             ] {
-                check(case)?;
-                println!("Windows update fixture: {case} passed");
+                match check(case) {
+                    Ok(()) => println!("Windows update fixture: {case} passed"),
+                    Err(error) => {
+                        eprintln!(
+                            "Windows update fixture: {case} failed: {}",
+                            safe_error(&*error)
+                        );
+                        failures.push(case);
+                    }
+                }
+            }
+            if !failures.is_empty() {
+                return Err(FixtureError::Cases(failures).into());
             }
             return Ok(ExitCode::SUCCESS);
         }
 
-        let root = exe.parent().ok_or("missing fixture directory")?;
+        let root = exe
+            .parent()
+            .ok_or(FixtureError::Assertion("missing fixture directory"))?;
         let home = root.join(HOME);
         let parent = root
             .parent()
-            .ok_or("missing temp directory")?
+            .ok_or(FixtureError::Assertion("missing temp directory"))?
             .canonicalize()?;
         require(
             parent == std::env::temp_dir().canonicalize()?,
@@ -205,7 +267,10 @@ mod fixture {
         }
         let arm = arm_update_handoff(stage, staged.metadata()?.len(), trusted, &home, &db);
         if case == "busy" {
-            let error = arm.expect_err("busy fixture should not arm");
+            let error = match arm {
+                Err(error) => error,
+                Ok(()) => return Err(FixtureError::Assertion("busy fixture should not arm").into()),
+            };
             require(
                 error.kind() == ErrorKind::WouldBlock,
                 "did not reach busy helper handshake",
@@ -243,6 +308,143 @@ mod fixture {
         Ok(ExitCode::SUCCESS) // normal exit, not taskkill
     }
 
+    // On failure, show the observed state before deleting the disposable
+    // directory. Do not print file names/paths, arbitrary receipt text, or hashes.
+    struct FailureEvidence<'a> {
+        case: &'a str,
+        root: &'a Path,
+        old_hash: [u8; 32],
+        new_hash: [u8; 32],
+        passed: bool,
+    }
+
+    impl FailureEvidence<'_> {
+        fn identity(&self, path: &Path) -> &'static str {
+            match digest(path) {
+                Ok(hash) if hash == self.old_hash => "original",
+                Ok(hash) if hash == self.new_hash => "candidate",
+                Ok(_) => "other",
+                Err(_) if matches!(path.try_exists(), Ok(false)) => "missing",
+                Err(_) => "unreadable",
+            }
+        }
+
+        fn receipt(path: &Path) -> &'static str {
+            const OUTCOMES: &[&str] = &[
+                "restarted",
+                "parent-still-running",
+                "installation-changed",
+                "not-installed",
+                "previous-restored",
+                "restart-unconfirmed",
+                "recovery-required",
+            ];
+            let file = match File::open(path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == ErrorKind::NotFound => return "missing",
+                Err(_) => return "unreadable",
+            };
+            let mut text = String::new();
+            if file.take(128).read_to_string(&mut text).is_err() {
+                return "unreadable";
+            }
+            OUTCOMES
+                .iter()
+                .copied()
+                .find(|code| *code == text.trim())
+                .unwrap_or("unrecognized")
+        }
+        fn report_diagnostics(&self, path: &Path) {
+            const EVENTS: &[&str] = &[
+                "commit-refused-permissions-changed",
+                "restart-shell-unconfirmed-timeout",
+                "restart-ready",
+                "restart-unconfirmed",
+                "restart-shell-no-process",
+                "restore-refused-installed-changed",
+                "restore-refused-copy-changed",
+            ];
+            const PHASES: &[&str] = &[
+                "commit-permissions",
+                "commit-rename",
+                "commit-verify-installed",
+                "restart-working-directory",
+                "restart-shell-thread",
+                "restart-shell-open",
+                "restart-wait-ready",
+                "restore-open-installed",
+                "restore-hash-installed",
+                "restore-copy",
+                "restore-open-copy",
+                "restore-hash-copy",
+                "restore-copy-permissions",
+                "restore-target-permissions",
+                "restore-rename",
+            ];
+            let Ok(file) = File::open(path) else {
+                return;
+            };
+            let mut text = String::new();
+            if file.take(4097).read_to_string(&mut text).is_err() || text.len() > 4096 {
+                eprintln!(
+                    "Windows update diagnostics ({}): unreadable or too large",
+                    self.case
+                );
+                return;
+            }
+            for line in text.lines() {
+                let event = EVENTS.iter().copied().find(|label| *label == line);
+                if let Some(event) = event {
+                    eprintln!("Windows update diagnostics ({}): {event}", self.case);
+                } else if let Some((label, value)) = line.split_once(": ")
+                    && let Some(phase) = PHASES.iter().copied().find(|phase| *phase == label)
+                {
+                    match value {
+                        "ok" => {
+                            eprintln!("Windows update diagnostics ({}): {phase}: ok", self.case)
+                        }
+                        "rejected" => eprintln!(
+                            "Windows update diagnostics ({}): {phase}: rejected",
+                            self.case
+                        ),
+                        _ => {
+                            if let Some(code) = value
+                                .strip_prefix("win32=")
+                                .and_then(|n| n.parse::<i32>().ok())
+                            {
+                                eprintln!(
+                                    "Windows update diagnostics ({}): {phase}: win32={code}",
+                                    self.case
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for FailureEvidence<'_> {
+        fn drop(&mut self) {
+            if self.passed {
+                return;
+            }
+            let stage = self.root.join(STAGE);
+            eprintln!(
+                "Windows update evidence ({}): receipt={}, installed={}, backup={}, staged={}, restore={}, candidate-started={:?}, new-ready={:?}",
+                self.case,
+                Self::receipt(&stage.join("update-result.txt")),
+                self.identity(&self.root.join(APP)),
+                self.identity(&stage.join("previous.exe")),
+                self.identity(&stage.join(APP)),
+                self.identity(&stage.join("restore.exe")),
+                self.root.join("candidate-started").try_exists().ok(),
+                self.root.join("new-pid").try_exists().ok(),
+            );
+            self.report_diagnostics(&stage.join("update-diagnostics.txt"));
+        }
+    }
+
     fn check(case: &str) -> Result<()> {
         let dir = tempfile::Builder::new()
             .prefix("w2g-update-fixture-")
@@ -264,7 +466,8 @@ mod fixture {
         fs::write(root.join("scenario"), case)?;
         fs::write(
             root.join("expected-home-argument"),
-            home.to_str().ok_or("non-Unicode temp directory")?,
+            home.to_str()
+                .ok_or(FixtureError::Assertion("non-Unicode temp directory"))?,
         )?;
         fs::copy(std::env::current_exe()?, &target)?;
         require(
@@ -297,7 +500,14 @@ mod fixture {
         }
         let old_hash = digest(&target)?;
         let new_hash = digest(&staged)?;
-        assert_ne!(old_hash, new_hash);
+        let mut evidence = FailureEvidence {
+            case,
+            root,
+            old_hash,
+            new_hash,
+            passed: false,
+        };
+        require(old_hash != new_hash, "fixture images are identical")?;
         let _busy = (case == "busy")
             .then(|| acquire_run_lock_for_db(&db, &home))
             .transpose()?;
@@ -518,6 +728,7 @@ mod fixture {
             data_before == [digest(&db)?, digest(&settings)?],
             "updater changed fixture library/settings",
         )?;
+        evidence.passed = true;
         Ok(())
     }
 }

@@ -105,32 +105,77 @@ fn wait_ready(process: &win::Process, lock: &Path) -> io::Result<bool> {
     }
 }
 
+// Only fixed operation labels and Win32 numeric codes; never record original
+// argv, user paths, credentials, provider data or OS-generated error text.
+// Diagnostics are best-effort and cannot change the install decision.
+struct Diagnostics(Option<File>);
+
+impl Diagnostics {
+    fn open(stage: &Path) -> Self {
+        Self(File::create_new(stage.join("update-diagnostics.txt")).ok())
+    }
+
+    fn event(&mut self, label: &'static str) {
+        if let Some(file) = &mut self.0 {
+            let _ = writeln!(file, "{label}");
+            let _ = file.flush();
+        }
+    }
+
+    fn check<T>(&mut self, label: &'static str, result: io::Result<T>) -> io::Result<T> {
+        if let Some(file) = &mut self.0 {
+            let _ = match &result {
+                Ok(_) => writeln!(file, "{label}: ok"),
+                Err(error) => match error.raw_os_error() {
+                    Some(code) => writeln!(file, "{label}: win32={code}"),
+                    None => writeln!(file, "{label}: rejected"),
+                },
+            };
+            let _ = file.flush();
+        }
+        result
+    }
+}
+
 fn restore(
     target: &Path,
     directory: &File,
     stage: &Path,
     expected_old: [u8; 32],
     req: &Request,
+    diagnostics: &mut Diagnostics,
 ) -> Outcome {
     let rollback = stage.join("restore.exe");
     let result = (|| {
         // Do not overwrite another update or a user's manual repair.
-        let installed = pinned(target)?;
-        if hash(&installed)? != req.digest {
+        let installed = diagnostics.check("restore-open-installed", pinned(target))?;
+        if diagnostics.check("restore-hash-installed", hash(&installed))? != req.digest {
+            diagnostics.event("restore-refused-installed-changed");
             return Err(invalid("installation changed"));
         }
-        win::copy_image_new(&stage.join(PREVIOUS), &rollback)?;
-        let source = win::open_rename_image(&rollback)?;
-        if hash(&source)? != expected_old
-            || win::image_security(&source)? != win::image_security(&installed)?
+        diagnostics.check(
+            "restore-copy",
+            win::copy_image_new(&stage.join(PREVIOUS), &rollback),
+        )?;
+        let source = diagnostics.check("restore-open-copy", win::open_rename_image(&rollback))?;
+        if diagnostics.check("restore-hash-copy", hash(&source))? != expected_old
+            || diagnostics.check("restore-copy-permissions", win::image_security(&source))?
+                != diagnostics.check(
+                    "restore-target-permissions",
+                    win::image_security(&installed),
+                )?
         {
+            diagnostics.event("restore-refused-copy-changed");
             return Err(invalid("backup changed or permissions differ"));
         }
         let basename = target
             .file_name()
             .ok_or_else(|| invalid("missing executable name"))?;
         drop(installed);
-        win::replace_image(&source, directory, basename)?;
+        diagnostics.check(
+            "restore-rename",
+            win::replace_image(&source, directory, basename),
+        )?;
         // Renamed the already verified handle, not a second source lookup.
         Ok(())
     })();
@@ -150,6 +195,7 @@ pub(super) fn apply(
     req: &Request,
     expected_old: [u8; 32],
 ) -> Outcome {
+    let mut diagnostics = Diagnostics::open(stage);
     // Candidate remained open from verification, through READY and the old
     // process exit. Commit directly from that handle, never re-resolve its
     // staging pathname. The destination directory was pinned before READY.
@@ -157,13 +203,23 @@ pub(super) fn apply(
         return Outcome::NotInstalled;
     };
     if !matches!(
-        win::image_security(&verified.image).and_then(|s| Ok(s == win::image_security(&old)?)),
+        diagnostics.check(
+            "commit-permissions",
+            win::image_security(&verified.image).and_then(|s| Ok(s == win::image_security(&old)?)),
+        ),
         Ok(true)
     ) {
+        diagnostics.event("commit-refused-permissions-changed");
         return Outcome::InstallationChanged;
     }
     drop(old);
-    if win::replace_image(&verified.image, directory, basename).is_err() {
+    if diagnostics
+        .check(
+            "commit-rename",
+            win::replace_image(&verified.image, directory, basename),
+        )
+        .is_err()
+    {
         return Outcome::NotInstalled;
     }
     drop(verified);
@@ -171,14 +227,29 @@ pub(super) fn apply(
     // Reopen the newly named image read-only so the Windows Shell can open
     // it without inheriting the rename access. A later unrelated filesystem
     // change is not authority to execute or overwrite another pathname.
-    let Ok(installed) = verify_installed(target, req) else {
+    let Ok(installed) = diagnostics.check("commit-verify-installed", verify_installed(target, req))
+    else {
         // No new code was launched. If the image is still our candidate but
         // its marked stream could not be confirmed, restore the old one.
-        return restore(target, directory, stage, expected_old, req);
+        return restore(
+            target,
+            directory,
+            stage,
+            expected_old,
+            req,
+            &mut diagnostics,
+        );
     };
-    let Ok(cwd) = std::env::current_dir() else {
+    let Ok(cwd) = diagnostics.check("restart-working-directory", std::env::current_dir()) else {
         drop(installed);
-        return restore(target, directory, stage, expected_old, req);
+        return restore(
+            target,
+            directory,
+            stage,
+            expected_old,
+            req,
+            &mut diagnostics,
+        );
     };
     let args: Vec<_> = req.args.iter().map(|s| OsString::from_wide(s)).collect();
     // Keep the actual verified image open, denying write/delete while
@@ -192,27 +263,53 @@ pub(super) fn apply(
             drop(installed);
             let _ = tx.send(activation);
         });
-    if worker.is_err() {
-        return restore(target, directory, stage, expected_old, req);
+    if diagnostics.check("restart-shell-thread", worker).is_err() {
+        return restore(
+            target,
+            directory,
+            stage,
+            expected_old,
+            req,
+            &mut diagnostics,
+        );
     }
     // An unanswered OS prompt must not hold workspace locks indefinitely.
     // On timeout neither cancel security UI nor guess whether launch happened.
     let Ok(activation) = rx.recv_timeout(Duration::from_secs(120)) else {
+        diagnostics.event("restart-shell-unconfirmed-timeout");
         return Outcome::RestartUnconfirmed;
     };
     let db = PathBuf::from(OsString::from_wide(&req.db));
     let endpoint = crate::ipc::app_lock_path_for_db(&db);
-    match activation {
-        Ok(Some(process)) if matches!(wait_ready(&process, &endpoint), Ok(true)) => {
-            Outcome::Restarted
+    match diagnostics.check("restart-shell-open", activation) {
+        Ok(Some(process)) => {
+            if matches!(
+                diagnostics.check("restart-wait-ready", wait_ready(&process, &endpoint)),
+                Ok(true)
+            ) {
+                diagnostics.event("restart-ready");
+                Outcome::Restarted
+            } else {
+                diagnostics.event("restart-unconfirmed");
+                Outcome::RestartUnconfirmed
+            }
+        }
+        Ok(None) => {
+            diagnostics.event("restart-shell-no-process");
+            Outcome::RestartUnconfirmed
         }
         // A process which crashed before readiness may already have opened
         // or upgraded the library. Never silently downgrade in that case.
         // 1223 = ERROR_CANCELLED, 193 = ERROR_BAD_EXE_FORMAT: Windows
         // refused activation before executing any new instructions.
-        Err(error) if matches!(error.raw_os_error(), Some(1223 | 193)) => {
-            restore(target, directory, stage, expected_old, req)
-        }
+        Err(error) if matches!(error.raw_os_error(), Some(1223 | 193)) => restore(
+            target,
+            directory,
+            stage,
+            expected_old,
+            req,
+            &mut diagnostics,
+        ),
         _ => Outcome::RestartUnconfirmed,
     }
 }
