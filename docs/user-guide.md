@@ -27,8 +27,8 @@ or `W2G_HOME` takes precedence; otherwise an existing `config.toml` or
 can select a different home.
 
 To use the settings recommended in the [example](../config.example.toml), open
-**Settings** → **Photo defaults**, choose **All photos** and **Preserve
-original metadata**, then press **Ctrl+S**. Studio saves the choices to
+**Settings** → **Photo defaults**, choose **All photos** and **Original
+metadata**, then press **Ctrl+S**. Studio saves the choices to
 `config.toml` in your app home. Without explicit settings, the app uses
 `portrait` and `curate`; moving displaced duplicates to Trash is off by
 default.

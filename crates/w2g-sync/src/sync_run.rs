@@ -165,7 +165,7 @@ pub fn sync_missing_metadata(
         }
     }
 
-    let captions = if settings.metadata_mode.curates() {
+    let captions = if settings.metadata_mode.uses_weibo() {
         let rows = meta_store
             .get_photos_needing_caption(0)
             .map_err(SyncError::from_gphotos)?;
@@ -173,7 +173,7 @@ pub fn sync_missing_metadata(
     } else {
         Vec::new()
     };
-    let favorites = if !settings.metadata_mode.curates() || album_min_scores.is_empty() {
+    let favorites = if !settings.metadata_mode.uses_weibo() || album_min_scores.is_empty() {
         Vec::new()
     } else {
         db.metadata.get_favorite_candidates(
@@ -644,7 +644,7 @@ pub fn run_sync_with_deps_outcome(
     let (run_status, err_text) = finalize_run_status(
         &deps.db,
         deps.shutdown.is_stopping(),
-        !settings.dry_run && settings.metadata_mode.curates(),
+        !settings.dry_run && settings.metadata_mode.uses_weibo(),
         &stats,
         &sched_res,
     );

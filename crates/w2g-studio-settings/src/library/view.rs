@@ -344,10 +344,10 @@ impl Draft {
                 .child(title(tr("Metadata")))
                 .child(
                     RadioGroup::new("metadata-mode")
-                        .child(Radio::new("preserve").label(tr("Preserve original metadata")))
-                        .child(Radio::new("curate").label(tr("Curate metadata")))
+                        .child(Radio::new("preserve").label(tr("Original metadata")))
+                        .child(Radio::new("curate").label(tr("Weibo metadata")))
                         .selected_index(Some(usize::from(
-                            doc.metadata.mode == MetadataMode::Curate,
+                            doc.metadata.mode == MetadataMode::Weibo,
                         )))
                         .disabled(disabled)
                         .on_change(cx.listener(move |pane, i, _, cx| {
@@ -355,15 +355,21 @@ impl Draft {
                                 group,
                                 |d| {
                                     d.values.metadata.mode = if *i == 0 {
-                                        MetadataMode::Preserve
+                                        MetadataMode::Original
                                     } else {
-                                        MetadataMode::Curate
+                                        MetadataMode::Weibo
                                     };
                                 },
                                 cx,
                             )
                         })),
-                ),
+                )
+                .child(note(
+                    gpui::text!(tr(
+                        "Original keeps existing camera metadata and skips automatic captions and favorites. Weibo uses post time and adds captions, plus qualifying favorites when enabled."
+                    )),
+                    cx,
+                )),
             (ConfigGroup::Duplicates, Part::Main) => panel
                 .child(title(tr("Duplicate detection")))
                 .child(note(

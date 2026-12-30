@@ -178,7 +178,7 @@ impl Policy<'_> {
                 RepairMetadata | RecoverDedupKeys if self.options.skip_startup_metadata => {
                     (Blocked, StartupDisabled)
                 }
-                NewItemMetadata | RepairMetadata if !self.settings.metadata_mode.curates() => {
+                NewItemMetadata | RepairMetadata if !self.settings.metadata_mode.uses_weibo() => {
                     (Blocked, PreserveMetadata)
                 }
                 NewItemMetadata if self.scoped => (Deferred, ScopedOwnership),
@@ -203,9 +203,9 @@ impl Policy<'_> {
                 RemoteMaintenance => false,
                 _ if self.settings.dry_run => false,
                 RepairMetadata => {
-                    self.settings.metadata_mode.curates() && !self.options.skip_startup_metadata
+                    self.settings.metadata_mode.uses_weibo() && !self.options.skip_startup_metadata
                 }
-                NewItemMetadata => self.settings.metadata_mode.curates(),
+                NewItemMetadata => self.settings.metadata_mode.uses_weibo(),
                 TrashDisplaced => self.settings.safety.trash_displaced_duplicates,
                 RecoverDedupKeys => !self.options.skip_startup_metadata && !self.scoped,
                 ScanShardDrift => !self.options.skip_discovery && !self.scoped,

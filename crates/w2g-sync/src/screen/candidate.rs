@@ -797,11 +797,11 @@ pub(crate) fn finalize_screened_original(
     let stop_flag: Option<&AtomicBool> = ctx.stop_event.map(StopEvent::flag);
 
     let mut image = std::mem::take(&mut original.large_bytes);
-    if ctx.metadata_mode.curates() {
+    if ctx.metadata_mode.uses_weibo() {
         // Pin the Weibo offset before Live Photo muxing so the clip layout stays valid.
         image = pin_jpeg_exif_time(&image);
     }
-    if ctx.scoped_run || !ctx.metadata_mode.curates() {
+    if ctx.scoped_run || !ctx.metadata_mode.uses_weibo() {
         // Scoped curation waits until tracked ownership can be checked after attachment.
         cand.caption = None;
     }

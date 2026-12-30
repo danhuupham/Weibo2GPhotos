@@ -240,23 +240,25 @@ before requeuing.
 
 ## Choose a photo metadata mode
 
-The example config selects `[metadata].mode = "preserve"`. It leaves camera
-timestamps in the source JPEG, does not automatically add Google Photos captions
-or favorites, and keeps post information in the local state. The upload still
-carries Weibo post time as a fallback when Google Photos has no camera time to
-display.
+**Original metadata** (`[metadata].mode = "preserve"` in the example) leaves
+camera timestamps in the source JPEG, does not automatically add Google Photos
+captions or favorites, and keeps post information in the local state. The
+upload still carries Weibo post time as a fallback when Google Photos has no
+camera time to display.
 
-Missing `mode` retains the previous behavior, `"curate"`: normalize the JPEG
-time to the post, add descriptions and qualifying favorites, and retry pending
-metadata edits on tracked items. Switching modes does not revisit old uploads or
-consume pending caption/favorite work while in preserve mode. It does not
-disable Motion Photo muxing, deduplication or other library policies and is not
-a byte-for-byte archival guarantee. An explicitly scoped curate run leaves new
-caption and favorite edits pending, as does a partial run identified from
-missing or conflicting local bindings. If a saved destination instead fails a
-live access check during a full run, other verified destinations can still
-curate their fresh, exclusively owned items. Shared aliases remain protected.
-A later scoped repair checks that every tracked owner is in scope.
+**Weibo metadata** (`"curate"`, also the default when omitted) clears the JPEG
+camera date and sends the Weibo post time as the upload timestamp. It adds
+eligible captions and favorites and retries pending metadata edits on tracked
+items. Switching modes does not revisit old
+uploads or consume pending caption/favorite work with Original metadata. It
+does not disable Motion Photo muxing, deduplication or other library policies
+and is not a byte-for-byte archival guarantee. An explicitly scoped Weibo
+metadata run leaves new caption and favorite edits pending, as does a partial
+run identified from missing or conflicting local bindings. If a saved
+destination instead fails a live access check during a full run, other verified
+destinations can still curate their fresh, exclusively owned items. Shared
+aliases remain protected. A later scoped repair checks that every tracked owner
+is in scope.
 
 ## Keep your existing curation setup
 

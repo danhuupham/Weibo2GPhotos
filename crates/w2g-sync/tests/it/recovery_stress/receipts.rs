@@ -31,7 +31,7 @@ fn scoped_settings(root: &Path) -> (Settings, Arc<SyncDatabase>) {
     );
     settings.scoped = true;
     settings.screening.mode = ScreeningMode::AllPhotos;
-    settings.metadata_mode = MetadataMode::Preserve;
+    settings.metadata_mode = MetadataMode::Original;
     (settings, db)
 }
 
