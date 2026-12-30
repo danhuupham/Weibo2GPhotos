@@ -73,7 +73,6 @@ fastest minute averaged **12.5 photos per second**.
 | 60 seconds | 750 | 12.5 photos/s |
 | 5 minutes | 2,400 | 8.0 photos/s |
 | 1 hour | 12,840 | 3.57 photos/s |
-| 24 hours | 178,054 | 2.06 photos/s |
 
 The busiest minute by size was a different window: **3.65 GB in 60 seconds
 (60.8 MB/s)** across 539 photos. These [peaks from local upload history](docs/design/operations.md#measuring-peak-upload-rates)
