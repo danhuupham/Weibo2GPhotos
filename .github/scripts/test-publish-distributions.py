@@ -7,15 +7,22 @@ import os
 from pathlib import Path
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 import zipfile
+import warnings
 
 spec = importlib.util.spec_from_file_location("promote", Path(__file__).with_name("publish-distributions.py"))
 promote = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(promote)
 TAG, COMMIT, RUN, REPO = "v1.2.3", "1a" * 20, "123", "example/distribution"
-NOTE = f"Prebuilt distributions from main commit {COMMIT}.\n\nCI: https://github.com/{REPO}/actions/runs/{RUN}"
+NOTES = "### Added\n\n- Exact release notes."
+CHANGELOG = ("# Changelog\n\n## [Unreleased]\n\n- Future changes.\n\n"
+             f"## [1.2.3] - 2026-01-01\n\n{NOTES}\n\n## [1.2.2]\n\n- Old changes.\n").encode()
+MANIFEST = '[workspace.package]\nversion = "1.2.3"\n'
+LOCK = '[[package]]\nname = "weibo2gphotos"\nversion = "1.2.3"\n[[package]]\nname = "w2g-desktop"\nversion = "1.2.3"\n'
+NOTE = f"{NOTES}\n\n---\n\nPrebuilt distributions from main commit {COMMIT}.\n\nCI: https://github.com/{REPO}/actions/runs/{RUN}"
 
 
 class PromotionTest(unittest.TestCase):
@@ -25,7 +32,13 @@ class PromotionTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        self.source = self.root / "source"
+        self.source.mkdir()
+        (self.source / "Cargo.toml").write_text(MANIFEST, encoding="utf-8")
+        (self.source / "Cargo.lock").write_text(LOCK, encoding="utf-8")
+        (self.source / "CHANGELOG.md").write_bytes(CHANGELOG)
         self.remote, self.releases, self.publications = [], [], []
+        self.archive_changelog = CHANGELOG
         self.tag_commit = COMMIT
         self.wrong_commit = None
         self.drop = False
@@ -36,14 +49,19 @@ class PromotionTest(unittest.TestCase):
         archive = folder / f"{package}{suffix}"
         marker = f"{package}/BUILD-INFO.txt"
         data = f"version={TAG[1:]}\ncommit={self.wrong_commit or COMMIT}\npackage={package}\n".encode()
+        entries = [(marker, data)]
+        if self.archive_changelog is not None:
+            entries.append((f"{package}/CHANGELOG.md", self.archive_changelog))
         if suffix == ".zip":
             with zipfile.ZipFile(archive, "w") as writer:
-                writer.writestr(marker, data)
+                for name, content in entries:
+                    writer.writestr(name, content)
         else:
             with tarfile.open(archive, "w:gz") as writer:
-                header = tarfile.TarInfo(marker)
-                header.size = len(data)
-                writer.addfile(header, io.BytesIO(data))
+                for name, content in entries:
+                    header = tarfile.TarInfo(name)
+                    header.size = len(content)
+                    writer.addfile(header, io.BytesIO(content))
         (folder / f"{archive.name}.sha256").write_bytes(f"{promote.sha256(archive)}  {archive.name}\n".encode())
         return archive
 
@@ -55,7 +73,8 @@ class PromotionTest(unittest.TestCase):
         elif args[:2] == ("release", "create"):
             self.assertIn("--draft", args)
             self.assertIn("--verify-tag", args)
-            self.releases.append({"id": 7, "tag_name": TAG, "body": NOTE, "draft": True,
+            self.assertEqual(args[args.index("--notes") + 1], NOTE)
+            self.releases.append({"id": 7, "tag_name": TAG, "body": args[args.index("--notes") + 1], "draft": True,
                                   "target_commitish": COMMIT, "prerelease": False})
         elif args[:2] == ("release", "view"):
             return '{"databaseId":7}'
@@ -75,7 +94,7 @@ class PromotionTest(unittest.TestCase):
 
     def promote(self):
         with patch.object(promote, "gh", self.gh):
-            promote.publish(self.root, TAG, COMMIT, RUN)
+            promote.publish(self.root, TAG, COMMIT, RUN, source=self.source)
 
     def test_stable_tag_publishes_all_eight_verified_assets(self):
         self.promote()
@@ -123,7 +142,83 @@ class PromotionTest(unittest.TestCase):
         with archive.open("ab") as out:
             out.write(b"modified")
         with self.assertRaisesRegex(ValueError, "Incorrect checksum"):
-            promote.verify(self.root, TAG, COMMIT)
+            promote.verify(self.root, TAG, COMMIT, CHANGELOG)
+
+
+    def test_missing_duplicate_or_empty_version_stops_before_downloading(self):
+        for invalid in (b"## [Unreleased]\n\n- Future.\n", b"## [1.2.3]\n\n### Added\n",
+                        CHANGELOG + b"\n## [1.2.3]\n\n- Duplicate.\n", b"## [1.2.3] bad date\n- Change.\n"):
+            with self.subTest(changelog=invalid), patch.object(self, "gh", side_effect=AssertionError("network call")):
+                (self.source / "CHANGELOG.md").write_bytes(invalid)
+                with self.assertRaisesRegex(ValueError, "changelog"):
+                    self.promote()
+
+    def test_workspace_and_app_lock_versions_must_match_tag(self):
+        for path, bad, reason in (("Cargo.toml", MANIFEST.replace("1.2.3", "1.2.4"), "workspace version"),
+                                  ("Cargo.lock", LOCK.replace('name = "w2g-desktop"\nversion = "1.2.3"',
+                                                               'name = "w2g-desktop"\nversion = "1.2.4"'), "w2g-desktop lockfile"),
+                                  ("Cargo.lock", LOCK.replace('name = "weibo2gphotos"\nversion = "1.2.3"',
+                                                               'name = "weibo2gphotos"\nversion = "1.2.4"'), "weibo2gphotos lockfile")):
+            with self.subTest(path=path, reason=reason), patch.object(self, "gh", side_effect=AssertionError("network call")):
+                target = self.source / path
+                original = target.read_bytes()
+                target.write_text(bad, encoding="utf-8")
+                try:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        self.promote()
+                finally:
+                    target.write_bytes(original)
+
+    def test_changed_or_missing_archived_changelog_stops_before_draft(self):
+        for changelog in (CHANGELOG + b"changed", None):
+            with self.subTest(changelog=changelog), self.assertRaisesRegex(ValueError, "[Cc]hangelog"):
+                self.archive_changelog = changelog
+                self.promote()
+                self.assertEqual(self.releases, [])
+        self.assertEqual(self.releases, [])
+
+    def test_draft_with_mismatched_notes_is_never_overwritten(self):
+        self.releases.append({"id": 7, "tag_name": TAG, "body": "Different notes", "draft": True,
+                              "target_commitish": COMMIT, "prerelease": False})
+        with self.assertRaisesRegex(ValueError, "refusing to modify"):
+            self.promote()
+        self.assertEqual(self.remote, [])
+        self.assertEqual(self.publications, [])
+
+
+    def test_identical_published_release_is_an_idempotent_noop(self):
+        self.promote()
+        self.releases[0]["draft"] = False
+        self.download = lambda *args: None  # Same immutable main CI archive bytes.
+        self.promote()
+        self.assertEqual(len(self.remote), 8)
+        self.assertEqual(self.publications, ["make_latest=true"])
+
+    def test_duplicate_archived_changelog_is_rejected_for_zip_and_tar(self):
+        for suffix in (".zip", ".tar.gz"):
+            with self.subTest(suffix=suffix):
+                path = self.root / ("duplicate" + suffix)
+                member = "bundle/CHANGELOG.md"
+                if suffix == ".zip":
+                    with zipfile.ZipFile(path, "w") as writer, warnings.catch_warnings():
+                        warnings.simplefilter("ignore", UserWarning)  # Deliberate duplicate fixture.
+                        writer.writestr(member, CHANGELOG)
+                        writer.writestr(member, CHANGELOG)
+                else:
+                    with tarfile.open(path, "w:gz") as writer:
+                        for _ in range(2):
+                            header = tarfile.TarInfo(member)
+                            header.size = len(CHANGELOG)
+                            writer.addfile(header, io.BytesIO(CHANGELOG))
+                with self.assertRaisesRegex(ValueError, "duplicate"):
+                    promote.read_members(path, {member: promote.CHANGELOG_LIMIT})
+
+    def test_current_workspace_version_has_release_notes(self):
+        with (promote.ROOT / "Cargo.toml").open("rb") as manifest:
+            version = tomllib.load(manifest)["workspace"]["package"]["version"]
+        changelog, notes = promote.release_metadata(promote.ROOT, f"v{version}")
+        self.assertEqual(changelog, (promote.ROOT / "CHANGELOG.md").read_bytes())
+        self.assertTrue(notes)
 
 
 if __name__ == "__main__":

@@ -5,9 +5,12 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 
 PACKAGES = {
@@ -17,6 +20,45 @@ PACKAGES = {
     "weibo2gphotos-linux-x86_64": ".tar.gz",
 }
 STABLE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+SECTION = re.compile(r"^## \[(Unreleased|(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))\](?: - [0-9]{4}-[0-9]{2}-[0-9]{2})?$")
+CHANGELOG_LIMIT = 1024 * 1024
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def version_notes(changelog, version):
+    sections = {}
+    current = None
+    for line in changelog.decode("utf-8").splitlines():
+        if line.startswith("## "):
+            heading = SECTION.fullmatch(line)
+            if heading is None or heading[1] in sections:
+                raise ValueError("Invalid or duplicate changelog version heading")
+            current = heading[1]
+            sections[current] = []
+        elif current is not None:
+            sections[current].append(line)
+    notes = "\n".join(sections.get(version, [])).strip()
+    if not re.search(r"^- \S", notes, re.MULTILINE):
+        raise ValueError(f"Missing or empty changelog entry for {version}")
+    return notes
+
+
+def release_metadata(root, tag):
+    if not STABLE.fullmatch(tag):
+        raise ValueError("Invalid stable release tag")
+    version = tag[1:]
+    with (root / "Cargo.toml").open("rb") as manifest:
+        if tomllib.load(manifest)["workspace"]["package"]["version"] != version:
+            raise ValueError("Tag does not match workspace version")
+    with (root / "Cargo.lock").open("rb") as lock:
+        packages = tomllib.load(lock)["package"]
+    for name in ("weibo2gphotos", "w2g-desktop"):
+        if [p["version"] for p in packages if p["name"] == name and "source" not in p] != [version]:
+            raise ValueError(f"Tag does not match {name} lockfile version")
+    changelog = (root / "CHANGELOG.md").read_bytes()
+    if len(changelog) >= CHANGELOG_LIMIT:
+        raise ValueError("Changelog exceeds package verification limit")
+    return changelog, version_notes(changelog, version)
 
 
 def sha256(path):
@@ -24,27 +66,32 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def build_info(path, member):
+def read_members(path, limits):
+    found = {}
+
+    def record(name, size, regular, read):
+        if name in limits:
+            if name in found or not regular or size >= limits[name]:
+                raise ValueError(f"Invalid or duplicate {name} in {path.name}")
+            found[name] = read(limits[name])
+
     if path.suffix == ".zip":
         with zipfile.ZipFile(path) as archive:
-            matches = [info for info in archive.infolist() if info.filename == member]
-            if len(matches) == 1 and matches[0].file_size < 256:
-                return archive.read(matches[0])
+            for info in archive.infolist():
+                if info.filename in limits:
+                    regular = not info.is_dir() and not stat.S_ISLNK(info.external_attr >> 16)
+                    record(info.filename, info.file_size, regular, lambda _: archive.read(info))
     else:
         with tarfile.open(path, "r|gz") as archive:
-            found = None
             for info in archive:
-                if info.name == member:
-                    if found is not None or not info.isfile() or info.size >= 256:
-                        break
-                    found = archive.extractfile(info).read(256)
-            else:
-                if found is not None:
-                    return found
-    raise ValueError(f"Missing or ambiguous provenance in {path.name}")
+                if info.name in limits:
+                    record(info.name, info.size, info.isfile(), lambda n: archive.extractfile(info).read(n))
+    if found.keys() != limits.keys():
+        raise ValueError(f"Missing build identity or changelog in {path.name}")
+    return found
 
 
-def verify(directory, tag, commit):
+def verify(directory, tag, commit, changelog):
     if not STABLE.fullmatch(tag) or not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("Invalid release identity")
     files = {}
@@ -58,8 +105,12 @@ def verify(directory, tag, commit):
         if checksum.read_bytes() != f"{digest}  {archive.name}\n".encode():
             raise ValueError(f"Incorrect checksum for {package}")
         expected = f"version={tag[1:]}\ncommit={commit}\npackage={package}\n".encode()
-        if build_info(archive, f"{package}/BUILD-INFO.txt") != expected:
+        marker, notes = f"{package}/BUILD-INFO.txt", f"{package}/CHANGELOG.md"
+        members = read_members(archive, {marker: 256, notes: CHANGELOG_LIMIT})
+        if members[marker] != expected:
             raise ValueError(f"Wrong version, commit or platform in {archive.name}")
+        if members[notes] != changelog:
+            raise ValueError(f"Changelog does not match tagged source in {archive.name}")
         files[archive] = digest
         files[checksum] = sha256(checksum)
     return files
@@ -80,13 +131,14 @@ def gh(*args):
     return subprocess.check_output(["gh", *args], text=True).strip()
 
 
-def publish(directory, tag, commit, run):
+def publish(directory, tag, commit, run, *, source=ROOT):
+    changelog, notes = release_metadata(source, tag)
     repo = os.environ["GITHUB_REPOSITORY"]
     for package in PACKAGES:
         gh("run", "download", run, "--repo", repo, "--name", package, "--dir", str(directory / package))
-    files = verify(directory, tag, commit)
+    files = verify(directory, tag, commit, changelog)
     expected = {path.name: digest for path, digest in files.items()}
-    note = f"Prebuilt distributions from main commit {commit}.\n\nCI: https://github.com/{repo}/actions/runs/{run}"
+    note = f"{notes}\n\n---\n\nPrebuilt distributions from main commit {commit}.\n\nCI: https://github.com/{repo}/actions/runs/{run}"
     route = f"repos/{repo}/releases"
     releases = [release for page in json.loads(gh("api", "--paginate", "--slurp", f"{route}?per_page=100")) for release in page]
     selected = next((r for r in releases if r["tag_name"] == tag), None)
@@ -122,5 +174,10 @@ def publish(directory, tag, commit, run):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as temporary:
-        publish(Path(temporary), os.environ["GITHUB_REF_NAME"], os.environ["SOURCE_COMMIT"], os.environ["SOURCE_RUN"])
+    if sys.argv[1:] == ["--validate-notes"]:
+        release_metadata(ROOT, os.environ["GITHUB_REF_NAME"])
+    elif not sys.argv[1:]:
+        with tempfile.TemporaryDirectory() as temporary:
+            publish(Path(temporary), os.environ["GITHUB_REF_NAME"], os.environ["SOURCE_COMMIT"], os.environ["SOURCE_RUN"])
+    else:
+        raise SystemExit("Usage: publish-distributions.py [--validate-notes]")

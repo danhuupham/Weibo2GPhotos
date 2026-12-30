@@ -38,7 +38,7 @@ def stage(root, binaries, folder, kind, commit, version):
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version, re.ASCII):
         raise ValueError("invalid release commit/version")
     windows = kind.startswith("windows")
-    files = [(root / name, Path(name), False) for name in ("LICENSE", "config.example.toml")]
+    files = [(root / name, Path(name), False) for name in ("LICENSE", "CHANGELOG.md", "config.example.toml")]
     entries = ["weibo2gphotos.exe" if windows else "weibo2gphotos"]
     if kind == "windows-legacy":
         entries.append("weibo2gphotos-studio.exe")
@@ -92,7 +92,7 @@ def stage(root, binaries, folder, kind, commit, version):
               "configuration, database and credentials. config.example.toml is not an update.\n\n"
               f"[Install, update and back up]({docs}/docs/distributions.md) · "
               f"[Linux runtime and setup]({docs}/docs/linux.md) · "
-              "[Build identity](BUILD-INFO.txt) · [Notices](THIRD_PARTY_NOTICES.md)\n")
+              "[Build identity](BUILD-INFO.txt) · [Changelog](CHANGELOG.md) · [Notices](THIRD_PARTY_NOTICES.md)\n")
     (folder / "README.md").write_text(readme, encoding="utf-8", newline="\n")
     # Keep included license links usable offline; point source references and
     # notices for other platforms to their exact upstream tree instead.

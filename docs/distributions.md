@@ -7,6 +7,8 @@ If no stable version has been published yet, sign in to GitHub, open a successfu
 choose the artifact with the matching name and unzip the **outer Actions download**
 first. Snapshot artifacts expire after 14 days. The package's `BUILD-INFO.txt`
 identifies its exact source commit; snapshots between releases can share a version.
+Each archive includes the project's `CHANGELOG.md`; the stable release page
+contains the changes for that version.
 
 | Platform | File | Run |
 | --- | --- | --- |
@@ -99,11 +101,20 @@ the explicit `windows-2025-vs2026` runner label: the same Server 2025/Visual Stu
 changing families later. Linux production packages use `ubuntu-24.04` to avoid
 inadvertently raising their glibc requirement. Image patches still update.
 
-Bump `workspace.package.version` and refresh the lockfile, merge normally, and wait for the **main push** CI
-on that exact commit to finish building all four packages. Tag that commit
-`vMAJOR.MINOR.PATCH` matching the workspace version. The tag workflow verifies
-main ancestry, CI provenance, embedded version/commit and checksums, then promotes
-those files to a GitHub Release without recompiling or publishing PR artifacts.
+Keep user-visible changes under `[Unreleased]` in [CHANGELOG.md](../CHANGELOG.md),
+using the Conventional Commits history as a guide. Before a stable release, move
+those notes into one nonempty `## [MAJOR.MINOR.PATCH]` section (an optional
+` - YYYY-MM-DD` date is allowed), leaving `[Unreleased]` for future changes.
+Do not include internal-only commit noise or claim a publish date in advance.
+Bump `workspace.package.version` and refresh the lockfile, then merge normally
+and wait for the **main push** CI on that exact commit to finish building all four
+packages. Tag that commit `vMAJOR.MINOR.PATCH` matching the workspace version.
+The tag workflow verifies the workspace and lockfile versions, unique changelog
+section, main ancestry, CI provenance, embedded version/commit, included
+changelog and checksums. It promotes the exact packages to a GitHub Release
+with the matching section as release notes, without recompiling or publishing PR
+artifacts. A rerun never overwrites a release or draft with different notes or
+assets.
 If tagged before CI completes, rerun the release workflow after CI succeeds.
 Do not tag a commit with expired artifacts. Repository owners should restrict
 creation and updates of release tags to their release maintainers.
