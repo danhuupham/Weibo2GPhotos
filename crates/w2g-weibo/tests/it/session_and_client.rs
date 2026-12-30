@@ -980,7 +980,7 @@ fn exact_uid_lookup_rejects_unverified_identity_without_retrying_or_claiming_abs
                 [FindUidUidEntry::Error {uid,error,login_required:false}]
                     if uid == "77" && error.contains("verify") && !error.contains("not found")
             ),
-            "accepted or misclassified {user:?}: {report:?}"
+            "invalid user identity must produce an unverified result"
         );
         assert_eq!(server.requests().len(), 1);
     }
@@ -1040,7 +1040,7 @@ fn profile_absence_requires_an_unambiguous_identity_envelope() {
         json!({"ok":1,"data":{"user":{"id":77}},"user":{"id":78}}),
     ] {
         let server = MockHttpServer::from_queue(vec![
-            MockResponse::json(payload.clone()),
+            MockResponse::json(payload),
             MockResponse::json(json!({"ok":1,"data":{"user":{"id":77}}})),
         ]);
         let client = WeiboClient::builder()
@@ -1061,7 +1061,7 @@ fn profile_absence_requires_an_unambiguous_identity_envelope() {
                 [FindUidUidEntry::Error {uid,error,login_required:false}]
                     if uid == "77" && error.contains("verify") && !error.contains("not found")
             ),
-            "misclassified {payload:?}: {report:?}"
+            "a conflicting identity must not be reported as a missing account"
         );
         assert_eq!(server.requests().len(), 1);
     }
@@ -1075,7 +1075,7 @@ fn profile_absence_requires_an_unambiguous_identity_envelope() {
         json!({"ok":0,"message":"用户不存在","uid":"77"}),
         json!({"ok":0,"error_code":20101}),
     ] {
-        let server = MockHttpServer::from_queue(vec![MockResponse::json(payload.clone())]);
+        let server = MockHttpServer::from_queue(vec![MockResponse::json(payload)]);
         let client = WeiboClient::builder()
             .load_cookies(false)
             .base_urls(server.base_url(), server.base_url())
@@ -1086,7 +1086,7 @@ fn profile_absence_requires_an_unambiguous_identity_envelope() {
                 client.get_user_by_uid("77"),
                 Err(WeiboError::UserNotFound { .. })
             ),
-            "explicit unavailable payload changed meaning: {payload:?}"
+            "an explicit unavailable account must remain not found"
         );
         assert_eq!(server.requests().len(), 1);
     }
