@@ -9,16 +9,21 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{GENERIC_READ, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_RENAME_INFORMATION, FileRenameInformation, NtSetInformationFile,
+};
+use windows_sys::Win32::Foundation::{
+    GENERIC_READ, HANDLE, RtlNtStatusToDosError, STATUS_SUCCESS, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_RENAME_INFO_0,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileRenameInfo, GetFileInformationByHandle,
-    SetFileInformationByHandle,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_TRAVERSE, GetFileInformationByHandle,
 };
 use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, PeekNamedPipe};
 use windows_sys::Win32::System::Threading::{
     GetProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
@@ -136,10 +141,27 @@ pub fn pipe_has_data(pipe: &impl AsRawHandle) -> io::Result<bool> {
     Ok(available != 0)
 }
 
+/// Rename-capable verified source handle. Opened synchronously, not with
+/// FILE_FLAG_OVERLAPPED; only this type can enter the native rename call.
+pub struct RenameImage(File);
+
+impl std::ops::Deref for RenameImage {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl std::borrow::Borrow<File> for RenameImage {
+    fn borrow(&self) -> &File {
+        &self.0
+    }
+}
+
 /// Open a specific ordinary file with rights to rename that exact object.
 /// Deny other data writes and deletes (including alternate hard-link names).
 /// Never follow a reparse point, even when it appears after a path preflight.
-pub fn open_rename_image(path: &Path) -> io::Result<File> {
+pub fn open_rename_image(path: &Path) -> io::Result<RenameImage> {
     let file = OpenOptions::new()
         .access_mode(GENERIC_READ | DELETE)
         .share_mode(FILE_SHARE_READ)
@@ -149,7 +171,7 @@ pub fn open_rename_image(path: &Path) -> io::Result<File> {
     if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::Error::other("invalid update image"));
     }
-    Ok(file)
+    Ok(RenameImage(file))
 }
 
 /// Pin the destination directory identity against renames while committing.
@@ -218,7 +240,7 @@ pub fn image_security(file: &File) -> io::Result<Vec<u8>> {
 /// lookup of the former source path. The ordinary (non-POSIX) replace-if-exists
 /// semantics refuse open, read-only or otherwise inaccessible target files.
 /// Caller must first confirm matching permissions and keep a separate backup.
-pub fn replace_image(image: &File, directory: &File, basename: &OsStr) -> io::Result<()> {
+pub fn replace_image(image: &RenameImage, directory: &File, basename: &OsStr) -> io::Result<()> {
     if std::path::Path::new(basename).file_name() != Some(basename)
         || basename
             .encode_wide()
@@ -229,15 +251,25 @@ pub fn replace_image(image: &File, directory: &File, basename: &OsStr) -> io::Re
         ));
     }
     let name = wide(basename)?;
-    let bytes = size_of::<FILE_RENAME_INFO>() + name.len() * size_of::<u16>();
+    let bytes = size_of::<FILE_RENAME_INFORMATION>() + name.len() * size_of::<u16>();
     // A pointer-aligned initialized buffer accommodates the flexible filename
-    // member of the Win32 FILE_RENAME_INFO layout.
+    // member of the native FILE_RENAME_INFORMATION layout.
     let mut raw = vec![0_usize; bytes.div_ceil(size_of::<usize>())];
-    let info = raw.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    // SAFETY: the aligned buffer is at least sizeof(FILE_RENAME_INFO) plus the
-    // filename capacity. Both borrowed handles remain live for the OS call.
-    unsafe {
-        (*info).Anonymous = FILE_RENAME_INFO_0 { Flags: 1 };
+    let info = raw.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+    let mut status_block = IO_STATUS_BLOCK::default();
+    // SetFileInformationByHandle(FileRenameInfo) with a relative directory
+    // handle returned ERROR_INVALID_PARAMETER on Windows. NtSetInformationFile
+    // is the documented user-mode entrypoint supporting this exact native
+    // structure, including RootDirectory. Keep both handles bound to their
+    // existing objects, without a second pathname lookup.
+    //
+    // https://learn.microsoft.com/windows-hardware/drivers/ddi/wdm/nf-wdm-zwsetinformationfile
+    // https://learn.microsoft.com/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information
+    // SAFETY: the aligned buffer is at least sizeof(FILE_RENAME_INFORMATION) plus the
+    // filename capacity. Both borrowed handles remain live for the documented
+    // synchronous operation; RenameImage does not permit an overlapped handle.
+    let status = unsafe {
+        (*info).Anonymous.ReplaceIfExists = 1;
         (*info).RootDirectory = directory.as_raw_handle().cast();
         (*info).FileNameLength = ((name.len() - 1) * size_of::<u16>()) as u32;
         std::ptr::copy_nonoverlapping(
@@ -245,11 +277,20 @@ pub fn replace_image(image: &File, directory: &File, basename: &OsStr) -> io::Re
             (&raw mut (*info).FileName).cast::<u16>(),
             name.len(),
         );
-        checked(SetFileInformationByHandle(
+        NtSetInformationFile(
             image.as_raw_handle().cast(),
-            FileRenameInfo,
+            &raw mut status_block,
             info.cast(),
             bytes as u32,
+            FileRenameInformation,
+        )
+    };
+    if status == STATUS_SUCCESS {
+        Ok(())
+    } else {
+        // SAFETY: translates a returned NTSTATUS without pointers or side effects.
+        Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
         ))
     }
 }
@@ -387,9 +428,9 @@ mod tests {
         fs::write(&target, b"original").unwrap();
 
         let directory = open_install_directory(temp.path()).unwrap();
-        let mut image = open_rename_image(&source).unwrap();
+        let image = open_rename_image(&source).unwrap();
         let mut verified = Vec::new();
-        image.read_to_end(&mut verified).unwrap();
+        (&*image).read_to_end(&mut verified).unwrap();
         assert_eq!(verified, b"verified bytes");
         assert!(same_volume(&image, &directory).unwrap());
 

@@ -1,4 +1,5 @@
 use super::*;
+use std::borrow::Borrow;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Outcome {
@@ -27,16 +28,21 @@ impl Outcome {
 
 /// The image's data stream and Internet-zone stream remain guarded. The
 /// rename-access handle is the exact object from which the digest was read.
-pub(super) struct VerifiedImage {
-    image: File,
+pub(super) struct VerifiedImage<F> {
+    image: F,
     _zone: File,
 }
 
-fn verify(file: File, path: &Path, req: &Request, zone_share: u32) -> io::Result<VerifiedImage> {
+fn verify<F: Borrow<File>>(
+    file: F,
+    path: &Path,
+    req: &Request,
+    zone_share: u32,
+) -> io::Result<VerifiedImage<F>> {
     if req.size == 0
         || req.size > super::super::MAX_ARCHIVE
-        || file.metadata()?.len() != req.size
-        || hash(&file)? != req.digest
+        || file.borrow().metadata()?.len() != req.size
+        || hash(file.borrow())? != req.digest
     {
         return Err(invalid(
             "release content no longer matches its verified receipt",
@@ -72,7 +78,7 @@ pub(super) fn verify_new(
     req: &Request,
     original: &File,
     directory: &File,
-) -> io::Result<VerifiedImage> {
+) -> io::Result<VerifiedImage<win::RenameImage>> {
     let image = win::open_rename_image(path)?;
     if !win::same_volume(&image, directory)? {
         return Err(invalid("update image is on a different filesystem"));
@@ -85,7 +91,7 @@ pub(super) fn verify_new(
     verify(image, path, req, SHARE_READ | SHARE_DELETE)
 }
 
-fn verify_installed(path: &Path, req: &Request) -> io::Result<VerifiedImage> {
+fn verify_installed(path: &Path, req: &Request) -> io::Result<VerifiedImage<File>> {
     verify(pinned(path)?, path, req, SHARE_READ)
 }
 
@@ -190,7 +196,7 @@ pub(super) fn apply(
     target: &Path,
     stage: &Path,
     directory: &File,
-    verified: VerifiedImage,
+    verified: VerifiedImage<win::RenameImage>,
     old: File,
     req: &Request,
     expected_old: [u8; 32],
