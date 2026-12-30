@@ -2,7 +2,9 @@
 
 use super::*;
 use gpui::{Focusable, Pixels};
-use gpui_component::{ActiveTheme as _, WindowExt as _};
+use gpui_component::ActiveTheme as _;
+#[cfg(windows)]
+use gpui_component::WindowExt as _;
 use std::time::Duration;
 use w2g_desktop::types::LiveWatchState;
 
@@ -42,7 +44,17 @@ fn active_sidebar_row(cx: &mut VisualTestContext) -> gpui::Quad {
                     && q.bounds.size.height.0 > rem
             })
             .expect("Kit active item fill");
-        assert!(row.corner_radii.top_left.0 > 0.);
+        // GPUI paints rounded fills as a square interior plus masked corner
+        // strips with identical bounds and color. Scene order is not stable
+        // across renderers, so inspect all fragments of this exact row.
+        assert!(
+            quads.iter().any(|fragment| {
+                fragment.bounds == row.bounds
+                    && fragment.background == row.background
+                    && fragment.corner_radii.top_left.0 > 0.
+            }),
+            "selected Settings item must paint a rounded edge"
+        );
         assert!(
             !quads.iter().any(|q| {
                 q.background.as_solid() == Some(app.theme().primary)
@@ -164,9 +176,9 @@ fn settings_selection_is_immediate_while_content_slides_then_stops(cx: &mut Test
     redraw(cx);
     let first = active_sidebar_row(cx).bounds;
     assert!(first.bottom() < start.top());
-    let up = top(cx, "settings-at-login");
+    let up = top(cx, "settings-general-content");
     assert!(tick(cx, 600) > 0);
-    assert!(up < top(cx, "settings-at-login"));
+    assert!(up < top(cx, "settings-general-content"));
     assert_eq!(tick(cx, 500), 0);
     pane.update_in(cx, |pane, window, cx| {
         pane.settings
@@ -222,6 +234,8 @@ fn preview_actions_enter_once_and_unmount_on_cancel(cx: &mut TestAppContext) {
     assert_eq!(tick(cx, 500), 0);
 }
 
+// The General startup configuration feedback is only rendered on Windows.
+#[cfg(windows)]
 #[gpui::test]
 fn feedback_unmounts_without_an_exit_frame(cx: &mut TestAppContext) {
     let (pane, cx, _temp) = mount_settings_host(cx, Arc::default()).unwrap();
@@ -413,6 +427,7 @@ fn auth_and_watch_halos_only_run_while_active(cx: &mut TestAppContext) {
     assert_eq!(tick(cx, 500), 0);
 }
 
+#[cfg(windows)]
 fn assert_slide(cx: &mut VisualTestContext) {
     let start = top(cx, "dialog-0");
     assert!(tick(cx, 220) > 0);
@@ -423,6 +438,7 @@ fn assert_slide(cx: &mut VisualTestContext) {
     );
 }
 
+#[cfg(windows)]
 fn assert_phase(cx: &mut VisualTestContext, body: &'static str) {
     let start = top(cx, body) - top(cx, "dialog-0");
     assert!(tick(cx, 160) > 0);
@@ -430,6 +446,7 @@ fn assert_phase(cx: &mut VisualTestContext, body: &'static str) {
     assert!(start > end && start - end <= cx.update(|w, _| w.rem_size() * 0.3));
 }
 
+#[cfg(windows)]
 #[gpui::test]
 fn qr_motion_tracks_scan_and_drops_live_halo_during_exit(cx: &mut TestAppContext) {
     use image::{ImageFormat, RgbaImage};
@@ -459,6 +476,7 @@ fn qr_motion_tracks_scan_and_drops_live_halo_during_exit(cx: &mut TestAppContext
     assert!(cx.debug_bounds("weibo-qr-dialog-body").is_none());
 }
 
+#[cfg(windows)]
 #[gpui::test]
 fn google_motion_tracks_verification_and_stops_at_confirmation(cx: &mut TestAppContext) {
     use google_test_driver::{StepBehavior, StubGoogleDriver, sample_gp_cred};

@@ -17,7 +17,9 @@ use w2g_studio_core::theme::paint_scope;
 
 impl SettingsPane {
     pub(crate) fn general(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
-        let result = v_flex().gap_3();
+        let result = v_flex()
+            .gap_3()
+            .debug_selector(|| "settings-general-content".to_owned());
         if cfg!(windows) {
             let unavailable = self
                 .app

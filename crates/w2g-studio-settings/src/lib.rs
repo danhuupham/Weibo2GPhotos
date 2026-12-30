@@ -16,7 +16,7 @@ mod weibo_qr;
 mod weibo_signin;
 
 #[cfg(test)]
-#[cfg(all(windows, feature = "gpui-ui-test", debug_assertions))]
+#[cfg(all(feature = "gpui-ui-test", debug_assertions))]
 mod ui_tests;
 
 use crate::google_auth::{GoogleAuthDriver, GoogleSignInFlow};
