@@ -98,10 +98,6 @@ before opening a different build. Keep the same library.
 Modern Windows runs the single EXE directly; the legacy ZIP includes a separate
 Studio launcher. For Linux, follow the [Linux setup guide](docs/linux.md).
 
-**Using v0.1.0?** The WebGPU device picker, MCP and public skill export start
-in v0.2.0. This guide tracks main; for unreleased features use a
-[verified CI snapshot](docs/distributions.md#use-a-ci-snapshot).
-
 ### Set up in Desktop Studio
 
 On Linux, [mount credentials before starting](docs/linux.md#set-up-linux-sync).
