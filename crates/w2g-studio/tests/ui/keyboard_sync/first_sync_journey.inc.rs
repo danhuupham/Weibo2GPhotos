@@ -387,7 +387,7 @@ fn assert_uploaded(fixture: &JourneyFixture) -> TestResult {
     remote.assert_binding_exhausted();
     remote.assert_preview_reads(&[SOURCE]);
     remote.assert_sync_calls(&[
-        "user", "wall", "detail", "preview", "original", "hash", "upload", "commit", "attach",
+        "user", "wall", "detail", "preview", "original", "upload", "commit", "attach",
     ])?;
     Ok(())
 }

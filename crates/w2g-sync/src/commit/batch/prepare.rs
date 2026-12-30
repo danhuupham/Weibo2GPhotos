@@ -78,7 +78,6 @@ pub struct CommitBatchInput<'a> {
     pub results: &'a [CandidateResult],
     pub post_records: &'a [PostRecord],
     pub threads: usize,
-    pub force_upload: bool,
     pub staged: Option<&'a StagedBatch>,
     pub favorite_min_score: Option<f64>,
 }
@@ -93,7 +92,6 @@ impl fmt::Debug for CommitBatchInput<'_> {
             .field("results_len", &self.results.len())
             .field("post_records_len", &self.post_records.len())
             .field("threads", &self.threads)
-            .field("force_upload", &self.force_upload)
             .field("has_staged", &self.staged.is_some())
             .field("favorite_min_score", &self.favorite_min_score)
             .finish()
@@ -107,7 +105,6 @@ pub struct CommitAlbumBatchInput<'a> {
     pub seen_posts: &'a [(String, String)],
     pub results: &'a [CandidateResult],
     pub threads: usize,
-    pub force_upload: bool,
     pub staged: Option<&'a StagedBatch>,
     pub favorite_min_score: Option<f64>,
 }
@@ -120,7 +117,6 @@ impl fmt::Debug for CommitAlbumBatchInput<'_> {
             .field("seen_posts_len", &self.seen_posts.len())
             .field("results_len", &self.results.len())
             .field("threads", &self.threads)
-            .field("force_upload", &self.force_upload)
             .field("has_staged", &self.staged.is_some())
             .field("favorite_min_score", &self.favorite_min_score)
             .finish()
@@ -288,7 +284,6 @@ pub(super) fn internal_album_input<'a>(
         results: input.results,
         post_records_by_uid: &[],
         threads: input.threads,
-        force_upload: input.force_upload,
         staged: input.staged,
         favorite_min_score: input.favorite_min_score,
     }

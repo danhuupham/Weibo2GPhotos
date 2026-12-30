@@ -32,14 +32,6 @@ pub(super) fn partition_results(
     (matched, non_upload)
 }
 
-fn committed_with_caption(force_upload: bool, r: &CandidateResult) -> bool {
-    match r.cand.caption.as_deref() {
-        Some("") => true,
-        Some(_) => force_upload,
-        None => false,
-    }
-}
-
 pub(super) fn resolve_cand_uid<'a>(r: &'a CandidateResult, fallback_uid: &'a str) -> &'a str {
     if r.cand.uid.is_empty() {
         fallback_uid
@@ -168,7 +160,6 @@ pub fn record_photo_failure(
 #[derive(Clone, Copy)]
 pub(super) struct PartitionedOutcome<'a> {
     pub(super) fallback_uid: &'a str,
-    pub(super) force_upload: bool,
     pub(super) matched: &'a [CandidateResult],
     pub(super) non_upload: &'a [CandidateResult],
     pub(super) upload_res: &'a UploadResult,
@@ -249,7 +240,7 @@ pub(super) fn collect_records(
                 Some(mk.clone()),
                 dk,
                 None,
-                committed_with_caption(outcome.force_upload, r),
+                r.cand.caption.is_some(),
             ));
             stats.uploaded += 1;
         } else {

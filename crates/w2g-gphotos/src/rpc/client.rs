@@ -38,7 +38,6 @@ pub const COMMIT_MISMATCH_ERROR_PREFIX: &str = "commit-count-mismatch:";
 /// Result of Stage 1 Scotty uploads waiting for Stage 2 library commit.
 #[derive(Debug, Clone, Default)]
 pub struct StagedUpload {
-    pub uploaded_items: HashMap<String, String>,
     pub staged_commits: Vec<CommitItem>,
     pub item_errors: HashMap<String, String>,
 }

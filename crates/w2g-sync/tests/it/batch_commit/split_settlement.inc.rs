@@ -148,7 +148,6 @@ fn make_split_ctx(
         max_wall_pages: None,
         scoped_run: false,
         feed_discovery: FeedDiscoveryConfig::default(),
-        force_upload: true,
         trash_displaced_duplicates: false,
         dry_run: false,
         pipeline_depth: 1,
@@ -306,7 +305,6 @@ fn split_single_batch_reuses_staged_tickets_without_reupload() {
     batch.results[0].sha1 = Some(b"hash-staged".to_vec());
     batch.staged = Some(StagedBatch {
         staged: StagedUpload {
-            uploaded_items: HashMap::new(),
             staged_commits: vec![CommitItem {
                 ticket: ScottyTicket::default(),
                 file_name: "u100-ppost_split-i01.jpg".to_owned(),

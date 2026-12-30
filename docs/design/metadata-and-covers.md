@@ -362,10 +362,10 @@ state remain. `"curate"` (the default when omitted) applies the behavior below.
 Scoped runs normalize JPEG time in curate mode but defer new metadata until an
 eligible ownership-filtered startup. On a full live run, a new attachment's
 Google media key is authoritative only after upload. Captions therefore do not
-travel in the upload request, even for forced uploads. After attachment, an
+travel in the upload request. After attachment, an
 item tracked only by the verified album receives its caption and favorite in
 the same run. Shared keys wait for startup verification of all owners. This
-costs one caption request for a non-empty fresh forced upload, not an album
+costs one request for a non-empty caption on a fresh upload, not an album
 read for each configured destination.
 
 **Context.** The crawler knows more about a photo than its pixels. The post

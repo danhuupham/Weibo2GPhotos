@@ -24,7 +24,6 @@ impl JourneyFixture {
         doc.metadata.mode = MetadataMode::Preserve;
         doc.discovery.feed_discovery = false;
         doc.discovery.wall_page_delay = 0.0;
-        doc.safety.check_remote_duplicates = true;
         save_config_doc(&config, &doc)?;
 
         // Deliberately INVALID cookie, not a fake valid session: if any fixture

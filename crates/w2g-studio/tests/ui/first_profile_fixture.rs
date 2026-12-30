@@ -264,13 +264,7 @@ impl RpcBackend for FirstProfileFixture {
         self.unexpected_rpc()
     }
 
-    fn find_remote_media_by_hash(&self, sha1_hash: &[u8]) -> Result<Option<String>, RpcError> {
-        if let Some(sync) = &self.sync
-            && sha1_hash == calculate_sha1_hash(&sync.jpeg).0
-            && sync.count("hash") == 1
-        {
-            return Ok(None);
-        }
+    fn find_remote_media_by_hash(&self, _: &[u8]) -> Result<Option<String>, RpcError> {
         self.unexpected_rpc()
     }
 

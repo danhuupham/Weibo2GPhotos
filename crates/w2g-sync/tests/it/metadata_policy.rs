@@ -7,16 +7,14 @@ mod tests {
     use tempfile::TempDir;
     use w2g_core::config::Settings;
     use w2g_core::config_profiles::MetadataMode;
-    use w2g_core::models::CaptionStatus;
+    use w2g_core::models::{CaptionStatus, PhotoStatus};
     use w2g_core::shutdown::GracefulShutdown;
-    use w2g_db::{PendingPhoto, PostRecord, SyncDatabase};
+    use w2g_db::{PendingPhoto, PostRecord, SyncDatabase, UploadCheckpoint, records::PhotoRecord};
     use w2g_gphotos::dedup::{calculate_sha1_hash, sha1_bytes_to_dedup_key};
     use w2g_media::exif_mutate::pin_jpeg_exif_time;
     use w2g_sync::error::SyncError;
     use w2g_sync::models::SyncStats;
-    use w2g_sync::sync_run::{
-        SyncDeps, SyncRunOptions, run_sync_with_deps_options, should_force_upload,
-    };
+    use w2g_sync::sync_run::{SyncDeps, SyncRunOptions, run_sync_with_deps_options};
 
     use crate::support::{
         MockFaceAnalyzer, MockMedia, MockRpcBackend, MockWeibo, bind_test_destinations,
@@ -56,6 +54,26 @@ mod tests {
         );
     }
 
+    // A saved upload intent, not a fresh candidate, can reuse a key by hash.
+    fn checkpoint_intent(
+        db: &SyncDatabase,
+        album_name: &str,
+        uid: &str,
+        pid: &str,
+        post_id: &str,
+        dedup_key: &str,
+    ) {
+        let mut photo = PhotoRecord::new(pid, post_id, PhotoStatus::Pending);
+        photo.dedup_key = Some(dedup_key.to_owned());
+        db.photos
+            .checkpoint_uploads(&[UploadCheckpoint {
+                album_name,
+                uid,
+                photo,
+            }])
+            .unwrap();
+    }
+
     fn run(
         settings: &Settings,
         db: &Arc<SyncDatabase>,
@@ -76,7 +94,6 @@ mod tests {
                 activity: None,
             },
             None,
-            should_force_upload(settings),
             SyncRunOptions {
                 skip_discovery: true,
                 ..Default::default()
@@ -95,7 +112,6 @@ mod tests {
                 .collect(),
         );
         settings.metadata_mode = MetadataMode::Preserve;
-        settings.safety.check_remote_duplicates = true;
         settings.favorites.min_score = 0.0;
         for (album, uids) in &settings.albums {
             db.albums
@@ -129,6 +145,7 @@ mod tests {
             .unwrap()
             .insert(reused_hash, "fixture-key".to_owned());
         queue_fixture(&db, &media, "200", "reuse", reused);
+        checkpoint_intent(&db, "Reuse", "200", "reuse", "reuse", &reused_key);
 
         let fresh = camera_jpeg(17);
         assert_ne!(pin_jpeg_exif_time(&fresh), fresh);
@@ -174,7 +191,6 @@ mod tests {
             let (mut settings, db) =
                 temp_settings_and_db(dir.path(), vec![(album.to_owned(), vec![uid.to_owned()])]);
             settings.metadata_mode = MetadataMode::Curate;
-            settings.safety.check_remote_duplicates = true;
             settings.safety.trash_displaced_duplicates = true;
             settings.favorites.best_photos = true;
             settings.favorites.min_score = 0.0;
@@ -189,6 +205,14 @@ mod tests {
             let hash = calculate_sha1_hash(&pin_jpeg_exif_time(&jpeg)).0;
             let backend = Arc::new(MockRpcBackend::default());
             if reuse {
+                checkpoint_intent(
+                    &db,
+                    album,
+                    uid,
+                    "late",
+                    "123456",
+                    &sha1_bytes_to_dedup_key(&hash),
+                );
                 backend
                     .existing_by_hash
                     .lock()
@@ -352,6 +376,7 @@ mod tests {
             .unwrap()
             .insert(hash, "fixture-key".to_owned());
         queue_fixture(db, media, "200", "reuse", image);
+        checkpoint_intent(db, "Selected", "200", "reuse", "reuse", &key);
         queue_fixture(db, media, "200", "fresh", camera_jpeg(17));
         key
     }
@@ -366,7 +391,6 @@ mod tests {
                 .collect(),
         );
         full.metadata_mode = MetadataMode::Curate;
-        full.safety.check_remote_duplicates = true;
         full.favorites.min_score = 0.0;
         for (album, uids) in &full.albums {
             db.albums
@@ -501,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn forced_commit_cannot_caption_an_unverified_media_alias_before_attachment() {
+    fn commit_cannot_caption_an_unverified_media_alias_before_attachment() {
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(
             dir.path(),
@@ -510,7 +534,6 @@ mod tests {
                 ("Selected".to_owned(), vec!["200".to_owned()]),
             ],
         );
-        settings.safety.check_remote_duplicates = false;
         settings.metadata_mode = MetadataMode::Curate;
         settings.favorites.min_score = 0.0;
         for (name, uids) in &settings.albums {

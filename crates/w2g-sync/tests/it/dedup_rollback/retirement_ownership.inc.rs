@@ -68,7 +68,6 @@ fn commit_checks_selected_owners_before_mutated_upload_retirement_and_metadata()
             results: &[winner],
             post_records: &[post],
             threads: 1,
-            force_upload: true,
             staged: None,
             favorite_min_score: Some(1.0),
         },

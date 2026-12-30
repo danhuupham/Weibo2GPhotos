@@ -32,7 +32,6 @@ fn commit_batch_empty_caption_marks_caption_applied() {
             results: &[c_empty],
             post_records: &[PostRecord::new("post_empty")],
             threads: 2,
-            force_upload: false,
             staged: None,
             favorite_min_score: None,
         },
@@ -109,7 +108,6 @@ fn commit_batch_reupload_marks_caption_applied() {
             results: &[c_win],
             post_records: &[PostRecord::new("post_win2")],
             threads: 2,
-            force_upload: false,
             staged: None,
             favorite_min_score: None,
         },
@@ -189,7 +187,6 @@ fn commit_prepared_batch_persists_live_sync_run_progress_before_finish() {
         max_wall_pages: None,
         scoped_run: false,
         feed_discovery: FeedDiscoveryConfig::default(),
-        force_upload: true,
         trash_displaced_duplicates: false,
         dry_run: false,
         pipeline_depth: 1,
@@ -313,7 +310,6 @@ fn non_auth_commit_error_records_failed_run_and_preserves_prior_batch_metadata()
     );
     settings.photos_per_batch = 1;
     settings.pipeline_depth = 1;
-    settings.safety.check_remote_duplicates = true;
 
     let weibo = Arc::new(MockWeibo::default());
     weibo.wall_pages.lock().unwrap().insert(
@@ -396,7 +392,6 @@ fn non_auth_commit_error_records_failed_run_and_preserves_prior_batch_metadata()
             activity: None,
         },
         None,
-        false,
     )
     .unwrap_err();
     assert!(!err.is_google_auth_expired());

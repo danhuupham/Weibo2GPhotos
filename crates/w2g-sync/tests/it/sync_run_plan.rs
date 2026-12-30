@@ -134,7 +134,6 @@ mod tests {
                 activity: None,
             },
             Some(1),
-            true,
             options,
         )
     }

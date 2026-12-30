@@ -4,7 +4,7 @@
 [Membership](#google-photos-album-deduplication) ·
 [Batches](#batch-commit-and-in-memory-media) ·
 [Sessions](#direct-uploads-and-session-pooling) ·
-[Duplicates](#the-remote-duplicate-guard) ·
+[Recovery](#upload-failures) ·
 [Metadata](#post-batch-background-work) ·
 [Shards](#year-sharded-overflow-albums)
 
@@ -139,13 +139,10 @@ re-uploads, while the `prost` codecs (`#[derive(Message)]` and
 
 ### Upload and session
 
-- `commit_batch` passes
-  `force_upload = !settings.safety.check_remote_duplicates` because
-  `state.sqlite3` (`photos`, `posts`, `photos.phash`) already deduplicates
-  locally (see
-  [visual deduplication via pHash](./screening-and-deduplication.md#visual-deduplication-via-phash)).
-- Skipping `find_remote_media_by_hash` and sending 1-RTT raw Scotty `PUT`
-  requests reduces per-photo traffic to one `PUT` plus one shared batch commit.
+- Fresh candidates pass [local visual deduplication](./screening-and-deduplication.md#visual-deduplication-via-phash).
+  Each file goes straight to Scotty in one `PUT` without a library lookup.
+  Stage 2 shares one commit request across up to 50 files. The server can
+  return an existing media key for identical bytes.
 - Batch `Client::stage_upload` runs Stage 1 across a fixed `threads` pool
   snapshot; streaming single-item `Client::stage_single_item`
   (`uploader::stage_one_upload`) reads `AutoBalancer::target_upload()`
@@ -275,9 +272,8 @@ and byte-identical replacements:
    participating albums before the first attach. A failed checkpoint stops the
    next step.
 3. On retry, attach by stored media key. If only the hash survived, look up that
-   original hash even under `force_upload`. Only a confirmed miss permits
-   uploading current bytes. The diagnostic in `last_error` never selects the
-   recovery path.
+   original hash. Only a confirmed miss permits uploading current bytes.
+   The diagnostic in `last_error` never selects the recovery path.
 4. Settle groups containing pending uploads or already-trashed content per
    album. Skip attach for content found trashed at confirmation. On attach
    failure or force stop, report only the affected album's keys. A failed attach
@@ -324,55 +320,6 @@ cannot undo an upload that already landed.
   credential-expiry vs non-retryable 4xx classification, and URL redaction.
 - [`sync_run.rs`](../../crates/w2g-sync/src/sync_run.rs) — top-level
   `GoogleAuthExpired` handling and non-zero exit.
-
-## The remote duplicate guard
-
-**Decision.** Provide one config switch that puts the remote duplicate lookup
-back in front of every upload.
-
-**Context.** `force_upload = true` is the right default, because `state.sqlite3`
-deduplicates locally. The remote lookup costs one extra API call per photo.
-Deleting `state.sqlite3` does not delete the Google Photos album, so a fresh
-database would re-upload every photo as a duplicate.
-
-**Rules.**
-
-- `check_remote_duplicates = true` in `[safety]` of `config.toml` sets
-  `force_upload = false`.
-- `w2g_gphotos::rpc::client::Client` then calls `find_remote_media_by_hash`
-  before each upload.
-- When the photo already exists in the library, the upload is skipped and the
-  existing media key is returned and added to the album.
-- The lookup matches the SHA-1 of the uploaded bytes, so a photo whose bytes
-  changed since the upload is not recognized as the same photo.
-- The guard protects against a lost database, not against a changed encoding.
-- A photo recognized instead of uploaded keeps the same dedup key, because the
-  key comes from the same bytes.
-- Its caption and favorite follow the same owner checks as a fresh upload.
-
-**Tuning.**
-
-| Key | Default | Effect |
-| :--- | :--- | :--- |
-| `check_remote_duplicates` | `false` | `true` adds one library lookup per photo and skips the upload when the photo is already in the library. |
-
-**Consequences.**
-
-- The guard adds one lookup request per photo before the Scotty upload, so it
-  stays off by default.
-- It is meant for the recovery case: a fresh or restored `state.sqlite3` against
-  an album that already holds the photos.
-- The schema-reset hazard it answers is described in
-  [the state database](./storage-and-run-safety.md#the-state-database).
-
-**Where it lives.**
-
-- [`config.rs`](../../crates/w2g-core/src/config.rs) — the
-  `safety.check_remote_duplicates` switch.
-- [`sync_run.rs`](../../crates/w2g-sync/src/sync_run.rs) —
-  `should_force_upload` reads `settings.safety.check_remote_duplicates`.
-- [`rpc/client/upload.rs`](../../crates/w2g-gphotos/src/rpc/client/upload.rs) —
-  the `find_remote_media_by_hash` lookup.
 
 ## Post-batch background work
 
@@ -440,7 +387,7 @@ remains in SQLite until all its tracked owners can be verified.
 
 **Consequences.**
 
-- A guarded forced upload may use one post-attachment caption request so a
+- A live sync may send a separate caption request after attachment so a
   commit cannot overwrite an unverified library alias. Empty captions need no
   write; neither captions nor favorites are applied to a deferred shared item.
 

@@ -32,7 +32,6 @@ const STAGED_CHANNEL_CAPACITY: usize = COMMIT_BATCH_SIZE * 2;
 
 enum StagedItemOutcome {
     Commit(CommitItem),
-    ExistingKey(String),
     AttachPending,
     Failed(String),
 }

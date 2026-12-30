@@ -68,7 +68,7 @@ Find each section's keys and recommended setup in
 | `[phash]` | Perceptual deduplication distances and UID overrides |
 | `[favorites]` | Aesthetic scoring and favorite threshold |
 | `[metadata]` | Preserve camera time or opt in to automatic remote captions/favorites and post-time normalization |
-| `[safety]` | Remote duplicate lookup and explicit displaced-copy Trash consent |
+| `[safety]` | Explicit consent to move displaced duplicates to Google Photos Trash |
 | `[desktop]` | Tray close behavior, independent built-in schedules, and Live Feed Watch polling |
 | `[search_trash]` | Utility collections, search keywords, and pass-wide or per-keyword album scopes |
 

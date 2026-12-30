@@ -222,23 +222,14 @@ fn staged_subset<'a>(
             filtered = true;
             continue;
         };
-        if !seen.insert(name)
-            || tickets.uploaded_items.contains_key(name)
-            || sha1_bytes_to_dedup_key(&ticket.sha1_hash) != *hash
-        {
+        if !seen.insert(name) || sha1_bytes_to_dedup_key(&ticket.sha1_hash) != *hash {
             return Err(SyncError::InvalidInput(format!(
                 "Duplicate or mismatched upload ticket: {name}"
             )));
         }
     }
     let allowed = |name: &String| hashes.contains_key(name.as_str());
-    if !filtered
-        && tickets
-            .uploaded_items
-            .keys()
-            .chain(tickets.item_errors.keys())
-            .all(allowed)
-    {
+    if !filtered && tickets.item_errors.keys().all(allowed) {
         return Ok(Cow::Borrowed(staged));
     }
     let mut subset = staged.clone();
@@ -246,7 +237,6 @@ fn staged_subset<'a>(
         .staged
         .staged_commits
         .retain(|ticket| allowed(&ticket.file_name));
-    subset.staged.uploaded_items.retain(|name, _| allowed(name));
     subset.staged.item_errors.retain(|name, _| allowed(name));
     Ok(Cow::Owned(subset))
 }
@@ -304,7 +294,7 @@ pub(crate) fn upload_to_library_with_checkpoints(
 }
 
 /// A failed lookup is not a miss. Only a confirmed miss allows uploading current
-/// bytes in place of the original payload, even when `force_upload` is enabled.
+/// bytes in place of the original payload.
 pub(super) fn resolve_pending_recovery<'a>(
     committer: &BatchCommitter<'_>,
     group: &AlbumGroup<'_>,

@@ -107,7 +107,6 @@ fn run_with_mode(
             activity: None,
         },
         Some(1),
-        true,
     );
     (result, weibo.wall_calls.load(Ordering::SeqCst))
 }

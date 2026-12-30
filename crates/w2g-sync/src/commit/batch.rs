@@ -79,7 +79,6 @@ pub(super) struct InternalBatchInput<'a> {
     pub(super) results: &'a [CandidateResult],
     pub(super) post_records_by_uid: &'a [(&'a str, &'a [PostRecord])],
     pub(super) threads: usize,
-    pub(super) force_upload: bool,
     pub(super) staged: Option<&'a StagedBatch>,
     pub(super) favorite_min_score: Option<f64>,
 }
@@ -135,7 +134,6 @@ pub fn commit_batch(
             results: input.results,
             post_records_by_uid: &post_records_by_uid,
             threads: input.threads,
-            force_upload: input.force_upload,
             staged: input.staged,
             favorite_min_score: input.favorite_min_score,
         },

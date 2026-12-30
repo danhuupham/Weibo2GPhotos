@@ -61,7 +61,7 @@ impl FixtureSyncPorts {
     ) -> Result<SyncRunOutcome, SyncError> {
         use w2g_gphotos::rpc::client::GPhotosClient;
         use w2g_sync::progress::report::REPORT_INTERVAL_SECONDS;
-        use w2g_sync::sync_run::{SyncDeps, run_sync_with_deps_outcome, should_force_upload};
+        use w2g_sync::sync_run::{SyncDeps, run_sync_with_deps_outcome};
 
         let gp_client = Arc::new(
             GPhotosClient::with_backend(&settings.gp_auth_data, self.gphotos)
@@ -81,7 +81,6 @@ impl FixtureSyncPorts {
                 activity: Some(activity),
             },
             wall_pages,
-            should_force_upload(settings),
             options,
         )
     }

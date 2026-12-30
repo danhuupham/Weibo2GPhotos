@@ -389,8 +389,6 @@ drain interval.
   items are skipped without failure recording. Uncommitted items in the
   [`ReadyPool`](./discovery-and-queue.md#the-prefetched-batch-pipeline) and
   staged queues return to `pending`.
-- **Descriptions.** Stage 2 still encodes inline descriptions for fresh uploads.
-  `force_upload` gates only the `caption_applied` bookkeeping.
 - **Metadata.** `PostBatchWorker` and `apply_metadata_entries` halt pending
   caption and favorite RPCs, leaving unapplied entries in the database. The
   worker finishes displaced-photo trash within `GRACEFUL_STOP_METADATA_TIMEOUT`.
@@ -407,9 +405,8 @@ forced abort reports how many uploaded photos still lack captions.
 After a forced abort or mid-upload `GoogleAuthExpired`, resume with the same
 `state.sqlite3`. The next sync
 [recovers pending uploads](./uploading-and-albums.md#upload-failures) by media
-key or stored SHA-1, even with the
-[remote duplicate guard](./uploading-and-albums.md#the-remote-duplicate-guard)
-disabled. A lookup failure leaves the hash available for another attempt.
+key or stored SHA-1. A lookup failure leaves the hash available for another
+attempt.
 
 **Where it lives.**
 
@@ -563,10 +560,9 @@ maximize the sum of `final_bytes` independently. Units are decimal (1 MB =
 Like **Upload activity**, the calculation includes photos later displaced or
 trashed if they retain an upload timestamp. In contrast, `stats` counts only
 rows still marked `uploaded` for the library's uploaded total, byte size and
-embedded Live Photos. A batch can share one timestamp, and the [remote
-duplicate guard](uploading-and-albums.md#the-remote-duplicate-guard) can reuse
-existing items without sending their bytes again. A one-second spike is not a
-reliable measure of transfer speed.
+embedded Live Photos. A batch can share one timestamp, and [recovery](uploading-and-albums.md#upload-failures)
+can finish an attachment without sending the bytes again. A one-second spike
+is not a reliable measure of transfer speed.
 
 ## Desktop Studio lifecycle and IPC control
 

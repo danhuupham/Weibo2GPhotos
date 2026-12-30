@@ -74,7 +74,6 @@ fn streaming_phash_arbitration_keeps_higher_quality_copy_across_concurrent_items
             activity: None,
         },
         None,
-        true,
         SyncRunOptions {
             skip_discovery: true,
             skip_startup_metadata: true,
@@ -281,7 +280,6 @@ fn graceful_stop_mid_stream_discards_ready_pool_without_losing_pending_rows() {
             activity: None,
         },
         None,
-        true,
         SyncRunOptions {
             skip_discovery: true,
             skip_startup_metadata: true,
@@ -317,7 +315,6 @@ fn graceful_stop_mid_stream_discards_ready_pool_without_losing_pending_rows() {
             activity: None,
         },
         None,
-        true,
         SyncRunOptions {
             skip_discovery: true,
             skip_startup_metadata: true,

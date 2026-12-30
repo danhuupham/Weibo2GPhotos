@@ -85,7 +85,6 @@ fn full_upload_batch(
                 threads: input.threads.max(1),
                 max_upload_attempts: 2,
                 batch: input.batch_num,
-                force_upload: input.force_upload,
                 stop_event: committer.stop_event,
                 staged: input.staged,
             },

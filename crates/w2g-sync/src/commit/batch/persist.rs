@@ -299,7 +299,6 @@ pub(super) fn finish_commit_batch(
         committer,
         PartitionedOutcome {
             fallback_uid: input.fallback_uid,
-            force_upload: input.force_upload,
             matched,
             non_upload,
             upload_res,

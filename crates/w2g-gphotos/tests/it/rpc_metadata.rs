@@ -499,7 +499,7 @@ mod tests {
             ),
             UploadItem::new("nocap.jpg", b"bytes-2".to_vec(), Some(101), None, None),
         ];
-        let staged = client.stage_upload(&items, 1, true, None).unwrap();
+        let staged = client.stage_upload(&items, 1, None).unwrap();
         let _ = client.commit_staged(&staged, 1).unwrap();
         assert_eq!(
             *backend.committed_captions.lock().unwrap(),

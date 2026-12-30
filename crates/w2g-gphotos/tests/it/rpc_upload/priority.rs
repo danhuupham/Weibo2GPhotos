@@ -53,9 +53,7 @@ fn two_stage_upload_fallback_and_transient_skip() {
         .push(Ok("mk_2".to_owned()));
 
     let client = Client::with_backend("androidId=123", backend.as_backend());
-    let results = client
-        .upload(&[item1.clone(), item2.clone()], 2, true)
-        .unwrap();
+    let results = client.upload(&[item1.clone(), item2.clone()], 2).unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results.values().next().map(String::as_str), Some("mk_2"));
     assert!(
@@ -82,9 +80,7 @@ fn two_stage_upload_fallback_and_transient_skip() {
     }
     let client2 =
         Client::with_backend("androidId=123", backend2.as_backend()).with_retry_sleeps(false);
-    let staged = client2
-        .stage_upload(&[item1, item2], 2, true, None)
-        .unwrap();
+    let staged = client2.stage_upload(&[item1, item2], 2, None).unwrap();
     let res2 = client2.commit_staged(&staged, 2).unwrap();
     assert!(res2.is_empty());
     assert_eq!(backend2.commit_uploads_calls.load(Ordering::SeqCst), 3);
@@ -119,7 +115,7 @@ fn stage_upload_honors_stop_signal_and_redacts_urls() {
         .collect();
     stop.set();
     let client = Client::with_backend("androidId=123", backend.as_backend());
-    let staged = client.stage_upload(&items, 1, true, Some(&stop)).unwrap();
+    let staged = client.stage_upload(&items, 1, Some(&stop)).unwrap();
     assert_eq!(staged.staged_commits, Vec::<CommitItem>::new());
     assert_eq!(backend.upload_calls.load(Ordering::SeqCst), 0);
 
@@ -138,7 +134,7 @@ fn stage_upload_honors_stop_signal_and_redacts_urls() {
             }));
     }
     let client_err = Client::with_backend("androidId=123", backend_err);
-    let _ = client_err.stage_upload(&items, 1, true, None).unwrap();
+    let _ = client_err.stage_upload(&items, 1, None).unwrap();
     shutdown_logging();
 
     let log_contents = std::fs::read_to_string(&log_file).unwrap();
@@ -152,7 +148,7 @@ fn stage_upload_honors_stop_signal_and_redacts_urls() {
 }
 
 #[test]
-fn empty_hash_values_and_empty_remote_keys_fall_back_cleanly() {
+fn empty_and_missing_hashes_use_the_payload_digest() {
     let payload: Arc<[u8]> = Arc::from(b"raw-image-payload".as_slice());
     let (expected_digest, _) = calculate_sha1_hash(&payload);
     let expected_dk = sha1_bytes_to_dedup_key(&expected_digest);
@@ -174,18 +170,31 @@ fn empty_hash_values_and_empty_remote_keys_fall_back_cleanly() {
     assert_eq!(dks.get("empty_bytes.jpg"), Some(&expected_dk));
     assert_eq!(dks.get("no_hash.jpg"), Some(&expected_dk));
 
-    // Empty remote media key returned by backend must not skip Scotty upload
+    let client = Client::with_backend("androidId=123", MockRpcBackend::new());
+    let staged = client.stage_upload(&items, 1, None).unwrap();
+    assert_eq!(staged.staged_commits.len(), 2);
+    for commit in staged.staged_commits {
+        assert_eq!(commit.sha1_hash, expected_digest);
+    }
+}
+
+#[test]
+fn normal_upload_skips_remote_hash_lookup() {
     let backend = MockRpcBackend::new();
     backend
         .find_hash_results
         .lock()
         .unwrap()
-        .push(Ok(Some(String::new())));
+        .push(Ok(Some("existing-key".to_owned())));
     let client = Client::with_backend("androidId=123", backend.as_backend());
-    let staged = client.stage_upload(&items[..1], 1, false, None).unwrap();
-    assert!(staged.uploaded_items.is_empty());
-    assert_eq!(staged.staged_commits.len(), 1);
+    let item = UploadItem::new("photo.jpg", b"photo".to_vec(), None, None, None);
+
+    let keys = client.upload(&[item], 1).unwrap();
+
+    assert_eq!(keys["photo.jpg"], "mk_1");
     assert_eq!(backend.upload_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(backend.commit_uploads_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(backend.find_hash_results.lock().unwrap().len(), 1);
 }
 
 #[test]
@@ -260,7 +269,6 @@ fn upload_items_to_library_and_attach_preserve_and_clear_item_errors() {
             threads: 1,
             max_upload_attempts: 2,
             batch: 1,
-            force_upload: true,
             stop_event: None,
             staged: None,
         },
@@ -332,7 +340,6 @@ fn stage2_rejection_populates_upload_result_item_errors() {
             threads: 1,
             max_upload_attempts: 1,
             batch: 1,
-            force_upload: true,
             stop_event: None,
             staged: None,
         },
@@ -348,8 +355,7 @@ fn stage2_rejection_populates_upload_result_item_errors() {
 #[derive(Default)]
 struct PreemptGateState {
     bg_started: usize,
-    fg_entered: bool,
-    release_first_two: bool,
+    fg_started: usize,
     order: Vec<String>,
 }
 
@@ -360,11 +366,7 @@ struct PreemptBackend {
 
 impl RpcBackend for PreemptBackend {
     fn find_remote_media_by_hash(&self, _sha1_hash: &[u8]) -> Result<Option<String>, RpcError> {
-        let mut guard = self.state.lock().unwrap();
-        guard.fg_entered = true;
-        self.cv.notify_all();
-        drop(guard);
-        Ok(None)
+        panic!("fresh uploads must not perform hash lookups")
     }
 
     fn upload_file(
@@ -373,26 +375,26 @@ impl RpcBackend for PreemptBackend {
         _sha_hash_b64: &str,
         _file_size: usize,
     ) -> Result<ScottyTicket, RpcError> {
-        if data == b"bg_bytes" {
-            let mut guard = self.state.lock().unwrap();
+        let mut guard = self.state.lock().unwrap();
+        // The first foreground PUT releases the background pair, then waits for the second PUT.
+        let wait_for_fg = if data == b"bg_bytes" {
             guard.bg_started += 1;
             let idx = guard.bg_started;
             guard.order.push(format!("bg_{idx}"));
-            self.cv.notify_all();
-            if idx <= 2 {
-                let (g, _) = self
-                    .cv
-                    .wait_timeout_while(guard, std::time::Duration::from_secs(3), |s| {
-                        !s.release_first_two
-                    })
-                    .unwrap();
-                drop(g);
-            }
+            1
         } else {
-            let mut guard = self.state.lock().unwrap();
+            guard.fg_started += 1;
             guard.order.push("fg".to_owned());
-            self.cv.notify_all();
-        }
+            2
+        };
+        self.cv.notify_all();
+        let (state, _) = self
+            .cv
+            .wait_timeout_while(guard, std::time::Duration::from_secs(3), |s| {
+                s.fg_started < wait_for_fg
+            })
+            .unwrap();
+        assert!(state.fg_started >= wait_for_fg);
         Ok(ScottyTicket {
             status: 1,
             ..ScottyTicket::default()
@@ -480,16 +482,11 @@ fn foreground_upload_preempts_background_stage_upload() {
             )
         })
         .collect();
-    let fg_items = [UploadItem::new(
-        "fg.jpg",
-        b"fg_bytes".to_vec(),
-        Some(200),
-        None,
-        None,
-    )];
+    let fg_items = ["fg_1.jpg", "fg_2.jpg"]
+        .map(|name| UploadItem::new(name, b"fg_bytes".to_vec(), Some(200), None, None));
 
     let bg_client = Arc::clone(&client);
-    let bg_handle = std::thread::spawn(move || bg_client.stage_upload(&bg_items, 2, true, None));
+    let bg_handle = std::thread::spawn(move || bg_client.stage_upload(&bg_items, 2, None));
 
     let bg_guard = backend
         .cv
@@ -501,47 +498,27 @@ fn foreground_upload_preempts_background_stage_upload() {
     assert_eq!(bg_guard.bg_started, 2);
     drop(bg_guard);
 
-    let fg_client = Arc::clone(&client);
-    let fg_handle = std::thread::spawn(move || {
-        let store = MemoryAlbumStore::default();
-        upload_batch_to_album(
-            &fg_client,
-            BatchUploadRequest {
-                items: &fg_items,
-                album_name: "FgAlb",
-                db: &store,
-                threads: 2,
-                max_upload_attempts: 1,
-                batch: 1,
-                force_upload: false,
-                stop_event: None,
-                staged: None,
-            },
-        )
-    });
-
-    let fg_guard = backend
-        .cv
-        .wait_timeout_while(backend.state.lock().unwrap(), Duration::from_secs(3), |s| {
-            !s.fg_entered
-        })
-        .unwrap()
-        .0;
-    assert!(fg_guard.fg_entered);
-    drop(fg_guard);
-
-    let mut rel_guard = backend.state.lock().unwrap();
-    rel_guard.release_first_two = true;
-    backend.cv.notify_all();
-    drop(rel_guard);
-
+    // A third slot admits one foreground PUT while both background slots are occupied.
+    let fg_res = upload_batch_to_album(
+        &client,
+        BatchUploadRequest {
+            items: &fg_items,
+            album_name: "FgAlb",
+            db: &MemoryAlbumStore::default(),
+            threads: 3,
+            max_upload_attempts: 1,
+            batch: 1,
+            stop_event: None,
+            staged: None,
+        },
+    )
+    .unwrap();
     let staged_bg = bg_handle.join().unwrap().unwrap();
-    let fg_res = fg_handle.join().unwrap().unwrap();
     assert_eq!(staged_bg.staged_commits.len(), 4);
-    assert_eq!(fg_res.count, 1);
+    assert_eq!(fg_res.count, 2);
 
     let order = backend.state.lock().unwrap().order.clone();
-    let fg_pos = order.iter().position(|x| x == "fg").unwrap();
+    let fg_pos = order.iter().rposition(|x| x == "fg").unwrap();
     let bg3_pos = order.iter().position(|x| x == "bg_3").unwrap();
     assert!(
         fg_pos < bg3_pos,
@@ -580,7 +557,6 @@ fn detailed_upload_preserves_committed_result_when_album_attach_fails() {
             threads: 1,
             max_upload_attempts: 1,
             batch: 1,
-            force_upload: true,
             stop_event: None,
             staged: None,
         },
