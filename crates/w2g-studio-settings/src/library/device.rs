@@ -40,12 +40,17 @@ impl Devices {
 }
 
 impl SettingsPane {
-    pub(crate) fn discover_inference_devices(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn discover_inference_devices(
+        &mut self,
+        refresh_detector: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.runtime.is_demo() || !matches!(self.devices, Devices::Unknown) {
             return;
         }
         self.devices = Devices::Checking;
-        let task = cx.background_spawn(async { w2g_desktop::inference_adapters() });
+        let runtime = self.runtime.clone();
+        let task = cx.background_spawn(async move { runtime.inference_adapters(refresh_detector) });
         cx.spawn(async move |view, cx| {
             let devices = match task.await {
                 Ok(list) => Devices::Ready(list),
@@ -143,7 +148,7 @@ impl SettingsPane {
                     && !matches!(pane.devices, Devices::Checking)
                 {
                     pane.devices = Devices::Unknown;
-                    pane.discover_inference_devices(cx);
+                    pane.discover_inference_devices(true, cx);
                 }
             }),
         );

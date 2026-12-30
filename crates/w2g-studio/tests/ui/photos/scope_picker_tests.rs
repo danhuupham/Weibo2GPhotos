@@ -162,6 +162,58 @@ fn keyboard_keeps_the_highlighted_match_during_roster_refresh(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn filter_popups_are_compact_without_shrinking_the_toolbar(cx: &mut TestAppContext) {
+    use gpui_component::ActiveTheme as _;
+
+    let _locale = locale::lock_component_locale_for_test();
+    let (_temp, _studio, _pane, cx) = fixture(cx);
+    for (width, height, font) in [(960., 560., 18), (1440., 900., 16)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.update(|window, app| {
+            let mut style = Style::current(app);
+            style.size = font;
+            style.language = Language::Vi;
+            style.reduce_motion = true;
+            theme::update(app, style, window.appearance());
+        });
+        cx.run_until_parked();
+        let (rem, scale) = cx.update(|window, _| (window.rem_size(), window.scale_factor()));
+        for (id, option, max_width) in [
+            ("photos-album", "photos-picker-all", 14.),
+            ("photos-account", "photos-picker-all", 14.),
+            ("photos-status", "photos-status-option-all", 12.),
+            ("photos-sort", "photos-sort-option-newest", 10.5),
+        ] {
+            let trigger = cx.debug_bounds(id).unwrap();
+            assert_eq!(trigger.size.height, rem * 2., "{id}");
+            cx.simulate_click(trigger.center(), Modifiers::none());
+            cx.run_until_parked();
+            let row = cx.debug_bounds(option).unwrap().scale(scale);
+            let trigger = trigger.scale(scale);
+            let menu = cx.update(|window, app| {
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|q| q.background.as_solid() == Some(app.theme().popover))
+                    .map(|q| q.bounds)
+                    .find(|bounds| {
+                        bounds.top() >= trigger.bottom() && bounds.contains(&row.center())
+                    })
+                    .expect("painted popup below its trigger")
+            });
+            assert!(
+                menu.size.width >= trigger.size.width
+                    && menu.size.width <= (rem * max_width).scale(scale),
+                "{id}: {menu:?}"
+            );
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds(option).is_none());
+        }
+    }
+}
+
+#[gpui::test]
 fn wrapped_account_rows_stay_stable_until_a_large_roster_reopens(cx: &mut TestAppContext) {
     let (_temp, _studio, pane, cx) = fixture(cx);
     cx.simulate_resize(size(px(960.), px(560.)));

@@ -350,7 +350,7 @@ impl SettingsPane {
                         w2g_desktop::config_service::ConfigGroup::Performance,
                     ))
             {
-                pane.discover_inference_devices(cx);
+                pane.discover_inference_devices(false, cx);
             }
             previous = next;
             cx.notify();

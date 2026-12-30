@@ -22,6 +22,8 @@ pub use loupe::{
 };
 pub use pickers::{PhotoChoice, PhotoPickerList, PhotoPickers, Picker, PickerSnapshot};
 
+const FILTER_GAP: gpui::Rems = gpui::rems(0.5);
+
 fn row() -> Div {
     div().flex().items_center().flex_wrap().gap_2()
 }
@@ -109,7 +111,8 @@ impl Render for PhotosPane {
         // Keep the page shape stable when filter controls wrap. The
         // last measured chrome also seeds the first frame of a window resize.
         if !compact && let Some(chrome) = self.wide_gallery_chrome {
-            let height = f32::from(viewport.height - chrome);
+            let inset = window.pixel_snap(FILTER_GAP.to_pixels(window.rem_size()));
+            let height = f32::from(viewport.height - chrome - inset);
             tile = fit_wide_tile(available, height, cols, rows, tile);
         }
         let columns = usize::try_from(cols).unwrap_or_default();
@@ -125,8 +128,7 @@ impl Render for PhotosPane {
             .w_full()
             .flex()
             .flex_col()
-            .gap_2()
-            .when(!compact, Styled::size_full)
+            .when_else(compact, |body| body.gap(FILTER_GAP), Styled::size_full)
             .child(self.filter_card(compact, window, cx))
             .child(self.gallery(columns, tile, compact, window, cx));
         div()

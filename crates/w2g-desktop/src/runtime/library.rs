@@ -26,6 +26,26 @@ use w2g_weibo::find_uid::{FindUidRequest, lookup_find_uid};
 const MAX_FIND_UID_LIMIT: usize = 50;
 
 impl DesktopRuntime {
+    /// List selectable portrait inference adapters. Discovery can initialize GPU
+    /// drivers; call off the Studio UI thread. A successful explicit refresh
+    /// also lets later jobs retry their saved accelerator preference.
+    ///
+    /// # Errors
+    /// Returns a diagnostic if the runtime cannot enumerate adapters.
+    pub fn inference_adapters(
+        &self,
+        refresh_detector: bool,
+    ) -> Result<Vec<(String, String)>, String> {
+        if self.is_demo() {
+            return Ok(Vec::new());
+        }
+        self.inner
+            .jobs
+            .discover_face_inference_adapters(refresh_detector, || {
+                w2g_sync::sync_run::inference_adapters().map_err(|error| error.to_string())
+            })
+    }
+
     /// Use the shared detector without loading credentials or downloading a model while browsing.
     pub fn preview_face_filter(&self) -> Result<Option<PreviewFaceFilter>, w2g_sync::SyncError> {
         let mut model = self.inner.app_home.clone();

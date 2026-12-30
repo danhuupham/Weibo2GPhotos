@@ -51,6 +51,9 @@ and screening tries CPU. Replacing a card with the same model in the same slot
 can look unchanged: this is a location preference, not a hardware serial.
 A GPU without a unique reported location can still be used by Auto, but is
 not offered individually. Menu order and driver names are never device IDs.
+After reconnecting hardware or repairing its driver, use **Refresh GPU list**.
+A successful rescan lets the next job retry the saved Auto/GPU device without
+changing the current settings or interrupting work already running.
 This changes portrait inference, not Studio rendering, the number of CPU
 workers, or which photos pass the configured filters.
 
