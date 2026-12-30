@@ -134,6 +134,95 @@ mod tests {
     }
 
     #[test]
+    fn cpu_override_and_missing_gpu_use_real_cpu_inference_on_the_same_image() {
+        use w2g_core::config_profiles::InferenceDevice;
+        use w2g_media::yunet::YunetBackend;
+        let model = find_offline_yunet_model().expect("pinned offline YuNet model");
+        let (rgb, w, h) = synthetic_rgb_face();
+        let cpu = OrtYunetDetector::from_path_with_device(&model, &InferenceDevice::Cpu).unwrap();
+        let missing = OrtYunetDetector::from_path_with_device(
+            &model,
+            &InferenceDevice::Gpu("missing-adapter".into()),
+        )
+        .unwrap();
+        assert_eq!(cpu.backend(), YunetBackend::Cpu);
+        assert_eq!(missing.backend(), YunetBackend::Cpu);
+        assert!(cpu.effective_gpu_key().is_none());
+        assert!(missing.effective_gpu_key().is_none());
+        let expected = cpu.detect_rgb(&rgb, w, h, 0.05).unwrap();
+        assert!(!expected.is_empty());
+        assert_eq!(missing.detect_rgb(&rgb, w, h, 0.05).unwrap(), expected);
+    }
+
+    #[cfg(feature = "native-webgpu")]
+    #[test]
+    #[ignore = "requires a physical WebGPU adapter and the pinned offline model"]
+    fn physical_gpu_and_cpu_agree_on_portrait_and_empty_frame() {
+        use w2g_core::config_profiles::InferenceDevice;
+        use w2g_media::face_filter::{ClearFaceFilter, FacePolicy};
+        use w2g_media::yunet::{YunetBackend, inference_adapters};
+        let model = find_offline_yunet_model().expect("pinned offline YuNet model");
+        let cards = inference_adapters().unwrap();
+        let policy = FacePolicy::new(0.05, 0.01, true, 0.65);
+        // Match the app's real per-frame filtering, not just output tensor shapes.
+        let frame = synthetic_rgb_face();
+        let blank = (vec![128u8; frame.1 * frame.2 * 3], frame.1, frame.2);
+        let reference =
+            OrtYunetDetector::from_path_with_device(&model, &InferenceDevice::Cpu).unwrap();
+        let cpu = ClearFaceFilter::with_detector(
+            OrtYunetDetector::from_path_with_device(&model, &InferenceDevice::Cpu).unwrap(),
+            0.05,
+            0.01,
+            true,
+            0.65,
+        );
+        let mut effective = std::collections::BTreeSet::new();
+        let routes = std::iter::once(InferenceDevice::Auto)
+            .chain(cards.into_iter().map(|(key, _)| InferenceDevice::Gpu(key)));
+        for route in routes {
+            let gpu_detector = OrtYunetDetector::from_path_with_device(&model, &route).unwrap();
+            assert_eq!(gpu_detector.backend(), YunetBackend::WebGpu);
+            for (expected, (rgb, w, h)) in [(1, &frame), (0, &blank)] {
+                let gpu_faces = gpu_detector.detect_rgb(rgb, *w, *h, 0.05).unwrap();
+                let cpu_faces = reference.detect_rgb(rgb, *w, *h, 0.05).unwrap();
+                assert_eq!(cpu_faces.len(), expected);
+                assert_eq!(gpu_faces.len(), cpu_faces.len());
+                for (gpu, cpu) in gpu_faces.iter().zip(cpu_faces) {
+                    assert!((gpu.score - cpu.score).abs() < 1e-3);
+                    assert!((gpu.x - cpu.x).abs() < 1.0 && (gpu.y - cpu.y).abs() < 1.0);
+                }
+                assert_eq!(
+                    gpu_detector.backend(),
+                    YunetBackend::WebGpu,
+                    "CPU recovery is not a hardware pass"
+                );
+            }
+            if let InferenceDevice::Gpu(key) = route {
+                let actual = gpu_detector
+                    .effective_gpu_key()
+                    .expect("selected GPU lost its instance identity");
+                assert_eq!(actual, key, "inference used the wrong physical adapter");
+                assert!(
+                    effective.insert(actual),
+                    "two selections resolved to the same hardware"
+                );
+            }
+            let gpu = ClearFaceFilter::with_detector(gpu_detector, 0.05, 0.01, true, 0.65);
+            for (rgb, w, h) in [&frame, &blank] {
+                let a = cpu.analyze_rgb_with_policy(rgb, *w as u32, *h as u32, policy);
+                let b = gpu.analyze_rgb_with_policy(rgb, *w as u32, *h as u32, policy);
+                assert_eq!(a.verdict, b.verdict);
+                assert_eq!(a.face_count, b.face_count);
+                assert_eq!(
+                    gpu.backend(),
+                    YunetBackend::WebGpu,
+                    "screening parity cannot pass through CPU fallback"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn test_yunet_ort_synthetic_face_offline() {
         let model_path = find_offline_yunet_model().expect(
             "offline YuNet ONNX model not found in workspace models/, repo models/, or temp dir",

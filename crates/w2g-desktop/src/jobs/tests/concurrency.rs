@@ -2,6 +2,142 @@ use super::super::slots::{JobSlotTarget, MaintLane, SpawnJobMeta};
 use super::*;
 
 #[test]
+fn changing_portrait_device_invalidates_the_cached_detector() {
+    use w2g_core::config_profiles::InferenceDevice;
+    use w2g_sync::ports::{FaceAnalysis, FacePolicy};
+
+    struct FixtureAnalyzer;
+    impl FaceAnalyzer for FixtureAnalyzer {
+        fn analyze_rgb(&self, _: &[u8], _: u32, _: u32, _: FacePolicy) -> FaceAnalysis {
+            FaceAnalysis::default()
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let runner = make_test_runner(dir.path());
+    let mut settings = Settings {
+        yunet_model_path: dir.path().join("offline-model.onnx"),
+        ..Settings::default()
+    };
+    let detector: Arc<dyn FaceAnalyzer> = Arc::new(FixtureAnalyzer);
+    *w2g_core::lock_mutex(&runner.cached_face_filter) = Some(CachedFaceFilter {
+        model_path: settings.yunet_model_path.clone(),
+        device: InferenceDevice::Auto,
+        filter: Arc::clone(&detector),
+    });
+    let cached = runner
+        .get_or_build_face_filter(&settings, |_, _| unreachable!("cache hit"))
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&cached, &detector));
+    settings.runtime.inference_device = InferenceDevice::Cpu;
+    let result = runner.get_or_build_face_filter(&settings, |_, _| {
+        Err(w2g_sync::sync_run::FaceFilterError::DownloadFailed(
+            "fixture: rebuild".to_owned(),
+        ))
+    });
+    assert!(result.is_err_and(|error| error.to_string().contains("fixture: rebuild")));
+}
+
+#[test]
+fn a_successful_gpu_refresh_rebuilds_the_cached_fallback_for_later_jobs_only() {
+    use w2g_core::config_profiles::InferenceDevice;
+    use w2g_sync::ports::{FaceAnalysis, FacePolicy};
+
+    // Distinguishable injected detector instances avoid depending on host GPU
+    // topology or network access. A successful builder can still have fallen
+    // back to CPU, which is precisely the cached state under test.
+    struct FixtureAnalyzer(usize);
+    impl FaceAnalyzer for FixtureAnalyzer {
+        fn analyze_rgb(&self, _: &[u8], _: u32, _: u32, _: FacePolicy) -> FaceAnalysis {
+            FaceAnalysis {
+                face_count: self.0,
+                ..FaceAnalysis::default()
+            }
+        }
+    }
+
+    for preference in [
+        InferenceDevice::Auto,
+        InferenceDevice::Gpu("fixture-slot-1".to_owned()),
+        InferenceDevice::Cpu,
+    ] {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let mut settings = Settings::default();
+        settings.runtime.inference_device = preference.clone();
+        let fallback: Arc<dyn FaceAnalyzer> = Arc::new(FixtureAnalyzer(1));
+        let detected: Arc<dyn FaceAnalyzer> = Arc::new(FixtureAnalyzer(2));
+        let inventory = vec![("fixture-slot-1".to_owned(), "Fixture GPU".to_owned())];
+
+        assert!(
+            runner
+                .discover_face_inference_adapters(false, || Ok(vec![]))
+                .unwrap()
+                .is_empty()
+        );
+        let active = runner
+            .face_filter_with_builder(&settings, || Ok(Arc::clone(&fallback)))
+            .unwrap()
+            .unwrap();
+        let cached = || {
+            runner
+                .face_filter_with_builder(&settings, || panic!("unexpected rebuild"))
+                .unwrap()
+                .unwrap()
+        };
+        assert!(Arc::ptr_eq(&active, &cached()));
+
+        // Initial discovery (e.g. entering Settings) is informational.
+        assert_eq!(
+            runner
+                .discover_face_inference_adapters(false, || Ok(inventory.clone()))
+                .unwrap(),
+            inventory
+        );
+        assert!(Arc::ptr_eq(&active, &cached()));
+
+        // Failed rescan must not disrupt the previous detector or change the choice.
+        assert!(
+            runner
+                .discover_face_inference_adapters(true, || Err(
+                    "fixture driver unavailable".to_owned()
+                ))
+                .is_err()
+        );
+        assert!(Arc::ptr_eq(&active, &cached()));
+
+        // A successful explicit refresh now finds the GPU. The next job must
+        // construct a new detector for Auto / GPU, not reuse the CPU fallback.
+        assert_eq!(
+            runner
+                .discover_face_inference_adapters(true, || Ok(inventory.clone()))
+                .unwrap(),
+            inventory
+        );
+        let later = runner
+            .face_filter_with_builder(&settings, || Ok(Arc::clone(&detected)))
+            .unwrap()
+            .unwrap();
+        if preference == InferenceDevice::Cpu {
+            assert!(Arc::ptr_eq(&later, &fallback));
+        } else {
+            assert!(Arc::ptr_eq(&later, &detected));
+            assert!(!Arc::ptr_eq(&active, &later));
+        }
+        assert_eq!(settings.runtime.inference_device, preference);
+        assert!(Arc::ptr_eq(&later, &cached()));
+        // The active job's original Arc still works after the cache is replaced.
+        assert_eq!(
+            active
+                .analyze_rgb(&[], 0, 0, FacePolicy::default())
+                .face_count,
+            1
+        );
+    }
+}
+
+#[test]
 fn changed_sources_block_a_reviewed_sync_before_a_worker_starts() {
     let dir = TempDir::new().unwrap();
     let runner = make_test_runner(dir.path());

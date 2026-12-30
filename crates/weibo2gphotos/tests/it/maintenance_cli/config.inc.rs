@@ -38,6 +38,7 @@ fn config_editor_round_trip() {
         "set",
         "--json",
         "runtime.cpu_threads=7",
+        "runtime.inference_device='cpu'",
         "discovery.feed_group_id=\"42\"",
         "screening.mode=\"all_photos\"",
         "metadata.mode=\"preserve\"",
@@ -63,6 +64,7 @@ fn config_editor_round_trip() {
         json!(["Identity", "Books & magazines"])
     );
     assert_eq!(actual["runtime"]["cpu_threads"], 7);
+    assert_eq!(actual["runtime"]["inference_device"], "cpu");
     assert_eq!(
         actual["safety"],
         json!({"trash_displaced_duplicates": true})
@@ -79,6 +81,7 @@ fn config_editor_round_trip() {
     let before = std::fs::read(&cfg).unwrap();
     for invalid in [
         "runtime.cpu_threads=500",
+        "runtime.inference_device='gpu:'",
         "discovery.bad=true",
         "desktop.auto_sync_enabled=true",
         "search_trash.collections=[\"unknown\"]",
@@ -159,4 +162,47 @@ fn config_show_describes_saved_values_with_defaults() {
         .render_long_help()
         .to_string();
     assert!(help.contains("saved settings with defaults"), "{help}");
+}
+
+#[test]
+fn offline_inference_diagnostic_rejects_missing_model_without_opening_a_library() {
+    let dir = TempDir::new().unwrap();
+    let cfg = dir.path().join("config.toml");
+    let db = dir.path().join("state.sqlite3");
+    let model = dir.path().join("missing.onnx");
+    for flag in ["--json", "--toon"] {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_with_args_io(
+            [
+                "weibo2gphotos",
+                "--home",
+                dir.path().to_str().unwrap(),
+                "inference",
+                "check",
+                "--model",
+                model.to_str().unwrap(),
+                "--device",
+                "cpu",
+                flag,
+            ],
+            &mut out,
+            &mut err,
+        );
+        assert_ne!(code, 0);
+        let text = std::str::from_utf8(&out).unwrap();
+        let report: Value = if flag == "--json" {
+            serde_json::from_str(text).unwrap()
+        } else {
+            toon_format::decode_strict(text).unwrap()
+        };
+        assert_eq!(report["ok"], false);
+        assert!(
+            report["error"]
+                .as_str()
+                .unwrap()
+                .contains("YuNet model not found")
+        );
+        assert!(!cfg.exists() && !db.exists());
+    }
 }

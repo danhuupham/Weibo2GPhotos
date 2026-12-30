@@ -1,4 +1,5 @@
 //! Independent, in-process drafts for the four library settings pages.
+pub(super) mod device;
 #[cfg(all(test, windows, feature = "gpui-ui-test", debug_assertions))]
 mod tests;
 mod trash;

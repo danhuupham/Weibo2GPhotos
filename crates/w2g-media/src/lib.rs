@@ -8,6 +8,7 @@ pub mod exif_mutate;
 pub mod face_filter;
 pub mod gif_filter;
 pub mod image_ops;
+pub mod inference_check;
 pub mod jpeg_segments;
 pub mod media_magic;
 pub mod phash;

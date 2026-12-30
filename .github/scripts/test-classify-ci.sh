@@ -65,7 +65,8 @@ echo changed >.github/workflows/example.yml
 workflow=$(commit_fixture workflow)
 assert_classification full pull_request "$base" "$workflow" 'workflow edit'
 
-for path in .ruff.toml .github/scripts/check-modern-syntax.sh; do
+for path in .ruff.toml .github/scripts/check-modern-syntax.sh \
+  crates/w2g-native-webgpu/src/bridge.cpp crates/w2g-native-webgpu/include/webgpu.h; do
   git checkout -q --detach "$base"
   mkdir -p "$(dirname -- "$path")"
   echo syntax-policy >"$path"

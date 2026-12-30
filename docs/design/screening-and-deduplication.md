@@ -68,15 +68,20 @@ Gate identifiers and types:
 
 ### YuNet execution and thresholds
 
-- `OrtYunetDetector` uses `ort` with Windows DirectML, preferring the
-  `HighPerformance` adapter and falling back to CPU.
+- `OrtYunetDetector` reads the global [portrait inference preference](configuration-and-profiles.md#global-settings).
+  CPU is explicit; Auto can use an eligible WebGPU hardware adapter and
+  falls back to CPU when acceleration is unavailable. A saved adapter is
+  identified by model and OS-reported slot/instance, not menu order. Dawn
+  verifies the allocated device's parent adapter. An unidentifiable GPU can
+  participate in Auto but cannot be selected or silently substituted by name.
+  The legacy Windows build retains DirectML for automatic acceleration.
 - A callback downloads the model from `YUNET_URL` only if the file is missing or
   smaller than `YUNET_MIN_BYTES`. The detector rejects a cached file that meets
   the size minimum but fails the ONNX header or SHA-256 check.
 - The detector loads the verified ONNX bytes directly. It borrows RGB previews
   that fit the inference limit and writes the BGR channels into the reusable
   tensor, padding both dimensions to multiples of 32.
-- DirectML keeps a dynamic session for uncommon sizes. Frequent padded sizes can
+- The legacy DirectML path keeps a dynamic session for uncommon sizes. Frequent padded sizes can
   use fixed-size sessions to reduce inference time at the cost of additional GPU
   memory. [`yunet.rs`](../../crates/w2g-media/src/yunet.rs) bounds this cache
   and tracks recent sizes.
@@ -92,7 +97,7 @@ Gate identifiers and types:
   (`FACE_SIZE_GRACE_SCORE`) receive a 20% size allowance (`SIZE_GRACE = 0.8`).
 - With `solo_only` enabled, two or more distinct high-confidence faces after IoU
   deduplication cause rejection.
-- One `YuNet` detector is built per run (cached once per model path in Desktop
+- One `YuNet` detector is built per run (cached once per model path and inference device in Desktop
   Studio) and never rebuilt per album. Per-album thresholds travel as a
   `FacePolicy` on `ScreeningContext.face_policy` into each
   `FaceAnalyzer::analyze_rgb` call, so one image can pass one album's solo gate
@@ -137,7 +142,7 @@ accepted faces.
 
 - [`yunet.rs`](../../crates/w2g-media/src/yunet.rs) — YuNet ONNX model SHA-256
   verification, callback-injected download (`ensure_yunet_model_with`),
-  `YunetDetector`, `OrtYunetDetector` (`ort` DirectML/CPU), and NMS decoding.
+  `YunetDetector`, `OrtYunetDetector` (`ort` WebGPU/CPU, or legacy DirectML), and NMS decoding.
 - [`face_filter.rs`](../../crates/w2g-media/src/face_filter.rs) —
   `ClearFaceFilter`, the per-analysis `FacePolicy`, face-size and monochrome
   gates, and second pass.

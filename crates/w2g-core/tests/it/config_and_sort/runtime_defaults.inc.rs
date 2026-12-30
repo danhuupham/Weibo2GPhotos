@@ -143,6 +143,41 @@ fn test_runtime_cpu_threads_default_and_roundtrip() {
 }
 
 #[test]
+fn inference_device_round_trips_for_cli_and_studio_without_hardware() {
+    use w2g_core::config_profiles::InferenceDevice;
+    let dir = TempDir::new().unwrap();
+    let omitted = load_with_overrides(dir.path(), "[runtime]\ncpu_threads = 3").unwrap();
+    assert_eq!(omitted.runtime.inference_device, InferenceDevice::Auto);
+    for (value, expected) in [
+        ("auto", InferenceDevice::Auto),
+        ("cpu", InferenceDevice::Cpu),
+        (
+            "gpu:fixture-1",
+            InferenceDevice::Gpu("fixture-1".to_owned()),
+        ),
+    ] {
+        let input = format!("[runtime]\ninference_device = '{value}'");
+        assert_eq!(
+            load_with_overrides(dir.path(), &input)
+                .unwrap()
+                .runtime
+                .inference_device,
+            expected
+        );
+        let doc = parse_config_doc_str(&input).unwrap();
+        assert_eq!(
+            parse_config_doc_str(&render_config_toml(&doc).unwrap()).unwrap(),
+            doc
+        );
+    }
+    for invalid in ["cuda", "gpu:", "gpu:has space"] {
+        assert!(
+            parse_config_doc_str(&format!("[runtime]\ninference_device = '{invalid}'")).is_err()
+        );
+    }
+}
+
+#[test]
 fn test_runtime_auto_ceilings_and_ready_pool_mb() {
     use w2g_core::constants::{
         DEFAULT_AUTO_DOWNLOAD_CEILING, DEFAULT_AUTO_UPLOAD_CEILING, DEFAULT_READY_POOL_MB,

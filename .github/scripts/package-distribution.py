@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -21,6 +22,9 @@ PACKAGES = {
     "linux-cli": "weibo2gphotos-linux-x86_64",
 }
 ROOT = Path(__file__).resolve().parents[2]
+DAWN_LICENSE = Path("crates/w2g-native-webgpu/include/LICENSE")
+# ort-sys rc.15 WebGPU archive for x86_64-unknown-linux-gnu, SHA256 28903773…52f959.
+DAWN_LINUX_SHA256 = "c8f5d561f502b40a119fba5091d45174dcb8940c4685cd1607c6ee035de4fc42"
 
 
 def file_digest(path):
@@ -54,14 +58,20 @@ def stage(root, binaries, folder, kind, commit, version):
         if file_digest(runtime) != "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1":
             raise ValueError("unexpected DirectML.dll; check pinned Microsoft runtime and notices")
         files.append((runtime.resolve(strict=True), Path("DirectML.dll"), False))
+    runtime_notices = ["onnxruntime/LICENSE.txt", "onnxruntime/ThirdPartyNotices.txt"]
+    if kind != "windows-legacy":
+        files.append((root / DAWN_LICENSE, DAWN_LICENSE, False))
     if windows:
-        for rel in ("directml/LICENSE.txt", "directml/LICENSE-CODE.txt", "directml/ThirdPartyNotices.txt",
-                    "onnxruntime/LICENSE.txt", "onnxruntime/ThirdPartyNotices.txt"):
-            path = Path("licenses/runtime") / rel
-            files.append((root / path, path, False))
+        runtime_notices += ["directml/LICENSE.txt", "directml/LICENSE-CODE.txt", "directml/ThirdPartyNotices.txt",
+                            "dxc/LICENSE.txt", "dxc/ThirdPartyNotices.txt"]
     else:
-        for name in ("install-linux-ort.py", "onnxruntime-linux-x86_64.txt"):
-            files.append((root / ".github/requirements" / name, Path("support") / name, False))
+        dawn = binaries / "libwebgpu_dawn.so"
+        if file_digest(dawn) != DAWN_LINUX_SHA256:
+            raise ValueError("unexpected libwebgpu_dawn.so; check the pinned ORT archive and notices")
+        files.append((dawn.resolve(strict=True), Path("lib/libwebgpu_dawn.so"), False))
+    for rel in runtime_notices:
+        path = Path("licenses/runtime") / rel
+        files.append((root / path, path, False))
     if kind != "linux-cli":
         for pattern in ("licenses/*.txt", "licenses/themes/*.txt", "crates/w2g-studio-core/assets/fonts/*OFL.txt"):
             notices = sorted(root.glob(pattern))
@@ -83,10 +93,10 @@ def stage(root, binaries, folder, kind, commit, version):
     # The source README assumes a checkout. Ship usable offline instructions and
     # pin supplementary links to this build, not moving main or missing files.
     entry = {
-        "windows": "Double-click `weibo2gphotos.exe` for Studio, or run `.\\weibo2gphotos.exe --help` in a terminal. Windows 11 24H2 / Server 2025 (build 26100) or later. Uses Windows system DirectML. Run `weibo2gphotos.exe --licenses` for the embedded notices.",
+        "windows": "Double-click `weibo2gphotos.exe` for Studio, or run `.\\weibo2gphotos.exe --help` in a terminal. Windows 11 24H2 / Server 2025 (build 26100) or later. For GPU inference, the EXE unpacks its verified WebGPU runtime into your local app-data cache. It does not download DLLs. Run `weibo2gphotos.exe --licenses` for the embedded notices.",
         "windows-legacy": "Double-click `weibo2gphotos-studio.exe` for Studio, or run `.\\weibo2gphotos.exe --help` for the CLI. Keep both EXEs and DirectML.dll together.",
         "linux-studio": "Run `./weibo2gphotos app` for Studio and `./weibo2gphotos --help` for the CLI. A graphical X11 or Wayland session and working Vulkan driver are required.",
-        "linux-cli": "Run `./weibo2gphotos --help`. This headless package does not include Studio.",
+        "linux-cli": "Run `./weibo2gphotos --help`. This headless package does not include Studio. Keep the lib directory beside the binary.",
     }[kind]
     readme = (f"# Weibo2GPhotos {version}\n\n{entry}\n\n"
               "Extract into a new program folder, not over your library. To update, quit Studio "
@@ -108,7 +118,63 @@ def stage(root, binaries, folder, kind, commit, version):
     (folder / "BUILD-INFO.txt").write_text(f"version={version}\ncommit={commit}\npackage={PACKAGES[kind]}\n", encoding="utf-8", newline="\n")
 
 
-def smoke(extracted, kind, version):
+def smoke_inference(run, home, model, kind):
+    """Exercise the shipped executable, actual pinned model, and only generated pixels."""
+    def infer(device):
+        result = run("inference", "check", "--model", str(model), "--device", device, "--json")
+        if result.returncode:
+            raise ValueError(f"packaged offline {device} inference failed ({result.returncode})")
+        row = json.loads(result.stdout)
+        if (row.get("requested_device") != device or row.get("effective_backend") not in {"cpu", "webgpu"}
+                or type(row.get("face_count")) is not int or row["face_count"] < 1):
+            raise ValueError("unexpected offline inference diagnostic")
+        backend, actual = row["effective_backend"], row.get("effective_device")
+        known_gpu = isinstance(actual, str) and actual.startswith("gpu:") and len(actual) > 4
+        # Auto can use a physical GPU that has no trustworthy persistent identity.
+        valid = (actual == "cpu" if backend == "cpu" else known_gpu or (device == "auto" and actual is None))
+        if "effective_device" not in row or not valid:
+            raise ValueError("inconsistent effective inference device")
+        return backend, actual, row["face_count"]
+
+    cache = Path(home) / "Weibo2GPhotos-WebGPU"
+    if kind == "windows":
+        for dll in ("webgpu_dawn.dll", "dxcompiler.dll"):
+            (Path(home) / dll).write_bytes(b"invalid CWD decoy")
+    cpu, cpu_key, count = infer("cpu")
+    if (cpu, cpu_key) != ("cpu", "cpu") or cache.exists():
+        raise ValueError("forced CPU unexpectedly initialized WebGPU")
+    auto_backend, _, auto_count = infer("auto")
+    if count != auto_count:
+        raise ValueError("CPU and automatic inference disagreed on the synthetic input")
+    inventory = run("inference", "list", "--json")
+    if inventory.returncode:
+        raise ValueError("packaged offline GPU enumeration failed")
+    devices = json.loads(inventory.stdout)
+    if not isinstance(devices, list):
+        raise ValueError("unexpected packaged GPU inventory")
+    for item in devices:
+        if (not isinstance(item, dict) or not item.get("name") or not isinstance(item.get("device"), str)
+                or not item["device"].startswith("gpu:")
+                or infer(item["device"]) != ("webgpu", item["device"], count)):
+            raise ValueError("advertised adapter did not run real WebGPU inference")
+    if not devices and auto_backend == "cpu":
+        print("No usable physical GPU. Verified CPU and automatic fallback; hardware parity NOT TESTED.")
+    elif not devices:
+        print("Auto used an unnamed physical GPU; per-device selection NOT TESTED.")
+    if kind == "windows":
+        staged = cache / "ort-1.31-e52287a4"
+        for name, expected in (("webgpu_dawn.dll", "e894993b3a840f358862d2d71ecf39cdc4c3cef9e8fccc9777ccfac2fb955525"),
+                               ("dxcompiler.dll", "c38231ce775691d23b69771bff3b46c47cd1c54ebb4da926f4f5aec4dea4b314")):
+            path = staged / name
+            if file_digest(path) != expected:
+                raise ValueError("portable WebGPU payload does not match the upstream archive")
+        (staged / "webgpu_dawn.dll").write_bytes(b"invalid cache decoy")
+        if infer("auto") != ("cpu", "cpu", count) or infer("cpu") != ("cpu", "cpu", count):
+            raise ValueError("CPU fallback failed with a damaged WebGPU cache")
+    return bool(devices) or auto_backend == "webgpu"
+
+
+def smoke(extracted, kind, version, model=None):
     windows = kind.startswith("windows")
     binary = extracted / ("weibo2gphotos.exe" if windows else "weibo2gphotos")
     with tempfile.TemporaryDirectory() as home:
@@ -127,18 +193,21 @@ def smoke(extracted, kind, version):
         else:
             env["PATH"] = os.defpath
         def run(*args):
-            return subprocess.run([binary, *args], cwd=home, env=env, capture_output=True, encoding="utf-8", timeout=30)
+            return subprocess.run([binary, *args], cwd=home, env=env, capture_output=True, encoding="utf-8",
+                                  timeout=120 if args[:1] == ("inference",) else 30)
         result = run("--version")
         if result.returncode != 0 or result.stdout.strip().split()[-1:] != [version]:
             raise ValueError("extracted CLI version disagrees with package version")
         for args in (("--help",), ("watch", "--help"), ("app", "--help"), ("mcp", "--help"), ("skills", "guide")):
             if run(*args).returncode != 0:
                 raise ValueError(f"extracted CLI failed: {args}")
+        physical = (smoke_inference(run, home, model, kind)
+                    if model is not None and kind != "windows-legacy" else False)
         if kind == "windows":
             # Verify actual text in the smoke-tested EXE without relying on any
             # relative notice paths or a developer checkout at runtime.
             result = run("--licenses")
-            license_files = [extracted / "LICENSE", *sorted((extracted / "licenses").rglob("*.txt")),
+            license_files = [extracted / "LICENSE", extracted / DAWN_LICENSE, *sorted((extracted / "licenses").rglob("*.txt")),
                              *sorted((extracted / "crates").rglob("*OFL.txt"))]
             if result.returncode or any(
                 f"===== {p.relative_to(extracted).as_posix()} =====\n{p.read_text(encoding='utf-8')}"
@@ -154,9 +223,10 @@ def smoke(extracted, kind, version):
         invalid = run("--not-a-weibo2gphotos-option")
         if invalid.returncode == 0 or not invalid.stderr.strip():
             raise ValueError("extracted CLI did not return a parse error on stderr")
+        return physical
 
 
-def pack(root, binaries, output, kind, commit, version, *, verify=True):
+def pack(root, binaries, output, kind, commit, version, *, verify=True, model=None, hardware_gate=False):
     name = PACKAGES[kind]
     windows = kind.startswith("windows")
     output.mkdir(parents=True, exist_ok=True)
@@ -183,7 +253,14 @@ def pack(root, binaries, output, kind, commit, version, *, verify=True):
             else:
                 with tarfile.open(archive) as src:
                     src.extractall(target, filter="data")
-            smoke(target / name, kind, version)
+            physical = smoke(target / name, kind, version, model)
+            if physical and hardware_gate:
+                # Gated by real device creation in the shipped entry point; no software
+                # adapter or CPU fallback can turn an untested machine into a hardware PASS.
+                subprocess.run(["cargo", "test", "--locked", "-p", "w2g-media", "--features", "native-webgpu",
+                                "--lib", "--test", "it", "physical_",
+                                "--", "--ignored", "--nocapture"], cwd=root, check=True, timeout=2400,
+                               env={**os.environ, "W2G_YUNET_MODEL_PATH": str(model)})
             if windows:
                 mode = ["--legacy-imports"] if kind == "windows-legacy" else []
                 subprocess.run([sys.executable, "-I", "-B", str(root / ".github/scripts/check-windows-distribution.py"),
@@ -197,11 +274,14 @@ def main():
     parser.add_argument("kind", choices=PACKAGES)
     parser.add_argument("binary_directory", type=Path)
     parser.add_argument("output_directory", type=Path)
+    parser.add_argument("--hardware-gate", action="store_true", help="run physical parity tests when a real GPU is present")
     args = parser.parse_args()
     commit = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
     with (ROOT / "Cargo.toml").open("rb") as manifest:
         version = tomllib.load(manifest)["workspace"]["package"]["version"]
-    print(pack(ROOT, args.binary_directory.resolve(), args.output_directory.resolve(), args.kind, commit, version))
+    model = None if args.kind == "windows-legacy" else (ROOT / "models/face_detection_yunet_2026may.onnx").resolve(strict=True)
+    print(pack(ROOT, args.binary_directory.resolve(), args.output_directory.resolve(), args.kind, commit, version,
+               model=model, hardware_gate=args.hardware_gate))
 
 
 if __name__ == "__main__":

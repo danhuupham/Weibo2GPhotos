@@ -90,8 +90,6 @@ jobs:
         if: matrix.package == 'w2g-media' || matrix.package == 'w2g-sync'
         run: |
           bash .github/scripts/ensure-linux-cli-dependencies.sh
-          lib=$(/usr/bin/python3 .github/requirements/install-linux-ort.py "$RUNNER_TEMP/ort")
-          echo "ORT_DYLIB_PATH=$lib" >> "$GITHUB_ENV"
           bash .github/scripts/ensure-yunet.sh
           echo "W2G_YUNET_MODEL_PATH=$PWD/models/face_detection_yunet_2026may.onnx" >> "$GITHUB_ENV"
       - name: Exercise one disjoint shard with the package's complete tests

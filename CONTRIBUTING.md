@@ -148,8 +148,8 @@ For a local preview with cargo-mutants, use a clean disposable checkout:
 bash .github/scripts/mutation-focus.sh w2g-core 0/4 /tmp/w2g-audit --list
 ```
 
-Omit `--list` to execute. For media and sync, use the verified YuNet and Linux
-ONNX Runtime setup in the workflow.
+Omit `--list` to execute. For media and sync, use the workflow’s verified YuNet
+model. GNU/Linux x86_64 links ONNX Runtime at build time.
 
 ## Publish a pull request
 

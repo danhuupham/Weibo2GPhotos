@@ -70,15 +70,17 @@ pub(crate) struct JobAppStateSnapshot {
     pub(crate) run_at_login: bool,
 }
 
-/// One shared detector per model path; face thresholds travel per analysis as a policy.
+/// One shared detector per model path and device preference; face thresholds travel per analysis as a policy.
 pub(super) struct CachedFaceFilter {
     pub(super) model_path: PathBuf,
+    pub(super) device: w2g_core::config_profiles::InferenceDevice,
     pub(super) filter: Arc<dyn FaceAnalyzer>,
 }
 
 impl CachedFaceFilter {
     pub(super) fn matches(&self, settings: &Settings) -> bool {
         self.model_path == settings.yunet_model_path
+            && self.device == settings.runtime.inference_device
     }
 }
 

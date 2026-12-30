@@ -8,6 +8,8 @@ copying the full commit log.
 
 ### Added
 
+- Settings → Performance lets you select Auto, CPU or an available hardware GPU
+  for portrait screening. CLI sync and Studio use the same saved preference.
 - Connect an AI assistant to the installed CLI with `mcp`, or export its
   version-matched operational skills with `skills export`.
 

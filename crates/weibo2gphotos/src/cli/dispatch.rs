@@ -195,6 +195,7 @@ pub(super) fn dispatch_with_io(
             args,
             &mut io,
         ),
+        Commands::Inference(args) => args.run(&mut io),
         Commands::Config(args) => args.run(&paths.config_path, &mut io),
         Commands::Startup(args) => schedule::startup(
             &paths.app_home,

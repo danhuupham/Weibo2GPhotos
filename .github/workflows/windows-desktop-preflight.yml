@@ -3,6 +3,8 @@ name: Windows interactive desktop preflight
 on:
   pull_request:
     paths:
+      - 'crates/w2g-native-webgpu/**'
+      - 'crates/w2g-media/build.rs'
       - '.github/workflows/windows-desktop-preflight.yml'
       - '.github/scripts/check-windows-desktop.py'
       - '.github/scripts/test-windows-desktop-guard.py'

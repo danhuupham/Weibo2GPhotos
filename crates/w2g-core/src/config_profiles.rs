@@ -19,8 +19,9 @@ pub use cleanup::{
     has_unquoted_minus_token, selected_collections,
 };
 pub use schema::{
-    DesktopSettings, DiscoveryConfig, FavoritesConfig, MetadataConfig, MetadataMode, PhashConfig,
-    PhashTomlConfig, RuntimeConfig, SafetyConfig, ScreeningConfig, ScreeningMode,
+    DesktopSettings, DiscoveryConfig, FavoritesConfig, InferenceDevice, MetadataConfig,
+    MetadataMode, PhashConfig, PhashTomlConfig, RuntimeConfig, SafetyConfig, ScreeningConfig,
+    ScreeningMode,
 };
 pub use validation::{
     normalize_aspect_ratio_list, normalize_uids, parse_aspect_ratio_item, parse_csv_values,

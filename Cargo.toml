@@ -64,7 +64,7 @@ jiff = "1.1.1"
 keyring-core = "1.1"
 libc = "0.2"
 muda = { version = "0.22", default-features = false }
-# DirectML uses the ort 2 API. Move off the release candidate when 2.0 stabilizes.
+# Native device selection uses the ort 2 API. Keep archive/notice pins in sync.
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "api-31"] }
 percent-encoding = "2"
 proptest = { version = "1", default-features = false, features = ["std"] }

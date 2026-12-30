@@ -14,7 +14,7 @@ use serde_json::Value;
 /// Architecture layer of an application crate, or `None` if not one.
 fn layer_of(name: &str) -> Option<i8> {
     match name {
-        "w2g-native-time" => Some(-1),
+        "w2g-native-time" | "w2g-native-webgpu" => Some(-1),
         "w2g-core" | "w2g-motion-photo" => Some(0),
         "w2g-db" | "w2g-media" | "w2g-weibo" | "w2g-gphotos" | "w2g-platform" => Some(1),
         "w2g-sync" => Some(2),
@@ -76,6 +76,12 @@ fn layer_violations(metadata: &Value) -> Vec<String> {
             }
             if dep_name == "w2g-native-time" && (!production || !windows || src != "w2g-core") {
                 violations.push(format!("{src} -> {dep_name} (native time leaf permits only the Windows core dependency)"));
+                continue;
+            }
+            if dep_name == "w2g-native-webgpu" && (!production || src != "w2g-media") {
+                violations.push(format!(
+                    "{src} -> {dep_name} (only the media adapter may bind native inference devices)"
+                ));
                 continue;
             }
             // Other direct production dependencies are layer-checked;
@@ -156,7 +162,10 @@ mod tests {
         let meta = metadata(&[
             pkg("w2g-core", &[("serde", None), ("rusqlite", Some("dev"))]),
             pkg("w2g-db", &[("w2g-core", None), ("rusqlite", None)]),
-            pkg("w2g-media", &[("w2g-core", None)]),
+            pkg(
+                "w2g-media",
+                &[("w2g-core", None), ("w2g-native-webgpu", None)],
+            ),
             pkg("w2g-platform", &[("w2g-core", None)]),
             pkg(
                 "w2g-sync",
@@ -199,6 +208,12 @@ mod tests {
             pkg("xtask", &[("serde_json", None)]),
         ]);
         assert_eq!(layer_violations(&meta), Vec::<String>::new());
+    }
+
+    #[test]
+    fn only_media_may_own_native_gpu_handles() {
+        let illegal = metadata(&[pkg("w2g-studio", &[("w2g-native-webgpu", None)])]);
+        assert_eq!(layer_violations(&illegal).len(), 1);
     }
 
     #[test]
@@ -410,6 +425,7 @@ mod tests {
             .collect();
         for expected in [
             "w2g-native-time",
+            "w2g-native-webgpu",
             "w2g-core",
             "w2g-db",
             "w2g-platform",
