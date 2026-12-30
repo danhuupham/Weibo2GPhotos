@@ -224,12 +224,28 @@ pub struct MetadataConfig {
     pub mode: MetadataMode,
 }
 
-/// `[safety]` remote duplicate guard settings.
+/// `[safety]` consent to move displaced duplicates to Trash.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "SafetyInput")]
 pub struct SafetyConfig {
-    pub check_remote_duplicates: bool,
     pub trash_displaced_duplicates: bool,
+}
+
+// Earlier releases wrote this retired boolean even in default configurations.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct SafetyInput {
+    #[serde(rename = "check_remote_duplicates")]
+    _legacy: bool,
+    trash_displaced_duplicates: bool,
+}
+
+impl From<SafetyInput> for SafetyConfig {
+    fn from(input: SafetyInput) -> Self {
+        Self {
+            trash_displaced_duplicates: input.trash_displaced_duplicates,
+        }
+    }
 }
 
 /// `[desktop]` persistent desktop app preferences stored in `config.toml`.

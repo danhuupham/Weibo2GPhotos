@@ -164,7 +164,6 @@ fn select_next_album_ranks_bootstrap_window_warm_lru_and_recency() {
         max_wall_pages: None,
         scoped_run: false,
         feed_discovery: FeedDiscoveryConfig::default(),
-        force_upload: false,
         trash_displaced_duplicates: false,
         dry_run: false,
         pipeline_depth: 1,
@@ -252,17 +251,6 @@ fn completion_check_and_scheduler_constants_hold() {
 }
 
 #[test]
-fn should_force_upload_tracks_check_remote_duplicates() {
-    let dir = TempDir::new().unwrap();
-    let (mut settings, _db) = temp_settings_and_db(dir.path(), vec![]);
-    assert!(!settings.safety.check_remote_duplicates);
-    assert!(should_force_upload(&settings));
-
-    settings.safety.check_remote_duplicates = true;
-    assert!(!should_force_upload(&settings));
-}
-
-#[test]
 fn end_to_end_offline_scheduler_sync_uploads_and_completes_run() {
     let dir = TempDir::new().unwrap();
     let (mut settings, db) = temp_settings_and_db(
@@ -324,7 +312,6 @@ fn end_to_end_offline_scheduler_sync_uploads_and_completes_run() {
             activity: None,
         },
         None,
-        false,
     )
     .unwrap();
 
@@ -403,7 +390,6 @@ fn dry_run_sync_does_not_upload_or_mutate_db() {
             activity: None,
         },
         None,
-        false,
     )
     .unwrap();
 
@@ -494,7 +480,6 @@ fn visitor_restricted_wall_fails_only_target_uid_without_fatal_abort() {
             activity: None,
         },
         None,
-        false,
     )
     .unwrap();
 
@@ -560,7 +545,6 @@ fn album_index_lru_bounds_at_32_and_never_evicts_in_flight() {
         max_wall_pages: None,
         scoped_run: false,
         feed_discovery: FeedDiscoveryConfig::default(),
-        force_upload: false,
         trash_displaced_duplicates: false,
         dry_run: false,
         pipeline_depth: 1,

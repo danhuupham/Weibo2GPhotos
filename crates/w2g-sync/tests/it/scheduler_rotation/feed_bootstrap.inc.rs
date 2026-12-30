@@ -167,7 +167,6 @@ fn build_feed_ctx(
         max_wall_pages,
         scoped_run,
         feed_discovery,
-        force_upload: false,
         trash_displaced_duplicates: false,
         dry_run: false,
         pipeline_depth: 1,
@@ -284,7 +283,6 @@ fn partial_destination_roster_keeps_group_watermark_until_binding_is_repaired() 
                 activity: None,
             },
             None,
-            false,
         )
     };
     let err = run().unwrap_err();

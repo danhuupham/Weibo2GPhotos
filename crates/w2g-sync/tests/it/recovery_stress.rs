@@ -182,7 +182,6 @@ fn run_workers(
             results: &pending,
             post_records: &records,
             threads,
-            force_upload: true,
             staged: None,
             favorite_min_score: None,
         },

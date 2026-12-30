@@ -85,7 +85,6 @@ mod tests {
                 activity: Some(activity.clone()),
             },
             None,
-            true,
             SyncRunOptions {
                 trigger_name: Some("watch"),
                 skip_discovery: true,

@@ -247,7 +247,6 @@ fn active_sync_bridge_injects_while_open_and_rejects_after_close() {
             activity: None,
         },
         None,
-        true,
         SyncRunOptions {
             origin: w2g_sync::run_plan::PlanOrigin::Cli,
             trigger_name: None,
@@ -351,7 +350,6 @@ fn active_sync_bridge_rejects_after_shutdown_stop_without_committing() {
             activity: None,
         },
         None,
-        true,
         SyncRunOptions {
             origin: w2g_sync::run_plan::PlanOrigin::Cli,
             trigger_name: None,

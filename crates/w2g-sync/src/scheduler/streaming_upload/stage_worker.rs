@@ -81,17 +81,12 @@ fn stage_single_item_with_retry(ctx: &SyncRunContext, upload_item: &UploadItem) 
         &ctx.gp_client,
         upload_item,
         first_concurrency,
-        ctx.force_upload,
         false,
         Some(ctx.abort.stop_event()),
     ) {
         Ok(StagedSingleItem::Commit(ci)) => {
             ctx.balancer.record_upload_ok();
             return SingleStageStep::Emitted(StagedItemOutcome::Commit(ci));
-        }
-        Ok(StagedSingleItem::ExistingKey(mk)) => {
-            ctx.balancer.record_upload_ok();
-            return SingleStageStep::Emitted(StagedItemOutcome::ExistingKey(mk));
         }
         Ok(StagedSingleItem::Aborted) => return SingleStageStep::Aborted,
         Err(err) if is_auth_failure(&err) => {
@@ -131,17 +126,12 @@ fn stage_single_item_with_retry(ctx: &SyncRunContext, upload_item: &UploadItem) 
         &ctx.gp_client,
         upload_item,
         retry_concurrency,
-        ctx.force_upload,
         true,
         Some(ctx.abort.stop_event()),
     ) {
         Ok(StagedSingleItem::Commit(ci)) => {
             ctx.balancer.record_upload_ok();
             SingleStageStep::Emitted(StagedItemOutcome::Commit(ci))
-        }
-        Ok(StagedSingleItem::ExistingKey(mk)) => {
-            ctx.balancer.record_upload_ok();
-            SingleStageStep::Emitted(StagedItemOutcome::ExistingKey(mk))
         }
         Ok(StagedSingleItem::Aborted) => SingleStageStep::Aborted,
         Err(err) if is_auth_failure(&err) => {
@@ -206,7 +196,7 @@ pub(super) fn run_stage1_upload_worker(
             break;
         }
 
-        // Even a forced upload may resolve to a library item owned by another
+        // An upload may resolve to a library item owned by another
         // album. Wait for its returned media key before writing a caption.
         if ctx.gp_client.has_album_binding_run() {
             item.result.cand.caption = None;

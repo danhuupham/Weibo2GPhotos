@@ -168,9 +168,8 @@ cargo run --release -p weibo2gphotos -- reset-account --uid "<uid>" --mode "<mod
   single UID. On a handler error, check `ok: false` and the `error` message.
 - `wipe` deletes the `users` row plus `posts`/`photos` for that UID atomically
   while keeping `albums` rows intact, then sweeps DB-wide stale cover picks
-  (photo missing or no longer `Uploaded`). Because remote Google Photos albums
-  still hold those photos, re-syncing without `check_remote_duplicates` may
-  create duplicates unless the remote duplicate guard matches their bytes.
+  (photo missing or no longer `Uploaded`). The remote photos remain in Google
+  Photos, but the next sync may upload them again without local history.
 
 ### Google Photos album sort order (`Newest first`)
 

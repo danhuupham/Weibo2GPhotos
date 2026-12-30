@@ -290,7 +290,6 @@ pub struct SyncRunContextInit {
     pub max_wall_pages: Option<u64>,
     pub scoped_run: bool,
     pub feed_discovery: FeedDiscoveryConfig,
-    pub force_upload: bool,
     pub trash_displaced_duplicates: bool,
     pub dry_run: bool,
     pub pipeline_depth: usize,
@@ -305,7 +304,6 @@ impl fmt::Debug for SyncRunContextInit {
         f.debug_struct("SyncRunContextInit")
             .field("db_path", &self.db.db_path)
             .field("max_wall_pages", &self.max_wall_pages)
-            .field("force_upload", &self.force_upload)
             .field("dry_run", &self.dry_run)
             .field("pipeline_depth", &self.pipeline_depth)
             .field("run_id", &self.run_id)
@@ -331,7 +329,6 @@ pub struct SyncRunContext {
     pub max_wall_pages: Option<u64>,
     pub scoped_run: bool,
     pub feed_discovery: FeedDiscoveryConfig,
-    pub force_upload: bool,
     pub trash_displaced_duplicates: bool,
     pub dry_run: bool,
     pub pipeline_depth: usize,
@@ -424,7 +421,6 @@ impl fmt::Debug for SyncRunContext {
         f.debug_struct("SyncRunContext")
             .field("db_path", &self.db.db_path)
             .field("max_wall_pages", &self.max_wall_pages)
-            .field("force_upload", &self.force_upload)
             .field("dry_run", &self.dry_run)
             .field("pipeline_depth", &self.pipeline_depth)
             .field("run_id", &self.run_id)
@@ -473,7 +469,6 @@ impl SyncRunContext {
             max_wall_pages: init.max_wall_pages,
             scoped_run: init.scoped_run,
             feed_discovery: init.feed_discovery,
-            force_upload: init.force_upload,
             trash_displaced_duplicates: init.trash_displaced_duplicates,
             dry_run: init.dry_run,
             pipeline_depth,

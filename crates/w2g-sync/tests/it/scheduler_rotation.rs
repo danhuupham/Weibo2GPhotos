@@ -32,9 +32,7 @@ mod tests {
     use w2g_sync::scheduler::state::{
         ALBUM_INDEX_LRU_CAP, AlbumRunState, SyncRunContext, SyncRunContextInit, UidDiscoveryPhase,
     };
-    use w2g_sync::sync_run::{
-        SyncDeps, build_run_filters, run_sync_with_deps, should_force_upload,
-    };
+    use w2g_sync::sync_run::{SyncDeps, build_run_filters, run_sync_with_deps};
     use w2g_weibo::models::{
         FeedGroup, FeedPostSummary, FeedTimelinePage, ImageWallItem, ImageWallPage, Post, User,
         WeiboError,

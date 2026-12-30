@@ -938,7 +938,6 @@
 "Curate metadata": "Biên tập siêu dữ liệu"
 "Duplicate detection": "Phát hiện ảnh trùng"
 "Use 0–{} bits. Same-UID limits, including overrides, cannot exceed the cross-UID limit.": "Chọn từ 0 đến {} bit. Ngưỡng cho cùng UID, kể cả ngưỡng riêng, không được vượt ngưỡng cho các UID khác nhau."
-"Check for duplicates in Google Photos": "Kiểm tra ảnh trùng trên Google Photos"
 "Move replaced duplicates to Trash": "Chuyển ảnh trùng đã được thay thế vào thùng rác"
 "This can move previously uploaded photos to Google Photos Trash.": "Thao tác này có thể chuyển ảnh đã tải lên trước đó vào thùng rác của Google Photos."
 "Distance overrides by UID": "Khoảng cách riêng theo UID"

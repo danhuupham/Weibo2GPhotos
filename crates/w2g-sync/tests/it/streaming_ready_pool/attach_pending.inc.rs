@@ -101,7 +101,6 @@ fn interleaved_attach_pending_recovers_without_reupload_or_fragmenting_normal_ba
             activity: None,
         },
         None,
-        true,
         SyncRunOptions {
             skip_discovery: true,
             skip_startup_metadata: true,
@@ -221,7 +220,6 @@ fn consecutive_attach_pending_items_attach_in_one_batch() {
             activity: None,
         },
         None,
-        true,
         SyncRunOptions {
             skip_discovery: true,
             skip_startup_metadata: true,

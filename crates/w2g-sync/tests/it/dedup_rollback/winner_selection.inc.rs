@@ -144,7 +144,6 @@ fn scoped_replacement_and_late_watch_follow_the_same_rules() {
                 activity: None,
             },
             None,
-            true,
             SyncRunOptions {
                 skip_discovery: true,
                 skip_startup_metadata: true,

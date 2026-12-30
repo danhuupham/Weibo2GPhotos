@@ -27,13 +27,12 @@ const COMMIT_CONFLICT_BASE_DELAY_SECS: f64 = 2.5;
 type AmbiguousCommitResolution = (HashMap<String, String>, Vec<(String, String)>);
 
 impl Client {
-    /// Stage a single media payload through optional remote SHA-1 dedup and Scotty raw upload.
+    /// Upload a single media payload directly to Scotty for Stage 2 commit.
     ///
     /// Honors the shared `UploadConcurrencyGate` with dynamic `max_concurrent` and retry priority.
     pub fn stage_single_item(
         &self,
         item: &UploadItem,
-        force_upload: bool,
         max_concurrent: usize,
         prioritize: bool,
         stop_event: Option<&StopEvent>,
@@ -50,15 +49,6 @@ impl Client {
             Some(bytes) if !bytes.is_empty() => (bytes.to_vec(), encode_sha1_base64(bytes)),
             _ => calculate_sha1_hash(&item.data),
         };
-
-        if !force_upload
-            && let Some(remote_key) = self
-                .api
-                .find_remote_media_by_hash(&hash_bytes)?
-                .filter(|k| !k.is_empty())
-        {
-            return Ok(StagedSingleItem::ExistingKey(remote_key));
-        }
 
         let ticket = {
             let Some(_permit) = self
@@ -142,9 +132,8 @@ impl Client {
         &self,
         items: &[UploadItem],
         threads: usize,
-        force_upload: bool,
     ) -> Result<HashMap<String, String>, RpcError> {
-        self.upload_with_stop_detailed(items, threads, force_upload, None)
+        self.upload_with_stop_detailed(items, threads, None)
             .map(|outcome| outcome.media_keys)
     }
 
@@ -153,25 +142,23 @@ impl Client {
         &self,
         items: &[UploadItem],
         threads: usize,
-        force_upload: bool,
         stop_event: Option<&StopEvent>,
     ) -> Result<CommitOutcome, RpcError> {
         if items.is_empty() {
             return Err(RpcError::Other("No media items to upload.".to_owned()));
         }
-        let staged = self.stage_upload_with_mode(items, threads, force_upload, stop_event, true)?;
+        let staged = self.stage_upload_with_mode(items, threads, stop_event, true)?;
         self.commit_staged_detailed_with_stop(&staged, threads, stop_event)
     }
 
-    /// Run Stage 1 Scotty uploads (and optional remote hash checks) concurrently across `threads`.
+    /// Run Stage 1 Scotty uploads concurrently across `threads`.
     pub fn stage_upload(
         &self,
         items: &[UploadItem],
         threads: usize,
-        force_upload: bool,
         stop_event: Option<&StopEvent>,
     ) -> Result<StagedUpload, RpcError> {
-        self.stage_upload_with_mode(items, threads, force_upload, stop_event, false)
+        self.stage_upload_with_mode(items, threads, stop_event, false)
     }
 
     /// Run Stage 1 Scotty uploads with explicit priority mode (`true` preempts background pre-staging).
@@ -179,7 +166,6 @@ impl Client {
         &self,
         items: &[UploadItem],
         threads: usize,
-        force_upload: bool,
         stop_event: Option<&StopEvent>,
         prioritize: bool,
     ) -> Result<StagedUpload, RpcError> {
@@ -189,7 +175,6 @@ impl Client {
 
         let _priority_guard = prioritize.then(|| self.upload_gate.enter_retry());
         let max_concurrent = threads.max(1);
-        let uploaded_items = Mutex::new(HashMap::new());
         let staged_by_index = Mutex::new(BTreeMap::new());
 
         let (errors, auth_err) = Self::run_upload_workers(
@@ -198,20 +183,10 @@ impl Client {
             stop_event,
             |item| item.filename.as_str(),
             |idx, item| {
-                match self.stage_single_item(
-                    item,
-                    force_upload,
-                    max_concurrent,
-                    prioritize,
-                    stop_event,
-                )? {
-                    StagedSingleItem::ExistingKey(key) => {
-                        w2g_core::lock_mutex(&uploaded_items).insert(item.filename.clone(), key);
-                    }
-                    StagedSingleItem::Commit(staged_commit) => {
-                        w2g_core::lock_mutex(&staged_by_index).insert(idx, staged_commit);
-                    }
-                    StagedSingleItem::Aborted => {}
+                if let StagedSingleItem::Commit(staged_commit) =
+                    self.stage_single_item(item, max_concurrent, prioritize, stop_event)?
+                {
+                    w2g_core::lock_mutex(&staged_by_index).insert(idx, staged_commit);
                 }
                 Ok(())
             },
@@ -225,7 +200,6 @@ impl Client {
             .into_values()
             .collect();
         Ok(StagedUpload {
-            uploaded_items: std::mem::take(&mut *w2g_core::lock_mutex(&uploaded_items)),
             staged_commits,
             item_errors: errors.into_iter().collect(),
         })
@@ -361,16 +335,15 @@ impl Client {
         threads: usize,
         stop_event: Option<&StopEvent>,
     ) -> Result<CommitOutcome, RpcError> {
-        let mut uploaded_items = staged.uploaded_items.clone();
         let staged_commits = &staged.staged_commits;
         if staged_commits.is_empty() {
-            return Ok(finalize_commit_outcome(
-                uploaded_items,
-                staged.item_errors.clone(),
-                Vec::new(),
-            ));
+            return Ok(CommitOutcome {
+                media_keys: HashMap::new(),
+                item_errors: staged.item_errors.clone(),
+            });
         }
 
+        let mut uploaded_items = HashMap::new();
         let mut newly_committed_count = 0usize;
         let mut rejected_items: Vec<(String, String)> = Vec::new();
         let _priority_guard = self.api.enter_priority_scope();
@@ -693,8 +666,6 @@ impl Client {
 /// Outcome of Stage 1 Scotty upload for a single [`UploadItem`].
 #[derive(Debug, Clone)]
 pub enum StagedSingleItem {
-    /// Item already existed remotely under this `media_key` (remote SHA-1 dedup hit).
-    ExistingKey(String),
     /// Item bytes were uploaded to Scotty and are ready for Stage 2 batch commit.
     Commit(CommitItem),
     /// Upload stopped before acquiring an upload slot because `stop_event` fired.

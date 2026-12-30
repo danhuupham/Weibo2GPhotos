@@ -187,9 +187,9 @@ accounts without an album or missing albums.
 
 **Consequences.**
 
-- When starting fresh, the
-  [remote duplicate guard](./uploading-and-albums.md#the-remote-duplicate-guard)
-  can reuse library items whose bytes match.
+- Starting fresh loses the [upload checkpoints](./uploading-and-albums.md#checkpoints).
+  Sync can resend photos that are still in Google Photos. Restore a consistent
+  backup to keep the upload history.
 - **WAL backups.** A copy of `state.sqlite3` alone misses recent commits still
   in `state.sqlite3-wal`. Keep the database and its sidecars together in a
   consistent snapshot.

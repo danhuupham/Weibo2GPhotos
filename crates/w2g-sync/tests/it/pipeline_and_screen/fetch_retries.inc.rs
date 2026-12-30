@@ -92,7 +92,6 @@ fn permanent_image_errors_commit_as_failed_while_transient_stay_pending() {
             activity: None,
         },
         None,
-        true,
         SyncRunOptions {
             origin: w2g_sync::run_plan::PlanOrigin::Cli,
             trigger_name: None,
@@ -187,7 +186,6 @@ fn watch_retries_transient_failure_once_per_poll_and_leaves_other_work_alone() {
                 activity: None,
             },
             None,
-            true,
             SyncRunOptions {
                 origin: w2g_sync::run_plan::PlanOrigin::Watch,
                 trigger_name: Some("watch"),

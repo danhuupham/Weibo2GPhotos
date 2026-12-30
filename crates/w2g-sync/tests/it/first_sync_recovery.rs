@@ -250,7 +250,6 @@ mod tests {
                 activity: None,
             },
             Some(1),
-            false,
         )
         .unwrap();
         assert_eq!(stats.uploaded, 2);

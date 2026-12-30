@@ -35,7 +35,6 @@ fn mock_upload_preserves_fractional_and_leap_second_epoch_base() {
             results: &results,
             post_records: &[PostRecord::new("synth_post")],
             threads: 1,
-            force_upload: true,
             staged: None,
             favorite_min_score: None,
         },
@@ -56,7 +55,7 @@ fn mock_upload_preserves_fractional_and_leap_second_epoch_base() {
 }
 
 #[test]
-fn commit_batch_force_upload_false_defers_caption_and_reupload_keeps_caption() {
+fn commit_batch_applies_inline_caption_once_and_reupload_keeps_caption() {
     let dir = TempDir::new().unwrap();
     let (_settings, db) =
         temp_settings_and_db(dir.path(), vec![("Alb".to_owned(), vec!["100".to_owned()])]);
@@ -71,12 +70,12 @@ fn commit_batch_force_upload_false_defers_caption_and_reupload_keeps_caption() {
         "dup_p",
         "u100-ppost_dup-i01.jpg",
         img.clone(),
-        Some("Deferred remote-dedup caption".to_owned()),
+        Some("Inline caption".to_owned()),
         40.0,
     );
 
     let mut post_rec = PostRecord::new("post_dup");
-    post_rec.content = Some("Deferred remote-dedup caption".to_owned());
+    post_rec.content = Some("Inline caption".to_owned());
     let mut stats = SyncStats::default();
     let committer = make_committer(&gp, &db, None, Some(&worker));
     let (uploaded, _) = commit_batch(
@@ -89,7 +88,6 @@ fn commit_batch_force_upload_false_defers_caption_and_reupload_keeps_caption() {
             results: &[c_res],
             post_records: &[post_rec],
             threads: 2,
-            force_upload: false,
             staged: None,
             favorite_min_score: Some(75.0),
         },
@@ -104,10 +102,10 @@ fn commit_batch_force_upload_false_defers_caption_and_reupload_keeps_caption() {
         backend.committed_items.lock().unwrap().as_slice(),
         &[(
             "u100-ppost_dup-i01.jpg".to_owned(),
-            Some("Deferred remote-dedup caption".to_owned()),
+            Some("Inline caption".to_owned()),
         )]
     );
-    assert_eq!(backend.captioned_items.lock().unwrap().len(), 1);
+    assert!(backend.captioned_items.lock().unwrap().is_empty());
 
     let mut displaced_post = PostRecord::new("old_post");
     displaced_post.bid = Some("OLD".to_owned());
@@ -154,7 +152,6 @@ fn commit_batch_force_upload_false_defers_caption_and_reupload_keeps_caption() {
             results: &[c_win],
             post_records: &[PostRecord::new("post_win")],
             threads: 2,
-            force_upload: true,
             staged: None,
             favorite_min_score: None,
         },
@@ -207,7 +204,6 @@ fn attach_failure_persists_committed_keys_and_next_run_attaches_without_reupload
                 results: std::slice::from_ref(&result),
                 post_records: &[PostRecord::new("post_attach")],
                 threads: 1,
-                force_upload: true,
                 staged: None,
                 favorite_min_score: None,
             },
@@ -346,7 +342,6 @@ fn identical_reupload_attach_auth_failure_persists_pending_keys() {
             results: &[winner],
             post_records: &[PostRecord::new("post_win")],
             threads: 1,
-            force_upload: true,
             staged: None,
             favorite_min_score: None,
         },
@@ -403,14 +398,6 @@ fn ambiguous_staged_ticket_cannot_create_a_checkpoint_or_commit_a_photo() {
             ..Default::default()
         },
         StagedUpload {
-            staged_commits: vec![ticket.clone()],
-            uploaded_items: HashMap::from([(
-                "candidate.jpg".to_owned(),
-                "existing-key".to_owned(),
-            )]),
-            ..Default::default()
-        },
-        StagedUpload {
             staged_commits: vec![CommitItem {
                 sha1_hash: vec![2; 20],
                 ..ticket
@@ -432,7 +419,6 @@ fn ambiguous_staged_ticket_cannot_create_a_checkpoint_or_commit_a_photo() {
                 results: std::slice::from_ref(&photo),
                 post_records: &[PostRecord::new("post")],
                 threads: 1,
-                force_upload: true,
                 staged: Some(&staged),
                 favorite_min_score: None,
             },
@@ -512,7 +498,6 @@ fn partial_attach_recovery_uses_only_the_fresh_staged_ticket() {
     // Pre-staged tickets for both items would re-commit pid_a if they were used.
     let staged = StagedBatch {
         staged: StagedUpload {
-            uploaded_items: HashMap::new(),
             staged_commits: vec![
                 CommitItem {
                     ticket: ScottyTicket::default(),
@@ -546,7 +531,6 @@ fn partial_attach_recovery_uses_only_the_fresh_staged_ticket() {
             results: &[ra, rb],
             post_records: &[PostRecord::new("post_a"), PostRecord::new("post_b")],
             threads: 1,
-            force_upload: true,
             staged: Some(&staged),
             favorite_min_score: None,
         },

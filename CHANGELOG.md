@@ -6,6 +6,10 @@ copying the full commit log.
 
 ## [Unreleased]
 
+### Removed
+
+- Removed the optional Google Photos duplicate check before upload. Existing configurations still load, but `safety.check_remote_duplicates` is ignored and `config set` rejects it. Keep or restore your local sync history, or sync may resend photos already in Google Photos.
+
 ## [0.1.0]
 
 ### Added

@@ -164,7 +164,6 @@ pub struct BatchUploadRequest<'a> {
     pub threads: usize,
     pub max_upload_attempts: usize,
     pub batch: usize,
-    pub force_upload: bool,
     pub stop_event: Option<&'a StopEvent>,
     pub staged: Option<&'a StagedBatch>,
 }
@@ -177,7 +176,6 @@ impl fmt::Debug for BatchUploadRequest<'_> {
             .field("threads", &self.threads)
             .field("max_upload_attempts", &self.max_upload_attempts)
             .field("batch", &self.batch)
-            .field("force_upload", &self.force_upload)
             .finish_non_exhaustive()
     }
 }

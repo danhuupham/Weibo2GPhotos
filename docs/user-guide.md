@@ -158,7 +158,7 @@ Use the save button on the current page or **Ctrl+S** to apply its changes.
 | **Sync & schedules** | Live Feed Watch, sync and cleanup timers | `[desktop]` in `config.toml` |
 | **Sync & schedules** → **Scheduled Cleanup** | Selecting an Archive mode and saving allows moving tracked photos from Archive to Trash across all albums | `scheduled_cleanup` and `scheduled_archive_allow_all_albums` under `[search_trash]` in `config.toml` |
 | **Photo defaults** | Face filters, aspect ratios, favorites and metadata | `[screening]`, `[favorites]` and `[metadata]` |
-| **Duplicates** | Distance limits, UID overrides and how to handle duplicates | `[phash]` and `[safety]` |
+| **Duplicates** | Distance limits, UID overrides and whether to move replaced duplicates to Trash | `[phash]` and `[safety]` |
 | **Trash rules** | Collections, keyword rules, album filters and permissions for scheduled cleanup | `[search_trash]` |
 | **Performance** | Workers, memory, page delay and feed discovery | `[runtime]` and `[discovery]` |
 | **Albums** → **Profile** → **Screening and favorites** | Portrait filters and favorite rules for the selected album | Album overrides in `state.sqlite3` |

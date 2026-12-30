@@ -84,7 +84,6 @@ fn commit_batch_retires_displaced_photo_before_waking_same_uid_waiters() {
             results: &[c_win],
             post_records: &[PostRecord::new("post_win")],
             threads: 1,
-            force_upload: true,
             staged: None,
             favorite_min_score: None,
         },
@@ -155,7 +154,6 @@ fn displaced_trash_failure_persists_pending_note_and_retries_on_startup() {
             results: &[c_win],
             post_records: &[PostRecord::new("new_post")],
             threads: 1,
-            force_upload: true,
             staged: None,
             favorite_min_score: None,
         },
@@ -342,7 +340,6 @@ fn scoped_sync_leaves_outside_and_shared_startup_work_for_full_sync() {
                 activity: None,
             },
             None,
-            false,
         )
         .unwrap();
         assert_eq!(stats.uploaded, 0);

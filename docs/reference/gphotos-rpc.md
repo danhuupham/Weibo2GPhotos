@@ -125,8 +125,8 @@ For numeric paths, `...` stands for `https://photosdata-pa.googleapis.com`.
   - **Batch and retry.** Paginated, `RETRIES = 2`.
 - **`FIND_REMOTE_MEDIA_URL`** ·
   `POST .../6439526531001121323/5084965799730810217`
-  - **Caller.** Remote duplicate guard
-    ([`upload.rs`](../../crates/w2g-gphotos/src/rpc/client/upload.rs)).
+  - **Caller.** [Upload recovery](../design/uploading-and-albums.md#upload-failures),
+    album shard repair and credential validation. Fresh uploads skip this lookup.
   - **Wire format.** Protobuf (no `ext`).
   - **Batch and retry.** `1` SHA-1, `RETRIES = 2`.
 

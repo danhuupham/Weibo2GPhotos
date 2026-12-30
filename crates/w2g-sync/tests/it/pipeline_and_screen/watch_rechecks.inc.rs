@@ -474,7 +474,6 @@ fn run_watch_drain_check(
             activity: None,
         },
         None,
-        true,
         SyncRunOptions {
             origin: w2g_sync::run_plan::PlanOrigin::Watch,
             trigger_name: Some("watch"),

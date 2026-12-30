@@ -157,7 +157,7 @@ fn binary_split_fallback_isolates_bad_items_and_stops_on_transient_or_auth() {
     //    - only [4] and [5] hit commit_upload (2 leaves vs 8!)
     let backend = BinarySplitMockBackend::new(&["img5.jpg"], None, None);
     let client = Client::with_backend("androidId=123", backend.as_backend());
-    let results = client.upload(&items, 4, true).unwrap();
+    let results = client.upload(&items, 4).unwrap();
     assert_eq!(results.len(), 7);
     assert!(!results.contains_key("img5.jpg"));
     for i in [0, 1, 2, 3, 4, 6, 7] {
@@ -187,20 +187,20 @@ fn binary_split_fallback_isolates_bad_items_and_stops_on_transient_or_auth() {
         .collect();
     let transient_backend = BinarySplitMockBackend::new(&["tr_0.jpg"], Some("tr_"), None);
     let transient_client = Client::with_backend("androidId=123", transient_backend.as_backend());
-    let transient_res = transient_client.upload(&transient_items, 2, true).unwrap();
+    let transient_res = transient_client.upload(&transient_items, 2).unwrap();
     assert_eq!(transient_res.len(), 4);
     assert!(transient_backend.single_commits.lock().unwrap().is_empty());
 
     // 3. Auth failure during binary split aborts and propagates GoogleAuthExpired.
     let auth_backend = BinarySplitMockBackend::new(&["img6.jpg"], None, Some("img6.jpg"));
     let auth_client = Client::with_backend("androidId=123", auth_backend.as_backend());
-    let auth_err = auth_client.upload(&items, 4, true).unwrap_err();
+    let auth_err = auth_client.upload(&items, 4).unwrap_err();
     assert!(matches!(auth_err, RpcError::GoogleAuthExpired { .. }));
 
     // 4. 1-item failing chunk in commit_staged skips redundant commit_upload replay.
     let single_backend = BinarySplitMockBackend::new(&["img5.jpg"], None, None);
     let single_client = Client::with_backend("androidId=123", single_backend.as_backend());
-    let single_res = single_client.upload(&items[5..6], 4, true).unwrap();
+    let single_res = single_client.upload(&items[5..6], 4).unwrap();
     assert!(single_res.is_empty());
     assert_eq!(*single_backend.batch_sizes.lock().unwrap(), vec![1]);
     assert!(single_backend.single_commits.lock().unwrap().is_empty());
@@ -209,9 +209,7 @@ fn binary_split_fallback_isolates_bad_items_and_stops_on_transient_or_auth() {
     let panic_backend =
         BinarySplitMockBackend::with_panic(&["img0.jpg"], None, None, Some("img0.jpg"));
     let panic_client = Client::with_backend("androidId=123", panic_backend.as_backend());
-    let staged = panic_client
-        .stage_upload(&items[..4], 4, true, None)
-        .unwrap();
+    let staged = panic_client.stage_upload(&items[..4], 4, None).unwrap();
     let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         panic_client.commit_chunk_fallback(&staged.staged_commits, 4)
     }));
@@ -234,7 +232,7 @@ fn batch_commit_count_mismatch_is_not_recommitted_via_binary_split() {
         UploadItem::new("a.jpg", b"a".to_vec(), Some(1), None, None),
         UploadItem::new("b.jpg", b"b".to_vec(), Some(2), None, None),
     ];
-    let staged = client.stage_upload(&items, 1, true, None).unwrap();
+    let staged = client.stage_upload(&items, 1, None).unwrap();
 
     let outcome = client.commit_staged_detailed(&staged, 2).unwrap();
     assert!(outcome.media_keys.is_empty());
@@ -268,7 +266,7 @@ fn wire_decode_failure_resolves_by_hash_without_recommitting() {
         UploadItem::new("a.jpg", b"a".to_vec(), Some(1), None, None),
         UploadItem::new("b.jpg", b"b".to_vec(), Some(2), None, None),
     ];
-    let staged = client.stage_upload(&items, 1, true, None).unwrap();
+    let staged = client.stage_upload(&items, 1, None).unwrap();
 
     let outcome = client.commit_staged_detailed(&staged, 2).unwrap();
     let mut keys: Vec<&str> = outcome.media_keys.values().map(String::as_str).collect();
@@ -341,7 +339,7 @@ fn stage2_transport_full_chunk_recovers_by_hash_without_recommitting() {
         UploadItem::new("a.jpg", b"a".to_vec(), Some(1), None, None),
         UploadItem::new("b.jpg", b"b".to_vec(), Some(2), None, None),
     ];
-    let staged = client.stage_upload(&items, 1, true, None).unwrap();
+    let staged = client.stage_upload(&items, 1, None).unwrap();
 
     let outcome = client.commit_staged_detailed(&staged, 1).unwrap();
 
@@ -360,7 +358,7 @@ fn stage2_transport_full_chunk_recovers_by_hash_without_recommitting() {
 }
 
 #[test]
-fn stage2_transport_unresolved_or_lookup_failure_is_not_restaged_under_force_upload() {
+fn stage2_transport_unresolved_or_lookup_failure_is_not_restaged() {
     let scenarios: Vec<Vec<Result<Option<String>, RpcError>>> = vec![
         vec![Ok(None)],
         vec![Err(RpcError::Transport {
@@ -397,7 +395,6 @@ fn stage2_transport_unresolved_or_lookup_failure_is_not_restaged_under_force_upl
                 threads: 1,
                 max_upload_attempts: 2,
                 batch: 1,
-                force_upload: true,
                 stop_event: None,
                 staged: None,
             },
@@ -410,7 +407,6 @@ fn stage2_transport_unresolved_or_lookup_failure_is_not_restaged_under_force_upl
             err.starts_with("commit-count-mismatch:"),
             "unexpected error: {err}"
         );
-        // max_attempts=2 must not re-stage/re-upload under force_upload.
         assert_eq!(backend.upload_calls.load(Ordering::SeqCst), 1);
         assert_eq!(backend.commit_uploads_calls.load(Ordering::SeqCst), 1);
     }
@@ -508,7 +504,7 @@ fn single_item_split_leaf_ambiguous_unresolved_carries_mismatch_prefix() {
             .extend([Err(leaf_err), Ok("mk-b".to_owned())]);
         let client =
             Client::with_backend("androidId=123", backend.as_backend()).with_retry_sleeps(false);
-        let staged = client.stage_upload(&items, 1, true, None).unwrap();
+        let staged = client.stage_upload(&items, 1, None).unwrap();
 
         let outcome = client.commit_staged_detailed(&staged, 1).unwrap();
 
@@ -575,7 +571,6 @@ fn auth_expiry_after_partial_commit_keeps_committed_keys() {
             threads: 1,
             max_upload_attempts: 2,
             batch: 1,
-            force_upload: true,
             stop_event: None,
             staged: None,
         },
@@ -626,7 +621,6 @@ fn count_mismatch_resolves_committed_items_without_reuploading() {
             threads: 1,
             max_upload_attempts: 2,
             batch: 1,
-            force_upload: true,
             stop_event: None,
             staged: None,
         },
@@ -675,7 +669,6 @@ fn count_mismatch_unresolved_item_is_not_recommitted_in_the_same_run() {
             threads: 1,
             max_upload_attempts: 2,
             batch: 1,
-            force_upload: true,
             stop_event: None,
             staged: None,
         },
@@ -756,7 +749,6 @@ fn upload_batch_retries_commit_409_without_reuploading_stage1_bytes() {
             threads: 2,
             max_upload_attempts: 2,
             batch: 1,
-            force_upload: true,
             stop_event: None,
             staged: None,
         },
@@ -785,7 +777,7 @@ fn upload_batch_retries_commit_409_without_reuploading_stage1_bytes() {
         }));
     let stop_client =
         Client::with_backend("androidId=123", stop_backend.as_backend()).with_retry_sleeps(false);
-    let staged = stop_client.stage_upload(&items, 2, true, None).unwrap();
+    let staged = stop_client.stage_upload(&items, 2, None).unwrap();
     let stop = StopEvent::new();
     stop.set();
     let stopped_res = upload_batch_to_album(
@@ -797,7 +789,6 @@ fn upload_batch_retries_commit_409_without_reuploading_stage1_bytes() {
             threads: 2,
             max_upload_attempts: 2,
             batch: 2,
-            force_upload: true,
             stop_event: Some(&stop),
             staged: Some(&w2g_gphotos::uploader::StagedBatch {
                 staged,

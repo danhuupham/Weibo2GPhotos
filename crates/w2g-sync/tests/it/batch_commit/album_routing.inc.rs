@@ -25,12 +25,13 @@ fn commit_album_batch_uploads_once_and_commits_per_uid_metadata() {
 
     let img1 = make_patterned_jpeg(160, 200, 3);
     let img2 = make_patterned_jpeg(180, 220, 7);
+    // Live sync defers captions until attachment confirms the media owner.
     let mut r1 = make_matched_result(
         "post_100",
         "pid_100",
         "u100-ppost_100-i01.jpg",
         img1,
-        Some("Caption from 100".to_owned()),
+        None,
         70.0,
     );
     r1.cand = r1.cand.with_uid("100", 0);
@@ -41,7 +42,7 @@ fn commit_album_batch_uploads_once_and_commits_per_uid_metadata() {
         "pid_200",
         "u200-ppost_200-i01.jpg",
         img2,
-        Some("Caption from 200".to_owned()),
+        None,
         80.0,
     );
     r2.cand = r2.cand.with_uid("200", 1);
@@ -61,7 +62,6 @@ fn commit_album_batch_uploads_once_and_commits_per_uid_metadata() {
             seen_posts: &seen_posts,
             results: &[r1, r2],
             threads: 2,
-            force_upload: false,
             staged: None,
             favorite_min_score: None,
         },
@@ -119,7 +119,6 @@ fn commit_batch_sets_sort_order_only_when_creating_album() {
             results: &[r1],
             post_records: &[PostRecord::new("post_1")],
             threads: 1,
-            force_upload: true,
             staged: None,
             favorite_min_score: None,
         },
@@ -146,7 +145,6 @@ fn commit_batch_sets_sort_order_only_when_creating_album() {
             results: &[r2],
             post_records: &[PostRecord::new("post_2")],
             threads: 1,
-            force_upload: true,
             staged: None,
             favorite_min_score: None,
         },
@@ -209,7 +207,6 @@ fn commit_batch_routes_to_existing_year_shard_and_primary() {
             results: &[r_old, r_new],
             post_records: &[PostRecord::new("post_old"), PostRecord::new("post_new")],
             threads: 1,
-            force_upload: true,
             staged: None,
             favorite_min_score: None,
         },
@@ -280,7 +277,6 @@ fn reposts_across_batches_move_once_and_recover_without_reupload() {
                 results: &[r],
                 post_records: &[PostRecord::new(pid)],
                 threads: 1,
-                force_upload: true,
                 staged: None,
                 favorite_min_score: None,
             },
@@ -420,7 +416,6 @@ fn commit_batch_persists_real_scotty_and_stage2_errors() {
             results: &[r_ok, r_timeout, r_reject],
             post_records: &[PostRecord::new("post_1")],
             threads: 1,
-            force_upload: true,
             staged: None,
             favorite_min_score: None,
         },
