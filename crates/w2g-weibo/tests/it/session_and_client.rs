@@ -503,15 +503,11 @@ fn personal_weibo_cookie_sends_sub_and_propagates_fatal_login_required() {
 
 #[test]
 fn loss_of_a_keyring_sub_stops_the_active_client_before_the_next_request() {
-    use w2g_core::credentials::{CredentialSource, ResolvedCredential};
-
     let api = MockHttpServer::from_queue(Vec::new());
+    let store = Arc::new(MemoryCredentialStore::new());
+    save_credential_to(store.as_ref(), CredentialKey::WeiboCookie, "SUB=synthetic").unwrap();
     let client = WeiboClient::builder()
-        .credential_store(Arc::new(MemoryCredentialStore::new()))
-        .resolved_weibo_cookie(ResolvedCredential {
-            source: CredentialSource::Keyring,
-            value: Some("SUB=synthetic".to_owned()),
-        })
+        .credential_store(store)
         .base_urls(api.base_url(), api.base_url())
         .build()
         .unwrap();

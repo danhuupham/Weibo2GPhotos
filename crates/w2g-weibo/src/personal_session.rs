@@ -282,23 +282,33 @@ impl KeyringSession {
         store: Arc<dyn CredentialStore>,
         saved: ResolvedCredential,
         cookies: &[StorageCookie],
-    ) -> Self {
-        let revision = if saved.source == CredentialSource::Keyring {
-            snapshot_credential_baseline(store.as_ref(), CredentialKey::WeiboCookie)
-                .ok()
-                .filter(|b| b.map_value(|v| Some(v) == saved.value.as_deref()) == Some(true))
-                .map(|b| b.revision())
+        allow_cookie_updates: bool,
+    ) -> Result<Self, WeiboError> {
+        // Only mounted files and explicit previews can run without a revision.
+        let revision = if saved.source == CredentialSource::Keyring && allow_cookie_updates {
+            let baseline = snapshot_credential_baseline(store.as_ref(), CredentialKey::WeiboCookie)
+                .map_err(|_| {
+                    WeiboError::network(
+                        "Could not read the Weibo keyring revision. Retry client setup.",
+                    )
+                })?;
+            if baseline.map_value(|v| Some(v) == saved.value.as_deref()) != Some(true) {
+                return Err(WeiboError::network(
+                    "WEIBO_COOKIE changed during client setup. Reload credentials and retry.",
+                ));
+            }
+            Some(baseline.revision())
         } else {
             None
         };
-        Self {
+        Ok(Self {
             store,
             saved: Mutex::new(SavedSession {
                 credential: saved,
                 login: personal_login_id(cookies),
                 revision,
             }),
-        }
+        })
     }
 
     pub(crate) fn record(
@@ -572,7 +582,7 @@ mod tests {
     fn test_session(store: &Arc<dyn CredentialStore>) -> KeyringSession {
         let saved = credential(store.as_ref());
         let cookies = personal_cookies(&saved).unwrap();
-        KeyringSession::new(Arc::clone(store), saved, &cookies)
+        KeyringSession::new(Arc::clone(store), saved, &cookies, true).unwrap()
     }
 
     fn respond(
@@ -589,6 +599,80 @@ mod tests {
         }
         jar.set_cookies(&mut headers.get_all(SET_COOKIE).iter(), &url);
         session.record(jar, &url, &headers, Some(ok));
+    }
+
+    #[test]
+    fn startup_rejects_a_stale_resolved_cookie_and_rebuilds_from_the_current_entry() {
+        let store = Arc::new(MemoryCredentialStore::new());
+        store.set(KEY, ORIGINAL).unwrap();
+        let resolved = credential(store.as_ref());
+        let builder = WeiboClient::builder().credential_store(store.clone());
+        for replacement in [Some("SUB=changed-at-startup"), None] {
+            if let Some(value) = replacement {
+                store.set(KEY, value).unwrap();
+            } else {
+                store.delete(KEY).unwrap();
+            }
+            let err = builder
+                .clone()
+                .resolved_weibo_cookie(resolved.clone())
+                .build()
+                .unwrap_err();
+            assert!(!err.is_login_required());
+            assert!(err.to_string().contains("changed"));
+            assert!(!err.to_string().contains("original"));
+            assert!(!err.to_string().contains("changed-at-startup"));
+            assert_eq!(store.get(KEY).unwrap().as_deref(), replacement);
+        }
+        store.set(KEY, "SUB=current-at-startup").unwrap();
+        let client = builder.build().unwrap();
+        assert_eq!(client.login_id(), Some(KEY.login_id("current-at-startup")));
+        assert_eq!(
+            client.saved_weibo_credential(),
+            Some(credential(store.as_ref()))
+        );
+        assert_eq!(
+            client.cookie_jar().snapshot()[0].value,
+            "current-at-startup"
+        );
+    }
+
+    #[test]
+    fn startup_surfaces_a_transient_revision_failure_without_rejecting_the_login() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use w2g_core::credentials::CredentialError;
+
+        #[derive(Debug)]
+        struct BusyStore(AtomicBool);
+        impl CredentialStore for BusyStore {
+            fn get(&self, _: CredentialKey) -> Result<Option<String>, CredentialError> {
+                Ok(Some("SUB=busy-at-startup".into()))
+            }
+            fn key_revision(&self, _: CredentialKey) -> Result<u64, CredentialError> {
+                if self.0.swap(false, Ordering::SeqCst) {
+                    return Err(CredentialError::StoreUnavailable("busy".into()));
+                }
+                Ok(1)
+            }
+            fn set(&self, _: CredentialKey, _: &str) -> Result<(), CredentialError> {
+                panic!("startup must not write")
+            }
+            fn delete(&self, _: CredentialKey) -> Result<(), CredentialError> {
+                panic!("startup must not delete")
+            }
+            fn backend_label(&self) -> &'static str {
+                "Busy test store"
+            }
+        }
+        let builder =
+            WeiboClient::builder().credential_store(Arc::new(BusyStore(AtomicBool::new(true))));
+        let err = builder.clone().build().unwrap_err();
+        assert!(!err.is_login_required());
+        assert!(err.to_string().contains("revision"));
+        assert!(!err.to_string().contains("busy-at-startup"));
+        let client = builder.build().unwrap();
+        assert!(!client.login_id().unwrap().is_rejected());
+        assert_eq!(client.login_id(), Some(KEY.login_id("busy-at-startup")));
     }
 
     #[test]
@@ -704,6 +788,31 @@ mod tests {
     }
 
     #[test]
+    fn disconnected_watch_preview_keeps_the_resolved_session_read_only() {
+        let saved = ResolvedCredential {
+            source: CredentialSource::Keyring,
+            value: Some(r#"{"uid":"42","cookies":[{"name":"SUB","value":"preview","domain":"weibo.com"},{"name":"SRT","value":"companion","domain":"passport.weibo.com"}]}"#.into()),
+        };
+        let disconnected = WeiboClient::builder()
+            .credential_store(Arc::new(w2g_core::credentials::NullCredentialStore));
+        assert!(
+            disconnected
+                .resolved_weibo_cookie(saved.clone())
+                .build()
+                .is_err()
+        );
+        let client = WeiboClient::builder()
+            .build_with_read_only_cookie(saved.clone())
+            .unwrap();
+        assert_eq!(client.saved_weibo_credential(), Some(saved));
+        assert!(
+            !client
+                .recover_with_transport(|_, _| panic!("preview cannot start SSO"))
+                .unwrap()
+        );
+    }
+
+    #[test]
     fn stored_file_session_preserves_readiness_without_writing_back() {
         let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
         store.set(KEY, ORIGINAL).unwrap();
@@ -722,7 +831,9 @@ mod tests {
             Arc::clone(&store),
             saved.clone(),
             &personal_cookies(&saved).unwrap(),
-        );
+            true,
+        )
+        .unwrap();
         respond(
             &session,
             client.cookie_jar(),

@@ -108,6 +108,7 @@ impl WeiboClientBuilder {
     }
 
     /// Use the credential and its source from the current sync settings.
+    /// Reload settings and retry if the keyring entry changes before [`Self::build`].
     #[must_use]
     pub fn resolved_weibo_cookie(mut self, resolved: ResolvedCredential) -> Self {
         self.weibo_cookie = Some(resolved);
@@ -200,8 +201,22 @@ impl WeiboClientBuilder {
         self
     }
 
+    /// Build a disconnected preview using an already resolved cookie, without keyring access or SSO.
+    pub fn build_with_read_only_cookie(
+        self,
+        credential: ResolvedCredential,
+    ) -> Result<WeiboClient, WeiboError> {
+        self.resolved_weibo_cookie(credential)
+            .credential_store(Arc::new(w2g_core::credentials::NullCredentialStore))
+            .build_inner(false)
+    }
+
     /// Build the [`WeiboClient`], loading `WEIBO_COOKIE` or cached/minted Visitor cookies.
     pub fn build(self) -> Result<WeiboClient, WeiboError> {
+        self.build_inner(true)
+    }
+
+    fn build_inner(self, allow_cookie_updates: bool) -> Result<WeiboClient, WeiboError> {
         let app_home = self
             .app_home
             .unwrap_or_else(|| w2g_core::paths::resolve_app_home(None));
@@ -256,7 +271,12 @@ impl WeiboClientBuilder {
                     if resolved.source == CredentialSource::Keyring {
                         cookie_jar.pin_desktop_sub();
                     }
-                    keyring_session = Some(KeyringSession::new(store, resolved, &cookies));
+                    keyring_session = Some(KeyringSession::new(
+                        store,
+                        resolved,
+                        &cookies,
+                        allow_cookie_updates,
+                    )?);
                     for cookie in cookies {
                         cookie_jar.set_cookie(cookie);
                     }

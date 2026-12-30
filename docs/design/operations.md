@@ -133,8 +133,13 @@ Studio and the CLI serialize keyring writes using an empty lock file in
 Set or Clear, the app advances a separate nonsecret revision for that credential
 in the keyring. Clear keeps the revision even when no login exists. A pending QR
 sign-in checks both the revision and stored value under the lock; a newer Clear
-or replacement in either Studio or the CLI wins. A client records the keyring
-revision it loaded. Automatic writes carry the first and current revisions of
+or replacement in either Studio or the CLI wins. At startup, a writable client
+checks its resolved cookie against the value and revision read together under
+the lock. A changed or cleared entry or an unreadable revision fails setup so
+the caller can reload and retry without marking the login expired. Mounted
+files and the `watch check` preview remain read-only.
+
+Automatic writes carry the first and current revisions of
 that login, including companion updates before the first UID confirmation.
 Another client can adopt the session after a challenge only once its UID has
 been verified. A manual sign-in starts a new sequence; Clear or restoring an older

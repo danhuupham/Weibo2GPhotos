@@ -295,7 +295,11 @@ fn no_renewal_for_read_only_or_explicit_sessions_and_custom_hosts() {
             source,
         });
         if source == CredentialSource::Keyring {
-            builder = builder.base_urls("https://other.invalid", "https://other.invalid");
+            let store = Arc::new(MemoryCredentialStore::new());
+            store.set(KEY, "SUB=excluded").unwrap();
+            builder = builder
+                .credential_store(store)
+                .base_urls("https://other.invalid", "https://other.invalid");
         }
         let client = builder.build().unwrap();
         let next = Mutex::new(None);
