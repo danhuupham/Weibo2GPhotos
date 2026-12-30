@@ -10,6 +10,7 @@ use gpui_component::tab::{Tab, TabBar};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _};
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::motion::HoverIconExt as _;
 use w2g_studio_core::sync_plan;
 use w2g_studio_core::theme::{segmented_active_surface, segmented_track_surface};
 
@@ -98,11 +99,14 @@ impl AlbumsPane {
 
     fn render_album_tools(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
         let secondary = |item: Button, label: &'static str, icon: IconName| {
-            item.small().ghost().when_else(
-                compact,
-                |item| item.icon(icon).accessibility_label(label).tooltip(label),
-                |item| item.label(label),
-            )
+            let item = item.small().ghost();
+            if compact {
+                item.accessibility_label(label)
+                    .icon_tooltip(label)
+                    .hover_icon(icon)
+            } else {
+                item.label(label).into_any_element()
+            }
         };
         let has_selection = self.selected.is_some() && !self.creating;
         let sync_enabled = self.can_start_selected_sync() && self.confirmation.is_none();
@@ -197,8 +201,8 @@ impl AlbumsPane {
                         }
                     },
                 )
-                .map(|item| secondary(item, tr("Inspect plan"), IconName::FileText))
-                .debug_selector(|| "inspect-album-plan".into()),
+                .debug_selector(|| "inspect-album-plan".into())
+                .map(|item| secondary(item, tr("Inspect plan"), IconName::FileText)),
             )
             .child(
                 command(
@@ -208,8 +212,8 @@ impl AlbumsPane {
                     cx,
                     |pane, _, cx| pane.relay_photos(cx),
                 )
-                .map(|item| secondary(item, tr("View Photos"), IconName::GalleryVerticalEnd))
-                .debug_selector(|| "view-album-photos".into()),
+                .debug_selector(|| "view-album-photos".into())
+                .map(|item| secondary(item, tr("View Photos"), IconName::GalleryVerticalEnd)),
             )
     }
 

@@ -12,7 +12,7 @@ use gpui_component::description_list::{DescriptionItem, DescriptionList};
 use gpui_component::dialog::{Dialog, DialogEntrance, DialogId};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::skeleton::Skeleton;
-use gpui_component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -20,7 +20,7 @@ use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 use w2g_db::queries::PhotoDetail;
 use w2g_studio_core::input::{content_viewport, number};
 use w2g_studio_core::locale::{message, tr};
-use w2g_studio_core::motion::{self, MotionOffset, SlideFadeSample};
+use w2g_studio_core::motion::{self, HoverIcon, HoverIconExt as _, MotionOffset, SlideFadeSample};
 use w2g_studio_core::theme::{eyebrow, paint_scope, recessed_well_surface};
 
 pub(super) const LOUPE_IMAGE_FIT: ObjectFit = ObjectFit::Contain;
@@ -134,17 +134,25 @@ impl PhotosPane {
                             .enumerate()
                             .map(|(index, (delta, label, key))| {
                                 let enabled = active && self.neighbour(delta).is_some();
-                                Button::new(("photos-loupe-nav", index))
+                                let id = ("photos-loupe-nav", index);
+                                let arrow = if delta < 0 {
+                                    IconName::ArrowLeft
+                                } else {
+                                    IconName::ArrowRight
+                                };
+                                let (icon, hover) = HoverIcon::from(arrow).bind(id, window, cx);
+                                Button::new(id)
                                     .label(label)
                                     .accessibility_label(format!("{label} ({key})"))
                                     .debug_selector(|| format!("kbd:{key}"))
-                                    .when_else(
-                                        delta < 0,
-                                        |button| button.icon(IconName::ArrowLeft),
-                                        |button| {
-                                            button.child(Icon::new(IconName::ArrowRight).size_4())
-                                        },
-                                    )
+                                    .on_hover(hover)
+                                    .map(|button| {
+                                        if delta < 0 {
+                                            button.icon(icon)
+                                        } else {
+                                            button.child(icon.size_4())
+                                        }
+                                    })
                                     .disabled(!enabled)
                                     .when(enabled, |el| {
                                         el.on_click(cx.listener(move |this, _, window, cx| {
@@ -155,13 +163,13 @@ impl PhotosPane {
                     )
                     .child(
                         Button::new("photos-loupe-close")
-                            .icon(IconName::Close)
                             .label(tr("Close"))
                             .debug_selector(|| "photos-loupe-close".to_owned())
                             .disabled(!active)
                             .when(active, |button| {
                                 button.on_click(cx.listener(Self::close_active_loupe))
-                            }),
+                            })
+                            .hover_icon(IconName::Close),
                     ),
             )
             .child(self.loupe_body(snapshot, window, cx))
@@ -194,7 +202,6 @@ impl PhotosPane {
                 Button::new("photos-loupe-album")
                     .debug_selector(|| "photos-loupe-album".to_owned())
                     .ghost()
-                    .icon(IconName::GalleryVerticalEnd)
                     .label(tr("View album"))
                     .disabled(!enabled)
                     .tab_stop(enabled)
@@ -209,7 +216,8 @@ impl PhotosPane {
                                 this.focus.focus(window, cx);
                             }
                         }))
-                    }),
+                    })
+                    .hover_icon(IconName::GalleryVerticalEnd),
             )
     }
 
@@ -437,14 +445,14 @@ impl PhotosPane {
                     .when(!self.runtime.is_demo(), |row| {
                         row.child(
                             Button::new("photos-loupe-weibo")
-                                .icon(IconName::ExternalLink)
                                 .label(tr("Open on Weibo"))
                                 .disabled(!active)
                                 .when(active, |button| {
                                     button
                                         .track_focus(&self.loupe_details_scroll.actions[1])
                                         .on_click(move |_, _, cx| cx.open_url(&weibo_url))
-                                }),
+                                })
+                                .hover_icon(IconName::ExternalLink),
                         )
                     }),
             )
@@ -679,7 +687,7 @@ fn ledger_copy_rows(
     detail: &PhotoDetail,
     handles: Option<&[FocusHandle; 3]>,
     cx: &App,
-) -> impl Iterator<Item = Button> {
+) -> impl Iterator<Item = gpui::AnyElement> {
     let muted = cx.theme().muted_foreground;
     let photo = &detail.item;
     [
@@ -697,7 +705,6 @@ fn ledger_copy_rows(
                 .small()
                 .ghost()
                 .w_full()
-                .icon(IconName::Copy)
                 .disabled(handles.is_none())
                 .when_some(handles, |button, handles| button.track_focus(&handles[ix]))
                 .debug_selector(move || selector.to_owned())
@@ -716,7 +723,8 @@ fn ledger_copy_rows(
                     button.on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
                     })
-                }),
+                })
+                .hover_icon(IconName::Copy),
         )
     })
 }

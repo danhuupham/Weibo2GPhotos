@@ -9,7 +9,7 @@ use gpui::{
     actions, div, point, prelude::*, px, rems,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, IndexPath, Sizable,
+    ActiveTheme, IconName, IndexPath, Sizable,
     alert::Alert,
     button::{Button, ButtonVariants},
     command::{Command, CommandItem, CommandState},
@@ -25,7 +25,9 @@ use w2g_core::text::vietnamese_fold;
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_desktop::types::{AlbumConfigDto, HanMode, SinoLookupReq, SinoLookupRespDto};
 use w2g_studio_core::input::content_viewport;
-use w2g_studio_core::motion::{self, MotionOffset, STAGGER_CAP_LAUNCHER, SlideFadeSample};
+use w2g_studio_core::motion::{
+    self, HoverIcon, MotionOffset, STAGGER_CAP_LAUNCHER, SlideFadeSample,
+};
 use w2g_studio_core::route::{LauncherJob, StudioRoute, Workspace};
 use w2g_studio_core::theme::shortcut_hint;
 
@@ -423,14 +425,16 @@ impl Launcher {
             .max_h(row * rows + insets)
             .items(self.entries.iter().enumerate().map(|(ix, entry)| {
                 let icon = match &entry.action {
-                    LauncherAction::Navigate(route) => Icon::new(route.workspace().icon()),
+                    LauncherAction::Navigate(route) => HoverIcon::from(route.workspace().icon()),
                     LauncherAction::Sync(_) | LauncherAction::Refresh => {
-                        Icon::new(IconName::RefreshCw)
+                        HoverIcon::from(IconName::RefreshCw)
                     }
-                    LauncherAction::ToggleTheme => Icon::new(IconName::Palette),
-                    LauncherAction::Activity => crate::activity_sheet::activity_icon(),
-                    LauncherAction::InspectSyncPlan => Icon::new(IconName::Search),
-                    LauncherAction::Close => Icon::new(IconName::Close),
+                    LauncherAction::ToggleTheme => HoverIcon::from(IconName::Palette),
+                    LauncherAction::Activity => {
+                        HoverIcon::from(crate::activity_sheet::activity_icon())
+                    }
+                    LauncherAction::InspectSyncPlan => HoverIcon::from(IconName::Search),
+                    LauncherAction::Close => HoverIcon::from(IconName::Close),
                 };
                 let item = CommandItem::new()
                     .label(entry.text.clone())
@@ -446,13 +450,15 @@ impl Launcher {
                     .then(|| entry.shell_shortcut())
                     .flatten();
                 let sample = entrance.get(ix).copied().unwrap_or_default();
+                let id = SharedString::from(format!("launcher-icon-{generation}-{ix}"));
                 item.child(move |window, cx| {
                     let selected = ix == selected_ix;
+                    let (icon, hover) = icon.clone().bind(id.clone(), window, cx);
                     let content = h_flex()
                         .flex_1()
                         .min_w_0()
                         .gap_2()
-                        .child(icon.clone().size_4().text_color(if selected {
+                        .child(icon.size_4().text_color(if selected {
                             cx.theme().accent_foreground
                         } else {
                             cx.theme().muted_foreground
@@ -461,10 +467,13 @@ impl Launcher {
                         .when_some(hint.clone(), |row, hint| {
                             row.child(Kbd::label(hint).outline())
                         });
-                    result_surface(ix, selected, window, cx).child(MotionOffset::new(
-                        content.opacity(sample.opacity),
-                        sample.offset,
-                    ))
+                    result_surface(ix, selected, window, cx)
+                        .id(id.clone())
+                        .on_hover(hover)
+                        .child(MotionOffset::new(
+                            content.opacity(sample.opacity),
+                            sample.offset,
+                        ))
                 })
             }))
             .on_query(move |query, window, cx| {

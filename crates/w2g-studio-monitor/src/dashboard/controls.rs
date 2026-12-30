@@ -12,7 +12,7 @@ use gpui_component::{ActiveTheme, Disableable, IconName, WindowExt as _, h_flex}
 use std::rc::Rc;
 use w2g_desktop::types::{ActiveJobDto, AppStateDto, JobKind, SyncStartReq, SyncStopReq};
 use w2g_studio_core::locale::{message, tr};
-use w2g_studio_core::motion;
+use w2g_studio_core::motion::{self, HoverIconExt as _};
 use w2g_studio_core::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText, SyncAck};
 use w2g_studio_core::route::LauncherJob;
 
@@ -55,13 +55,18 @@ impl DashboardPane {
                         JobAction::Start,
                     )
                     .primary()
-                    .when_else(compact, Styled::px_1p5, |button| {
-                        button.icon(IconName::Play)
-                    })
+                    .when(compact, Styled::px_1p5)
                     .when(app.external_lock_holder.is_some(), |button| {
-                        button.tooltip(tr(EXTERNAL_LIBRARY_LOCK_REASON))
+                        button.icon_tooltip(tr(EXTERNAL_LIBRARY_LOCK_REASON))
                     })
-                    .debug_selector(|| ALL_ALBUMS_SYNC_LABEL.to_owned()),
+                    .debug_selector(|| ALL_ALBUMS_SYNC_LABEL.to_owned())
+                    .map(|button| {
+                        if compact {
+                            button.into_any_element()
+                        } else {
+                            button.hover_icon(IconName::Play)
+                        }
+                    }),
                 );
             }
             controls = controls.child(buttons);

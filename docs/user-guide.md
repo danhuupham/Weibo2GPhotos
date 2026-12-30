@@ -114,7 +114,10 @@ operating system at launch and falls back to English. Album names stay as
 entered. Type in **Default font** to find an installed or bundled family. If a
 selected font is missing on this machine, Studio keeps your choice and uses the
 system font. **Text size** sets the base font to 14, 16 (default), or 18 logical
-pixels, independent of display scaling. **Reduce motion** limits animation.
+pixels, independent of display scaling. Hover over a workspace or an action
+such as **Refresh Studio** to see its icon move once. **Reduce motion** turns
+off these gestures and limits other transitions. Studio also respects your
+operating system's reduced-motion preference.
 
 **Window size** previews the size of the app without changing text size:
 Small (960 × 560), Standard (1280 × 720, the default), or Large (1600 × 900)

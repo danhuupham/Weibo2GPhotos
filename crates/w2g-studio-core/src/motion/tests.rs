@@ -50,6 +50,52 @@ fn quads(cx: &mut VisualTestContext) -> Vec<Quad> {
 }
 
 #[gpui::test]
+fn hover_icon_respects_disabled_and_reduced_motion_without_replaying(cx: &mut TestAppContext) {
+    use gpui_component::{Disableable as _, IconName, button::Button};
+
+    let disabled = Rc::new(Cell::new(true));
+    let cx = mount(cx, {
+        let disabled = disabled.clone();
+        move |_, _| {
+            Button::new("refresh")
+                .debug_selector(|| "refresh".into())
+                .label("Refresh")
+                .disabled(disabled.get())
+                .icon_tooltip("Refresh status")
+                .hover_icon(IconName::RefreshCw)
+        }
+    });
+    let bounds = cx.debug_bounds("refresh").unwrap();
+    let enter = |cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(bounds.center(), None, Default::default());
+        cx.run_until_parked();
+    };
+    let leave = |cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(bounds.bottom_right() * 2., None, Default::default());
+        cx.run_until_parked();
+    };
+    enter(cx);
+    assert_eq!(tick(cx, 50), 0, "disabled button");
+    leave(cx);
+    disabled.set(false);
+    redraw(cx, false);
+    enter(cx);
+    assert!(tick(cx, 80) > 0);
+    redraw(cx, true);
+    assert_eq!(tick(cx, 30), 0, "interrupted gesture");
+    leave(cx);
+    enter(cx);
+    assert_eq!(tick(cx, 30), 0, "reduced motion");
+    redraw(cx, false);
+    assert_eq!(tick(cx, 30), 0, "no replay under a stationary pointer");
+    leave(cx);
+    enter(cx);
+    assert!(tick(cx, 80) > 0, "fresh entry");
+    tick(cx, 500);
+    assert_eq!(tick(cx, 32), 0);
+}
+
+#[gpui::test]
 fn stagger_enter_caps_above_limit_with_zero_frames(cx: &mut TestAppContext) {
     let index = Rc::new(Cell::new(STAGGER_CAP_GRID));
     let sample = Rc::new(Cell::new(SlideFadeSample::default()));

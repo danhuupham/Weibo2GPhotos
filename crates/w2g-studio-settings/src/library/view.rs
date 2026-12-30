@@ -13,6 +13,7 @@ use gpui_component::{
 };
 use w2g_core::config_profiles::{MetadataMode, ScreeningMode};
 use w2g_studio_core::input::{inert_text_mirror, modal_open, studio_input};
+use w2g_studio_core::motion::HoverIconExt as _;
 
 const NUMERIC_WIDTH: gpui::Rems = gpui::rems(15.);
 
@@ -436,9 +437,9 @@ impl Draft {
                         }
                     }),
                 )
-                .icon(IconName::Plus)
                 .self_start()
-                .debug_selector(|| "library-add".into()),
+                .debug_selector(|| "library-add".into())
+                .hover_icon(IconName::Plus),
             ),
             _ => unreachable!(),
         }

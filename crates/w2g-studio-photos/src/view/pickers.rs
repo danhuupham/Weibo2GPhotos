@@ -17,6 +17,7 @@ use w2g_core::text::{vietnamese_fold, vietnamese_sort_key};
 use w2g_db::queries::PhotoSortOrder;
 use w2g_studio_core::input::{modal_open, number, studio_input_with_inert};
 use w2g_studio_core::locale::tr;
+use w2g_studio_core::motion::HoverIconExt as _;
 use w2g_studio_core::preferences::Language;
 use w2g_studio_core::theme::{card_surface, language, paint_scope, shortcut_tooltip};
 
@@ -512,7 +513,6 @@ impl PhotosPane {
                     Button::new("photos-picker-retry")
                         .compact()
                         .size_full()
-                        .icon(IconName::RefreshCw)
                         .accessibility_label(label)
                         .map(|button| shortcut_tooltip(button, "F5", label))
                         .track_focus(&self.pickers.retry_focus)
@@ -520,7 +520,8 @@ impl PhotosPane {
                         .debug_selector(|| "photos-picker-retry".to_owned())
                         .on_click(cx.listener(|this, _, window, cx| {
                             let _ = this.retry_picker_choices(window, cx);
-                        })),
+                        }))
+                        .hover_icon(IconName::RefreshCw),
                 )
             })
     }
