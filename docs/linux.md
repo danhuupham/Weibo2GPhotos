@@ -13,19 +13,25 @@ and `sync --background` are not available on Linux.
 
 ### Install or build the Linux CLI
 
-Download the Linux x86_64 archive and SHA-256 checksum from
-[GitHub Releases](https://github.com/danhuupham/Weibo2GPhotos/releases) if
-available. To try a build from CI, sign in to GitHub, open a successful
-[`main` CI run](https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml?query=branch%3Amain),
-and download and unzip the `weibo2gphotos-linux-x86_64` artifact. CI artifacts
-expire after 14 days. From the directory containing the tarball and checksum:
+Download an archive and its matching `.sha256` from the
+[latest stable release](https://github.com/danhuupham/Weibo2GPhotos/releases/latest).
+Choose `weibo2gphotos-studio-linux-x86_64.tar.gz` for Studio and CLI, or
+`weibo2gphotos-linux-x86_64.tar.gz` for the headless CLI. For a development
+build instead, follow the [CI snapshot instructions](distributions.md#use-a-ci-snapshot).
+
+In a fresh download directory containing only your archive and its checksum,
+set `package` to the name of the package you chose, without `.tar.gz`:
 
 ```bash
-sha256sum -c weibo2gphotos-linux-x86_64.tar.gz.sha256 &&
-  tar -xzf weibo2gphotos-linux-x86_64.tar.gz
-w2g="$PWD/weibo2gphotos-linux-x86_64/weibo2gphotos"
-ort_setup="$PWD/weibo2gphotos-linux-x86_64/support/install-linux-ort.py"
+package=weibo2gphotos-studio-linux-x86_64  # or weibo2gphotos-linux-x86_64
+sha256sum -c "$package.tar.gz.sha256" && tar -xzf "$package.tar.gz"
+w2g="$PWD/$package/weibo2gphotos"
+ort_setup="$PWD/$package/support/install-linux-ort.py"
 ```
+
+If verification or extraction fails, stop. Otherwise, continue to
+[choose a Linux library](#choose-a-linux-library). To open Studio with the
+desktop package, run `"$w2g" app` after selecting your app home.
 
 Alternatively, install Git, `build-essential`, `pkg-config` and `libssl-dev` on
 Debian or Ubuntu, plus the stable Rust toolchain, and build from source:

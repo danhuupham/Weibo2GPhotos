@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml"><img alt="CI on main" src="https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  <a href="#build"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-2563eb"></a>
+  <a href="docs/distributions.md"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-2563eb"></a>
   <a href="docs/linux.md"><img alt="Linux x86_64" src="https://img.shields.io/badge/Linux-x86__64-166534"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/License-MIT-555555"></a>
 </p>
@@ -42,9 +42,8 @@
 ## What it does
 
 - **Google Photos Unlimited.** The maintainer reports unlimited uploads in
-  Original quality through the unofficial Google Photos mobile API, as described
-  by [xob0t/gpmc](https://github.com/xob0t/gpmc). [Check how Google counts
-  uploads on your account](docs/user-guide.md#does-google-photos-count-uploads-against-my-storage).
+  Original quality through the unofficial Google Photos mobile API.
+  [Check how Google counts uploads on your account](docs/user-guide.md#does-google-photos-count-uploads-against-my-storage).
 - **Organize by artist.** Collect a performer’s publicity and concert photos
   from several authorized Weibo sources in one
   Google Photos album, pick a [cover](docs/design/metadata-and-covers.md#the-cover-review)
@@ -80,83 +79,40 @@ measure completed batches, not network bandwidth or Google storage usage.
 
 ## Get started
 
-[Download a prebuilt Studio + CLI for Windows or Linux](docs/distributions.md).
-On modern Windows, download and run `weibo2gphotos.exe` for both Studio and CLI. Linux
-also has a [headless CLI](docs/linux.md#install-or-build-the-linux-cli).
-To update without rebuilding or replacing your library, follow
-[Update an existing installation](docs/distributions.md#update-an-existing-installation).
+[Download the latest stable release](https://github.com/danhuupham/Weibo2GPhotos/releases/latest).
+You do not need Rust or Git.
 
-### Build
+**Already have a library?** Before opening a new build, stop running jobs,
+quit Studio and [back up your library and update in place](docs/distributions.md#update-an-existing-installation).
+Reopen the same app home; skip first-time setup.
 
-To build from source instead, on **Windows** install Git, Rust with the `x86_64-pc-windows-msvc` toolchain,
-Visual Studio Build Tools for C++ and the Windows SDK. In PowerShell:
-
-```powershell
-git clone https://github.com/danhuupham/Weibo2GPhotos.git
-cd Weibo2GPhotos
-```
-
-You can [try the demo](#try-studio-offline) now. For a real library, build
-the Windows host (and optional compatibility launcher) in `target/release`:
-
-```powershell
-cargo build --release --locked -p weibo2gphotos
-```
-
-### Try Studio offline
-
-From the repository root, run:
-
-```sh
-cargo xtask demo
-```
-
-Open **Albums** → **Aster Vale** → **View Photos** to browse a fictional
-artist’s stage portraits. The demo creates a temporary library with 20 artist
-albums and 500 locally illustrated photos, not photos of real celebrities. It skips
-the credential store, blocks online actions and discards changes when you
-close the window. The first build may download dependencies.
-[More demo scenarios](CONTRIBUTING.md#offline-studio-demo).
-
-If you already have a separate CLI home seeded with the normal demo, these
-read-only examples find **Aster Vale** and list the artist’s 19 uploaded photos.
-Use the [CLI setup](docs/cli-and-automation.md#run-the-examples) and point
-`$fixture` at that synthetic home, not your personal library:
-
-```powershell
-& $w2g --home "$fixture" album list --filter "Aster" --json
-& $w2g --home "$fixture" photo list --album "Aster Vale" --status uploaded --toon
-```
+- **Windows 11 24H2+ or Server 2025+ (x64):** Download
+  `weibo2gphotos.exe` and its `.sha256` file.
+  [Verify the download](docs/distributions.md#install-a-verified-download),
+  then double-click the EXE for Studio. Use that same EXE for the CLI.
+- **Older supported Windows x64:** Choose the
+  `weibo2gphotos-windows-legacy-x86_64.zip` and its checksum. After
+  verification, extract the whole ZIP and open `weibo2gphotos-studio.exe`.
+- **Linux x86_64:** Choose [Studio or the headless CLI](docs/distributions.md)
+  and follow the [Linux setup](docs/linux.md).
 
 ### Choose a Windows library
 
-**Existing library:** Skip the setup script. [Back up your app home](#state-database)
-before switching builds and [keep your configuration](docs/cli-and-automation.md#keep-your-existing-curation-setup).
-
-**New library:** Run this once from the extracted program folder or the repository root. It copies the
-[example configuration](config.example.toml) to `%LOCALAPPDATA%\Weibo2GPhotos`
-or your custom `W2G_HOME`, outside the checkout by default.
-
-```powershell
-$appHome = "$env:LOCALAPPDATA\Weibo2GPhotos"
-if ($env:W2G_HOME -match '\S') { $appHome = $env:W2G_HOME.Trim() }
-if (-not (Test-Path config.toml) -and -not (Test-Path state.sqlite3) -and
-    -not (Test-Path -LiteralPath "$appHome\config.toml") -and
-    -not (Test-Path -LiteralPath "$appHome\state.sqlite3")) {
-  mkdir $appHome -Force -ErrorAction Stop | Out-Null
-  cp config.example.toml "$appHome\config.toml"
-}
-```
-
-The example sets screening to `all_photos` and metadata to `preserve`. It
-leaves automatic removal of displaced duplicates off. Older configurations
-without explicit modes use `portrait` and `curate`, respectively.
-
-Without `--home` or `W2G_HOME`, Studio and the CLI look for `config.toml` or
-`state.sqlite3` in the working directory and
+**New library:** There is no `config.example.toml` beside the single EXE,
+and you do not need to download one. Open Studio. Under **Settings** →
+**Storage & diagnostics**, confirm the app home before setting up accounts.
+Windows normally uses `%LOCALAPPDATA%\Weibo2GPhotos`. An explicit `--home`
+or `W2G_HOME` takes precedence; otherwise an existing `config.toml` or
+`state.sqlite3` in the working directory or
 [near the executable](docs/design/operations.md#window-tray-and-job-lanes)
-before falling back to Local AppData. Check the resolved paths in **Settings**
-→ **Storage & diagnostics** before syncing.
+can select a different home.
+
+To use the settings recommended in the [example](config.example.toml), open
+**Settings** → **Photo defaults**, choose **All photos** and **Preserve
+original metadata**, then press **Ctrl+S**. Studio saves the choices to
+`config.toml` in your app home. Without explicit settings, the app uses
+`portrait` and `curate`; moving displaced duplicates to Trash is off by
+default.
 
 ### Set up in Desktop Studio
 
@@ -208,11 +164,11 @@ From a Windows source build, both are in `target/release`.
 
 ### Command line
 
-In PowerShell, run this from the repository root. Replace `Aster Vale` with
-your saved album title. For Bash, see [Linux setup](docs/linux.md#install-or-build-the-linux-cli).
+Open PowerShell in the folder containing the verified EXE. Replace
+`Aster Vale` with your saved album title. For Bash, see [Linux setup](docs/linux.md#install-or-build-the-linux-cli).
 
 ```powershell
-$w2g = './target/release/weibo2gphotos.exe'
+$w2g = '.\weibo2gphotos.exe'
 & $w2g sync --plan --album "Aster Vale"
 ```
 
@@ -238,7 +194,7 @@ management and schedules.
 <details>
 <summary>All CLI subcommands</summary>
 
-The executable `target/release/weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `config`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
+The executable `weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `config`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
 
 </details>
 
@@ -261,6 +217,49 @@ and the [rollback procedure](docs/design/storage-and-run-safety.md#rollback-to-a
 Studio uses Rust and GPUI Kit. Use the [offline demo](#try-studio-offline) and
 synthetic fixtures for development. The [codebase map](docs/CODEBASE_MAP.md)
 links features to their owning crates and tests.
+
+### Build
+
+Building is optional. On **Windows**, install Git, Rust with the
+`x86_64-pc-windows-msvc` toolchain, Visual Studio Build Tools for C++ and the
+Windows SDK. In PowerShell:
+
+```powershell
+git clone https://github.com/danhuupham/Weibo2GPhotos.git
+cd Weibo2GPhotos
+```
+
+You can [try the demo](#try-studio-offline) now. For a real library, build
+the Windows host (and optional compatibility launcher) in `target/release`:
+
+```powershell
+cargo build --release --locked -p weibo2gphotos
+```
+
+### Try Studio offline
+
+From the repository root, run:
+
+```sh
+cargo xtask demo
+```
+
+Open **Albums** → **Aster Vale** → **View Photos** to browse a fictional
+artist’s stage portraits. The demo creates a temporary library with 20 artist
+albums and 500 locally illustrated photos, not photos of real celebrities. It skips
+the credential store, blocks online actions and discards changes when you
+close the window. The first build may download dependencies.
+[More demo scenarios](CONTRIBUTING.md#offline-studio-demo).
+
+If you already have a separate CLI home seeded with the normal demo, these
+read-only examples find **Aster Vale** and list the artist’s 19 uploaded photos.
+Use the [CLI setup](docs/cli-and-automation.md#run-the-examples) and point
+`$fixture` at that synthetic home, not your personal library:
+
+```powershell
+& $w2g --home "$fixture" album list --filter "Aster" --json
+& $w2g --home "$fixture" photo list --album "Aster Vale" --status uploaded --toon
+```
 
 ### Run checks
 
