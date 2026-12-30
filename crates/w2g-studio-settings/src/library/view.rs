@@ -344,8 +344,16 @@ impl Draft {
                 .child(title(tr("Metadata")))
                 .child(
                     RadioGroup::new("metadata-mode")
-                        .child(Radio::new("preserve").label(tr("Original metadata")))
-                        .child(Radio::new("curate").label(tr("Weibo metadata")))
+                        .child(
+                            Radio::new("preserve")
+                                .label(tr("Original metadata"))
+                                .debug_selector(|| "preserve".into()),
+                        )
+                        .child(
+                            Radio::new("curate")
+                                .label(tr("Weibo metadata"))
+                                .debug_selector(|| "curate".into()),
+                        )
                         .selected_index(Some(usize::from(
                             doc.metadata.mode == MetadataMode::Weibo,
                         )))
