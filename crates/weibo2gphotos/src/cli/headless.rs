@@ -10,9 +10,7 @@ use w2g_core::config::load_config_doc;
 use w2g_core::config_profiles::{
     ConfigDocument, MAX_WATCH_INTERVAL_MINUTES, MIN_WATCH_INTERVAL_MINUTES, validate_config_doc,
 };
-use w2g_core::credentials::{
-    CredentialKey, NullCredentialStore, default_credential_store, resolve_credential_with,
-};
+use w2g_core::credentials::{CredentialKey, default_credential_store, resolve_credential_with};
 use w2g_core::datetime::format_album_shard_title;
 use w2g_core::shutdown::GracefulShutdown;
 use w2g_db::{ReadOnlyDb, ReadOnlyPool};
@@ -157,13 +155,10 @@ fn watch_check(ctx: &WatchContext<'_>, io: &mut CliIo<'_>) -> Result<i32, AppErr
 
     let shutdown = Arc::new(GracefulShutdown::new());
     let _signal = install_signal_handler(&shutdown);
-    // Supply the resolved cookie but no writable store: preview never persists cookie rotation.
     let client = WeiboClient::builder()
         .app_home(ctx.app_home)
-        .credential_store(Arc::new(NullCredentialStore))
-        .resolved_weibo_cookie(credential)
         .stop_event(shutdown.stop_event.clone())
-        .build()?;
+        .build_with_read_only_cookie(credential)?;
     let cfg = FeedDiscoveryConfig::from_discovery_config(&ctx.doc.discovery);
     let request = WatchPollRequest {
         weibo: &client,
@@ -478,6 +473,7 @@ struct CoverPhoto<'a> {
 mod tests {
     use super::*;
     use std::time::Instant;
+    use w2g_core::credentials::NullCredentialStore;
     use w2g_desktop::types::LiveWatchState;
 
     #[test]

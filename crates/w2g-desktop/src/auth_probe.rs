@@ -240,10 +240,10 @@ fn format_weibo_status(
                     None,
                 );
             }
-            let names: Vec<&str> = cookies
+            let names: Vec<&str> = ESSENTIAL_WEIBO_COOKIE_NAMES
                 .iter()
-                .map(|c| c.name.as_str())
-                .filter(|name| ESSENTIAL_WEIBO_COOKIE_NAMES.contains(name))
+                .copied()
+                .filter(|&name| cookies.iter().any(|c| c.name == name))
                 .collect();
             let names = names.join(", ");
             (
@@ -427,5 +427,31 @@ mod tests {
         assert_eq!(probe.check_cached().gp_auth_status, LoginRequired);
         gp.login_id(&token).set_rejected(false);
         assert_eq!(probe.check_cached().gp_auth_status, Configured);
+    }
+
+    #[test]
+    fn expired_desktop_sub_needs_a_verified_uid_for_sso_readiness() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = AuthProbe::new(dir.path().to_owned());
+        let store = probe.credential_store();
+        let key = CredentialKey::WeiboCookie;
+        let cookies = r#"[{"name":"SUB","value":"expired_sub","domain":".weibo.com","expires":1},{"name":"SUBP","value":"0033subp","domain":".weibo.com"},{"name":"SRT","value":"srt_tok","domain":".passport.weibo.com"},{"name":"SUB","value":"sina_sub","domain":".sina.com.cn"}]"#;
+        store.set(key, cookies).unwrap();
+        let expired = probe.check_cached();
+        assert_eq!(expired.weibo_status, ConnectionStatus::Expired);
+        assert!(!expired.weibo_ok && !expired.weibo_personal);
+        assert!(expired.weibo_keyring_configured);
+        assert!(!expired.weibo_detail.contains("srt_tok"));
+
+        let bound = format!(r#"{{"uid":"42","cookies":{cookies}}}"#);
+        store.set(key, &bound).unwrap();
+        probe.invalidate();
+        let ready = probe.check_cached();
+        assert_eq!(ready.weibo_status, ConnectionStatus::Configured);
+        assert!(ready.weibo_ok && ready.weibo_personal);
+        assert_eq!(
+            ready.weibo_detail,
+            "Personal cookie configured (SUB, SUBP, SRT). Checked locally."
+        );
     }
 }

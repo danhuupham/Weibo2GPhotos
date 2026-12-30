@@ -334,6 +334,57 @@ fn follow_uid_handles_pre_follow_snapshot_and_error_responses() {
 }
 
 #[test]
+fn challenged_follow_is_not_replayed_with_a_rotated_token() {
+    use std::sync::Arc;
+    use w2g_core::credentials::{CredentialKey, CredentialStore, MemoryCredentialStore};
+
+    let server = MockHttpServer::from_queue(vec![
+        MockResponse::json(json!({"ok": -100}))
+            .with_header("Set-Cookie", "XSRF-TOKEN=after; Path=/")
+            .with_header("Set-Cookie", "SUB=unverified; Path=/; Max-Age=600"),
+        MockResponse::json(json!({"ok": 1, "following": true})),
+    ]);
+    let key = CredentialKey::WeiboCookie;
+    let original = "SUB=follow-before; XSRF-TOKEN=before; SUBP=companion";
+    let store = Arc::new(MemoryCredentialStore::new());
+    store.set(key, original).unwrap();
+    let client = WeiboClient::builder()
+        .credential_store(store.clone())
+        .base_urls(server.base_url(), server.base_url())
+        .build()
+        .unwrap();
+    let err = client.follow_uid("42", "before").unwrap_err();
+    assert!(err.is_login_required());
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].path, "/ajax/friendships/create");
+    assert_eq!(requests[0].header("x-xsrf-token"), Some("before"));
+    assert_eq!(client.desktop_xsrf_token().as_deref(), Some("after"));
+    assert_eq!(store.get(key).unwrap().as_deref(), Some(original));
+}
+
+#[test]
+fn follow_does_not_forward_the_post_or_token_on_redirect() {
+    for status in [307, 308] {
+        let server = MockHttpServer::from_queue(vec![
+            MockResponse::status(status, "Redirect")
+                .with_header("Location", "/newlogin")
+                .with_header("Set-Cookie", "XSRF-TOKEN=after; Path=/"),
+            MockResponse::json(json!({"ok": 1, "following": true})),
+        ]);
+        let client = WeiboClient::builder()
+            .weibo_cookie("SUB=redirect-test; XSRF-TOKEN=before")
+            .base_urls(server.base_url(), server.base_url())
+            .build()
+            .unwrap();
+        let result = client.follow_uid("42", "before");
+        assert_eq!(server.requests().len(), 1);
+        assert!(result.unwrap_err().is_login_required());
+    }
+}
+
+#[test]
 fn follow_aborts_on_login_required_and_supports_report() {
     let server = MockHttpServer::from_queue(vec![
         MockResponse::json(

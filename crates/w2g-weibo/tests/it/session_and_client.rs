@@ -242,11 +242,11 @@ fn normalize_weibo_cookie_retains_only_essential_cookies() {
     assert_eq!(normalize_weibo_cookie("   ").unwrap(), None);
     assert_eq!(normalize_weibo_cookie("WEIBO_COOKIE=\"\"").unwrap(), None);
 
-    let full = "Cookie: SINAGLOBAL=1.2.3; wbpsess=sess_tok; subp=0033xyz; UOR=google; SUB=_2A25main==; ALF=1700000; xsrf-token=csrf99; _s_tentry=direct; wb_view_log=1920x1080;";
+    let full = "Cookie: SINAGLOBAL=1.2.3; wbpsess=sess_tok; subp=0033xyz; UOR=google; SUB=_2A25main==; alf=1700000; xsrf-token=csrf99; _s_tentry=direct; wb_view_log=1920x1080;";
     let normalized = normalize_weibo_cookie(full).unwrap().unwrap();
     assert_eq!(
         normalized.serialized,
-        "SUB=_2A25main==; SUBP=0033xyz; XSRF-TOKEN=csrf99; WBPSESS=sess_tok"
+        "SUB=_2A25main==; SUBP=0033xyz; XSRF-TOKEN=csrf99; WBPSESS=sess_tok; ALF=1700000"
     );
     assert_eq!(
         normalized.kept_names,
@@ -254,10 +254,11 @@ fn normalize_weibo_cookie_retains_only_essential_cookies() {
             "SUB".to_owned(),
             "SUBP".to_owned(),
             "XSRF-TOKEN".to_owned(),
-            "WBPSESS".to_owned()
+            "WBPSESS".to_owned(),
+            "ALF".to_owned()
         ]
     );
-    assert_eq!(normalized.dropped_count, 5);
+    assert_eq!(normalized.dropped_count, 4);
     assert!(
         !format!("{normalized:?}").contains("_2A25main"),
         "Debug output must not leak raw cookies"
@@ -442,6 +443,10 @@ fn personal_weibo_cookie_sends_sub_and_propagates_fatal_login_required() {
         MockResponse::status(503, "Service Unavailable"),
         MockResponse::json(json!({"ok": 1, "data": {"list": []}})),
         MockResponse::json(json!({"ok": 1, "groups": []})),
+        MockResponse::json(json!({"ok": 1, "groups": [{
+            "gid": format!("11000{}", w2g_weibo::feed::GUEST_TEMPLATE_UID)
+        }]})),
+        MockResponse::json(json!({"ok": 1, "groups": [{"gid": "123", "uid": "42"}]})),
     ]);
 
     let client = WeiboClient::builder()
@@ -484,22 +489,25 @@ fn personal_weibo_cookie_sends_sub_and_propagates_fatal_login_required() {
         "A public wall cannot confirm a personal login"
     );
     client.get_feed_groups().unwrap();
+    assert!(login.is_rejected(), "Empty groups cannot confirm a login");
+    assert!(client.get_feed_groups().unwrap_err().is_login_required());
+    assert!(
+        login.is_rejected(),
+        "A guest timeline cannot confirm a login"
+    );
+    client.get_feed_groups().unwrap();
     assert!(!login.is_rejected());
-    assert_eq!(api_server.requests().len(), 5);
+    assert_eq!(api_server.requests().len(), 7);
     assert_eq!(unused_gen.requests().len(), 0);
 }
 
 #[test]
 fn loss_of_a_keyring_sub_stops_the_active_client_before_the_next_request() {
-    use w2g_core::credentials::{CredentialSource, ResolvedCredential};
-
     let api = MockHttpServer::from_queue(Vec::new());
+    let store = Arc::new(MemoryCredentialStore::new());
+    save_credential_to(store.as_ref(), CredentialKey::WeiboCookie, "SUB=synthetic").unwrap();
     let client = WeiboClient::builder()
-        .credential_store(Arc::new(MemoryCredentialStore::new()))
-        .resolved_weibo_cookie(ResolvedCredential {
-            source: CredentialSource::Keyring,
-            value: Some("SUB=synthetic".to_owned()),
-        })
+        .credential_store(store)
         .base_urls(api.base_url(), api.base_url())
         .build()
         .unwrap();

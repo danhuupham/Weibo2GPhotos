@@ -4,7 +4,6 @@ use regex::Regex;
 use reqwest::header::{ACCEPT, HeaderValue, LOCATION, REFERER, USER_AGENT};
 use serde_json::Value;
 use url::Url;
-use w2g_core::credentials::MAX_KEYRING_SECRET_BYTES;
 use w2g_core::shutdown::StopEvent;
 use w2g_core::sina_cdn::DESKTOP_USER_AGENT;
 
@@ -15,6 +14,9 @@ use super::{
 };
 use crate::client::{handle_response, read_capped_text};
 use crate::models::WeiboError;
+use crate::personal_session::{
+    PersonalDomainScope, StoredSession, is_desktop_sub_cookie, is_valid_account_uid,
+};
 use crate::session::{
     ESSENTIAL_WEIBO_COOKIE_NAMES, StorageCookie, WeiboCookieJar, current_epoch_seconds,
     is_valid_auth_cookie_value,
@@ -110,7 +112,9 @@ impl WeiboQrSession {
 
             let body = read_capped_text(&mut resp, "Weibo QR sign-in handoff")?;
             check_handoff_json_status(&body)?;
+            let crossdomain_urls = extract_crossdomain_urls(&body, &self.weibo_base_url);
             if let Some(next) = extract_html_redirect_url(&body, &current_url) {
+                self.visit_crossdomain_urls(&crossdomain_urls, Some(&next), stop_event);
                 validate_handoff_url(
                     &next,
                     false,
@@ -120,16 +124,18 @@ impl WeiboQrSession {
                 current_url = next;
                 continue;
             }
-            if !has_sub && let Some(next) = extract_crossdomain_url(&body, &self.weibo_base_url) {
+            if !has_sub && let Some(first) = crossdomain_urls.first().cloned() {
+                self.visit_crossdomain_urls(&crossdomain_urls[1..], None, stop_event);
                 validate_handoff_url(
-                    &next,
+                    &first,
                     false,
                     #[cfg(test)]
                     self.allow_loopback,
                 )?;
-                current_url = next;
+                current_url = first;
                 continue;
             }
+            self.visit_crossdomain_urls(&crossdomain_urls, None, stop_event);
             break;
         }
 
@@ -139,11 +145,61 @@ impl WeiboQrSession {
             ));
         }
 
-        self.verify_authenticated_home(stop_event)?;
-        self.collect_session_cookies(&weibo_host, current_epoch_seconds())
+        self.jar.pin_desktop_sub();
+        let uid = self.verify_authenticated_home(stop_event)?;
+        self.collect_session_cookies(&weibo_host, current_epoch_seconds(), uid)
     }
 
-    fn verify_authenticated_home(&self, stop_event: Option<&StopEvent>) -> Result<(), WeiboError> {
+    fn visit_crossdomain_urls(
+        &self,
+        urls: &[Url],
+        skip: Option<&Url>,
+        stop_event: Option<&StopEvent>,
+    ) {
+        for candidate in urls {
+            if skip == Some(candidate) || stop_event.is_some_and(StopEvent::is_set) {
+                continue;
+            }
+            let mut next_opt = Some(candidate.clone());
+            for _ in 0..3 {
+                let Some(url) = next_opt.take() else {
+                    break;
+                };
+                if validate_handoff_url(
+                    &url,
+                    false,
+                    #[cfg(test)]
+                    self.allow_loopback,
+                )
+                .is_err()
+                {
+                    break;
+                }
+                let Ok(resp) = self
+                    .http
+                    .get(url.clone())
+                    .header(USER_AGENT, HeaderValue::from_static(DESKTOP_USER_AGENT))
+                    .header(ACCEPT, HTML_ACCEPT_VALUE)
+                    .header(REFERER, self.signin_referer.as_str())
+                    .send()
+                else {
+                    break;
+                };
+                if resp.status().is_redirection() {
+                    next_opt = resp
+                        .headers()
+                        .get(LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|loc| url.join(loc).ok());
+                }
+            }
+        }
+    }
+
+    fn verify_authenticated_home(
+        &self,
+        stop_event: Option<&StopEvent>,
+    ) -> Result<String, WeiboError> {
         check_not_stopped(stop_event)?;
         let url = format!("{}/", self.weibo_base_url);
         let mut resp = self
@@ -171,8 +227,8 @@ impl WeiboQrSession {
                 "Weibo QR sign-in produced a visitor session instead of a personal login",
             ));
         }
-        if parse_desktop_config_account_uid(&body).is_some() {
-            return Ok(());
+        if let Some(uid) = parse_desktop_config_account_uid(&body) {
+            return Ok(uid);
         }
         self.verify_authenticated_feed_groups(stop_event)
     }
@@ -180,7 +236,7 @@ impl WeiboQrSession {
     fn verify_authenticated_feed_groups(
         &self,
         stop_event: Option<&StopEvent>,
-    ) -> Result<(), WeiboError> {
+    ) -> Result<String, WeiboError> {
         check_not_stopped(stop_event)?;
         let home_url = format!("{}/", self.weibo_base_url);
         let groups_url = format!("{}/ajax/feed/allGroups", self.weibo_base_url);
@@ -215,11 +271,10 @@ impl WeiboQrSession {
                 "Weibo QR sign-in could not verify a signed-in account on weibo.com",
             )
         })?;
-        let verified = !groups.is_empty()
-            && (groups.iter().any(|g| g.uid.is_some())
-                || crate::feed::select_latest_weibo_group(&groups).is_some());
-        if verified {
-            Ok(())
+        if payload["ok"].as_i64() == Some(1)
+            && let Some(uid) = crate::feed::personal_group_uid(&groups)
+        {
+            Ok(uid.to_owned())
         } else {
             Err(WeiboError::login_required(
                 "Weibo QR sign-in could not verify a signed-in account on weibo.com",
@@ -231,6 +286,7 @@ impl WeiboQrSession {
         &self,
         weibo_host: &str,
         now_epoch: f64,
+        uid: String,
     ) -> Result<QrLoginResult, WeiboError> {
         let mut kept: Vec<StorageCookie> = Vec::new();
         for mut cookie in self.jar.snapshot() {
@@ -246,33 +302,39 @@ impl WeiboQrSession {
             else {
                 continue;
             };
-            let is_weibo = matches!(cookie.domain.as_str(), "weibo.com" | ".weibo.com");
             #[cfg(test)]
-            let is_loopback_weibo =
-                self.allow_loopback && cookie.domain.eq_ignore_ascii_case(weibo_host);
+            let is_loopback = self.allow_loopback && cookie.domain.eq_ignore_ascii_case(weibo_host);
             #[cfg(not(test))]
-            let is_loopback_weibo = false;
+            let is_loopback = false;
             #[cfg(not(test))]
             let _ = weibo_host;
 
-            if !is_weibo && !is_loopback_weibo {
-                continue;
-            }
             canonical_name.clone_into(&mut cookie.name);
             cookie.secure = true;
-            if is_loopback_weibo {
-                if matches!(canonical_name, "SUB" | "SUBP") {
-                    ".weibo.com".clone_into(&mut cookie.domain);
-                } else {
-                    "weibo.com".clone_into(&mut cookie.domain);
+            if is_loopback {
+                match canonical_name {
+                    "SRT" | "SRF" => ".passport.weibo.com".clone_into(&mut cookie.domain),
+                    "SUP" | "ALC" => ".sina.com.cn".clone_into(&mut cookie.domain),
+                    "XSRF-TOKEN" | "WBPSESS" => "weibo.com".clone_into(&mut cookie.domain),
+                    _ => ".weibo.com".clone_into(&mut cookie.domain),
                 }
             }
+            let Some(scope) = PersonalDomainScope::from_domain(&cookie.domain) else {
+                continue;
+            };
 
-            if let Some(existing) = kept.iter_mut().find(|c| c.name == cookie.name) {
-                let prefer_new = if matches!(canonical_name, "SUB" | "SUBP") {
-                    cookie.domain == ".weibo.com" && existing.domain != ".weibo.com"
-                } else {
-                    cookie.domain == "weibo.com" && existing.domain != "weibo.com"
+            if let Some(existing) = kept.iter_mut().find(|c| {
+                c.name == cookie.name && PersonalDomainScope::from_domain(&c.domain) == Some(scope)
+            }) {
+                let prefer_new = match scope {
+                    PersonalDomainScope::WeiboDesktop => {
+                        if matches!(canonical_name, "XSRF-TOKEN" | "WBPSESS") {
+                            cookie.domain == "weibo.com" && existing.domain != "weibo.com"
+                        } else {
+                            cookie.domain == ".weibo.com" && existing.domain != ".weibo.com"
+                        }
+                    }
+                    _ => cookie.domain.starts_with('.') && !existing.domain.starts_with('.'),
                 };
                 if prefer_new {
                     *existing = cookie;
@@ -282,30 +344,19 @@ impl WeiboQrSession {
             }
         }
 
-        kept.sort_by_key(|c| {
-            ESSENTIAL_WEIBO_COOKIE_NAMES
-                .iter()
-                .position(|&name| name == c.name)
-                .unwrap_or(usize::MAX)
-        });
-
-        let has_sub = kept.iter().any(|c| c.name == "SUB");
-        if !has_sub {
+        if !kept.iter().any(is_desktop_sub_cookie) {
             return Err(WeiboError::login_required(
                 "Weibo QR sign-in did not capture a usable Weibo SUB cookie",
             ));
         }
 
-        let kept_names = kept.iter().map(|c| c.name.clone()).collect();
-        let serialized = serde_json::to_string(&kept).map_err(|_err| {
-            WeiboError::network("Could not encode Weibo QR session cookies for keyring storage")
-        })?;
-        if serialized.len() > MAX_KEYRING_SECRET_BYTES {
-            return Err(WeiboError::network(format!(
-                "Weibo QR session cookies are {} bytes, exceeding the {MAX_KEYRING_SECRET_BYTES}-byte OS keyring limit",
-                serialized.len()
-            )));
-        }
+        let mut session = StoredSession::new(kept, Some(uid));
+        let serialized = session.encode()?;
+        let kept_names = ESSENTIAL_WEIBO_COOKIE_NAMES
+            .iter()
+            .filter(|&&name| session.cookies.iter().any(|c| c.name == name))
+            .map(|&name| name.to_owned())
+            .collect();
 
         Ok(QrLoginResult {
             serialized,
@@ -374,7 +425,7 @@ fn decode_basic_html_entities(raw: &str) -> String {
         .replace("&quot;", "\"")
 }
 
-pub(super) fn extract_html_redirect_url(body: &str, base: &Url) -> Option<Url> {
+pub(crate) fn extract_html_redirect_url(body: &str, base: &Url) -> Option<Url> {
     if let Some(caps) = LOCATION_REDIRECT_RE.captures(body)
         && let Some(raw_match) = caps
             .get(1)
@@ -418,7 +469,7 @@ pub(super) fn extract_html_redirect_url(body: &str, base: &Url) -> Option<Url> {
     None
 }
 
-fn extract_balanced_json_object(input: &str) -> Option<&str> {
+pub(crate) fn extract_balanced_json_object(input: &str) -> Option<&str> {
     if !input.starts_with('{') {
         return None;
     }
@@ -501,7 +552,7 @@ fn check_handoff_json_status(body: &str) -> Result<(), WeiboError> {
     Ok(())
 }
 
-pub(super) fn extract_crossdomain_url(body: &str, weibo_base_url: &str) -> Option<Url> {
+pub(crate) fn extract_crossdomain_urls(body: &str, weibo_base_url: &str) -> Vec<Url> {
     let weibo_host = Url::parse(weibo_base_url)
         .ok()
         .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
@@ -510,6 +561,7 @@ pub(super) fn extract_crossdomain_url(body: &str, weibo_base_url: &str) -> Optio
         let arr = obj
             .get("crossDomainUrlList")
             .and_then(Value::as_array)
+            .or_else(|| obj.get("arrURL").and_then(Value::as_array))
             .or_else(|| {
                 obj.get("data")
                     .and_then(|d| d.get("crossDomainUrlList"))
@@ -519,6 +571,7 @@ pub(super) fn extract_crossdomain_url(body: &str, weibo_base_url: &str) -> Optio
             for item in items {
                 if let Some(raw) = item.as_str()
                     && let Ok(parsed) = Url::parse(raw.trim())
+                    && !out.contains(&parsed)
                 {
                     out.push(parsed);
                 }
@@ -552,21 +605,23 @@ pub(super) fn extract_crossdomain_url(body: &str, weibo_base_url: &str) -> Optio
         }
     }
 
-    urls.iter()
-        .find(|u| {
-            u.host_str().map(str::to_ascii_lowercase) == weibo_host
-                || u.host_str()
-                    .is_some_and(|h| h.eq_ignore_ascii_case("passport.weibo.com"))
-        })
-        .cloned()
-        .or_else(|| urls.into_iter().next())
+    if let Some(primary_idx) = urls.iter().position(|u| {
+        u.host_str().map(str::to_ascii_lowercase) == weibo_host
+            || u.host_str()
+                .is_some_and(|h| h.eq_ignore_ascii_case("passport.weibo.com"))
+    }) && primary_idx > 0
+    {
+        let primary = urls.remove(primary_idx);
+        urls.insert(0, primary);
+    }
+    urls
 }
 
-fn is_valid_account_uid(uid: &str) -> bool {
-    !uid.is_empty()
-        && uid.len() <= 32
-        && uid.bytes().all(|b| b.is_ascii_digit())
-        && uid.bytes().any(|b| b != b'0')
+#[cfg(test)]
+pub(super) fn extract_crossdomain_url(body: &str, weibo_base_url: &str) -> Option<Url> {
+    extract_crossdomain_urls(body, weibo_base_url)
+        .into_iter()
+        .next()
 }
 
 fn json_uid_value(val: &Value) -> Option<String> {

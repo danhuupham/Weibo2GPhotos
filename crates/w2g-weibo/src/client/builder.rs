@@ -4,12 +4,14 @@ use std::time::Duration;
 
 use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, REFERER, USER_AGENT};
+use reqwest::redirect::Policy;
 use w2g_core::credentials::{
     CredentialSource, CredentialStore, ResolvedCredential, default_credential_store,
 };
 use w2g_core::shutdown::StopEvent;
 use w2g_core::sina_cdn::DESKTOP_USER_AGENT;
 
+use super::renewal::PersonalRecoveryState;
 use super::request::format_error_chain;
 use super::throttle::ApiThrottleGate;
 use super::visitor::VisitorState;
@@ -18,6 +20,7 @@ use super::{
     DEFAULT_VISITOR_REMINT_COOLDOWN, DEFAULT_WEIBO_BASE_URL, FOLLOW_LOGIN_REQUIRED_MSG,
     WeiboClient,
 };
+use crate::friendship::FOLLOW_CREATE_PATH;
 use crate::models::WeiboError;
 use crate::personal_session::{KeyringSession, personal_login_id};
 use crate::session::{
@@ -105,6 +108,7 @@ impl WeiboClientBuilder {
     }
 
     /// Use the credential and its source from the current sync settings.
+    /// Reload settings and retry if the keyring entry changes before [`Self::build`].
     #[must_use]
     pub fn resolved_weibo_cookie(mut self, resolved: ResolvedCredential) -> Self {
         self.weibo_cookie = Some(resolved);
@@ -197,8 +201,22 @@ impl WeiboClientBuilder {
         self
     }
 
+    /// Build a disconnected preview using an already resolved cookie, without keyring access or SSO.
+    pub fn build_with_read_only_cookie(
+        self,
+        credential: ResolvedCredential,
+    ) -> Result<WeiboClient, WeiboError> {
+        self.resolved_weibo_cookie(credential)
+            .credential_store(Arc::new(w2g_core::credentials::NullCredentialStore))
+            .build_inner(false)
+    }
+
     /// Build the [`WeiboClient`], loading `WEIBO_COOKIE` or cached/minted Visitor cookies.
     pub fn build(self) -> Result<WeiboClient, WeiboError> {
+        self.build_inner(true)
+    }
+
+    fn build_inner(self, allow_cookie_updates: bool) -> Result<WeiboClient, WeiboError> {
         let app_home = self
             .app_home
             .unwrap_or_else(|| w2g_core::paths::resolve_app_home(None));
@@ -209,6 +227,18 @@ impl WeiboClientBuilder {
         let http = Client::builder()
             .dns_resolver(Arc::new(w2g_core::net::FastestIpResolver::for_weibo()))
             .cookie_provider(Arc::clone(&cookie_jar))
+            .redirect(Policy::custom(|attempt| {
+                // A 307/308 can replay the Follow POST before the caller sees the response.
+                if attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|url| url.path().ends_with(FOLLOW_CREATE_PATH))
+                {
+                    attempt.stop()
+                } else {
+                    Policy::default().redirect(attempt)
+                }
+            }))
             .connect_timeout(connect_timeout)
             .timeout(self.request_timeout)
             .default_headers(default_desktop_headers())
@@ -238,7 +268,15 @@ impl WeiboClientBuilder {
                     resolved.source,
                     CredentialSource::Keyring | CredentialSource::CredentialFile
                 ) {
-                    keyring_session = Some(KeyringSession::new(store, resolved, &cookies));
+                    if resolved.source == CredentialSource::Keyring {
+                        cookie_jar.pin_desktop_sub();
+                    }
+                    keyring_session = Some(KeyringSession::new(
+                        store,
+                        resolved,
+                        &cookies,
+                        allow_cookie_updates,
+                    )?);
                     for cookie in cookies {
                         cookie_jar.set_cookie(cookie);
                     }
@@ -281,6 +319,7 @@ impl WeiboClientBuilder {
             search_base_url: self.search_base_url,
             visitor_urls: self.visitor_urls,
             visitor_state: Mutex::new(VisitorState::default()),
+            personal_recovery: Mutex::new(PersonalRecoveryState::default()),
         };
 
         if session_mode == WeiboSessionMode::Visitor {

@@ -11,6 +11,10 @@ use crate::models::{FeedGroup, FeedPostSummary, FeedTimelinePage, WeiboError, fi
 use crate::parser::{
     is_json_truthy, normalize_cursor_value, parse_weibo_datetime, value_as_id_string,
 };
+use crate::personal_session::is_valid_account_uid;
+
+/// Default guest placeholder UID returned by `ajax/feed/allGroups` for unauthenticated or Visitor sessions.
+pub const GUEST_TEMPLATE_UID: &str = concat!("16415", "37045");
 
 const LATEST_WEIBO_TITLE: &str = "最新微博";
 const LATEST_GROUP_PREFIX: &str = "11000";
@@ -53,7 +57,7 @@ fn group_from_node(obj: &Map<String, Value>) -> Option<FeedGroup> {
 
 fn collect_groups_recursive(
     node: &Value,
-    seen: &mut HashSet<(String, String, String)>,
+    seen: &mut HashSet<(String, String, String, Option<String>)>,
     out: &mut Vec<FeedGroup>,
 ) {
     match node {
@@ -68,6 +72,7 @@ fn collect_groups_recursive(
                     group.gid.clone(),
                     group.list_id.clone(),
                     group.title.clone(),
+                    group.uid.clone(),
                 );
                 if seen.insert(key) {
                     out.push(group);
@@ -83,7 +88,8 @@ fn collect_groups_recursive(
     }
 }
 
-/// Parse an `ajax/feed/allGroups` JSON response into deduplicated [`FeedGroup`] entries.
+/// Parse `ajax/feed/allGroups` into deduplicated [`FeedGroup`] entries.
+/// The known guest template is a login challenge, even when the response says `ok: 1`.
 pub fn parse_all_groups_response(payload: &Value) -> Result<Vec<FeedGroup>, WeiboError> {
     let Some(obj) = payload.as_object() else {
         return Err(WeiboError::network(
@@ -106,6 +112,14 @@ pub fn parse_all_groups_response(payload: &Value) -> Result<Vec<FeedGroup>, Weib
     let mut groups = Vec::new();
     let mut seen = HashSet::new();
     collect_groups_recursive(root, &mut seen, &mut groups);
+    // Weibo can return an apparently successful latest timeline for a guest.
+    if groups.iter().any(|g| {
+        g.uid.as_deref() == Some(GUEST_TEMPLATE_UID)
+            || g.gid.ends_with(GUEST_TEMPLATE_UID)
+            || g.list_id.ends_with(GUEST_TEMPLATE_UID)
+    }) {
+        return Err(WeiboError::login_required("Weibo returned the guest feed"));
+    }
     Ok(groups)
 }
 
@@ -126,6 +140,13 @@ pub fn select_latest_weibo_group(groups: &[FeedGroup]) -> Option<&FeedGroup> {
                 .iter()
                 .find(|g| has_latest_prefix(g) && (g.gid.len() >= 10 || g.list_id.len() >= 10))
         })
+}
+
+/// A group title or a latest-feed prefix alone does not identify the signed-in user.
+pub(crate) fn personal_group_uid(groups: &[FeedGroup]) -> Option<&str> {
+    let mut uids = groups.iter().filter_map(|g| g.uid.as_deref());
+    let uid = uids.next()?;
+    (is_valid_account_uid(uid) && uids.all(|other| other == uid)).then_some(uid)
 }
 
 fn status_has_photos(obj: &Map<String, Value>) -> bool {
@@ -272,19 +293,40 @@ impl WeiboClient {
         if self.is_visitor_mode() {
             return Err(WeiboError::login_required(FEED_LOGIN_REQUIRED_MSG));
         }
-        let login = self.login_id();
         let url = format!("{}/ajax/feed/allGroups", self.weibo_base_url());
         let referer = format!("{}/mygroups", self.weibo_base_url());
-        let payload = self.get_json(
-            &url,
-            &[("is_new_segment", "1"), ("fetch_hot", "1")],
-            Some(&referer),
-            "allGroups",
-        )?;
-        // Public pages can succeed without a login. The personal feed requires one.
-        let groups = parse_all_groups_response(&payload)?;
-        if let Some(id) = login {
+        let mut attempted = false;
+        let (groups, renew) = self.execute_visitor_request(|| {
+            let login = self.login_id();
+            let retry = std::mem::replace(&mut attempted, true);
+            self.get_json_once(
+                &url,
+                &[("is_new_segment", "1"), ("fetch_hot", "1")],
+                Some(&referer),
+                false,
+                "allGroups",
+                |payload| {
+                    let groups = parse_all_groups_response(&payload)?;
+                    if let Some(id) = login
+                        && payload["ok"].as_i64() == Some(1)
+                        && let Some(uid) = personal_group_uid(&groups)
+                    {
+                        self.confirm_feed_account(id, uid)?;
+                        // The retry already used a verified rotation; don't start another one.
+                        return Ok((groups, (!retry).then_some(id)));
+                    }
+                    if retry {
+                        return Err(WeiboError::login_required(
+                            "Could not verify the restored personal feed",
+                        ));
+                    }
+                    Ok((groups, None))
+                },
+            )
+        })?;
+        if let Some(id) = renew {
             id.set_rejected(false);
+            self.renew_personal_session(id)?;
         }
         Ok(groups)
     }
@@ -326,18 +368,14 @@ impl WeiboClient {
             query.push(("fast_refresh", "1"));
         }
 
-        let mut headers = reqwest::header::HeaderMap::new();
-        if let Some(tok) = self.desktop_xsrf_token()
-            && let Ok(val) = reqwest::header::HeaderValue::from_str(&tok)
-        {
-            headers.insert("X-XSRF-TOKEN", val);
-        }
-        let extra = (!headers.is_empty()).then_some(&headers);
         let endpoint = format!("group timeline (list_id={list_id})");
-        let payload = self.get_json_with_headers(&url, &query, Some(&referer), extra, &endpoint)?;
+        let payload = self.get_json_with_xsrf(&url, &query, Some(&referer), true, &endpoint)?;
         let page = parse_group_timeline_response(list_id, norm_max.as_deref(), &payload)?;
         if let Some(id) = login {
             id.set_rejected(false);
+            if norm_max.is_none() && payload["ok"].as_i64() == Some(1) {
+                self.renew_personal_session(id)?;
+            }
         }
         Ok(page)
     }

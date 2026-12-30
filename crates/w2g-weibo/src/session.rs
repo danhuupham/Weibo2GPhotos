@@ -4,6 +4,7 @@
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use cookie_store::{CookieDomain, CookieExpiration};
@@ -19,10 +20,23 @@ use w2g_core::credentials::{
 
 use crate::models::WeiboError;
 
+pub(crate) use crate::personal_session::PersonalDomainScope;
 pub use crate::personal_session::{personal_cookies, personal_login_id};
 
-/// Essential Weibo session cookies retained when persisting personal cookies to the OS keyring.
-pub const ESSENTIAL_WEIBO_COOKIE_NAMES: [&str; 4] = ["SUB", "SUBP", "XSRF-TOKEN", "WBPSESS"];
+/// Essential Weibo session and SSO cookies retained when persisting personal cookies to the OS keyring.
+pub const ESSENTIAL_WEIBO_COOKIE_NAMES: [&str; 11] = [
+    "SUB",
+    "SUBP",
+    "XSRF-TOKEN",
+    "WBPSESS",
+    "ALF",
+    "SCF",
+    "SRT",
+    "SRF",
+    "ALC",
+    "SUP",
+    "SSOLoginState",
+];
 
 /// Weibo desktop home URL used for CSRF cookie warm-up.
 pub const DESKTOP_HOME_URL: &str = "https://weibo.com/";
@@ -83,19 +97,34 @@ pub struct VisitorCookieCache {
 pub struct StorageCookie {
     pub name: String,
     pub value: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub domain: String,
     #[serde(
         default = "default_cookie_path",
+        skip_serializing_if = "is_default_cookie_path",
         deserialize_with = "deserialize_cookie_path"
     )]
     pub path: String,
-    #[serde(default, deserialize_with = "deserialize_positive_expires")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_positive_expires"
+    )]
     pub expires: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secure: bool,
-    #[serde(default, rename = "httpOnly")]
+    #[serde(
+        default,
+        rename = "httpOnly",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
     pub http_only: bool,
+}
+
+impl StorageCookie {
+    pub(crate) fn is_removal(&self) -> bool {
+        self.value.is_empty() || is_cookie_expired(self, current_epoch_seconds())
+    }
 }
 
 impl fmt::Debug for StorageCookie {
@@ -110,6 +139,10 @@ impl fmt::Debug for StorageCookie {
 
 fn default_cookie_path() -> String {
     "/".to_owned()
+}
+
+fn is_default_cookie_path(path: &str) -> bool {
+    path.is_empty() || path == "/"
 }
 
 fn deserialize_cookie_path<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -199,17 +232,11 @@ fn is_set_cookie_flag(lower: &str) -> bool {
 }
 
 fn canonical_weibo_cookie_name(name: &str) -> String {
-    if name.eq_ignore_ascii_case("SUB") {
-        "SUB".to_owned()
-    } else if name.eq_ignore_ascii_case("SUBP") {
-        "SUBP".to_owned()
-    } else if name.eq_ignore_ascii_case("XSRF-TOKEN") {
-        "XSRF-TOKEN".to_owned()
-    } else if name.eq_ignore_ascii_case("WBPSESS") {
-        "WBPSESS".to_owned()
-    } else {
-        name.to_owned()
-    }
+    ESSENTIAL_WEIBO_COOKIE_NAMES
+        .into_iter()
+        .find(|canonical| name.eq_ignore_ascii_case(canonical))
+        .unwrap_or(name)
+        .to_owned()
 }
 
 pub(crate) fn is_valid_auth_cookie_value(val: &str) -> bool {
@@ -345,10 +372,7 @@ fn parse_semicolon_cookie_pairs(body: &str) -> Result<Vec<(String, String)>, Wei
             saw_empty_sub = true;
             continue;
         }
-        if matches!(
-            norm_name.as_str(),
-            "SUB" | "SUBP" | "XSRF-TOKEN" | "WBPSESS"
-        ) {
+        if ESSENTIAL_WEIBO_COOKIE_NAMES.contains(&norm_name.as_str()) {
             if !val.is_empty() && !is_valid_auth_cookie_value(val) {
                 return Err(WeiboError::login_required(format!(
                     "Invalid WEIBO_COOKIE: {norm_name} cookie value contains invalid characters."
@@ -632,6 +656,11 @@ pub fn is_weibo_domain(domain: &str) -> bool {
         || host.ends_with(".weibo.cn")
 }
 
+pub(crate) fn is_sina_sso_domain(domain: &str) -> bool {
+    let host = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    host == "sina.com.cn" || host.ends_with(".sina.com.cn")
+}
+
 fn is_cookie_expired(cookie: &StorageCookie, now_epoch: f64) -> bool {
     matches!(cookie.expires, Some(exp) if exp > 0.0 && exp <= now_epoch)
 }
@@ -695,11 +724,7 @@ pub(crate) fn storage_cookie_from_store(cookie: &cookie_store::Cookie<'_>) -> St
         CookieDomain::NotPresent | CookieDomain::Empty => String::new(),
     };
     let expires = match cookie.expires {
-        CookieExpiration::AtUtc(dt) => {
-            let secs =
-                (dt.unix_timestamp() as f64) + (f64::from(dt.nanosecond()) / 1_000_000_000.0);
-            Some(secs.max(1.0))
-        }
+        CookieExpiration::AtUtc(dt) => Some((dt.unix_timestamp() as f64).max(1.0)),
         CookieExpiration::SessionEnd => None,
     };
     StorageCookie {
@@ -716,11 +741,12 @@ pub(crate) fn storage_cookie_from_store(cookie: &cookie_store::Cookie<'_>) -> St
 fn build_store_cookie(cookie: StorageCookie) -> Option<(cookie_store::Cookie<'static>, Url)> {
     let domain_trimmed = cookie.domain.trim();
     let host_for_url = domain_trimmed.trim_start_matches('.');
-    let scheme = if cookie.secure || is_weibo_domain(domain_trimmed) {
-        "https"
-    } else {
-        "http"
-    };
+    let scheme =
+        if cookie.secure || is_weibo_domain(domain_trimmed) || is_sina_sso_domain(domain_trimmed) {
+            "https"
+        } else {
+            "http"
+        };
     let url_str = if host_for_url.is_empty() {
         DESKTOP_HOME_URL.to_owned()
     } else {
@@ -761,6 +787,7 @@ fn build_store_cookie(cookie: StorageCookie) -> Option<(cookie_store::Cookie<'st
 #[derive(Default)]
 pub struct WeiboCookieJar {
     store: Mutex<cookie_store::CookieStore>,
+    pin_sub: AtomicBool,
 }
 
 impl fmt::Debug for WeiboCookieJar {
@@ -827,6 +854,43 @@ impl WeiboCookieJar {
         }
     }
 
+    /// A response authenticates the SUB it received, not a replacement in its headers.
+    pub(crate) fn pin_desktop_sub(&self) {
+        self.pin_sub.store(true, Ordering::Relaxed);
+    }
+
+    /// Replace the entire session, including cookies removed by a sibling client.
+    pub(crate) fn replace_personal_session(&self, cookies: &[StorageCookie]) {
+        let replacement = Self::new();
+        replacement.apply_personal_updates(cookies);
+        *self.store_guard() = std::mem::take(&mut *replacement.store_guard());
+    }
+
+    /// Publish a verified batch together so a request never sees half a rotation.
+    pub(crate) fn apply_personal_updates(&self, updates: &[StorageCookie]) {
+        let mut store = self.store_guard();
+        for update in updates {
+            if let Some(scope) = PersonalDomainScope::from_domain(&update.domain) {
+                for domain_key in scope.store_domain_keys() {
+                    store.remove(domain_key, "/", &update.name);
+                }
+            } else {
+                let domain_key = update.domain.trim().trim_start_matches('.');
+                let domain_key = if domain_key.is_empty() {
+                    "weibo.com"
+                } else {
+                    domain_key
+                };
+                store.remove(domain_key, "/", &update.name);
+            }
+            if !update.is_removal()
+                && let Some((cookie, url)) = build_store_cookie(update.clone())
+            {
+                let _ = store.insert(cookie, &url);
+            }
+        }
+    }
+
     /// Read the unexpired `XSRF-TOKEN` cookie for `weibo_base_url` (preferring host-only `weibo.com`).
     #[must_use]
     pub fn desktop_xsrf_token(&self, weibo_base_url: &str) -> Option<String> {
@@ -871,13 +935,34 @@ impl WeiboCookieJar {
 
 impl ReqwestCookieStore for WeiboCookieJar {
     fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
-        let iter = cookie_headers.filter_map(|val| {
-            let raw = std::str::from_utf8(val.as_bytes()).ok()?;
-            let mut cookie = cookie::Cookie::parse(raw).ok()?;
+        let mut store = self.store_guard();
+        for val in cookie_headers {
+            let Some(mut cookie) = val
+                .to_str()
+                .ok()
+                .and_then(|s| cookie::Cookie::parse(s).ok())
+            else {
+                continue;
+            };
+            if self.pin_sub.load(Ordering::Relaxed)
+                && cookie.name().eq_ignore_ascii_case("SUB")
+                && !cookie.value().is_empty()
+                && store
+                    .get(
+                        cookie
+                            .domain()
+                            .or_else(|| url.host_str())
+                            .unwrap_or_default(),
+                        "/",
+                        "SUB",
+                    )
+                    .is_none_or(|active| active.value() != cookie.value())
+            {
+                continue;
+            }
             cookie.set_secure(true);
-            Some(cookie.into_owned())
-        });
-        self.store_guard().store_response_cookies(iter, url);
+            store.store_response_cookies(std::iter::once(cookie.into_owned()), url);
+        }
     }
 
     fn cookies(&self, url: &Url) -> Option<HeaderValue> {

@@ -55,10 +55,13 @@ binary installs the backend, so offline tests never touch live credentials. On
 Windows, Studio **Sign in with QR…** and `weibo2gphotos auth qr-login`
 ([`qr_login.rs`](../../crates/w2g-weibo/src/qr_login.rs)) can establish an
 isolated personal Weibo session directly via Weibo's QR sign-in endpoints
-without sharing cookies with a desktop browser. Both QR sign-in and
-`weibo2gphotos auth set` / manual paste retain only the essential Weibo auth
-cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) as raw UTF-8 secret blobs
-within the 2,560-byte OS keyring limit.
+without sharing cookies with a desktop browser. QR sign-in executes Weibo's
+cross-domain SSO handoffs (`crossDomainUrlList`) and retains essential Weibo and
+Sina SSO cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`, `ALF`, `SCF`, `SRT`,
+`SRF`, `ALC`, `SUP`, `SSOLoginState`) across `weibo.com`, `passport.weibo.com`,
+`login.sina.com.cn`, and `passport.weibo.cn` as compact UTF-8 JSON within the
+2,560-byte OS keyring limit (`weibo2gphotos auth set` / manual paste retains the
+same essential names on `.weibo.com`).
 [`WeiboCookieJar`](../../crates/w2g-weibo/src/session.rs) marks imported and
 server-issued cookies as `Secure`. Use HTTPS for remote endpoints. The cookie
 store also accepts loopback HTTP for offline tests.
@@ -66,7 +69,7 @@ store also accepts loopback HTTP for offline tests.
 | `WEIBO_COOKIE` | Mode | On login challenge |
 | :--- | :--- | :--- |
 | Empty or unset | Visitor | Refresh once; persistent blocks stay scoped to the post or UID. |
-| Valid `SUB` or `Cookie` header | Personal | Abort discovery for the remaining UIDs. |
+| Valid `SUB` or `Cookie` header | Personal | Attempt SSO recovery once on Windows keyring sessions; abort discovery if rejected. |
 | Malformed value | Startup error | Fail without echoing the token. |
 
 Mode variants and error types in
@@ -80,20 +83,24 @@ Mode variants and error types in
   `WeiboError::LoginRequired` on a login challenge.
 
 Both modes recognize HTTP 401/403, `ok: -100` and `Sina Visitor System` HTML.
-Personal mode also treats login redirects as `WeiboError::LoginRequired`.
+Personal mode also treats login redirects and the known guest timeline in an
+`allGroups` response as `WeiboError::LoginRequired`, even with `ok: 1`. The
+single retry must identify the same personal account before Watch can use it.
 Callers check this error with `WeiboError::is_login_required`.
 
 #### Personal cookie updates
 
 Studio and `auth status` show **Configured** for a personal cookie that passes
-local checks and **Expired** when the stored login has a known past expiry. If
-Weibo challenges the session, Studio shows **Login Required** and directs the
+local checks. An expired desktop `SUB` is **Expired** unless a verified UID
+and an unexpired SSO cookie allow keyring recovery. If Weibo challenges the
+session, Studio shows **Login Required** and directs the
 user to [replace the cookie](../user-guide.md#weibo-asks-me-to-sign-in-again).
 
 The [credential module](../../crates/w2g-core/src/credentials.rs) tracks
 rejected logins in memory by service and a process-local fingerprint of the
-effective credential. For Weibo, the fingerprint uses only the personal `SUB`
-value so companion cookie updates cannot dismiss a login failure. A late result
+effective credential. For Weibo, the fingerprint uses the personal desktop `SUB`
+while present, or a domain-scoped Passport/Sina SSO cookie while it is expired.
+The same cookies qualify for recovery and identify its cooldown. A late result
 for an older value cannot change a new login's status. Reading the personal feed
 confirms a Weibo login. A public page cannot confirm it. For Google Photos, the
 token exchange and final authenticated RPC responses update the status.
@@ -113,8 +120,9 @@ credential files at their source; `auth set`, `auth qr-login`,
 
 For keyring sessions,
 [personal cookie handling](../../crates/w2g-weibo/src/personal_session.rs) saves
-persistent, root-path updates to essential cookies from successful
-`https://weibo.com` JSON responses (`ok: 1`). It preserves the server's domain
+persistent, root-path companion updates and same-value `SUB` expiry changes from
+successful `https://weibo.com` JSON responses (`ok: 1`). A passive response
+cannot replace the active `SUB` with an unverified value. It preserves the server's domain
 and expiry in the same keyring entry and checks that the stored entry still
 matches the one loaded by this client before writing. A failed save leaves the
 current session running. Session-only updates stay in memory. Mounted files and
@@ -125,9 +133,49 @@ Studio and the CLI serialize keyring writes using an empty lock file in
 Set or Clear, the app advances a separate nonsecret revision for that credential
 in the keyring. Clear keeps the revision even when no login exists. A pending QR
 sign-in checks both the revision and stored value under the lock; a newer Clear
-or replacement in either Studio or the CLI wins. The app makes no extra requests
-to keep a session alive. A known expired `SUB` stops new requests. Weibo may
-also reject a session earlier.
+or replacement in either Studio or the CLI wins. At startup, a writable client
+checks its resolved cookie against the value and revision read together under
+the lock. A changed or cleared entry or an unreadable revision fails setup so
+the caller can reload and retry without marking the login expired. Mounted
+files and the `watch check` preview remain read-only.
+
+Automatic writes carry the first and current revisions of
+that login, including companion updates before the first UID confirmation.
+Another client can adopt the session after a challenge only once its UID has
+been verified. A manual sign-in starts a new sequence; Clear or restoring an older
+entry breaks the sequence.
+
+**Active SSO renewal and 7-day auto-recovery (Windows keyring only).** Weibo
+limits a static `.weibo.com` `SUB` session to roughly 7 days while long-lived
+Passport (`SRT`, `SRF`, `SCF`) and Sina SSO (`SUP`, `ALC`, `ALF`) cookies allow
+silent ticket exchange. After a confirmed personal feed or `followContent` read,
+[the client](../../crates/w2g-weibo/src/client/renewal.rs) runs a rolling check
+at most once every 12 hours per process (shared between Watch and sync),
+refreshing Sina SSO (`updatetgt.php` / `sso/login.php` -> `wbsso/login`),
+Weibo Passport identity restore (`visitor?a=restore` / `genvisitor2` `data.alt`
+-> `sso/v2/login`), and desktop home cookies. If a personal `SUB` expires after
+7 days while the PC was offline or mid-run (`ok: -100`), the client
+attempts one serialized SSO restoration per read (with a per-login cooldown)
+and retries the read once. A failed recovery can be retried after cooldown.
+Follow mutations are never automatically recovered, redirected or replayed.
+Local status checks, custom origins, Visitor sessions and read-only credentials
+never trigger renewal.
+
+The keyring stores the account UID verified during QR sign-in, or learned from
+an authenticated `ajax/feed/allGroups` read with the original desktop `SUB`.
+Old cookie arrays and pasted headers remain readable, but SSO cannot establish
+the original identity after that `SUB` has expired. The staged feed must report
+the same unambiguous, non-guest UID. If its response replaces `SUB`, the client
+checks the new value once more and discards the proposal if it changes again.
+A failed optional renewal leaves the successful read and active login intact;
+only a verified replacement can recover an already rejected session. Both paths
+check the keyring value and revision before committing.
+
+`weibo_session_renewal` records the check or recovery outcome (`saved`,
+`recovered`, `unchanged`, `superseded`, `deferred`, `login_required`,
+`canceled`). `weibo_cookie_updated` records `sub_rotated` and `expiry_extended`
+on successful keyring changes, including passive updates. Neither event contains
+cookie values, response bodies or account IDs.
 
 #### Visitor cache and refresh
 
@@ -165,7 +213,7 @@ also reject a session earlier.
 
 | Key | Default | Effect |
 | :--- | :--- | :--- |
-| `WEIBO_COOKIE` (host credential backend) | `""` (Visitor mode) | Optional personal `SUB` value or full `Cookie` header (stored as essential `SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) for `weibo-follow`, Live Feed Watch and logged-in crawling |
+| `WEIBO_COOKIE` (host credential backend) | `""` (Visitor mode) | Optional personal `SUB` value, `Cookie` header, or QR multi-domain SSO cookie set (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`, `ALF`, `SCF`, `SRT`, `SRF`, `ALC`, `SUP`, `SSOLoginState`) for `weibo-follow`, Live Feed Watch and logged-in crawling |
 | `VISITOR_CACHE_TTL_SECS` | `31536000` (`365` d) | Lifetime of cached Visitor `SUB`/`SUBP` tokens in `.weibo_visitor_cache.json` |
 | `DEFAULT_VISITOR_REMINT_COOLDOWN` | `300` s | Minimum interval between automatic `genvisitor2` refreshes |
 | `wall_page_delay` | `3.0` s | Base delay for `AdaptivePacer` wall page fetches (±10% jitter) |
@@ -501,6 +549,24 @@ hides the records it draws over.
   `BatchProgress` and `RunActivity`.
 - [`snapshot.rs`](../../crates/w2g-sync/src/progress/snapshot.rs) owns
   `format_duration` and the snapshot shapes the report renders.
+
+### Measuring peak upload rates
+
+The [README](../../README.md#upload-performance) reports rolling peaks from one
+library, not the running average in the progress log. For each distinct
+`photos.uploaded_ms` timestamp, count rows in the window ending at that time,
+excluding the start and including the end. Keep the largest count for each
+window length and divide by its duration in seconds. For the peak by size,
+maximize the sum of `final_bytes` independently. Units are decimal (1 MB =
+1,000,000 bytes).
+
+Like **Upload activity**, the calculation includes photos later displaced or
+trashed if they retain an upload timestamp. In contrast, `stats` counts only
+rows still marked `uploaded` for the library's uploaded total, byte size and
+embedded Live Photos. A batch can share one timestamp, and the [remote
+duplicate guard](uploading-and-albums.md#the-remote-duplicate-guard) can reuse
+existing items without sending their bytes again. A one-second spike is not a
+reliable measure of transfer speed.
 
 ## Desktop Studio lifecycle and IPC control
 

@@ -4,9 +4,10 @@ use std::fmt::Write as _;
 use std::io::Read as _;
 
 use reqwest::blocking::Response;
-use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, REFERER};
+use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, LOCATION, REFERER};
 use serde::Serialize;
 use serde_json::Value;
+use url::Url;
 use w2g_core::logging::{LogFieldValue, log_warn};
 use w2g_core::models::normalize_cursor_str;
 
@@ -19,8 +20,8 @@ use crate::user_parser::{parse_user, parse_user_search, parse_user_search_html};
 const UNAUTHORIZED_OK: i64 = -100;
 const LOGIN_REDIRECT_MARKERS: [&str; 2] = ["passport.weibo.com", "weibo.com/login.php"];
 const VISITOR_HTML_MARKERS: [&str; 2] = ["Sina Visitor System", "passport.weibo.com"];
-const LOGIN_MSG_MARKERS: [&str; 3] = ["未登录", "请先登录", "not logged in"];
-const HTML_ACCEPT_VALUE: HeaderValue =
+const LOGIN_MSG_MARKERS: [&str; 4] = ["未登录", "请先登录", "请登录", "not logged in"];
+pub(super) const HTML_ACCEPT_VALUE: HeaderValue =
     HeaderValue::from_static("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
 
 pub(crate) fn user_profile_referer(uid: &str) -> String {
@@ -48,31 +49,50 @@ impl WeiboClient {
         referer: Option<&str>,
         endpoint: &str,
     ) -> Result<Value, WeiboError> {
-        self.get_json_with_headers(url, query, referer, None, endpoint)
+        self.get_json_with_xsrf(url, query, referer, false, endpoint)
     }
 
-    pub(crate) fn get_json_with_headers(
+    pub(crate) fn get_json_with_xsrf(
         &self,
         url: &str,
         query: &[(&str, &str)],
         referer: Option<&str>,
-        extra_headers: Option<&HeaderMap>,
+        with_xsrf: bool,
         endpoint: &str,
     ) -> Result<Value, WeiboError> {
         self.execute_visitor_request(|| {
-            let resp =
-                self.send_get_with_headers(url, query, referer, None, extra_headers, endpoint)?;
-            self.json_response(resp, endpoint)
+            self.get_json_once(url, query, referer, with_xsrf, endpoint, Ok)
         })
     }
 
-    fn json_response(&self, mut resp: Response, endpoint: &str) -> Result<Value, WeiboError> {
+    /// Validate the response inside the read's retry budget, before persisting its cookies.
+    pub(crate) fn get_json_once<T>(
+        &self,
+        url: &str,
+        query: &[(&str, &str)],
+        referer: Option<&str>,
+        with_xsrf: bool,
+        endpoint: &str,
+        parse: impl FnOnce(Value) -> Result<T, WeiboError>,
+    ) -> Result<T, WeiboError> {
+        let resp = self.send_get_with_headers(url, query, referer, None, with_xsrf, endpoint)?;
+        self.json_response(resp, endpoint, parse)
+    }
+
+    fn json_response<T>(
+        &self,
+        mut resp: Response,
+        endpoint: &str,
+        parse: impl FnOnce(Value) -> Result<T, WeiboError>,
+    ) -> Result<T, WeiboError> {
         let body = handle_response(&mut resp, endpoint)?;
         let payload = decode_json_body(&body, endpoint)?;
+        let ok = payload["ok"].as_i64();
+        let result = parse(payload)?;
         if let Some(session) = &self.keyring_session {
-            session.record(&self.cookie_jar, resp.url(), resp.headers(), &payload);
+            session.record(&self.cookie_jar, resp.url(), resp.headers(), ok);
         }
-        Ok(payload)
+        Ok(result)
     }
 
     fn wait_for_request(&self) -> Result<(), WeiboError> {
@@ -85,6 +105,7 @@ impl WeiboClient {
                 .get("weibo.com", "/", "SUB")
                 .is_none_or(|c| c.value().is_empty())
         {
+            // The read wrapper handles expiry and server challenges with one retry budget.
             return Err(WeiboError::login_required(
                 "Weibo session cookie expired or was removed",
             ));
@@ -92,7 +113,7 @@ impl WeiboClient {
         Ok(())
     }
 
-    fn observe_response_throttle(&self, resp: &Response, endpoint: &str) {
+    pub(super) fn observe_response_throttle(&self, resp: &Response, endpoint: &str) {
         let status = resp.status();
         if status.as_u16() == 418 || status.as_u16() == 429 {
             let retry_after = extract_retry_after_from_headers(resp.headers());
@@ -125,7 +146,7 @@ impl WeiboClient {
         query: &[(&str, &str)],
         referer: Option<&str>,
         accept: Option<HeaderValue>,
-        extra_headers: Option<&HeaderMap>,
+        with_xsrf: bool,
         endpoint: &str,
     ) -> Result<Response, WeiboError> {
         self.wait_for_request()?;
@@ -138,8 +159,13 @@ impl WeiboClient {
         if let Some(acc) = accept {
             req = req.header(ACCEPT, acc);
         }
-        if let Some(hdrs) = extra_headers {
-            req = req.headers(hdrs.clone());
+        // Read the token on each attempt: a sibling rotation can replace it before a retry.
+        if with_xsrf
+            && let Some(token) = self.desktop_xsrf_token()
+            && let Ok(mut value) = HeaderValue::from_str(&token)
+        {
+            value.set_sensitive(true);
+            req = req.header("X-XSRF-TOKEN", value);
         }
         let resp = req.send().map_err(|e| {
             let msg = format!("{endpoint} request failed: {}", format_error_chain(&e));
@@ -163,6 +189,7 @@ impl WeiboClient {
         headers: HeaderMap,
         endpoint: &str,
     ) -> Result<Value, WeiboError> {
+        // A mutation and its CSRF token belong to one login. Never recover or replay it.
         let login = self.login_id();
         self.wait_for_request()
             .map_err(|err| Self::with_cookie_hint(login, err))?;
@@ -177,7 +204,11 @@ impl WeiboClient {
                 WeiboError::transport(msg, e)
             })?;
         self.observe_response_throttle(&resp, endpoint);
-        self.json_response(resp, endpoint)
+        if resp.status().is_redirection() {
+            let err = redirect_error(resp.headers(), resp.url(), endpoint);
+            return Err(Self::with_cookie_hint(login, err));
+        }
+        self.json_response(resp, endpoint, Ok)
             .map_err(|err| Self::with_cookie_hint(login, err))
     }
 
@@ -193,7 +224,7 @@ impl WeiboClient {
                 query,
                 None,
                 Some(HTML_ACCEPT_VALUE),
-                None,
+                false,
                 endpoint,
             )?;
             let body = handle_response(&mut resp, endpoint)?;
@@ -419,6 +450,24 @@ pub(crate) fn read_capped_text(resp: &mut Response, endpoint: &str) -> Result<St
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+pub(super) fn redirect_error(headers: &HeaderMap, base: &Url, endpoint: &str) -> WeiboError {
+    let login = headers
+        .get(LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|loc| base.join(loc).ok())
+        .is_some_and(|target| {
+            target.host_str() == Some("passport.weibo.com")
+                || ((target.host_str() == base.host_str()
+                    || target.host_str() == Some("weibo.com"))
+                    && (target.path() == "/login.php" || target.path().starts_with("/newlogin")))
+        });
+    if login {
+        WeiboError::login_required(format!("Weibo requested sign-in on {endpoint}"))
+    } else {
+        WeiboError::network(format!("{endpoint} redirected"))
+    }
+}
+
 pub(crate) fn handle_response(resp: &mut Response, endpoint: &str) -> Result<String, WeiboError> {
     let status = resp.status();
     let retry_after = extract_retry_after_from_headers(resp.headers());
@@ -448,7 +497,7 @@ pub(crate) fn handle_response(resp: &mut Response, endpoint: &str) -> Result<Str
     read_capped_text(resp, endpoint)
 }
 
-fn decode_json_body(body: &str, endpoint: &str) -> Result<Value, WeiboError> {
+pub(super) fn decode_json_body(body: &str, endpoint: &str) -> Result<Value, WeiboError> {
     let payload: Value = if let Ok(val) = serde_json::from_str(body) {
         val
     } else {

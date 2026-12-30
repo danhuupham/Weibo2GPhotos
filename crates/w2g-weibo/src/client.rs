@@ -2,6 +2,7 @@
 //! cookie minting and optional OS keyring `WEIBO_COOKIE` authentication.
 
 mod builder;
+mod renewal;
 mod request;
 mod throttle;
 mod visitor;
@@ -17,6 +18,7 @@ use w2g_core::shutdown::StopEvent;
 use crate::models::WeiboError;
 use crate::personal_session::KeyringSession;
 use crate::session::{WeiboCookieJar, WeiboSessionMode};
+use renewal::PersonalRecoveryState;
 use throttle::ApiThrottleGate;
 use visitor::VisitorState;
 
@@ -61,6 +63,7 @@ pub struct WeiboClient {
     search_base_url: String,
     visitor_urls: Vec<String>,
     visitor_state: Mutex<VisitorState>,
+    personal_recovery: Mutex<PersonalRecoveryState>,
 }
 
 impl WeiboClient {

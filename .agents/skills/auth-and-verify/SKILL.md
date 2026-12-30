@@ -107,9 +107,12 @@ For a personal session on Windows, use **Sign in with QR…** in Studio or
 request or print cookie values in chat.
 
 Use the current login status and service response to assess expiry.
-[Automatic keyring updates](../../../docs/design/operations.md#personal-cookie-updates)
-depend on Weibo issuing persistent cookies. If login is required, ask the user
-to
+[Automatic keyring updates and SSO renewal](../../../docs/design/operations.md#personal-cookie-updates)
+keep QR-established Windows keyring sessions alive past the 7-day `.weibo.com`
+`SUB` expiry using stored Weibo Passport / Sina SSO cookies (`SRT`, `SRF`,
+`SCF`, `ALC`, `SUP`, `ALF`). A bare `SUB`-only paste lacks cross-domain SSO
+cookies and should be upgraded once via **Sign in with QR…** (`auth qr-login`).
+If Weibo revokes the SSO session or requires verification, ask the user to
 [replace the cookie locally](../../../docs/user-guide.md#weibo-asks-me-to-sign-in-again).
 
 ## Check local configuration

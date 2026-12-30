@@ -13,6 +13,7 @@ use crate::user_parser::parse_user;
 
 /// Delay between `followContent` bulk pagination requests.
 pub const FOLLOW_CONTENT_PACE: Duration = Duration::from_millis(500);
+pub(crate) const FOLLOW_CREATE_PATH: &str = "/ajax/friendships/create";
 const FOLLOW_PAGE_SIZE: usize = 50;
 const MAX_FOLLOW_PAGES: usize = 200;
 
@@ -107,6 +108,12 @@ impl WeiboClient {
             let Some((users, next_cursor, total_number)) = parse_follow_page(&payload) else {
                 break;
             };
+            if page == 1
+                && let Some(id) = self.login_id()
+            {
+                id.set_rejected(false);
+                self.renew_personal_session(id)?;
+            }
 
             let mut added = 0_usize;
             for raw_user in users {
@@ -165,7 +172,7 @@ impl WeiboClient {
         if xsrf_token.is_empty() {
             return Ok(false);
         }
-        let url = format!("{}/ajax/friendships/create", self.weibo_base_url());
+        let url = format!("{}{FOLLOW_CREATE_PATH}", self.weibo_base_url());
         let mut headers = HeaderMap::new();
         headers.insert(ORIGIN, HeaderValue::from_static(DEFAULT_WEIBO_BASE_URL));
         if let Ok(referer) = HeaderValue::from_str(&user_profile_referer(uid)) {
