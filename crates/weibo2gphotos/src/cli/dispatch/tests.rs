@@ -22,7 +22,7 @@ fn sync_and_discovery_reject_previous_schema_without_writing() {
         (code, String::from_utf8(out).unwrap())
     };
     let lock = w2g_platform::lock::acquire_run_lock_for_db(&path, home.path()).unwrap();
-    let sync = ["sync", "--album", "Alpine light", "--json"];
+    let sync = ["sync", "--album", "Aster Vale", "--json"];
     assert_eq!(run(&sync).0, 2);
     let (code, message) = run(&[
         "reset-account",

@@ -113,7 +113,7 @@ impl Field {
 
     pub(super) const fn hint(self) -> &'static str {
         match self {
-            Self::Name => "Event Archive",
+            Self::Name => "Aster Vale",
             Self::Han => "Optional original name",
             Self::Uids => "One or more Weibo UIDs",
             _ => "Inherit global settings",

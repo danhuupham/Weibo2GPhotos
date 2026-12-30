@@ -497,7 +497,7 @@ Theme and font searches highlight matching text.
 downloading anything. If a chosen family is unavailable, Studio uses the system
 font without discarding your choice. Album Status count cells use tabular
 digits in the active font when native shaping confirms equal advances;
-otherwise they try the bundled monospace face or GPUI Kit's monospace family.
+otherwise they try bundled Space Mono or GPUI Kit's monospace family.
 Textual cells inherit the active font. **Window size** previews the selected
 preset independently of text size; cancelling restores the prior preference.
 Select **Apply appearance and language** (or press Ctrl/Cmd+S on **Appearance
@@ -555,8 +555,10 @@ when reduced or once idle. The preference remains a boolean in version 7.
 Choose `dark`, `light` or `system` for `color_scheme`, `default` or a bundled
 light theme ID for `light_theme`, `default` or a bundled dark theme ID for
 `dark_theme`, `en`, `vi` or `system` for language, and 14, 16 or 18 for size.
-For `font`, use `system`, `sans` (IBM Plex Sans), `serif` (IBM Plex Serif), or
-a named family object (`{"family": "..."}`). Only the selected value is saved,
+For `font`, use `system`, `sans` (IBM Plex Sans), `serif` (Crimson Pro), or
+a named family object (`{"family": "..."}`). Saved `serif` selections now use
+Crimson Pro. An explicitly named font still works if installed; otherwise
+Studio renders with System without clearing the preference. Only the selected value is saved,
 never the installed font list. All bundled themes work offline and each picker
 only offers themes that match its mode. `window_size` accepts `compact`,
 `standard` or `large`. A valid version 6 file retains the previous appearance
@@ -597,8 +599,8 @@ feeds the same cover, grid and Loupe loaders as a regular session.
 
 Studio defaults to the system font. Settings pins System first, followed by
 bundled and installed families together in case-insensitive alphabetical order.
-The eight bundled families work offline: Be Vietnam Pro, Crimson Pro, IBM Plex
-Mono, IBM Plex Sans, IBM Plex Serif, Lexend, Lora and Space Mono. Studio reads
+The six bundled families work offline: Be Vietnam Pro, Crimson Pro, IBM Plex
+Sans, Lexend, Lora and Space Mono. Studio reads
 installed families once per session; restart after installing a font.
 Each theme picker pins Default first, then lists mode-appropriate palettes
 by name. Options include Aurora Light; Ayu, Catppuccin, Everforest, Flexoki,
@@ -695,7 +697,7 @@ reads only matching UI Automation controls and focus under that window with a
 bounded numeric/name-index protocol (no raw provider output). It first sends
 Alt+2 to open Photos, Tabs twice to the Quick Launcher button, opens it with
 Enter, and verifies that Escape restores focus to that button before Alt+3
-must open the Albums pane. Then it opens the scoped Alpine light profile
+must open the Albums pane. Then it opens the scoped Aster Vale profile
 removal review. Cancel must receive focus, both Escape and Enter on Cancel
 must restore focus to the opener, and the synthetic configuration and logical
 library contents must stay unchanged throughout. If a keyboard sequence is

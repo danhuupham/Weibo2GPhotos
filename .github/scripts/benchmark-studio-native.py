@@ -10,6 +10,7 @@ import re
 import sqlite3
 import subprocess
 import time
+import unicodedata
 
 
 def scoped_photos(labels, roles, album):
@@ -45,6 +46,20 @@ def workspace_shortcuts(tree_items):
     if len(rows) != len(expected) or set(rows) != expected:
         return None
     return {name: f"alt+{index}" for index, name in enumerate(rows, 1)}
+
+
+def album_probe(titles):
+    # The same observer runs against both revisions, each of which seeds its
+    # own library. Use its saved names, never the current branch's vocabulary.
+    first, second = titles[:2]
+    stem, sep, suffix = second.rpartition(" · ")
+    matches = {f"{stem} · {i:03}" for i in range(2, 101, 20)}
+    query = "".join(c for c in unicodedata.normalize("NFD", stem.lower())
+                    if not unicodedata.combining(c))
+    if (not sep or suffix != "002" or not query or not query.isascii()
+            or not matches.issubset(titles) or not first.endswith(" · 001")):
+        raise ValueError("unexpected large roster fixture")
+    return first, query, matches
 
 
 def dashboard_buttons(counts, total, locale):
@@ -295,15 +310,17 @@ def run(args):
                         lambda: (s := journey.state()) and chart(s), (app, wm))
             journey.tab_to("72D range", lambda label: label[1] == "72D")
             observe("chart-72d", lambda s: chart(s) and chart(s) != prior, lambda: journey.keys("Return"))
-            heading = (helper.Atspi.Role.HEADING, "Alpine light · 001")
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+                titles = [name for (name,) in conn.execute("SELECT name FROM albums ORDER BY album_num")]
+            first, query, matches = album_probe(titles)
+            heading = (helper.Atspi.Role.HEADING, first)
             observe("albums", lambda s: heading in s.labels, lambda: journey.keys(routes["Albums"]))
             journey.tab_to("album search", lambda label: label[1] == "Search titles, Han or Weibo UID")
-            matches = {f"Bờ biển · {i:03}" for i in range(2, 101, 20)}
             initial = helper.wait("initial mounted roster", lambda: (s := journey.state())
                                   and (titles := roster_titles(s.list_rows)) and heading[1] in titles and titles,
                                   (app, wm))
             observe("folded album search", lambda s: roster_titles(s.list_rows) == matches,
-                    lambda: helper.command("xdotool", "type", "--clearmodifiers", "bo bien"))
+                    lambda: helper.command("xdotool", "type", "--clearmodifiers", query))
             journey.keys("ctrl+a", "BackSpace")
             helper.wait("unfiltered roster", lambda: (s := journey.state()) and
                         roster_titles(s.list_rows) == initial, (app, wm))

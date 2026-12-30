@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn editing_a_name_preserves_han_uids_and_every_override() {
         let existing = AlbumConfigDto {
-            name: "Ảnh sự kiện".to_owned(),
+            name: "Bảo Lam".to_owned(),
             han: Some("示例".to_owned()),
             uids: vec!["123456".to_owned(), "654321".to_owned()],
             overrides: AlbumOverrides {
@@ -252,13 +252,13 @@ mod tests {
             },
         };
         let mut draft = AlbumDraft::from_album(Some(&existing));
-        draft.name = "Ảnh sự kiện mới".to_owned();
+        draft.name = "Bảo Lam mới".to_owned();
         draft.append_uid("654321");
         let req = draft
             .to_upsert_req()
             .expect("rename the saved album fixture");
         assert_eq!(req.original_name.as_deref(), Some(existing.name.as_str()));
-        assert_eq!(req.name, "Ảnh sự kiện mới");
+        assert_eq!(req.name, "Bảo Lam mới");
         assert_eq!(req.han, existing.han);
         assert_eq!(req.uids, existing.uids);
         assert_eq!(req.overrides, existing.overrides);
@@ -281,7 +281,7 @@ mod tests {
         draft.face_confidence.clear();
         draft.aspect_ratios = "{}:x".to_owned();
         let ratio_error = draft.to_upsert_req().unwrap_err().text();
-        assert!(ratio_error.contains("Ảnh sự kiện mới") && ratio_error.contains("{}:x"));
+        assert!(ratio_error.contains("Bảo Lam mới") && ratio_error.contains("{}:x"));
     }
 
     #[test]

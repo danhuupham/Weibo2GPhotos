@@ -114,7 +114,7 @@ fn numeric_font(cx: &App, data_family: SharedString, size: Pixels) -> Font {
     }
     // Fall back to the bundled monospace face, then GPUI Kit's mono family.
     [
-        font("IBM Plex Mono"),
+        font("Space Mono"),
         font(Theme::global(cx).mono_font_family.clone()),
     ]
     .into_iter()

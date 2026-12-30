@@ -43,10 +43,10 @@ details AS (
                 WHEN 3 THEN 'Live photo video unavailable'
                 ELSE 'HTTP 403: Sample media access denied' END
             WHEN state='pending' AND slot IN (5,17) THEN 'HTTP 429: Retry later'
-            WHEN state='duplicate' THEN 'Similar frame in the same album'
-            WHEN state='trashed' THEN 'trash:sample cleanup'
-            WHEN state='uploaded' AND slot=12 THEN 'archive:evening'
-            WHEN state='invalid_ratio' THEN 'Panorama outside the selected ratios'
+            WHEN state='duplicate' THEN 'Similar frame from the same press shoot'
+            WHEN state='trashed' THEN 'trash:retired tour poster'
+            WHEN state='uploaded' AND slot=12 THEN 'archive:encore portrait'
+            WHEN state='invalid_ratio' THEN 'Wide stage shot outside the selected ratios'
         END AS note
     FROM states
 )

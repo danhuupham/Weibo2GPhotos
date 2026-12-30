@@ -108,7 +108,8 @@ cargo xtask demo --check
 | `edge` | 12 | 900 | Long and short titles, accents and mixed scripts |
 
 Each run creates a temporary SQLite library and settings folder. Photos and
-previews use locally generated illustrations. The demo simulates connection
+previews show locally generated stage portraits. Album names are fictional
+artists; posts include rehearsals, premieres and press sessions. The demo simulates connection
 and watch status. It skips the OS keyring, tray, IPC server and background
 schedules. Online actions and changes to credentials or schedules are blocked.
 Try a local edit or retry, then close the window to discard changes.

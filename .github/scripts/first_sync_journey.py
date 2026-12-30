@@ -10,7 +10,7 @@ import sys
 from threading import Thread
 
 TITLE = "Weibo2GPhotos Studio · Synthetic first sync"
-FIRST = "First synthetic profile"
+FIRST = "Aster Vale"
 SOURCE = "123456"
 DESTINATION = "first-fixture-destination"
 TEXT_FIELDS = {

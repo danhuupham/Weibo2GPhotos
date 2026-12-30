@@ -4,8 +4,8 @@
 </h1>
 
 <p align="center">
-  <strong>Sync Weibo photos and Live Photos to Google Photos albums.</strong><br>
-  Group accounts by album, filter visual duplicates and resume interrupted syncs in Desktop Studio or the Rust CLI.
+  <strong>Organize celebrity photos and Live Photos from Weibo in Google Photos albums.</strong><br>
+  Group artist and press accounts by album, filter visual duplicates and resume interrupted syncs in Desktop Studio or the Rust CLI.
 </p>
 
 <p align="center">
@@ -41,7 +41,8 @@
 
 ## What it does
 
-- **Organize by album.** Collect photos from several Weibo accounts in one
+- **Organize by artist.** Collect a performer’s publicity and concert photos
+  from several authorized Weibo sources in one
   Google Photos album, pick a [cover](docs/design/metadata-and-covers.md#the-cover-review)
   and [split large albums by year](docs/design/uploading-and-albums.md#year-sharded-overflow-albums).
 - **Keep the better copy.** When accounts post similar images, Studio and the
@@ -89,11 +90,22 @@ From the repository root, run:
 cargo xtask demo
 ```
 
-Explore the dashboard above, open **Photos** or edit a sample album. The demo
-creates a temporary library with 20 albums and 500 synthetic photos. It skips
+Open **Albums** → **Aster Vale** → **View Photos** to browse a fictional
+artist’s stage portraits. The demo creates a temporary library with 20 artist
+albums and 500 locally illustrated photos, not photos of real celebrities. It skips
 the credential store, blocks online actions and discards changes when you
 close the window. The first build may download dependencies.
-[More demo scenarios](CONTRIBUTING.md#offline-studio-demo)
+[More demo scenarios](CONTRIBUTING.md#offline-studio-demo).
+
+If you already have a separate CLI home seeded with the normal demo, these
+read-only examples find **Aster Vale** and list the artist’s 19 uploaded photos.
+Use the [CLI setup](docs/cli-and-automation.md#run-the-examples) and point
+`$fixture` at that synthetic home, not your personal library:
+
+```powershell
+& $w2g --home "$fixture" album list --filter "Aster" --json
+& $w2g --home "$fixture" photo list --album "Aster Vale" --status uploaded --toon
+```
 
 ### Choose a Windows library
 
@@ -177,12 +189,12 @@ On Windows, launch Studio from the repository root:
 
 ### Command line
 
-In PowerShell, run this from the repository root. Replace `Event Archive` with
+In PowerShell, run this from the repository root. Replace `Aster Vale` with
 your saved album title. For Bash, see [Linux setup](docs/linux.md#install-or-build-the-linux-cli).
 
 ```powershell
 $w2g = './target/release/weibo2gphotos.exe'
-& $w2g sync --plan --album "Event Archive"
+& $w2g sync --plan --album "Aster Vale"
 ```
 
 **`sync --plan` reads local state only.** [`sync --dry-run`](docs/cli-and-automation.md#inspect-one-album)
@@ -191,7 +203,7 @@ start **live uploads**.
 
 | Action | PowerShell |
 | :--- | :--- |
-| Sync one album | `& $w2g sync --album "Event Archive"` |
+| Sync one album | `& $w2g sync --album "Aster Vale"` |
 | Sync all albums in this terminal | `& $w2g sync` |
 | Sync all albums in Studio (Windows only) | `& $w2g sync --background` |
 | Inspect Studio, locks and runs | `& $w2g status` |

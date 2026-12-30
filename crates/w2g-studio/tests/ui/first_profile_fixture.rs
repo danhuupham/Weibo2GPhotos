@@ -25,8 +25,8 @@ use w2g_weibo::{
 
 use w2g_desktop::dashboard_cache::CdnFetcher;
 
-pub(super) const FIRST: &str = "First synthetic profile";
-pub(super) const PEER: &str = "Peer synthetic profile";
+pub(super) const FIRST: &str = "Aster Vale";
+pub(super) const PEER: &str = "Cinder Ray";
 pub(super) const SOURCE: &str = "123456";
 pub(super) const PEER_SOURCE: &str = "123457";
 pub(super) const DESTINATION: &str = "first-fixture-destination";
@@ -506,7 +506,7 @@ impl WeiboClientOps for FirstProfileFixture {
         {
             return Ok(User {
                 id: SOURCE.to_owned(),
-                screen_name: "Synthetic first source".to_owned(),
+                screen_name: "Aster Vale Studio".to_owned(),
                 ..User::default()
             });
         }

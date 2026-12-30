@@ -95,14 +95,14 @@ mounted them, not through `auth set`, `auth qr-login`, `auth google-login` or
 Choose [screening](cli-and-automation.md#choose-a-photo-screening-mode) and
 [metadata](cli-and-automation.md#choose-a-photo-metadata-mode) in the app home's
 `config.toml`. [Save the profile and bind its Google Photos destination](cli-and-automation.md#bind-a-google-photos-destination).
-In Bash, use `"$w2g"` instead of `& $w2g`. Replace `Event Archive` with the
+In Bash, use `"$w2g"` instead of `& $w2g`. Replace `Aster Vale` with the
 saved album title and check the plan locally:
 
 ```bash
-"$w2g" sync --plan --album "Event Archive"
+"$w2g" sync --plan --album "Aster Vale"
 ```
 
-When ready to upload, run `"$w2g" sync --album "Event Archive"` in the foreground
+When ready to upload, run `"$w2g" sync --album "Aster Vale"` in the foreground
 or under a service manager. Stop it with Ctrl+C or SIGTERM. For recurring jobs, use
 [the schedule CLI](cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli).
 Give the service the same app home and runtime environment as your shell.

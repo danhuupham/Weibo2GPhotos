@@ -392,7 +392,7 @@ fn cover_binding_status_renders_untruncated_at_18px_serif_in_english_and_vietnam
             );
             assert!(
                 binding.size.width >= shaped_width,
-                "{language:?} {width}x{height}: cover-binding width {:?} must fit full 18px IBM Plex Serif label ({label:?}, {shaped_width:?}) without truncation",
+                "{language:?} {width}x{height}: cover-binding width {:?} must fit full 18px Crimson Pro label ({label:?}, {shaped_width:?}) without truncation",
                 binding.size.width
             );
         }

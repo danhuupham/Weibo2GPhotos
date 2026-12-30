@@ -4,12 +4,8 @@ fn tiny_status_bar_fits_and_opens_accounts(cx: &mut gpui::TestAppContext) {
     use w2g_studio_core::locale::lock_component_locale_for_test;
     use w2g_studio_core::preferences::{FontCatalog, Language, Style};
 
-    const MONO: &str = "IBM Plex Mono";
+    const MONO: &str = "Space Mono";
     let _locale = lock_component_locale_for_test();
-    cx.update(|app| {
-        // GPUI's headless shaper uses the same 0.6 em advance as Plex Mono.
-        FontCatalog::get_or_load(app, |_| vec![MONO.to_owned()]);
-    });
     let (home, _studio, pane, cx) =
         studio_loader_fixture(cx, gpui::size(px(640.), px(480.))).unwrap();
     cx.update(|window, app| {

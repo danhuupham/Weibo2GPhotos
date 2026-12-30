@@ -79,12 +79,12 @@ scheduled_search_allow_all_albums = false # Allow scheduled searches without an 
 scheduled_archive_allow_all_albums = false # Allow scheduled Archive-to-Trash across all tracked albums.
 
 # These filters apply to collections and keywords. Archive-to-Trash ignores them.
-# include_albums = ["Event Archive"] # Omit for no limit. An empty list matches nothing.
+# include_albums = ["Aster Vale"] # Omit for no limit. An empty list matches nothing.
 exclude_albums = []
 collections = [] # Select in Studio > Trash rules or use config set --collection.
 
 [search_trash.keywords]
 # Write one query per line, in search order. Each rule respects the shared filters above.
 # "poster"  = "all"
-# "cartoon" = { except = ["Album A", "Album B"] }
-# '"MENU"'  = { only = ["Event Archive"] } # Keep the inner quotes for an exact phrase.
+# "cartoon" = { except = ["Aster Vale", "Bảo Lam"] }
+# '"TOUR POSTER"'  = { only = ["Aster Vale"] } # Keep the inner quotes for an exact phrase.

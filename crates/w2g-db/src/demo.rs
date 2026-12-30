@@ -34,27 +34,28 @@ impl Scenario {
     }
 }
 
-const TITLES: [&str; 20] = [
-    "Alpine light",
-    "Bờ biển",
-    "Cloud atlas",
-    "Đồi chè",
-    "Evening ferry",
-    "Forest trails",
-    "Gió mùa",
-    "Hải đăng",
-    "Island sketches",
-    "Khung cửa",
-    "Lantern festival",
-    "Mưa đầu mùa",
-    "Night market",
-    "Ocean breeze",
-    "Phố cổ",
-    "River bend",
-    "Sương sớm",
-    "Tháng tư",
-    "Vườn xuân",
-    "雪山",
+// Fictional stage names, not real accounts. Keep a mix of scripts for roster search.
+const ARTISTS: [&str; 20] = [
+    "Aster Vale",
+    "Bảo Lam",
+    "Cinder Ray",
+    "Dạ Vũ",
+    "Echo Sol",
+    "Fable Wynn",
+    "Gala Mộc",
+    "Hạ Miên",
+    "Iris Vale",
+    "Khuê Ly",
+    "Lumen Trà",
+    "Mây Lam",
+    "Nova Sương",
+    "Orla Vân",
+    "Phi Mộc",
+    "Rin Sao",
+    "Sora Lin",
+    "Thảo Vân",
+    "Vega An",
+    "星羽",
 ];
 
 /// Create a new library at an absolute path. A fixed anchor reproduces dates.
@@ -87,7 +88,7 @@ fn create_library(
     schema::create_tables(&tx)?;
     set_meta_i64(&tx, META_NEXT_ALBUM_NUM, 1)?;
     let (albums, per_album) = scenario.dimensions();
-    for (number, title) in (1..=albums).zip(TITLES.into_iter().cycle()) {
+    for (number, title) in (1..=albums).zip(ARTISTS.into_iter().cycle()) {
         seed_album(&tx, scenario, number, title, per_album, anchor)?;
     }
     let runs = if albums == 0 { 0 } else { 18 };
@@ -118,7 +119,7 @@ fn seed_album(
     anchor: Timestamp,
 ) -> Result<(), DbError> {
     let name = match (scenario, number) {
-        (Scenario::Edge, 1) => "Ánh sáng · 春夏秋冬 · A very long album title with Vietnamese diacritics and repeated punctuation — Hà Nội (collection 01)".to_owned(),
+        (Scenario::Edge, 1) => "Ánh đèn · 星羽演唱会 · A very long concert portrait collection with Vietnamese diacritics and repeated punctuation — Hà Nội (encore 01)".to_owned(),
         (Scenario::Edge, 2) => "A".to_owned(),
         (Scenario::Large, _) => format!("{title} · {number:03}"),
         _ => title.to_owned(),
@@ -129,7 +130,7 @@ fn seed_album(
         entry.uids.push(format!("800{number:04}"));
     }
     if number.is_multiple_of(3) {
-        entry.han = Some(format!("山河{number}"));
+        entry.han = Some(format!("艺人{number}"));
         entry.overrides.solo_only = Some(true);
         entry.overrides.favorite_min_score = Some(86.);
     }
@@ -166,7 +167,7 @@ fn seed_album(
             updated_at=datetime(?6,'unixepoch') WHERE uid=?1",
             params![
                 source,
-                format!("Studio {number:02} · {}", rank + 1),
+                format!("{title} · {}", if rank == 0 { "Studio" } else { "Press" }),
                 completed,
                 !number.is_multiple_of(3),
                 qty / 5,
@@ -201,8 +202,11 @@ fn seed_posts(db: &Connection, uid: &str, title: &str) -> Result<(), DbError> {
     db.execute(
         "INSERT INTO posts(uid,post_id,bid,posted_at,posted_ts,content,source,pic_count,
         live_count,status,discovered_at,updated_at)
-        SELECT uid,post_id,post_id,max(taken_at),max(taken_ts),?2 || ' · ' || post_id,
-        'Studio demo',count(*),count(live_video_url),
+        SELECT uid,post_id,post_id,max(taken_at),max(taken_ts),?2 || ' · ' ||
+        CASE CAST(substr(post_id,-5) AS INTEGER) % 4
+            WHEN 0 THEN 'Tour rehearsal' WHEN 1 THEN 'Premiere arrivals'
+            WHEN 2 THEN 'Press portrait session' ELSE 'Encore on stage' END,
+        'Offline press archive',count(*),count(live_video_url),
         CASE WHEN sum(status='pending') > 0 THEN 'pending'
              WHEN sum(status='failed') > 0 THEN 'failed' ELSE 'done' END,
         min(discovered_at),max(updated_at) FROM photos WHERE uid=?1 GROUP BY uid,post_id",
@@ -240,6 +244,46 @@ fn seed_run(db: &Connection, run: i64, scenario: Scenario, time: i64) -> Result<
 mod tests {
     use super::*;
     use crate::ReadOnlyDb;
+
+    #[test]
+    fn press_and_studio_sources_share_the_artist_album_but_keep_their_own_posts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("demo.sqlite3");
+        create(&path, Scenario::Normal, Timestamp::UNIX_EPOCH).unwrap();
+        let db =
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let mut query = db
+            .prepare(
+                "SELECT a.name,u.screen_name,p.content,p.pic_count
+             FROM posts p JOIN users u ON u.uid=p.uid JOIN albums a USING(album_num)
+             WHERE a.album_num=4 AND p.post_id LIKE '%-00000' ORDER BY u.uid_rank",
+            )
+            .unwrap();
+        let rows: Vec<(String, String, String, u32)> = query
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "Dạ Vũ".into(),
+                    "Dạ Vũ · Studio".into(),
+                    "Dạ Vũ · Tour rehearsal".into(),
+                    5
+                ),
+                (
+                    "Dạ Vũ".into(),
+                    "Dạ Vũ · Press".into(),
+                    "Dạ Vũ · Tour rehearsal".into(),
+                    5
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn rejects_sqlite_uri_names_before_creating_any_file() {

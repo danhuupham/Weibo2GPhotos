@@ -18,7 +18,8 @@ const MAX_BYTES: u64 = 4096;
 const MAX_FONT_FAMILY_BYTES: usize = 160;
 const SYSTEM_FONT_FAMILY: &str = ".SystemUIFont";
 const PLEX_SANS: &str = "IBM Plex Sans";
-const PLEX_SERIF: &str = "IBM Plex Serif";
+// Keep the saved "serif" shortcut, using a face still shipped with Studio.
+const SERIF_FAMILY: &str = "Crimson Pro";
 const STYLE_VERSION: u8 = 7;
 
 static SYSTEM_LANGUAGE: std::sync::OnceLock<Language> = std::sync::OnceLock::new();
@@ -70,7 +71,7 @@ impl Typeface {
     fn canonical(self) -> Self {
         match self {
             Self::Family(name) if name.0 == PLEX_SANS => Self::Sans,
-            Self::Family(name) if name.0 == PLEX_SERIF => Self::Serif,
+            Self::Family(name) if name.0 == SERIF_FAMILY => Self::Serif,
             font => font,
         }
     }
@@ -80,7 +81,7 @@ impl Typeface {
         match self {
             Self::System => SYSTEM_FONT_FAMILY.into(),
             Self::Sans => PLEX_SANS.into(),
-            Self::Serif => PLEX_SERIF.into(),
+            Self::Serif => SERIF_FAMILY.into(),
             Self::Family(name) => name.0.clone(),
         }
     }
@@ -428,6 +429,35 @@ mod tests {
     }
 
     #[test]
+    fn only_plex_sans_is_bundled_and_old_named_plex_choices_remain_device_local() {
+        let offline = FontCatalog::from_names(vec![]);
+        assert_eq!(
+            offline
+                .choices()
+                .map(|font| font.family().to_string())
+                .filter(|family| family.starts_with("IBM Plex"))
+                .collect::<Vec<_>>(),
+            [PLEX_SANS]
+        );
+        assert_eq!(Typeface::Serif.family(), "Crimson Pro");
+        // Explicit names differ from the saved "serif" shortcut. Never rewrite
+        // these to a different family; an OS-installed face is still usable.
+        for old in ["IBM Plex Serif", "IBM Plex Mono"] {
+            let mut json =
+                serde_json::to_value(Style::default().with_language(Language::Vi)).unwrap();
+            json["font"] = serde_json::json!({"family": old});
+            let saved = Style::parse(&serde_json::to_vec(&json).unwrap()).unwrap();
+            assert_eq!(saved.language, Language::Vi);
+            assert!(saved.font.unavailable(&offline));
+            assert_eq!(serde_json::to_value(&saved).unwrap(), json);
+            let installed = FontCatalog::from_names(vec![old.into()]);
+            assert!(!saved.font.unavailable(&installed));
+            assert_eq!(installed.selected(&saved.font).family(), old);
+            assert!(installed.choices().any(|f| f == saved.font));
+        }
+    }
+
+    #[test]
     fn system_is_pinned_above_one_sorted_list_of_bundled_and_installed_families() {
         let saved_alias: Typeface =
             serde_json::from_value(serde_json::json!({"family":"LEXEND"})).unwrap();
@@ -459,9 +489,8 @@ mod tests {
                 "Be Vietnam Pro",
                 "beta",
                 "Crimson Pro",
-                "IBM Plex Mono",
                 PLEX_SANS,
-                PLEX_SERIF,
+                "ibm plex serif",
                 "Lexend",
                 "Lora",
                 "Space Mono",
