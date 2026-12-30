@@ -44,6 +44,7 @@ impl DashboardPane {
             .whitespace_nowrap()
             .child(
                 div()
+                    .id("studio-status-version")
                     .role(Role::Label)
                     .aria_label(version.clone())
                     .text_color(muted_on_tint(cx))
