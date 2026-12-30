@@ -6,6 +6,15 @@ copying the full commit log.
 
 ## [Unreleased]
 
+### Changed
+
+- Studio Photos now scrolls continuously through a masonry gallery. The
+  default light and dark palettes use blue accents, and the six workspaces
+  share simpler navigation and controls.
+- Photo cleanup applies to eligible selected photos across the feed, not
+  just the current screen. A confirmation defaults to Cancel when eligible
+  selections are offscreen.
+
 ## [0.2.0]
 
 ### Added
@@ -40,15 +49,6 @@ copying the full commit log.
   keep icons, messages and dismiss controls aligned without shifting content.
 - First-row Photos hover borders remain visible. Filters use compact,
   text-scaled menus without shrinking their toolbar controls.
-
-### Changed
-
-- Studio Photos now scrolls continuously through a masonry gallery. The
-  default light and dark palettes use blue accents, and the six workspaces
-  share simpler navigation and controls.
-- Photo cleanup applies to eligible selected photos across the feed, not
-  just the current screen. A confirmation defaults to Cancel when eligible
-  selections are offscreen.
 
 ## [0.1.0]
 
