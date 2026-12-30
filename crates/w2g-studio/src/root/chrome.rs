@@ -8,9 +8,7 @@ use gpui_component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::toolbar::{Toolbar, ToolbarGroup};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{
-    ActiveTheme, Collapsible, ElementExt as _, Icon, IconName, Sizable as _, h_flex,
-};
+use gpui_component::{ActiveTheme, Collapsible, ElementExt as _, IconName, Sizable as _, h_flex};
 use std::sync::Arc;
 use w2g_studio_albums::AlbumsPane;
 use w2g_studio_core::assets::W2G_LOGO_PNG;
@@ -772,6 +770,8 @@ fn render_scaled_logo_inner(target_px: u32) -> Arc<gpui::RenderImage> {
 #[cfg(windows)]
 fn window_controls(cx: &App) -> impl IntoElement {
     use gpui::WindowControlArea::{Close, Min};
+    use gpui_component::Icon;
+
     let button = |id: &'static str, label, icon, area| {
         h_flex()
             .id(id)
