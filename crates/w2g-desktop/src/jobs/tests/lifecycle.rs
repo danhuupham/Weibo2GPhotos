@@ -410,3 +410,84 @@ fn old_job_outcome_json_retains_its_meaning_without_new_fields() {
     assert!(old.is_failure() && old.details.is_none());
     assert!(serde_json::to_value(old).unwrap().get("details").is_none());
 }
+
+#[test]
+fn update_refuses_a_lock_free_worker_without_requesting_its_stop() {
+    let dir = TempDir::new().unwrap();
+    let runner = make_test_runner(dir.path());
+    let slot = runner
+        .reserve_slot(
+            JobSlotTarget::Maint {
+                lane: MaintLane::CheckDb,
+                kind: JobKind::CheckDb,
+            },
+            true,
+        )
+        .unwrap();
+    // A reserved slot blocks the update even before its OS thread is published.
+    assert_eq!(
+        runner.reserve_update_restart().unwrap_err().kind,
+        BackendErrorKind::Conflict
+    );
+    let finish = start_held_fixture(&runner, slot, JobKind::CheckDb, JobPhase::CheckDb, || {
+        Ok("fixture completed".to_owned().into())
+    });
+    assert_eq!(
+        runner.reserve_update_restart().unwrap_err().kind,
+        BackendErrorKind::Conflict
+    );
+    assert!(!runner.snapshot_for_app_state().active_jobs[0].stop_requested);
+    finish.send(()).unwrap();
+    runner.drain_worker_blocking();
+    runner.reserve_update_restart().unwrap();
+    assert!(runner.scheduler_slots().sync.is_busy());
+    assert!(runner.scheduler_slots().trash.is_busy());
+    runner.cancel_update_restart();
+    assert!(!runner.scheduler_slots().sync.is_busy());
+}
+
+#[test]
+fn update_waits_for_the_worker_even_after_its_slot_has_disappeared() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = TempDir::new().unwrap();
+    let pause = Arc::new(AtomicBool::new(false));
+    let pause_at_finish = Arc::clone(&pause);
+    let (entered, waiting) = mpsc::channel();
+    let (resume, released) = mpsc::channel();
+    let released = Mutex::new(released);
+    let runner = make_test_runner_with_notify(
+        dir.path(),
+        Arc::new(move || {
+            // Final notification runs on the worker after its slot was cleared.
+            if pause_at_finish.swap(false, Ordering::AcqRel) {
+                entered.send(()).unwrap();
+                w2g_core::lock_mutex(&released)
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+            }
+        }),
+    );
+    let slot = runner
+        .reserve_slot(
+            JobSlotTarget::Maint {
+                lane: MaintLane::CheckDb,
+                kind: JobKind::CheckDb,
+            },
+            true,
+        )
+        .unwrap();
+    let finish = start_held_fixture(&runner, slot, JobKind::CheckDb, JobPhase::CheckDb, || {
+        Ok("synthetic worker completed".to_owned().into())
+    });
+    pause.store(true, Ordering::Release);
+    finish.send(()).unwrap();
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    let no_slots = runner.snapshot_for_app_state().active_jobs.is_empty();
+    let refused = runner.reserve_update_restart();
+    resume.send(()).unwrap();
+    runner.drain_worker_blocking();
+    assert!(no_slots);
+    assert_eq!(refused.unwrap_err().kind, BackendErrorKind::Conflict);
+    runner.reserve_update_restart().unwrap();
+}

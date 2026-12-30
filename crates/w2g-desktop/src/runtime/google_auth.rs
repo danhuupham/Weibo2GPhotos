@@ -11,7 +11,8 @@ use w2g_db::{DbError, ReadOnlyDb};
 use w2g_gphotos::auth::extract_gp_auth_email;
 use w2g_gphotos::embedded_auth::VerifiedGooglePhotosAuth;
 use w2g_platform::lock::{
-    GPHOTOS_MAINT_RESOURCE, ProcessLock, acquire_run_lock_for_db, resolve_gphotos_maint_lock_path,
+    GPHOTOS_MAINT_RESOURCE, ProcessLock, acquire_run_and_maint_locks,
+    resolve_gphotos_maint_lock_path,
 };
 
 /// Secret-free summary of the shared OS keyring entry for `GP_AUTH_DATA`.
@@ -77,14 +78,7 @@ pub fn acquire_google_auth_write_locks(
     db_path: &Path,
     app_home: &Path,
 ) -> Result<(ProcessLock, ProcessLock), String> {
-    let run_lock =
-        acquire_run_lock_for_db(db_path, app_home).map_err(|err| map_google_auth_lock_err(&err))?;
-    let mut maint_lock = ProcessLock::for_resource(
-        resolve_gphotos_maint_lock_path(app_home),
-        GPHOTOS_MAINT_RESOURCE,
-    );
-    maint_lock
-        .acquire()
+    let locks = acquire_run_and_maint_locks(db_path, app_home)
         .map_err(|err| map_google_auth_lock_err(&err))?;
     if crate::foreground::has_running_foreground_service(db_path) {
         return Err(
@@ -92,7 +86,7 @@ pub fn acquire_google_auth_write_locks(
                 .to_owned(),
         );
     }
-    Ok((run_lock, maint_lock))
+    Ok(locks)
 }
 
 fn inspect_local_google_photos_state(db_path: &Path) -> Result<bool, String> {

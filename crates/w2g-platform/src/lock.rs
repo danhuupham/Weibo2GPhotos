@@ -91,6 +91,21 @@ pub fn acquire_run_lock_for_db(db_path: &Path, app_home: &Path) -> Result<Proces
     Ok(lock)
 }
 
+/// Lock sync and Google Photos maintenance in the same order as paired mutations.
+/// Both guards stay in the caller's process; a contended second lock releases the first.
+pub fn acquire_run_and_maint_locks(
+    db_path: &Path,
+    app_home: &Path,
+) -> Result<(ProcessLock, ProcessLock), LockError> {
+    let run = acquire_run_lock_for_db(db_path, app_home)?;
+    let mut maint = ProcessLock::for_resource(
+        resolve_gphotos_maint_lock_path(app_home),
+        GPHOTOS_MAINT_RESOURCE,
+    );
+    maint.acquire()?;
+    Ok((run, maint))
+}
+
 #[cfg(windows)]
 fn lock_byte_mode(file: &File, exclusive: bool) -> io::Result<()> {
     let handle = file.as_raw_handle() as HANDLE;

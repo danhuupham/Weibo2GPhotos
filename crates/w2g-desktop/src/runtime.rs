@@ -8,6 +8,7 @@ mod google_auth;
 mod library;
 mod schedule;
 mod status;
+mod update_restart;
 
 use crate::auth_probe::AuthProbe;
 use crate::config_service::ConfigService;
@@ -38,6 +39,9 @@ pub use google_auth::{
     evaluate_google_account_decision, probe_google_auth_locks_busy,
 };
 pub use schedule::{build_schedule_dto, with_cleanup_scope};
+pub use update_restart::{
+    UpdateRestartReservation, UpdateWorkspaceLocks, acquire_update_workspace_locks,
+};
 
 pub type PreviewFaceFilter = (Arc<dyn FaceAnalyzer>, ScreeningConfig);
 
@@ -94,6 +98,7 @@ impl DesktopRuntime {
         expected: &w2g_core::config_profiles::ConfigDocument,
         draft: &w2g_core::config_profiles::ConfigDocument,
     ) -> Result<(), BackendError> {
+        let _work = self.inner.jobs.begin_inline_work()?;
         self.inner
             .config
             .save_library_settings(group, expected, draft)?;

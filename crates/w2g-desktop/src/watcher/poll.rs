@@ -381,6 +381,11 @@ impl LiveWatchLoop {
         interval_minutes: u32,
         allow_rechecks: bool,
     ) -> Duration {
+        // Polls can rotate credentials or persist Watch rechecks before reserving
+        // a sync slot. Do not start one during an update or interrupt one in flight.
+        let Ok(_work) = deps.jobs.begin_inline_work() else {
+            return DEFERRED_RETRY_DELAY;
+        };
         if let Err(delay) = self.prepare_watch_client(deps, session, interval_minutes) {
             return delay;
         }

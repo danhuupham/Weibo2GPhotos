@@ -115,13 +115,33 @@ releases can report the same version.
 
 ## Update an existing installation
 
-In Studio, open **Settings → Storage & diagnostics → Check for updates**. If
-a newer stable release is available, select **Download update**, choose a
-folder, then **Show downloaded package**. Studio checks the size and SHA-256
-against the official release metadata before saving the file. It does not
-install or execute the download, and it does not update silently. The offline
-demo makes no update requests. For an older app without this button or for a
-main-branch snapshot, download and verify the file manually as above.
+Open **Settings → Storage & diagnostics → Check for updates**. Checking never
+installs anything; the offline demo makes no update requests.
+
+On a supported Windows build, Studio can prepare a newer release, then lets you
+choose **Update & restart**. Save edits and finish active jobs first. Studio
+verifies both the installed EXE and the download against the official stable
+release assets. The replacement keeps the same executable path, launch settings
+and app home. Follow any Windows security prompt yourself. The updater never
+requests administrator privileges or replaces your database, settings or
+credentials. Run Studio normally, not as administrator.
+
+If Studio does not reopen, look beside the installed EXE for the newest
+`.w2g-update-…` folder. It holds the previous program (`previous.exe`) and a
+short outcome in `update-result.txt` after the attempt finishes. If startup
+was not confirmed, check whether the new Studio is already running before
+opening it again. Do not restore a previous program against a database that
+the newer app may already have opened; follow the
+[rollback guidance](design/storage-and-run-safety.md#rollback-to-a-previous-build).
+After verifying the new installation and retaining your backups, you can
+remove that update's recovery folder. Studio does not delete older backups.
+
+**Don't see that option?** The v0.2.0 release and earlier cannot install an
+update in place. Legacy Windows packages, Linux, developer builds and snapshots
+also use the manual path. Choose **Download update**, select a folder, then
+**Show downloaded package**. Studio verifies the size and SHA-256 before saving
+the file. For builds without that button, download and verify the file as above.
+Then:
 
 1. In **Settings → Storage & diagnostics**, note your existing app home and
    database path. If your old source build found a library relative to your

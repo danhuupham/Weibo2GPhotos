@@ -1,5 +1,5 @@
-//! Explicit, credential-free Studio updates. Only stage a verified portable package;
-//! never extract it, run it, or modify the current installation.
+//! Explicit, credential-free Studio updates from the official stable release channel.
+//! Manual downloads and verified in-place restart are distinct user actions.
 use crate::runtime::DesktopRuntime;
 use reqwest::StatusCode;
 use reqwest::blocking::Client;
@@ -8,9 +8,13 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod restart;
 #[cfg(test)]
 mod tests;
 mod transfer;
+pub use restart::PreparedUpdate;
+#[cfg(windows)]
+pub mod native;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const REPO: &str = "danhuupham/Weibo2GPhotos";
@@ -35,6 +39,10 @@ pub enum UpdateError {
     InternetZone,
     Destination,
     AlreadyExists,
+    ManualOnly,
+    ReleaseChanged,
+    Busy,
+    Handoff,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -50,12 +58,19 @@ pub struct Package {
     name: &'static str,
     size: u64,
     digest: [u8; 32],
+    // Never deserialized from release metadata. Only set after checking this running program.
+    restart_eligible: bool,
 }
 
 impl Package {
     #[must_use]
     pub fn tag(&self) -> &str {
         &self.tag
+    }
+
+    #[must_use]
+    pub fn supports_restart(&self) -> bool {
+        self.restart_eligible
     }
 
     fn url(&self) -> String {
@@ -118,13 +133,16 @@ impl DesktopRuntime {
             return Err(UpdateError::Demo);
         }
         let name = platform_asset()?;
-        let response = client()?
-            .get(LATEST)
-            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-            .timeout(Duration::from_secs(20))
-            .send()
-            .map_err(|_| UpdateError::Network)?;
-        read_metadata(response.status(), response, CURRENT_VERSION, name)
+        let http = client()?;
+        let response = get_metadata(&http, LATEST)?;
+        let check = read_metadata(response.status(), response, CURRENT_VERSION, name)?;
+        #[cfg(windows)]
+        if let UpdateCheck::Available(mut package) = check {
+            // Failure to establish installed provenance must not block the manual option.
+            package.restart_eligible = restart::verified_install(&http, &package).is_ok();
+            return Ok(UpdateCheck::Available(package));
+        }
+        Ok(check)
     }
 
     /// Download into a folder explicitly selected by the user; never overwrite an existing file.
@@ -138,6 +156,14 @@ impl DesktopRuntime {
         }
         transfer::stage(package, folder, || transfer::download(&client()?, package))
     }
+}
+
+fn get_metadata(http: &Client, url: &str) -> Result<reqwest::blocking::Response, UpdateError> {
+    http.get(url)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .map_err(|_| UpdateError::Network)
 }
 
 fn read_metadata(
@@ -154,6 +180,10 @@ fn read_metadata(
         StatusCode::OK => {}
         _ => return Err(UpdateError::Network),
     }
+    interpret(&bounded_body(reader)?, installed, name)
+}
+
+fn bounded_body(reader: impl Read) -> Result<Vec<u8>, UpdateError> {
     let mut body = Vec::new();
     reader
         .take(MAX_METADATA + 1)
@@ -162,7 +192,7 @@ fn read_metadata(
     if body.len() as u64 > MAX_METADATA {
         return Err(UpdateError::InvalidRelease);
     }
-    interpret(&body, installed, name)
+    Ok(body)
 }
 
 #[derive(Deserialize)]
@@ -216,7 +246,19 @@ fn interpret(
     {
         return Ok(UpdateCheck::Current);
     }
-    let mut matches = release.assets.into_iter().filter(|a| a.name == name);
+    Ok(UpdateCheck::Available(select_asset(
+        tag,
+        release.assets,
+        name,
+    )?))
+}
+
+fn select_asset(
+    tag: String,
+    assets: Vec<Asset>,
+    name: &'static str,
+) -> Result<Package, UpdateError> {
+    let mut matches = assets.into_iter().filter(|a| a.name == name);
     let asset = matches.next().ok_or(UpdateError::NoPackage)?;
     if matches.next().is_some()
         || asset.state != "uploaded"
@@ -238,10 +280,11 @@ fn interpret(
         *n = u8::from_str_radix(&text[2 * i..2 * i + 2], 16)
             .map_err(|_| UpdateError::Verification)?;
     }
-    Ok(UpdateCheck::Available(Package {
+    Ok(Package {
         tag,
         name,
         size: asset.size,
         digest,
-    }))
+        restart_eligible: false,
+    })
 }

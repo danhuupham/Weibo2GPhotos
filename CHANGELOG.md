@@ -6,6 +6,12 @@ copying the full commit log.
 
 ## [Unreleased]
 
+### Added
+
+- Eligible portable Windows installations can update and restart Studio in place,
+  keeping the same EXE path and library. Installation requires an explicit
+  confirmation; other distributions keep the verified manual download option.
+
 ## [0.2.0]
 
 ### Added
