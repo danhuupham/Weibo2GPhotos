@@ -1,7 +1,6 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{Context, Quad, TestAppContext, VisualTestContext, WindowAppearance, point};
-use gpui_component::ElementExt as _;
 
 use super::*;
 use crate::{
@@ -263,74 +262,6 @@ fn settled_reveal_closes_from_latest_height_without_clipping_focus(cx: &mut Test
     tick(cx, 500);
     assert_eq!(quads(cx).len(), 1);
     assert_eq!(quads(cx)[0].bounds.top().0, 0.);
-    assert_eq!(tick(cx, 500), 0);
-}
-
-#[gpui::test]
-fn rail_indicator_redirects_mid_flight_and_settles_with_zero_idle_frames(cx: &mut TestAppContext) {
-    let active = Rc::new(Cell::new(0));
-    let row_height = Rc::new(Cell::new(2_f32));
-    let cx = mount(cx, {
-        let slots = RailSlots::default();
-        let active = active.clone();
-        let row_height = row_height.clone();
-        move |_, app| {
-            let container = slots.clone();
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .w_48()
-                .on_prepaint(move |bounds, _, _| container.record_container(bounds))
-                .children((0..5).map(|ix| {
-                    let slots = slots.clone();
-                    div()
-                        .h(rems(row_height.get()))
-                        .on_prepaint(move |bounds, _, _| slots.record_item(ix, bounds))
-                }))
-                .child(RailIndicator::new(
-                    "rail",
-                    slots.clone(),
-                    active.get(),
-                    app.theme().primary,
-                ))
-                .into_any_element()
-        }
-    });
-    let start = quads(cx)[0];
-    let rem = cx.update(|window, _| f32::from(window.rem_size()) * window.scale_factor());
-    let y = |cx: &mut VisualTestContext| quads(cx)[0].bounds.origin.y.0;
-    assert_eq!(start.bounds.origin.y.0, 0.375 * rem);
-    assert_eq!(tick(cx, 600), 0);
-    active.set(4);
-    redraw(cx, false);
-    assert_eq!(
-        y(cx),
-        start.bounds.origin.y.0,
-        "no jump after a long idle period"
-    );
-    assert!(tick(cx, 85) > 0);
-    let midway = y(cx);
-    assert!(midway > 2.375 * rem && midway < 8.375 * rem);
-    active.set(1);
-    redraw(cx, false);
-    assert_eq!(y(cx), midway);
-    assert!(tick(cx, 8) > 0);
-    assert!(y(cx) > midway, "the redirected spring retains its velocity");
-    assert!(tick(cx, 550) > 0);
-    assert_eq!(y(cx), 2.375 * rem);
-    assert_eq!(tick(cx, 500), 0);
-    row_height.set(3.);
-    redraw(cx, false);
-    assert_eq!(y(cx), 3.375 * rem);
-    assert_eq!(tick(cx, 500), 0);
-    active.set(4);
-    redraw(cx, true);
-    assert_eq!(y(cx), 12.375 * rem);
-    assert_eq!(tick(cx, 500), 0);
-    active.set(5);
-    redraw(cx, false);
-    assert!(quads(cx).is_empty());
     assert_eq!(tick(cx, 500), 0);
 }
 

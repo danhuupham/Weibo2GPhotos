@@ -14,8 +14,8 @@ pub(super) struct Masonry {
     gap: Pixels,
 }
 
-fn aspect(photo: &PhotoItem) -> f32 {
-    match (photo.width, photo.height) {
+fn aspect(width: Option<i64>, height: Option<i64>) -> f32 {
+    match (width, height) {
         // Extremely thin strips still need room for a reachable selection control.
         (Some(w), Some(h)) if w > 0 && h > 0 => (w as f32 / h as f32).clamp(0.5, 2.),
         _ => 1.,
@@ -39,6 +39,19 @@ impl Masonry {
     /// Grow from the shortest end (or highest available start when scrolling back).
     /// Translate the retained tiles and scroll offset together when the origin moves.
     pub fn extend(&mut self, incoming: &[PhotoItem], before: bool, evict: usize) -> Pixels {
+        self.extend_ratios(
+            incoming.iter().map(|item| aspect(item.width, item.height)),
+            before,
+            evict,
+        )
+    }
+
+    fn extend_ratios(
+        &mut self,
+        incoming: impl DoubleEndedIterator<Item = f32>,
+        before: bool,
+        evict: usize,
+    ) -> Pixels {
         let step = self.width + self.gap;
         let mut ends = vec![None::<Pixels>; self.columns];
         for tile in &self.tiles {
@@ -53,14 +66,14 @@ impl Masonry {
             .into_iter()
             .map(Option::unwrap_or_default)
             .collect::<Vec<_>>();
-        let mut add = |photo: &PhotoItem| {
+        let mut add = |ratio: f32| {
             let col = if before {
                 (0..self.columns).max_by(|&a, &b| ends[a].cmp(&ends[b]))
             } else {
                 (0..self.columns).min_by(|&a, &b| ends[a].cmp(&ends[b]))
             }
             .expect("a gallery always has columns");
-            let height = (self.width / aspect(photo)).round();
+            let height = (self.width / ratio).round();
             let y = if before {
                 ends[col] - height - self.gap
             } else {
@@ -71,12 +84,12 @@ impl Masonry {
         };
         if before {
             self.tiles.truncate(self.tiles.len() - evict);
-            let mut previous = incoming.iter().rev().map(add).collect::<Vec<_>>();
+            let mut previous = incoming.rev().map(add).collect::<Vec<_>>();
             previous.reverse();
             self.tiles.splice(..0, previous);
         } else {
             self.tiles.drain(..evict);
-            self.tiles.extend(incoming.iter().map(&mut add));
+            self.tiles.extend(incoming.map(&mut add));
         }
         let origin = self.tiles.iter().map(Bounds::top).min().unwrap_or_default();
         self.height = px(0.);
@@ -98,5 +111,68 @@ impl PhotosPane {
             .filter(|(_, tile)| (start..end).contains(&tile.center().y))
             .map(|(photo, _)| photo_key(photo))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_and_extreme_dimensions_have_bounded_fallbacks() {
+        for (w, h, expected) in [
+            (None, Some(1), 1.),
+            (Some(0), None, 1.),
+            (Some(1), Some(-1), 1.),
+            (Some(100), Some(1), 2.),
+            (Some(1), Some(100), 0.5),
+            (Some(3), Some(4), 0.75),
+        ] {
+            assert_eq!(aspect(w, h), expected);
+        }
+    }
+
+    #[test]
+    fn bidirectional_eviction_keeps_retained_tiles_fixed_on_screen() {
+        let mut layout = Masonry {
+            columns: 3,
+            width: px(180.),
+            gap: px(4.),
+            ..Masonry::default()
+        };
+        let batch = [2., 0.5, 0.75, 1.5, 1., 2.];
+        let initial = layout.extend_ratios(batch.repeat(4).into_iter(), false, 0);
+        assert_eq!(initial, px(0.));
+        for before in [false, false, true, true] {
+            let old = layout.tiles.clone();
+            let origin = layout.extend_ratios(batch.into_iter(), before, batch.len());
+            let retained = if before { &old[..18] } else { &old[6..] };
+            let now = if before {
+                &layout.tiles[6..]
+            } else {
+                &layout.tiles[..18]
+            };
+            for (previous, current) in retained.iter().zip(now) {
+                // GPUI adds the negative scroll offset; shifting it by origin preserves the pixels.
+                assert_eq!(current.top() + origin, previous.top());
+                assert_eq!(current.left(), previous.left());
+                assert_eq!(current.size, previous.size);
+            }
+            assert_eq!(layout.tiles.len(), 24);
+            assert_eq!(layout.tiles.iter().map(Bounds::top).min(), Some(px(0.)));
+            assert_eq!(
+                layout.tiles.iter().map(Bounds::bottom).max(),
+                Some(layout.height)
+            );
+            for (i, tile) in layout.tiles.iter().enumerate() {
+                assert_eq!(tile.size.width, px(180.));
+                assert!((px(90.)..=px(360.)).contains(&tile.size.height));
+                assert!(layout.tiles[..i].iter().all(|other| {
+                    tile.left() != other.left()
+                        || tile.bottom() + px(4.) <= other.top()
+                        || other.bottom() + px(4.) <= tile.top()
+                }));
+            }
+        }
     }
 }

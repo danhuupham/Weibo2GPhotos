@@ -234,6 +234,14 @@ fn demo_sync_button_reports_the_offline_boundary(cx: &mut gpui::TestAppContext) 
         assert_eq!(pane.overview.as_ref().unwrap().summary.photos_total, 500);
     });
     // A toast cannot intercept the Activity toolbar control or its modal.
+    let activity = cx.debug_bounds("open-activity").unwrap();
+    let receipt = cx.debug_bounds("studio-notice-sync").unwrap();
+    let toolbar = cx.debug_bounds("studio-toolbar").unwrap();
+    assert!(
+        receipt.top() >= toolbar.bottom(),
+        "entering receipt {receipt:?} overlaps toolbar {toolbar:?}"
+    );
+    assert!(!receipt.contains(&activity.center()));
     click_notice_test_control(cx, "open-activity");
     assert!(studio.read_with(cx, |studio, _| studio.activity_open));
     assert!(cx.debug_bounds("studio-notice-sync").is_none());
@@ -253,6 +261,70 @@ fn demo_sync_button_reports_the_offline_boundary(cx: &mut gpui::TestAppContext) 
         "dismissal must not reflow the toolbar or page"
     );
     assert!(runtime.app_state_sync().active_job.is_none());
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
+#[gpui::test]
+fn entering_and_leaving_sync_receipt_never_covers_wrapped_toolbar(cx: &mut gpui::TestAppContext) {
+    use w2g_studio_core::{
+        locale::lock_component_locale_for_test,
+        notices::{NoticeEvent, NoticeLevel, NoticeSource},
+        preferences::{FontCatalog, Language, Style},
+    };
+
+    let _locale = lock_component_locale_for_test();
+    let (_home, studio, pane, cx) =
+        studio_loader_fixture(cx, gpui::size(px(640.), px(480.))).unwrap();
+    cx.update(|window, app| {
+        let mut style = Style::current(app);
+        style.language = Language::Vi;
+        style.size = 18;
+        style.reduce_motion = false;
+        style.font = FontCatalog::get(app)
+            .choices()
+            .find(|font| font.family() == "Space Mono")
+            .unwrap();
+        theme::update(app, style, window.appearance());
+        app.refresh_windows();
+    });
+    pane.update(cx, |pane, cx| {
+        pane.app = Some(hydrated_loader_app());
+        cx.notify();
+        cx.emit(NoticeEvent::Show(
+            NoticeSource::Sync,
+            NoticeLevel::Success,
+            "Synthetic receipt".into(),
+        ));
+    });
+    cx.run_until_parked();
+    let toolbar = cx.debug_bounds("studio-toolbar").unwrap();
+    assert!(
+        toolbar.size.height > px(72.),
+        "must exercise wrapped toolbar: {toolbar:?}"
+    );
+    let controls = ["open-activity", ALL_ALBUMS_SYNC_LABEL].map(|id| cx.debug_bounds(id).unwrap());
+    let clear = |cx: &mut gpui::VisualTestContext, entering: bool| {
+        if let Some(receipt) = cx.debug_bounds("studio-notice-sync") {
+            assert!(
+                receipt.top() >= toolbar.bottom(),
+                "{receipt:?} covers {toolbar:?}"
+            );
+            assert!(controls.iter().all(|target| !receipt.intersects(target)));
+        } else {
+            assert!(!entering, "receipt must be mounted during entry");
+        }
+    };
+    for ms in [0, 80, 200, 180] {
+        crate::advance_motion(cx, ms);
+        clear(cx, true);
+    }
+    click_notice_test_control(cx, "dismiss-studio-notice-sync");
+    for ms in [0, 60, 100] {
+        crate::advance_motion(cx, ms);
+        clear(cx, false);
+    }
+    click_notice_test_control(cx, "open-activity");
+    assert!(studio.read_with(cx, |studio, _| studio.activity_open));
 }
 
 #[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]

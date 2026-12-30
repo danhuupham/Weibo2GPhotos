@@ -164,9 +164,11 @@ fn dispatch_latest_note_match(
     )?;
     click_cleanup_control(cx, tr("Trash"))?;
     pane.read_with(cx, |pane, _| {
-        assert!(pane.busy && !pane.dialog_is_open());
-        assert_eq!(pane.selection.page_counts(pane.page_items()), (1, 1));
+        assert!(!pane.busy && pane.dialog_is_open());
+        assert_eq!(pane.selection.targets(PhotoActionKind::Trash).count(), 2);
     });
+    click_cleanup_control(cx, "photos-cleanup-confirm")?;
+    assert!(pane.read_with(cx, |pane, _| pane.busy && !pane.dialog_is_open()));
     settle.try_send(())?;
     cx.run_until_parked();
     assert!(!pane.read_with(cx, |pane, _| pane.busy));

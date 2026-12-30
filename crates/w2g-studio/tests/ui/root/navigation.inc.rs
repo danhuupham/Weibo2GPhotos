@@ -164,9 +164,11 @@ fn keyboard_navigation_mounts_each_workspace_and_controls_the_launcher(cx: &mut 
             let row = cx
                 .debug_bounds("album-roster-row-0")
                 .expect("paint the configured album row");
+            let list = cx.debug_bounds("album-roster-list").expect("roster list");
+            assert!(row.left() >= list.left() && row.right() <= list.right());
             assert!(
-                row.size.width >= px(200.),
-                "album row did not fill the roster"
+                list.size.width - row.size.width <= px(32.),
+                "row {row:?} should fill the inset roster list {list:?}"
             );
         }
     }

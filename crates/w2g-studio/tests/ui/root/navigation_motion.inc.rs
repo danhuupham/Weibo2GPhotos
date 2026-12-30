@@ -160,24 +160,19 @@ fn workspace_motion_keeps_chrome_stable_across_presets_and_languages(cx: &mut Te
     }
 }
 
-fn rail_center(cx: &mut gpui::VisualTestContext, selector: &'static str) -> gpui::ScaledPixels {
-    let left = cx.debug_bounds(selector).unwrap().left();
+fn assert_active_rail_pill(cx: &mut gpui::VisualTestContext, shortcut: &'static str) {
+    let row = cx.debug_bounds(shortcut).expect("workspace shortcut");
     cx.update(|window, app| {
-        let rem = window.rem_size();
-        let scale = window.scale_factor();
-        window
-            .painted_quads()
-            .into_iter()
-            .find(|quad| {
-                quad.background.as_solid() == Some(app.theme().primary)
-                    && quad.bounds.left() == (left + rem * 0.125).scale(scale)
-                    && quad.bounds.size.width == (rem * 0.1875).scale(scale)
-            })
-            .expect("painted rail accent")
-            .bounds
-            .center()
-            .y
-    })
+        let point = row.center().scale(window.scale_factor());
+        assert!(
+            window.painted_quads().iter().any(|quad| {
+                quad.background.as_solid() == Some(app.theme().sidebar_accent)
+                    && quad.bounds.contains(&point)
+                    && quad.content_mask.bounds.contains(&point)
+            }),
+            "missing active pill for {shortcut}"
+        );
+    });
 }
 
 #[gpui::test]
@@ -192,7 +187,6 @@ fn workspace_motion_tracks_all_six_destinations_then_stops(cx: &mut TestAppConte
     let rest = cx.debug_bounds("studio-active-pane").unwrap();
     let distance = cx.update(|window, _| window.rem_size() * 0.5);
     for (key, destination, shortcut) in WORKSPACE_VISITS {
-        let from = rail_center(cx, "studio-rail");
         cx.simulate_keystrokes(key);
         cx.run_until_parked();
         assert_eq!(studio.read_with(cx, |s, _| s.page), destination);
@@ -205,9 +199,9 @@ fn workspace_motion_tracks_all_six_destinations_then_stops(cx: &mut TestAppConte
             distance
         };
         assert_eq!(cx.debug_bounds("studio-active-pane"), Some(entry));
-        assert_eq!(rail_center(cx, "studio-rail"), from);
+        assert_active_rail_pill(cx, shortcut);
         assert!(advance_motion(cx, 45) > 0);
-        let moving = rail_center(cx, "studio-rail");
+        assert_active_rail_pill(cx, shortcut);
         let midway = cue_alpha(cx);
         assert!(midway > 0. && midway < start);
         let pane = cx.debug_bounds("studio-active-pane").unwrap();
@@ -221,19 +215,13 @@ fn workspace_motion_tracks_all_six_destinations_then_stops(cx: &mut TestAppConte
         assert!(cx.debug_bounds("workspace-nav-cue").is_none());
         assert_eq!(cx.debug_bounds("studio-active-pane"), Some(rest));
         advance_motion(cx, 1000);
-        let target = rail_center(cx, "studio-rail");
-        assert!(moving > from.min(target) && moving < from.max(target));
-        let shortcut = cx.debug_bounds(shortcut).unwrap();
-        assert_eq!(
-            target,
-            cx.update(|window, _| shortcut.center().y.scale(window.scale_factor()))
-        );
+        assert_active_rail_pill(cx, shortcut);
         assert_motion_idle(cx);
     }
 }
 
 #[gpui::test]
-fn settings_motion_glides_to_the_active_section_without_delaying_its_fill(cx: &mut TestAppContext) {
+fn settings_sidebar_marks_the_new_section_immediately_and_remains_idle(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let runtime = fixture_runtime(home.path());
     let (_, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
@@ -241,16 +229,14 @@ fn settings_motion_glides_to_the_active_section_without_delaying_its_fill(cx: &m
     cx.simulate_keystrokes("6");
     cx.run_until_parked();
     advance_motion(cx, 600);
-    let rail = |cx: &mut gpui::VisualTestContext| rail_center(cx, "settings-form-viewport");
-    let start = rail(cx);
+    let start = active_settings_sidebar_item_bounds(cx).expect("initial active Kit row");
     super::settings::select_page(cx, Section::Schedule);
     let active = active_settings_sidebar_item_bounds(cx).expect("active Kit sidebar fill");
-    assert_eq!(rail(cx), start);
-    assert!(advance_motion(cx, 45) > 0);
+    assert!(active.center().y > start.center().y);
+    advance_motion(cx, 45);
     assert_eq!(active_settings_sidebar_item_bounds(cx), Some(active));
-    assert!(rail(cx) > start && rail(cx) < active.center().y);
     advance_motion(cx, 600);
-    assert!((rail(cx).0 - active.center().y.0).abs() <= 1.);
+    assert_eq!(active_settings_sidebar_item_bounds(cx), Some(active));
     assert_motion_idle(cx);
 }
 
@@ -339,11 +325,7 @@ fn initial_platform_reduce_motion_overrides_saved_off_for_all_workspaces(cx: &mu
         assert_eq!(cx.debug_bounds("studio-active-pane"), Some(pane));
         assert!(cx.debug_bounds("workspace-nav-cue").is_none());
         assert_eq!(cue_alpha(cx), 0.);
-        let row = cx.debug_bounds(shortcut).unwrap();
-        assert_eq!(
-            rail_center(cx, "studio-rail"),
-            cx.update(|window, _| row.center().y.scale(window.scale_factor()))
-        );
+        assert_active_rail_pill(cx, shortcut);
         // Deliver first-layout work (gallery measurement and Kit tab stops) at t=0.
         advance_motion(cx, 0);
         let before = wakes.get();
@@ -413,6 +395,16 @@ fn gallery_selection_scroll_and_io_stay_stable_during_navigation_and_overlays(
         ..Default::default()
     });
     cx.run_until_parked();
+    // The initial wheel scroll can request an adjacent masonry batch. Deliver
+    // its deferred layout/IO at the same clock instant before measuring motion;
+    // a real window has this frame loop even before opening an overlay.
+    for _ in 0..4 {
+        advance_motion(cx, 0);
+    }
+    assert!(photos.read_with(cx, |p, _| {
+        let page = p.page.as_ref().unwrap();
+        page.items.len() as i64 > page.per_page
+    }));
     let state = |cx: &mut gpui::VisualTestContext| {
         photos.read_with(cx, |p, _| {
             (

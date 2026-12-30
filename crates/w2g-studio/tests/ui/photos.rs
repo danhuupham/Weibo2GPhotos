@@ -6,7 +6,6 @@ use gpui::{Entity, RenderImage, SharedString, TestAppContext, VisualTestContext,
 use w2g_db::queries::{PhotoDetail, PhotoItem, PhotosPage};
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_studio_core::{
-    input::content_viewport,
     locale,
     notices::{NoticeEvent, NoticeLevel, NoticeSource},
     preferences::{Language, Style},
@@ -110,10 +109,7 @@ fn note_search_status(
             .map(str::to_owned)
             .ok_or_else(|| format!("Photos Status node {id} has no accessible label"))
     };
-    let labels = [
-        read_label("photos-state")?,
-        read_label("photos-page-summary")?,
-    ];
+    let labels = [read_label("photos-state")?, read_label("photos-summary")?];
     let pending = labels[0] == "Loading photos";
     let square = cx.debug_bounds("photos-loading-square");
     if pending != square.is_some() || pending != cx.debug_bounds("photos-pending-summary").is_some()
@@ -146,3 +142,5 @@ include!("photos/motion.inc.rs");
 include!("photos/restore_notice.inc.rs");
 
 mod scope_picker_tests;
+
+include!("photos/feed_anchor.inc.rs");

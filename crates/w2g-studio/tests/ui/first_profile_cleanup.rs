@@ -169,35 +169,41 @@ fn archive_and_trash(
     for action in [tr("Archive"), tr("Trash")] {
         click(cx, action)?;
         require(
-            pane.read_with(cx, |pane, _| !pane.busy && !pane.loading),
-            "blocked cleanup must settle",
+            cx.update(gpui_component::WindowExt::has_active_dialog)
+                && pane.read_with(cx, |pane, _| !pane.busy),
+            "review both aliases before sending a remote mutation",
         )?;
+        click(cx, "photos-cleanup-cancel")?;
         assert_stable_focus(pane, cx);
         assert_alias_selection(pane, cx, "uploaded");
         remote.assert_mutations(&[]);
         require_equal(&w2g_db::db_version_token(&db.db_path), &before)?;
-        assert_receipt(
-            cx,
-            Language::En,
-            &format!("Shared with unselected tracked photos in: {PEER}."),
-        )?;
-        click(cx, "dismiss-studio-notice-photos")?;
-        require(
-            cx.debug_bounds("studio-notice-photos").is_none(),
-            "the next action must produce its own receipt",
-        )?;
     }
 
-    click(cx, "photos-album")?;
-    click(cx, "photos-picker-all")?;
+    // Rebinding an owner under the open prompt must never retarget the action.
+    click(cx, tr("Trash"))?;
+    let original = db.albums.get_album_id(PEER)?.ok_or("fixture destination")?;
+    db.albums.set_album_id(PEER, "changed-during-review")?;
+    click(cx, "photos-cleanup-confirm")?;
+    assert_alias_selection(pane, cx, "uploaded");
+    remote.assert_mutations(&[]);
+    assert_receipt(
+        cx,
+        Language::En,
+        "Photos, linked albums, or destinations changed.",
+    )?;
+    db.albums.set_album_id(PEER, &original)?;
+    let before = w2g_db::db_version_token(&db.db_path);
+
     assert_alias_selection(pane, cx, "uploaded");
     let (release, gate) = async_channel::bounded(1);
     pane.update(cx, |pane, _| pane.action_gate = Some(gate));
     click(cx, tr("Archive"))?;
+    click(cx, "photos-cleanup-confirm")?;
     require(
         pane.read_with(cx, |pane, _| pane.busy)
             && !cx.update(gpui_component::WindowExt::has_active_dialog),
-        "Archive starts immediately without a dialog",
+        "explicit confirmation sends a single Archive worker",
     )?;
     assert_alias_selection(pane, cx, "uploaded");
     assert_stable_focus(pane, cx);
@@ -234,8 +240,14 @@ fn archive_and_trash(
     rows.assert_state(db, "uploaded", Some(MANUAL_ARCHIVE_NOTE))?;
     assert_receipt(cx, Language::En, "Archive: 2 applied, 0 skipped, 0 failed")?;
 
+    click(cx, "photos-album")?;
+    click(cx, "photos-picker-all")?;
     select_aliases(pane, cx, "uploaded")?;
+    // There may no longer be an album binding for an otherwise recoverable legacy row.
+    let bound = db.albums.get_album_id(PEER)?.ok_or("fixture destination")?;
+    db.albums.set_album_id(PEER, "")?;
     unarchive_with_immediate_navigation(studio, pane, cx)?;
+    db.albums.set_album_id(PEER, &bound)?;
     assert_completed(pane, cx);
     remote.assert_mutations(&[Archive, Unarchive]);
     rows.assert_state(db, "uploaded", None)?;
@@ -358,6 +370,9 @@ fn recover_from_activity(
         "Trash view contains exactly the two trashed aliases",
     )?;
     select_aliases(pane, cx, "trashed")?;
+    // Both visible rows can be restored even with an unbound legacy owner.
+    let bound = db.albums.get_album_id(PEER)?.ok_or("fixture destination")?;
+    db.albums.set_album_id(PEER, "")?;
     let before = w2g_db::db_version_token(&db.db_path);
     click(cx, "Restore")?;
     require(
@@ -377,6 +392,16 @@ fn recover_from_activity(
         &format!("No restore request was confirmed. 0 skipped, 2 failed. • {RESTORE_FAILURE}"),
     )?;
 
+    // Retry that identical unbound pair with one selected alias now hidden.
+    // Visibility must change the consent requirement, not eligible identities.
+    click(cx, "photos-album")?;
+    click(cx, "photos-picker-choice-Aster Vale")?;
+    require(
+        pane.read_with(cx, |pane, _| {
+            matches!(pane.page_items(), [item] if item.uid == SOURCE && item.pid == FIRST_PHOTO)
+        }),
+        "the recovery filter hides one selected legacy alias",
+    )?;
     // Retry the same retained rows at compact width in Vietnamese, using
     // the real localized control rather than directly invoking the action.
     cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(900.)));
@@ -388,6 +413,13 @@ fn recover_from_activity(
     cx.run_until_parked();
     assert_alias_selection(pane, cx, "trashed");
     click(cx, tr("Restore"))?;
+    require(
+        cx.update(gpui_component::WindowExt::has_active_dialog),
+        "a hidden unbound Restore target needs the same explicit consent",
+    )?;
+    remote.assert_mutations(&expected);
+    click(cx, "photos-cleanup-confirm")?;
+    db.albums.set_album_id(PEER, &bound)?;
     assert_completed(pane, cx);
     expected.push(Restore);
     remote.assert_mutations(&expected);

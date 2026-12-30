@@ -156,6 +156,7 @@ impl PhotosPane {
         let compact = available_rem < 70.;
         let generation = self.workspace_generation;
         let query = self.query_id;
+        let selection_revision = self.selection.revision;
         let mut controls = h_flex()
             .flex_none()
             .gap_1()
@@ -170,10 +171,7 @@ impl PhotosPane {
             if !cleanup && eligible == 0 {
                 continue;
             }
-            let enabled = !self.busy
-                && !self.selection.selected.is_empty()
-                && !self.results_loading(cx)
-                && eligible > 0;
+            let enabled = self.selection_action_ready(cx) && eligible > 0;
             let text = tr(kind.display_label());
             let label = format!("{text} ({eligible})");
             let opener = window
@@ -208,8 +206,8 @@ impl PhotosPane {
                         el.on_click(cx.listener(move |this, _, window, cx| {
                             if this.accepts_rendered_action(generation, window, cx)
                                 && this.query_id == query
-                                && !this.busy
-                                && !this.results_loading(cx)
+                                && this.selection.revision == selection_revision
+                                && this.selection_action_ready(cx)
                             {
                                 opener.focus(window, cx);
                                 this.request_action(kind, window, cx);

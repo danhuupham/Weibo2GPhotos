@@ -192,20 +192,27 @@ fn dashboard_strip_reflows_at_large_text_without_losing_counts(cx: &mut gpui::Te
             let tree = window.debug_a11y_tree_json().unwrap();
             assert!(tree.contains("1,624,105") && tree.contains("6.12 TB"));
             let quads = window.painted_quads();
+            let scale = window.scale_factor();
+            // GPUI splits an opaque plain border into filled strips before it
+            // enters the scene. Inspect the actual 1px separator pixels.
+            let rules = quads
+                .iter()
+                .filter(|q| {
+                    q.background.as_solid() == Some(app.theme().border)
+                        && q.bounds.size.width == px(1.).scale(scale)
+                })
+                .map(|q| q.bounds)
+                .collect::<Vec<_>>();
             for metric in &metrics[1..columns] {
-                let left = metric.left().scale(window.scale_factor());
+                let metric = metric.scale(scale);
                 assert!(
-                    quads.iter().any(|quad| {
-                        quad.bounds.left() == left
-                            && quad.border_color == app.theme().border
-                            && quad.border_widths.left.0 > 0.
+                    rules.iter().any(|rule| {
+                        (rule.left().0 - metric.left().0).abs() <= 1.
+                            && rule.top() > metric.top()
+                            && rule.bottom() < metric.bottom()
+                            && rule.size.height.0 > metric.size.height.0 * 0.65
                     }),
-                    "missing separator at {left:?} in {metrics:?}; rules: {:?}",
-                    quads
-                        .iter()
-                        .filter(|q| q.border_widths.left.0 > 0.)
-                        .map(|q| q.bounds)
-                        .collect::<Vec<_>>()
+                    "missing separator in {metric:?}; painted rules: {rules:?}"
                 );
             }
         });

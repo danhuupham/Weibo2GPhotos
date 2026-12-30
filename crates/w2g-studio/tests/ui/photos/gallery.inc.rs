@@ -30,10 +30,10 @@ fn populate_grid(
         .collect();
     pane.page = Some(PhotosPage {
         items,
-        total: per_page * 3,
+        total: per_page,
         page: 1,
         per_page,
-        pages: 3,
+        pages: 1,
     });
     Ok(())
 }
@@ -135,7 +135,7 @@ fn studio_photo_grid_preserves_aspects_and_first_row_actions(cx: &mut TestAppCon
         let select = bounds("photos-select-2");
         let body = bounds("photos-body");
         let gallery = bounds("photos-gallery");
-        let footer = bounds("photos-pagination");
+        let footer = bounds("photos-footer");
         let (actual_viewport, scale) =
             cx.update(|window, _| (window.viewport_size(), window.scale_factor()));
         assert_eq!(actual_viewport, size(px(width), px(height)));
@@ -148,7 +148,7 @@ fn studio_photo_grid_preserves_aspects_and_first_row_actions(cx: &mut TestAppCon
                 (tile.size.width - tile.size.height * ratio).abs() <= px(2.),
                 "{width}×{height}: {tile:?}"
             );
-            assert_eq!(tile.size.height, first.size.height);
+            assert_eq!(tile.size.width, first.size.width);
         }
         assert_eq!(middle.left() - first.right(), px(4.));
         assert_eq!(last.left() - middle.right(), px(4.));
@@ -387,7 +387,7 @@ fn assert_score_text_fits(
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn photos_gallery_fills_viewport_height_without_bottom_void(cx: &mut TestAppContext) {
+fn masonry_scroll_viewport_and_selection_bar_do_not_displace_each_other(cx: &mut TestAppContext) {
     use gpui::{px, size};
 
     let temp = tempfile::tempdir().unwrap();
@@ -434,96 +434,24 @@ fn photos_gallery_fills_viewport_height_without_bottom_void(cx: &mut TestAppCont
         settle_gallery_layout(cx);
         let body = cx.debug_bounds("photos-body").expect("photos body");
         let gallery = cx.debug_bounds("photos-gallery").expect("photos gallery");
-        let last_tile = cx
-            .debug_bounds("photos-tile-last")
-            .expect("last photo tile");
-        let (_, _, _, compact) = gallery_metrics(width, height, 16.);
-        let container_bottom = if compact {
-            body.bottom()
-        } else {
-            gallery.bottom()
-        };
-        let slack = container_bottom - last_tile.bottom();
-        if compact {
-            assert!(
-                slack <= px(12.),
-                "{width}x{height}: gallery {gallery:?}, body {body:?}, last_tile {last_tile:?}, slack {slack:?} (per_page={count})"
-            );
-            pane.update(cx, |pane, cx| {
-                pane.body_scroll.scroll_to_bottom();
-                cx.notify();
-            });
-            settle_gallery_layout(cx);
-            let last = cx.debug_bounds("photos-tile-last").unwrap();
-            cx.simulate_click(
-                last.center(),
-                gpui::Modifiers {
-                    control: true,
-                    ..Default::default()
-                },
-            );
-        } else {
-            assert!(
-                last_tile.bottom() <= gallery.bottom(),
-                "{width}x{height}: last tile {last_tile:?} overflows gallery {gallery:?} (per_page={count})"
-            );
-            assert!(
-                slack <= gallery.size.height * 0.25,
-                "{width}x{height}: gallery {gallery:?}, last_tile {last_tile:?}, slack {slack:?} (per_page={count})"
-            );
-            let viewport_height = cx.update(|window, _| content_viewport(window).height);
-            pane.read_with(cx, |pane, _| {
-                assert_eq!(
-                    pane.wide_gallery_chrome
-                        .map(|chrome| viewport_height - chrome),
-                    Some(gallery.size.height),
-                    "{width}x{height}: fit the rendered gallery instead of estimated chrome"
-                );
-                assert_eq!(
-                    pane.query_id, query,
-                    "fitting chrome must not query another page"
-                );
-                assert_eq!(pane.page_items().len(), count);
-                assert_eq!(
-                    pane.gallery_scroll.max_offset().y,
-                    px(0.),
-                    "{width}x{height}: wide gallery should fit without vertical scroll"
-                );
-            });
-            click_cleanup_control(cx, "photos-select-0").expect("select a photo");
-        }
+        assert_eq!(body, gallery, "the gallery is the single scroll viewport");
+        let first = cx.debug_bounds("photos-media-0").unwrap();
+        let select = cx.debug_bounds("photos-select-0").unwrap();
+        assert_eq!(select.intersect(&gallery), select);
+        click_cleanup_control(cx, "photos-select-0").unwrap();
         settle_gallery_layout(cx);
-        let container = if compact {
-            "photos-body"
-        } else {
-            "photos-gallery"
-        };
-        let visible = cx.debug_bounds(container).unwrap();
-        let selected_last = cx.debug_bounds("photos-tile-last").unwrap();
-        if !compact {
-            assert_eq!(
-                selected_last, last_tile,
-                "selection resized the grid at {width}x{height}"
-            );
-        }
         let actions = cx.debug_bounds("photos-selection-actions").unwrap();
-        assert!(
-            selected_last.bottom() <= visible.bottom() && visible.bottom() <= actions.top(),
-            "{width}x{height}: last tile {selected_last:?} clipped by selection in {visible:?}"
-        );
+        assert!(gallery.bottom() <= actions.top());
+        assert_eq!(cx.debug_bounds("photos-gallery"), Some(gallery));
+        assert_eq!(cx.debug_bounds("photos-media-0"), Some(first));
         pane.read_with(cx, |pane, _| {
-            if !compact {
-                assert_eq!(pane.gallery_scroll.max_offset().y, px(0.));
-            }
-            assert_eq!(pane.query_id, query);
+            assert_eq!(pane.query_id, query, "selection doesn't refetch the feed");
             assert_eq!(pane.page_items().len(), count);
             assert_eq!(pane.selection.selected.len(), 1);
         });
-        click_cleanup_control(cx, "photos-clear").expect("clear selection");
+        click_cleanup_control(cx, "photos-clear").unwrap();
         settle_gallery_layout(cx);
-        if !compact {
-            assert_eq!(cx.debug_bounds("photos-tile-last"), Some(last_tile));
-        }
+        assert_eq!(cx.debug_bounds("photos-gallery"), Some(gallery));
     }
     check_photo_notice(cx, &pane, &fixture);
     assert!(
@@ -534,7 +462,7 @@ fn photos_gallery_fills_viewport_height_without_bottom_void(cx: &mut TestAppCont
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn selection_keeps_summary_and_pager_on_one_fixed_row(cx: &mut TestAppContext) {
+fn selection_keeps_summary_and_retry_on_one_fixed_row(cx: &mut TestAppContext) {
     let _locale = locale::lock_component_locale_for_test();
     let temp = tempfile::tempdir().unwrap();
     let db_path = temp.path().join("empty.sqlite3");
@@ -579,8 +507,6 @@ fn selection_keeps_summary_and_pager_on_one_fixed_row(cx: &mut TestAppContext) {
         let query = pane.update(cx, |pane, cx| {
             populate_grid(pane, &fixture).unwrap();
             let page = pane.page.as_mut().unwrap();
-            page.pages = 20;
-            page.total = page.per_page * page.pages;
             page.items[1].face_box_norm = Some((0.4, 0.7, 0.2, 0.2));
             pane.thumbnails
                 .insert(photo_key(&page.items[0]), Err("offline".into()));
@@ -589,50 +515,31 @@ fn selection_keeps_summary_and_pager_on_one_fixed_row(cx: &mut TestAppContext) {
         });
         settle_gallery_layout(cx);
         let tile = cx.debug_bounds("photos-media-0").unwrap();
-        let footer = cx.debug_bounds("photos-pagination").unwrap();
-        let go = cx.debug_bounds("photos-page-go").unwrap();
-        click_cleanup_control(cx, "photos-select-page").unwrap();
+        let footer = cx.debug_bounds("photos-footer").unwrap();
+        click_cleanup_control(cx, "photos-select-0").unwrap();
         settle_gallery_layout(cx);
-        let [body, strip, summary, retry, pager, status] = [
+        let [body, strip, summary, retry, status] = [
             "photos-body",
             "photos-selection-bar",
-            "photos-page-summary",
+            "photos-summary",
             "photos-retry",
-            "photos-pager",
             "studio-status-bar",
         ]
         .map(|id| cx.debug_bounds(id).unwrap());
-        assert_eq!(cx.debug_bounds("photos-pagination"), Some(footer));
-        assert_eq!(cx.debug_bounds("photos-page-go"), Some(go));
+        assert_eq!(cx.debug_bounds("photos-footer"), Some(footer));
         assert_eq!(cx.debug_bounds("photos-media-0"), Some(tile));
-        assert!(body.bottom() <= strip.top());
-        assert_eq!(footer.intersect(&strip), strip);
-        assert!(strip.right() <= summary.left());
-        assert!(footer.bottom() < status.top());
-        assert!(summary.size.width > px(0.) && summary.right() <= retry.left());
-        assert!(retry.right() <= pager.left());
-        assert_eq!(pager.right(), footer.right());
-        for control in [summary, retry, pager, go] {
+        assert!(body.bottom() <= strip.top() && footer.bottom() < status.top());
+        assert!(strip.right() <= summary.left() && summary.right() <= retry.left());
+        for control in [strip, summary, retry] {
             assert_eq!(footer.intersect(&control), control, "{width}×{height}");
-            assert!(control.top() <= go.center().y && control.bottom() >= go.center().y);
         }
         let actions = cx.debug_bounds("photos-selection-actions").unwrap();
         assert_eq!(strip.intersect(&actions), actions);
-        if width >= 1280. {
-            let gallery = cx.debug_bounds("photos-gallery").unwrap();
-            let last = cx.debug_bounds("photos-tile-last").unwrap();
-            assert_eq!(gallery.intersect(&last), last);
-            assert!(gallery.bottom() <= body.bottom());
-            assert_eq!(
-                pane.read_with(cx, |pane, _| pane.gallery_scroll.max_offset().y),
-                px(0.)
-            );
-        }
         pane.read_with(cx, |pane, _| {
             assert_eq!(pane.query_id, query);
-            assert_eq!(pane.selection.selected.len(), pane.page_items().len());
+            assert_eq!(pane.selection.selected.len(), 1);
         });
-        // Mixed selections show all four commands and both page scopes.
+        // The same footer also fits actions for a selected photo outside this batch.
         pane.update(cx, |pane, cx| {
             let photo = &mut pane.page.as_mut().unwrap().items[0];
             photo.status = "uploaded".into();
@@ -647,14 +554,11 @@ fn selection_keeps_summary_and_pager_on_one_fixed_row(cx: &mut TestAppContext) {
         settle_gallery_layout(cx);
         let mixed = cx.debug_bounds("photos-selection-bar").unwrap();
         let retry = cx.debug_bounds("photos-retry").unwrap();
-        let pager = cx.debug_bounds("photos-pager").unwrap();
         assert_eq!(cx.debug_bounds("photos-media-0"), Some(tile));
-        assert_eq!(cx.debug_bounds("photos-pagination"), Some(footer));
+        assert_eq!(cx.debug_bounds("photos-footer"), Some(footer));
         assert!(
-            mixed.right() <= retry.left()
-                && retry.right() <= pager.left()
-                && pager.right() <= footer.right(),
-            "{width}×{height}: {mixed:?}, {retry:?}, {pager:?}, {footer:?}"
+            mixed.right() <= retry.left() && retry.right() <= footer.right(),
+            "{width}×{height}: {mixed:?}, {retry:?}, {footer:?}"
         );
         click_cleanup_control(cx, "photos-clear").unwrap();
         settle_gallery_layout(cx);
@@ -680,16 +584,16 @@ fn check_compact_selection_stays_put(
         page.total = 5;
         page.pages = 1;
         cx.notify();
-        pane.body_scroll.clone()
+        pane.gallery_scroll.clone()
     });
     settle_gallery_layout(cx);
-    for selector in ["photos-select-0", "photos-select-4"] {
+    for selector in ["photos-select-0", "photos-select-1"] {
         assert_eq!(scroll.offset().y, px(0.));
-        assert_eq!(scroll.max_offset().y, px(0.));
+        let extent = scroll.max_offset().y;
         let before = cx.debug_bounds(selector).unwrap();
         click_cleanup_control(cx, selector).expect("select a visible photo");
         settle_gallery_layout(cx);
-        assert_eq!(scroll.max_offset().y, px(0.));
+        assert_eq!(scroll.max_offset().y, extent);
         assert_eq!(cx.debug_bounds(selector), Some(before));
         click_cleanup_control(cx, "photos-clear").expect("clear selection");
         settle_gallery_layout(cx);
@@ -728,6 +632,7 @@ fn check_photo_notice(cx: &mut VisualTestContext, pane: &Entity<PhotosPane>, fix
         ["photos-gallery", "photos-body", "photos-tile-last"].map(|name| cx.debug_bounds(name))
     };
     let before = geometry(cx);
+    let extent = pane.read_with(cx, |pane, _| pane.gallery_scroll.max_offset().y);
     assert!(before.iter().all(Option::is_some));
     pane.update(cx, |_, cx| {
         cx.emit(NoticeEvent::Show(
@@ -742,7 +647,7 @@ fn check_photo_notice(cx: &mut VisualTestContext, pane: &Entity<PhotosPane>, fix
     crate::advance_motion(cx, 450);
     let notice = cx.debug_bounds("studio-notice-photos").unwrap();
     assert!(notice.size.height > px(80.));
-    assert!(notice.bottom() < cx.debug_bounds("photos-pagination").unwrap().top());
+    assert!(notice.bottom() < cx.debug_bounds("photos-footer").unwrap().top());
     assert_eq!(
         geometry(cx),
         before,
@@ -750,7 +655,7 @@ fn check_photo_notice(cx: &mut VisualTestContext, pane: &Entity<PhotosPane>, fix
     );
     assert_eq!(
         pane.read_with(cx, |pane, _| pane.gallery_scroll.max_offset().y),
-        px(0.)
+        extent
     );
 
     let dismiss = cx.debug_bounds("dismiss-studio-notice-photos");
@@ -762,12 +667,12 @@ fn check_photo_notice(cx: &mut VisualTestContext, pane: &Entity<PhotosPane>, fix
     assert!(cx.debug_bounds("studio-notice-photos").is_none());
     assert_eq!(geometry(cx), before);
 
-    check_gallery_page_reset_when_scrolled(cx, pane);
-    check_photo_pager_with_notice(cx, pane, fixture);
+    check_gallery_filter_reset_when_scrolled(cx, pane);
+    check_photo_scroll_with_notice(cx, pane, fixture);
 }
 
 #[cfg(debug_assertions)]
-fn check_gallery_page_reset_when_scrolled(cx: &mut VisualTestContext, pane: &Entity<PhotosPane>) {
+fn check_gallery_filter_reset_when_scrolled(cx: &mut VisualTestContext, pane: &Entity<PhotosPane>) {
     use gpui::{point, px};
 
     // Add another set of rendered tiles with distinct keys and existing
@@ -793,8 +698,8 @@ fn check_gallery_page_reset_when_scrolled(cx: &mut VisualTestContext, pane: &Ent
             pane.gallery_scroll.offset().y < px(0.),
             "a painted frame must be scrolled"
         );
-        pane.set_page_for_test(2, window, cx);
-        assert_eq!(pane.filters.page, 2);
+        pane.show_status("uploaded".into(), window, cx);
+        assert_eq!(pane.filters.page, 1);
         assert_eq!(pane.gallery_scroll.offset().y, px(0.));
     });
 }
@@ -815,7 +720,7 @@ fn add_fixture_overflow(pane: &mut PhotosPane) {
 }
 
 #[cfg(debug_assertions)]
-fn check_photo_pager_with_notice(
+fn check_photo_scroll_with_notice(
     cx: &mut VisualTestContext,
     pane: &Entity<PhotosPane>,
     fixture: &PhotoItem,
@@ -830,11 +735,9 @@ fn check_photo_pager_with_notice(
         theme::update(app, style, window.appearance());
     });
     cx.run_until_parked();
-    let populated = pane.update_in(cx, |pane, window, cx| {
-        pane.filters.page = 1;
+    let populated = pane.update(cx, |pane, cx| {
         let result = populate_grid(pane, fixture);
-        pane.jump
-            .update(cx, |jump, cx| jump.set_value("2", window, cx));
+        add_fixture_overflow(pane);
         cx.emit(NoticeEvent::Show(
             NoticeSource::Photos,
             NoticeLevel::Success,
@@ -846,26 +749,22 @@ fn check_photo_pager_with_notice(
     assert!(populated.is_ok(), "{populated:?}");
     cx.run_until_parked();
     let notice = cx.debug_bounds("studio-notice-photos");
-    let pager = cx.debug_bounds("photos-pagination");
+    let footer = cx.debug_bounds("photos-footer");
     assert!(
         notice
-            .zip(pager)
-            .is_some_and(|(n, p)| n.bottom() < p.origin.y)
+            .zip(footer)
+            .is_some_and(|(n, f)| n.bottom() < f.top())
     );
-    let before = pane.read_with(cx, |pane, cx| {
-        assert_eq!(pane.filters.page, 1);
-        assert_eq!(pane.jump.read(cx).value(), "2");
-        pane.query_id
+    let (query, top) = pane.read_with(cx, |pane, _| {
+        (pane.query_id, pane.gallery_scroll.offset().y)
     });
-    let go = cx.debug_bounds("photos-page-go");
-    assert!(go.is_some());
-    if let Some(go) = go {
-        cx.simulate_click(go.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
-    }
-    // The empty SQLite fixture can clamp a settled page 2 back to 1,
-    // but the clickable Go button must still dispatch a new page query.
-    assert_ne!(pane.read_with(cx, |pane, _| pane.query_id), before);
+    assert_eq!(top, px(0.));
+    cx.simulate_keystrokes("pagedown");
+    settle_gallery_layout(cx);
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.gallery_scroll.offset().y < top);
+        assert_eq!(pane.query_id, query, "scrolling the batch needs no reload");
+    });
     assert!(cx.debug_bounds("studio-notice-photos").is_some());
 }
 
@@ -878,7 +777,7 @@ fn check_mixed_notice_scrolling(
 ) -> Option<()> {
     use gpui::px;
 
-    // The compact pager check leaves its photo notice showing at 960×560.
+    // The compact scroll check leaves its photo notice showing at 960×560.
     // Emit an older Sync result, then replace the photo result with a
     // longer one so the scrollable receipt and an older dismissal coexist.
     let (dashboard, notices) = studio.read_with(cx, |studio, _| {
@@ -903,7 +802,7 @@ fn check_mixed_notice_scrolling(
                 .into(),
         ));
         cx.notify();
-        Some(pane.body_scroll.clone())
+        Some(pane.gallery_scroll.clone())
     })?;
     settle_gallery_layout(cx);
     let scroll = notices.read_with(cx, |notices, _| {

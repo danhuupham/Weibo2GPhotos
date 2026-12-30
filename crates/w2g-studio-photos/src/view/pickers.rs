@@ -443,9 +443,7 @@ impl PhotosPane {
                     .when(active_filters, |bar| {
                         bar.child(self.reset_filters_button(cx))
                     })
-                    .when(self.picker_choices == PickerChoices::Unavailable, |bar| {
-                        bar.child(self.picker_retry_control(modal_inert, cx))
-                    }),
+                    .child(self.picker_retry_control(modal_inert, cx)),
             )
     }
 
@@ -457,6 +455,7 @@ impl PhotosPane {
         };
         div()
             .w(px(if compact { 128. } else { 140. }))
+            .min_w(rems(8.))
             .max_w_full()
             .flex_none()
             .debug_selector(|| "photos-status".to_owned())
@@ -476,6 +475,7 @@ impl PhotosPane {
     fn sort_select_control(&self, compact: bool, disabled: bool) -> Div {
         div()
             .w(px(if compact { 132. } else { 144. }))
+            .min_w(rems(8.25))
             .max_w_full()
             .flex_none()
             .debug_selector(|| "photos-sort".to_owned())
@@ -580,6 +580,7 @@ impl PhotosPane {
             .role(Role::Group)
             .aria_label(tr(picker.field_label()))
             .w(px(if compact { 128. } else { 148. }))
+            .min_w(rems(8.))
             .max_w_full()
             .flex_none()
             .child(

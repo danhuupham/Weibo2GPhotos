@@ -75,15 +75,18 @@ impl Filters {
 pub struct Selection {
     pub selected: BTreeMap<PhotoKey, String>,
     anchor: Option<PhotoKey>,
+    pub(super) revision: u64,
 }
 
 impl Selection {
     pub fn clear(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         self.selected.clear();
         self.anchor = None;
     }
 
     pub(super) fn toggle(&mut self, photo: &PhotoItem) {
+        self.revision = self.revision.wrapping_add(1);
         let key = photo_key(photo);
         if self.selected.remove(&key).is_some() {
             if self.anchor.as_ref() == Some(&key) {
@@ -99,6 +102,7 @@ impl Selection {
         let position =
             |key: &PhotoKey| photos.iter().position(|p| p.uid == key.0 && p.pid == key.1);
         let Some(end) = position(target) else { return };
+        self.revision = self.revision.wrapping_add(1);
         let start = self.anchor.as_ref().and_then(position).unwrap_or(end);
         for photo in &photos[start.min(end)..=start.max(end)] {
             self.selected.insert(photo_key(photo), photo.status.clone());
@@ -108,7 +112,10 @@ impl Selection {
 
     pub(super) fn update_statuses(&mut self, photos: &[PhotoItem]) {
         for photo in photos {
-            if let Some(status) = self.selected.get_mut(&photo_key(photo)) {
+            if let Some(status) = self.selected.get_mut(&photo_key(photo))
+                && status != &photo.status
+            {
+                self.revision = self.revision.wrapping_add(1);
                 status.clone_from(&photo.status);
             }
         }
@@ -152,7 +159,7 @@ mod tests {
         ]);
         let mut selection = Selection {
             selected,
-            anchor: None,
+            ..Selection::default()
         };
         let trash: Vec<_> = selection.targets(PhotoActionKind::Trash).cloned().collect();
         assert_eq!(

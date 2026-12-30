@@ -11,6 +11,15 @@ copying the full commit log.
 - Settings → Performance lets you select Auto, CPU or an available hardware GPU
   for portrait screening. CLI sync and Studio use the same saved preference.
 
+### Changed
+
+- Studio Photos now scrolls continuously through a masonry gallery. The
+  default light and dark palettes use blue accents, and the six workspaces
+  share simpler navigation and controls.
+- Photo cleanup applies to eligible selected photos across the feed, not
+  just the current screen. A confirmation defaults to Cancel when eligible
+  selections are offscreen.
+
 ## [0.1.0]
 
 ### Added

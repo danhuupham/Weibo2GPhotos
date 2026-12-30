@@ -678,10 +678,7 @@ fn kit_dashboard_chart_controls_keep_exact_range(cx: &mut gpui::TestAppContext) 
         cx.update(|window, app| {
             window.draw(app).clear(app);
             let bounds = bounds.scale(window.scale_factor());
-            let tint = app
-                .theme()
-                .muted
-                .blend(app.theme().list_highlight_foreground.opacity(0.16));
+            let tint = app.theme().primary;
             window
                 .painted_quads()
                 .iter()

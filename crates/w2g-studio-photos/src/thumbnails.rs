@@ -10,16 +10,24 @@ pub(super) const THUMB_WORKERS: usize = 4;
 pub(super) const MAX_THUMB_CACHE: usize = 256;
 
 impl PhotosPane {
-    pub(super) fn prepare_thumbnails(&mut self, cx: &mut Context<'_, Self>) {
-        if self.thumbnails.len() >= MAX_THUMB_CACHE {
-            let visible: HashSet<_> = self.page_items().iter().map(photo_key).collect();
-            for (_, result) in self.thumbnails.extract_if(|key, _| !visible.contains(key)) {
-                if let Ok(image) = result {
-                    cx.drop_image(image, None);
-                }
+    fn prune_thumbnails(&mut self, keep: &HashSet<crate::PhotoKey>, cx: &mut Context<'_, Self>) {
+        for (_, result) in self.thumbnails.extract_if(|key, _| !keep.contains(key)) {
+            if let Ok(image) = result {
+                cx.drop_image(image, None);
             }
-            self.face_attempted.retain(|key| visible.contains(key));
         }
+    }
+
+    pub(super) fn prepare_thumbnails(&mut self, cx: &mut Context<'_, Self>) {
+        let window: HashSet<_> = self.page_items().iter().map(photo_key).collect();
+        let missing = window
+            .iter()
+            .filter(|key| !self.thumbnails.contains_key(*key))
+            .count();
+        if self.thumbnails.len() + missing >= MAX_THUMB_CACHE {
+            self.prune_thumbnails(&window, cx);
+        }
+        self.face_attempted.retain(|key| window.contains(key));
         self.queue = self
             .page_items()
             .iter()
@@ -59,7 +67,25 @@ impl PhotosPane {
                 let result = task.await;
                 let _ = this.update(cx, |this, cx| {
                     this.fetching.remove(&key);
-                    this.thumbnails.insert(key, result);
+                    // A completed fetch from an evicted batch or superseded filter
+                    // must not keep an image alive or fill a new query's cache.
+                    let wanted = this
+                        .page_items()
+                        .iter()
+                        .any(|p| p.uid == key.0 && p.pid == key.1)
+                        || this.previews.next_row.iter().any(|(next, _)| next == &key);
+                    if wanted {
+                        if this.thumbnails.len() >= MAX_THUMB_CACHE {
+                            let keep = this
+                                .page_items()
+                                .iter()
+                                .map(photo_key)
+                                .chain(this.previews.next_row.iter().map(|(key, _)| key.clone()))
+                                .collect();
+                            this.prune_thumbnails(&keep, cx);
+                        }
+                        this.thumbnails.insert(key, result);
+                    }
                     this.load_next_thumbnails(cx);
                     this.backfill_faces(cx);
                     this.prefetch_first_row(cx);

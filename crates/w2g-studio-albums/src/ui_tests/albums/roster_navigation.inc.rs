@@ -55,12 +55,22 @@ fn roster_keyboard_highlight_and_confirmation_keep_the_dirty_profile(cx: &mut Te
         window.draw(app).clear(app);
         let active = row.scale(window.scale_factor());
         let tint = gpui_component::Theme::global(app).sidebar_accent;
-        let pill = window
-            .painted_quads()
-            .into_iter()
-            .find(|quad| quad.bounds == active && quad.background.as_solid() == Some(tint))
-            .expect("moving the keyboard cursor must leave the open album tinted");
-        assert!(pill.corner_radii.top_left.0 >= active.size.height.0 / 2.);
+        // GPUI splits a rounded fill into a square interior and corner strips
+        // sharing the same bounds and color. Check the painted edge, not the
+        // first matching quad (which can be the square interior).
+        let shape = gpui_component::Theme::global(app).radius_full();
+        assert!(
+            window.painted_quads().iter().any(|quad| {
+                quad.bounds == active
+                    && quad.background.as_solid() == Some(tint)
+                    && if shape == px(0.) {
+                        quad.corner_radii.top_left.0 == 0.
+                    } else {
+                        quad.corner_radii.top_left.0 >= active.size.height.0 / 2.
+                    }
+            }),
+            "the open album must retain its theme-shaped tint when the keyboard cursor moves"
+        );
     });
     press_keyboard_key(cx, "enter").expect("review roster selection");
     assert!(pane.read_with(cx, |pane, _| matches!(

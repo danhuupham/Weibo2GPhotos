@@ -97,7 +97,8 @@ fn dashboard_motion_staggers_totals_and_rises_to_ticks_after_range_changes(
     cx.update(|window, app| {
         let quads = window.painted_quads();
         for bounds in resting {
-            assert!(quads.iter().any(|quad| {
+            // Reloading the range must not repaint the flat KPI strip as raised cards.
+            assert!(!quads.iter().any(|quad| {
                 quad.bounds == bounds.scale(window.scale_factor())
                     && quad.background.as_solid() == Some(theme::card_surface(app))
             }));

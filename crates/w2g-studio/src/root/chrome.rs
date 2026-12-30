@@ -8,7 +8,7 @@ use gpui_component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::toolbar::{Toolbar, ToolbarGroup};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Collapsible, ElementExt as _, IconName, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme, Collapsible, IconName, Sizable as _, h_flex};
 use std::sync::Arc;
 use w2g_studio_albums::AlbumsPane;
 use w2g_studio_core::assets::W2G_LOGO_PNG;

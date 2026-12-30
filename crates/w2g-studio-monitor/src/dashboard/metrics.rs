@@ -384,6 +384,8 @@ pub(super) fn summary_strip(
                             .left_0()
                             .top_2()
                             .bottom_2()
+                            // An absolute border-only child otherwise has zero paint width.
+                            .w(gpui::px(1.))
                             .border_l_1()
                             .border_color(cx.theme().border),
                     )

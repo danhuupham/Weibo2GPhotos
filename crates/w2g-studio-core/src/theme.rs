@@ -203,8 +203,10 @@ pub fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
         // plus the Settings action strip or Photos pager (3rem).
         theme.notification.width = theme.font_size * 20.;
         theme.notification.margins.right = theme.font_size;
-        theme.notification.margins.top =
-            theme.font_size * (crate::input::STUDIO_HEADER_HEIGHT_REM + 1.);
+        // Allow both toolbar rows at the smallest supported viewport (5rem
+        // plus its border) and a gutter. Kit 1.2 moves top notices 96 logical
+        // pixels during entry/exit; this reserves the complete hitbox path.
+        theme.notification.margins.top = theme.font_size * 6. + px(96.);
         theme.notification.margins.bottom = theme.font_size * 5.5;
     });
     if let Some((background, rail, mode, name)) = previous

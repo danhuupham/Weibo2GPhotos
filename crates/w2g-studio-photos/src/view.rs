@@ -69,27 +69,35 @@ impl PhotosPane {
         {
             cx.stop_propagation();
         } else if !self.dialog_is_open() && !self.pickers.contains_popup_focus(window, cx) {
-            let plain = event.keystroke.modifiers == gpui::Modifiers::none()
-                && !self
-                    .note
-                    .read(cx)
-                    .focus_handle(cx)
-                    .contains_focused(window, cx);
+            let outside_input = !self
+                .note
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx);
+            let plain = event.keystroke.modifiers == gpui::Modifiers::none() && outside_input;
             match key {
                 "f" if ctrl => self.focus_search(window, cx),
                 "pageup" | "pagedown" if plain => {
                     let height = self.gallery_scroll.bounds().size.height;
                     let delta = if key == "pageup" { height } else { -height };
+                    self.scroll_intent(delta, cx);
                     let y = (self.gallery_scroll.offset().y + delta)
                         .clamp(-self.gallery_scroll.max_offset().y, px(0.));
                     self.gallery_scroll.set_offset(gpui::point(px(0.), y));
                     self.focus.focus(window, cx);
                     cx.notify();
                 }
-                "left" | "right" if plain || ctrl => {
+                "left" | "right" if outside_input && (plain || ctrl) => {
                     let delta = if key == "left" { -1 } else { 1 };
                     self.focus.focus(window, cx);
-                    self.set_page(self.filters.page.saturating_add(delta), window, cx);
+                    let page = self.viewport_page().saturating_add(delta);
+                    if self
+                        .page
+                        .as_ref()
+                        .is_some_and(|data| (1..=data.pages).contains(&page))
+                    {
+                        self.set_page(page, window, cx);
+                    }
                 }
                 _ => return,
             }
@@ -112,9 +120,17 @@ impl Render for PhotosPane {
             self.visible_columns = columns;
             self.prefetch_first_row(cx);
         }
-        let single_batch = self.page_items().len() as i64 <= self.filters.per_page;
-        if single_batch && self.filters.resize_page(cols * rows) {
-            self.load(false, window, cx);
+        if cols * rows != self.filters.per_page {
+            if !self.loading && self.loupe.pending_offset.is_none() {
+                self.remember_viewport();
+            }
+            if let Some(anchor) = &self.viewport_anchor {
+                self.filters.resize_anchor = anchor.index;
+                self.filters.page = anchor.page(self.filters.per_page);
+            }
+            if self.filters.resize_page(cols * rows) {
+                self.load(false, window, cx);
+            }
         }
         self.sync_pickers(window, cx);
         let gap = window.pixel_snap(window.rem_size() * 0.25);
@@ -123,7 +139,14 @@ impl Render for PhotosPane {
             .page
             .as_ref()
             .map_or(&[][..], |page| page.items.as_slice());
-        self.layout.fit(items, columns, tile_width, gap);
+        // Keep the old result and its geometry together while a resize read is
+        // outstanding. New geometry is installed with its matching rows, once.
+        if !self.loading || self.viewport_anchor.is_none() {
+            self.layout.fit(items, columns, tile_width, gap);
+        }
+        if !self.loading {
+            self.restore_viewport();
+        }
         div()
             .id("photos-pane")
             .track_focus(&self.focus)

@@ -141,6 +141,9 @@ impl PhotosPane {
             .aria_label(tr("Photo results"))
             .size_full()
             .overflow_y_scroll()
+            .on_scroll(cx.listener(|pane, event: &gpui::ScrollEvent, window, cx| {
+                pane.scroll_intent(event.delta.pixel_delta(window.rem_size()).y, cx);
+            }))
             .track_scroll(&self.gallery_scroll);
         let wrap = |content: Stateful<Div>| {
             div()
@@ -194,7 +197,7 @@ impl PhotosPane {
         let height = self.layout.height;
         let handle = self.gallery_scroll.clone();
         let may_extend = !self.loading
-            && !self.extension_failed
+            && self.extension_failure.is_none()
             && self.extending.is_none()
             && !self.dialog_is_open()
             && self.workspace_active
@@ -202,21 +205,18 @@ impl PhotosPane {
             && !self.results_loading(cx)
             && !w2g_studio_core::input::modal_open(window, cx);
         let page = self.page.as_ref().expect("non-empty gallery");
-        let before = page.page > 1;
-        let after = crate::feed::last_page(page) < page.pages;
+        let edges = crate::feed::Edges::for_page(page, &self.layout);
+        let lock = self.edge_lock;
         let grid = div()
             .relative()
             .w_full()
             .h(height)
             .flex_none()
-            .when(may_extend && (before || after), |grid| {
+            .when(may_extend && page.pages > 1, |grid| {
                 grid.on_prepaint(move |_, window, _| {
                     let view = handle.bounds().size.height;
                     let top = -handle.offset().y;
-                    let bottom = height - top - view;
-                    if (before && top < view * 0.35)
-                        || (after && (bottom <= px(1.) || top > px(0.) && bottom < view * 0.75))
-                    {
+                    if crate::feed::neighbour_batch(edges, height, view, top, lock).is_some() {
                         window.on_next_frame(move |window, cx| {
                             let _ = pane.update(cx, |pane, cx| pane.extend_gallery(window, cx));
                         });
@@ -251,8 +251,9 @@ impl PhotosPane {
     ) -> MotionOffset {
         let key = photo_key(photo);
         let selected = self.selection.selected.contains_key(&key);
-        let enabled = !self.loading && !self.busy;
+        let enabled = !self.results_loading(cx) && !self.busy;
         let generation = self.workspace_generation;
+        let query = self.query_id;
         let account = ElementId::from((ElementId::from("photo-tile"), key.0.clone()));
         // Keep both the focus handle and pending input state attached to the same photo.
         let tile_id = ElementId::from((account, key.1.clone()));
@@ -365,11 +366,14 @@ impl PhotosPane {
             })
             .when(enabled, |el| {
                 el.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    if this.accepts_rendered_action(generation, window, cx) {
+                    if this.query_id == query
+                        && this.accepts_rendered_action(generation, window, cx)
+                    {
                         this.select_tile(&select_key, event.modifiers().shift, cx);
                     }
                 }))
             });
+        let range_target = key.clone();
         let open = div()
             .id(tile_id)
             .debug_selector(|| format!("photos-media-{index}"))
@@ -475,18 +479,42 @@ impl PhotosPane {
                 )
             })
             .when(enabled, |el| {
-                el.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    if !this.accepts_rendered_action(generation, window, cx) {
-                        return;
-                    }
-                    let modifiers = event.modifiers();
-                    if modifiers.shift || modifiers.control || modifiers.platform {
-                        this.select_tile(&key, modifiers.shift, cx);
-                        this.focus.focus(window, cx);
-                    } else {
-                        this.open_photo_from_tile(key.clone(), opener.clone(), window, cx);
-                    }
-                }))
+                // GPUI synthesizes clicks only for unmodified Enter/Space. Keep those
+                // as Inspect and expose the pointer's Shift range to the keyboard.
+                el.on_key_down(
+                    cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "space"
+                            && event.keystroke.modifiers == gpui::Modifiers::shift()
+                            && !event.is_held
+                            && this.query_id == query
+                            && this.accepts_rendered_action(generation, window, cx)
+                        {
+                            this.select_tile(&range_target, true, cx);
+                            cx.stop_propagation();
+                        }
+                    }),
+                )
+                .on_click(cx.listener(
+                    move |this, event: &ClickEvent, window, cx| {
+                        if this.query_id != query
+                            || !this.accepts_rendered_action(generation, window, cx)
+                            || this.results_loading(cx)
+                            || !this
+                                .page_items()
+                                .iter()
+                                .any(|item| item.uid == key.0 && item.pid == key.1)
+                        {
+                            return;
+                        }
+                        let modifiers = event.modifiers();
+                        if modifiers.shift || modifiers.control || modifiers.platform {
+                            this.select_tile(&key, modifiers.shift, cx);
+                            this.focus.focus(window, cx);
+                        } else {
+                            this.open_photo_from_tile(key.clone(), opener.clone(), window, cx);
+                        }
+                    },
+                ))
             });
         let card = div()
             .id(card_id)
@@ -514,7 +542,7 @@ impl PhotosPane {
     }
 
     fn select_tile(&mut self, key: &PhotoKey, range: bool, cx: &mut Context<'_, Self>) {
-        if self.loading || self.busy {
+        if self.results_loading(cx) || self.busy {
             return;
         }
         if let Some(page) = &self.page {
@@ -626,13 +654,14 @@ impl PhotosPane {
                                 )
                             }),
                     )
-                    .when(self.extension_failed, |el| {
+                    .when(self.extension_failure.is_some(), |el| {
                         el.child(
                             Button::new("photos-retry-feed")
+                                .debug_selector(|| "photos-retry-feed".to_owned())
                                 .small()
                                 .label(tr("Retry loading"))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.refresh(window, cx);
+                                    this.retry_feed(window, cx);
                                 })),
                         )
                     })

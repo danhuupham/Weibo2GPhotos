@@ -161,8 +161,11 @@ pub struct PhotosPane {
     gallery_scroll: ScrollHandle,
     cleanup_dialog: Option<gpui_component::dialog::DialogId>,
     layout: masonry::Masonry,
+    viewport_anchor: Option<feed::ViewportAnchor>,
     extending: Option<i64>,
-    extension_failed: bool,
+    // Prevent a stationary viewport from reversing its last automatic window shift.
+    edge_lock: Option<(i64, gpui::Pixels)>,
+    extension_failure: Option<feed::FeedFailure>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub loupe_details_scroll: LoupeDetailsScroll,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]

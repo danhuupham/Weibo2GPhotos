@@ -118,6 +118,11 @@ class ThumbnailCountsTest(unittest.TestCase):
         expected = {"jpg", "gif"}
         self.assertEqual(bench.settled_thumbnail_counts({"jpg": "", "gif": "Thumbnail unavailable"}, expected),
                          (1, 1))
+        self.assertEqual(bench.settled_thumbnail_counts(
+            {"jpg": "Uploaded · ★ · Live · Photo score: 8.5", "gif": "Pending · Thumbnail unavailable"}, expected),
+            (1, 1))
+        for label in ["Pending · Loading thumbnail…", "unexpected", "Uploaded · unknown"]:
+            self.assertIsNone(bench.settled_thumbnail_counts({"jpg": "Uploaded", "gif": label}, expected))
         for transient in ({}, {"jpg": ""}, {"jpg": "", "gif": "Loading thumbnail…"},
                           {"jpg": "", "gif": "unexpected"}, {"jpg": "", "other": ""}):
             self.assertIsNone(bench.settled_thumbnail_counts(transient, expected))
@@ -130,6 +135,11 @@ class PaginationTest(unittest.TestCase):
             self.assertIsNone(bench.page_summary([name]))
         self.assertEqual(bench.page_summary(["20,000 photos · Page 400 of 800"]), (20000, 400, 800))
         self.assertEqual(bench.page_summary(["1 photo · Page 1 of 1"]), (1, 1, 1))
+
+    def test_masonry_total_is_not_a_page_number(self):
+        self.assertEqual(bench.page_summary(["Total photos: 20,000"]), (20000, None, None))
+        self.assertIsNone(bench.page_summary(["Total photos: 20,000 · Loading photos…"]))
+        self.assertIsNone(bench.page_summary(["Total photos: 12", "Total photos: 24"]))
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ fn mount_photos(
     Ok((pane, cx))
 }
 
+mod feed;
 mod motion;
 
 include!("ui_tests/loading_and_search.inc.rs");
