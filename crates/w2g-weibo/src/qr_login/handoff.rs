@@ -15,7 +15,7 @@ use super::{
 use crate::client::{handle_response, read_capped_text};
 use crate::models::WeiboError;
 use crate::personal_session::{
-    PersonalDomainScope, encode_personal_cookies_for_keyring, is_desktop_sub_cookie,
+    PersonalDomainScope, StoredSession, is_desktop_sub_cookie, is_valid_account_uid,
 };
 use crate::session::{
     ESSENTIAL_WEIBO_COOKIE_NAMES, StorageCookie, WeiboCookieJar, current_epoch_seconds,
@@ -145,8 +145,9 @@ impl WeiboQrSession {
             ));
         }
 
-        self.verify_authenticated_home(stop_event)?;
-        self.collect_session_cookies(&weibo_host, current_epoch_seconds())
+        self.jar.pin_desktop_sub();
+        let uid = self.verify_authenticated_home(stop_event)?;
+        self.collect_session_cookies(&weibo_host, current_epoch_seconds(), uid)
     }
 
     fn visit_crossdomain_urls(
@@ -195,7 +196,10 @@ impl WeiboQrSession {
         }
     }
 
-    fn verify_authenticated_home(&self, stop_event: Option<&StopEvent>) -> Result<(), WeiboError> {
+    fn verify_authenticated_home(
+        &self,
+        stop_event: Option<&StopEvent>,
+    ) -> Result<String, WeiboError> {
         check_not_stopped(stop_event)?;
         let url = format!("{}/", self.weibo_base_url);
         let mut resp = self
@@ -223,10 +227,8 @@ impl WeiboQrSession {
                 "Weibo QR sign-in produced a visitor session instead of a personal login",
             ));
         }
-        if let Some(uid) = parse_desktop_config_account_uid(&body)
-            && uid != crate::feed::GUEST_TEMPLATE_UID
-        {
-            return Ok(());
+        if let Some(uid) = parse_desktop_config_account_uid(&body) {
+            return Ok(uid);
         }
         self.verify_authenticated_feed_groups(stop_event)
     }
@@ -234,7 +236,7 @@ impl WeiboQrSession {
     fn verify_authenticated_feed_groups(
         &self,
         stop_event: Option<&StopEvent>,
-    ) -> Result<(), WeiboError> {
+    ) -> Result<String, WeiboError> {
         check_not_stopped(stop_event)?;
         let home_url = format!("{}/", self.weibo_base_url);
         let groups_url = format!("{}/ajax/feed/allGroups", self.weibo_base_url);
@@ -269,8 +271,10 @@ impl WeiboQrSession {
                 "Weibo QR sign-in could not verify a signed-in account on weibo.com",
             )
         })?;
-        if crate::feed::has_personal_groups(&groups) {
-            Ok(())
+        if payload["ok"].as_i64() == Some(1)
+            && let Some(uid) = crate::feed::personal_group_uid(&groups)
+        {
+            Ok(uid.to_owned())
         } else {
             Err(WeiboError::login_required(
                 "Weibo QR sign-in could not verify a signed-in account on weibo.com",
@@ -282,6 +286,7 @@ impl WeiboQrSession {
         &self,
         weibo_host: &str,
         now_epoch: f64,
+        uid: String,
     ) -> Result<QrLoginResult, WeiboError> {
         let mut kept: Vec<StorageCookie> = Vec::new();
         for mut cookie in self.jar.snapshot() {
@@ -345,12 +350,11 @@ impl WeiboQrSession {
             ));
         }
 
-        let serialized = encode_personal_cookies_for_keyring(&kept)?;
-        let saved_cookies: Vec<StorageCookie> =
-            serde_json::from_str(&serialized).unwrap_or_else(|_| kept.clone());
+        let mut session = StoredSession::new(kept, Some(uid));
+        let serialized = session.encode()?;
         let kept_names = ESSENTIAL_WEIBO_COOKIE_NAMES
             .iter()
-            .filter(|&&name| saved_cookies.iter().any(|c| c.name == name))
+            .filter(|&&name| session.cookies.iter().any(|c| c.name == name))
             .map(|&name| name.to_owned())
             .collect();
 
@@ -618,13 +622,6 @@ pub(super) fn extract_crossdomain_url(body: &str, weibo_base_url: &str) -> Optio
     extract_crossdomain_urls(body, weibo_base_url)
         .into_iter()
         .next()
-}
-
-fn is_valid_account_uid(uid: &str) -> bool {
-    !uid.is_empty()
-        && uid.len() <= 32
-        && uid.bytes().all(|b| b.is_ascii_digit())
-        && uid.bytes().any(|b| b != b'0')
 }
 
 fn json_uid_value(val: &Value) -> Option<String> {

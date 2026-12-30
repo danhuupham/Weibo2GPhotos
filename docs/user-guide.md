@@ -209,9 +209,11 @@ store Weibo Passport and Sina SSO renewal cookies alongside `SUB`. Watch and
 sync automatically roll the session every 12 hours and silently restore `SUB`
 through Weibo SSO when the 7-day `SUB` token expires,
 [verifying and saving updates](design/operations.md#personal-cookie-updates)
-without accessing your browser. If you previously saved a `SUB`-only browser
-header (or signed in before multi-domain SSO cookies were stored), sign in once
-with **Sign in with QR…** to enable automatic renewal past 7 days. You still
+without accessing your browser. Renewal must confirm the same Weibo account.
+If an older session expires before the app can confirm its account, or you
+saved a `SUB`-only browser header, use **Sign in with QR…** again. Reads may
+retry once after recovery, but the app never repeats a Follow request on your
+behalf. Check the follow status before trying again. You still
 need to sign in again if you revoke the session in the Weibo app, change your
 password, or hit a Weibo security challenge. On Linux, the CLI never updates
 mounted credential files.

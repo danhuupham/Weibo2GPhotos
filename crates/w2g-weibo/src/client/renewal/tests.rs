@@ -1,4 +1,10 @@
+#[path = "../../../tests/it/common.rs"]
+mod common;
+
 use std::cell::Cell;
+
+use common::{MockHttpServer, MockResponse};
+use serde_json::json;
 
 use w2g_core::credentials::{
     CredentialKey, CredentialStore, MemoryCredentialStore, ResolvedCredential,
@@ -6,15 +12,31 @@ use w2g_core::credentials::{
 use w2g_core::shutdown::StopEvent;
 
 use super::*;
+use crate::personal_session::{StoredSession, personal_cookies};
 use crate::session::current_epoch_seconds;
 
 const KEY: CredentialKey = CredentialKey::WeiboCookie;
 const GROUPS: &str = r#"{"ok":1,"groups":[{"gid":"123","uid":"42"}]}"#;
 const REPLACEMENT: &str = "SUB=renewed; Domain=.weibo.com; Path=/; Max-Age=3600; HttpOnly";
 
+fn bound(original: &str, uid: &str) -> String {
+    let cookies = if original.starts_with('[') {
+        serde_json::from_str(original).unwrap()
+    } else {
+        personal_cookies(&ResolvedCredential {
+            value: Some(original.to_owned()),
+            source: CredentialSource::Keyring,
+        })
+        .unwrap()
+    };
+    StoredSession::new(cookies, Some(uid.to_owned()))
+        .encode()
+        .unwrap()
+}
+
 fn fixture(original: &str) -> (WeiboClient, Arc<dyn CredentialStore>, StopEvent) {
     let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
-    store.set(KEY, original).unwrap();
+    store.set(KEY, &bound(original, "42")).unwrap();
     let stop = StopEvent::new();
     let client = WeiboClient::builder()
         .credential_store(Arc::clone(&store))
@@ -44,6 +66,7 @@ fn attempt(
 #[test]
 fn verified_rotation_updates_active_and_restarted_clients_once_per_interval() {
     let (client, store, _) = fixture("SUB=renewable; SUBP=initial; WBPSESS=previous");
+    let original = store.get(KEY).unwrap();
     let now = Instant::now();
     let next = Mutex::new(None);
     let calls = Cell::new(0);
@@ -73,10 +96,7 @@ fn verified_rotation_updates_active_and_restarted_clients_once_per_interval() {
                         && !sent.contains("tracking")
                 );
                 assert_eq!(client.login_id(), Some(KEY.login_id("renewable")));
-                assert_eq!(
-                    store.get(KEY).unwrap().as_deref(),
-                    Some("SUB=renewable; SUBP=initial; WBPSESS=previous")
-                );
+                assert_eq!(store.get(KEY).unwrap(), original);
                 Ok(response(GROUPS, &["SUBP=confirmed; Path=/; Max-Age=3600"]))
             }
             _ => panic!("unexpected renewal endpoint"),
@@ -151,6 +171,9 @@ fn rejected_or_unverified_responses_never_replace_the_working_session() {
     for (i, proof) in [
         r#"{"ok":-100}"#,
         r#"{"ok":1,"groups":[]}"#,
+        r#"{"ok":1,"groups":[{"gid":"123","uid":"43"}]}"#,
+        r#"{"ok":1,"groups":[{"gid":"123","uid":"42"},{"gid":"123","uid":"43"}]}"#,
+        r#"{"ok":1,"groups":[{"gid":"11000123456"}]}"#,
         "not JSON",
         r#"{"ok":0}"#,
     ]
@@ -159,6 +182,7 @@ fn rejected_or_unverified_responses_never_replace_the_working_session() {
     {
         let original = format!("SUB=proof{i}");
         let (client, store, _) = fixture(&original);
+        let original = store.get(KEY).unwrap().unwrap();
         let before = client.cookie_jar().snapshot();
         let result = attempt(&client, &Mutex::new(None), Instant::now(), |url, _| {
             Ok(if url.as_str() == DESKTOP_HOME_URL {
@@ -167,8 +191,8 @@ fn rejected_or_unverified_responses_never_replace_the_working_session() {
                 response(proof, &["SUB=untrusted; Path=/; Max-Age=300"])
             })
         });
-        assert_eq!(result.is_err(), i == 0);
-        assert_eq!(client.login_id().unwrap().is_rejected(), i == 0);
+        result.expect("a failed proposal cannot discard an authenticated read");
+        assert!(!client.login_id().unwrap().is_rejected());
         assert_eq!(store.get(KEY).unwrap().as_ref(), Some(&original));
         assert_eq!(client.cookie_jar().snapshot(), before);
     }
@@ -177,10 +201,10 @@ fn rejected_or_unverified_responses_never_replace_the_working_session() {
 #[test]
 fn manual_replacement_clear_aba_and_stop_win_during_verification() {
     for action in ["replace", "clear", "restore", "stop"] {
-        let original = "SUB=guarded";
-        let (client, store, stop) = fixture(original);
+        let (client, store, stop) = fixture("SUB=guarded");
+        let original = store.get(KEY).unwrap().unwrap();
         let before = client.cookie_jar().snapshot();
-        attempt(&client, &Mutex::new(None), Instant::now(), |url, _| {
+        let result = attempt(&client, &Mutex::new(None), Instant::now(), |url, _| {
             if url.as_str() == DESKTOP_HOME_URL {
                 return Ok(response("<html></html>", &[REPLACEMENT]));
             }
@@ -189,17 +213,21 @@ fn manual_replacement_clear_aba_and_stop_win_during_verification() {
                 "clear" => store.delete(KEY).unwrap(),
                 "restore" => {
                     store.delete(KEY).unwrap();
-                    store.set(KEY, original).unwrap();
+                    store.set(KEY, &original).unwrap();
                 }
                 _ => stop.set(),
             }
             Ok(response(GROUPS, &[]))
-        })
-        .unwrap();
+        });
+        if action == "stop" {
+            assert!(result.unwrap_err().is_aborted());
+        } else {
+            result.unwrap();
+        }
         let expected = match action {
             "replace" => Some("SUB=manual"),
             "clear" => None,
-            _ => Some(original),
+            _ => Some(original.as_str()),
         };
         assert_eq!(store.get(KEY).unwrap().as_deref(), expected);
         assert_eq!(client.cookie_jar().snapshot(), before);
@@ -216,7 +244,13 @@ fn a_newer_passive_rotation_wins_while_verifying_the_home_response() {
             attempt(&client, &next, now, |_, _| panic!("concurrent refresh")).unwrap();
             return Ok(response("<html></html>", &[REPLACEMENT]));
         }
-        let (headers, _) = response(GROUPS, &["SUB=newer; Path=/; Max-Age=600"]);
+        let (headers, _) = response(
+            GROUPS,
+            &[
+                "SUB=unverified; Path=/; Max-Age=600",
+                "SUBP=newer; Path=/; Max-Age=600",
+            ],
+        );
         client
             .cookie_jar
             .set_cookies(&mut headers.get_all(SET_COOKIE).iter(), url);
@@ -229,8 +263,21 @@ fn a_newer_passive_rotation_wins_while_verifying_the_home_response() {
         Ok(response(GROUPS, &[]))
     })
     .unwrap();
-    assert_eq!(client.login_id(), Some(KEY.login_id("newer")));
-    assert_eq!(client.cookie_jar.snapshot()[0].value, "newer");
+    assert_eq!(client.login_id(), Some(KEY.login_id("inflight")));
+    assert!(
+        client
+            .cookie_jar
+            .snapshot()
+            .iter()
+            .any(|c| c.name == "SUBP" && c.value == "newer")
+    );
+    assert!(
+        !client
+            .cookie_jar
+            .snapshot()
+            .iter()
+            .any(|c| c.value == "unverified")
+    );
     assert_eq!(
         client.saved_weibo_credential().unwrap().value,
         store.get(KEY).unwrap()
@@ -276,6 +323,7 @@ fn no_proof_request_after_challenge_deletion_or_transient_failure() {
     {
         let original = format!("SUB=skip{i}");
         let (client, store, _) = fixture(&original);
+        let original = store.get(KEY).unwrap().unwrap();
         let result = attempt(&client, &Mutex::new(None), Instant::now(), |url, _| {
             assert_eq!(url.as_str(), DESKTOP_HOME_URL);
             match invalid {
@@ -287,10 +335,8 @@ fn no_proof_request_after_challenge_deletion_or_transient_failure() {
                 _ => Ok(response("", &["SUB=narrow; Path=/private; Max-Age=900"])),
             }
         });
-        assert_eq!(
-            result.is_err(),
-            matches!(invalid, "visitor" | "delete" | "rejected")
-        );
+        result.unwrap();
+        assert!(!client.login_id().unwrap().is_rejected());
         assert_eq!(store.get(KEY).unwrap().as_ref(), Some(&original));
     }
 }
@@ -367,7 +413,7 @@ fn passport_visitor_restore_recovers_expired_7day_sub_and_ignores_anonymous_genv
     assert!(recovered_anon.is_login_required());
     assert_eq!(
         store_anon.get(KEY).unwrap().as_deref(),
-        Some(initial.as_str())
+        Some(bound(&initial, "42").as_str())
     );
 
     // Now verify real `visitor?a=restore` -> `data.alt` -> `sso/v2/login` (302 + Set-Cookie)
@@ -534,7 +580,7 @@ fn sina_sso_rolling_renewal_exchanges_service_ticket_and_rejects_guest_template_
     .unwrap();
     assert_eq!(
         guest_store.get(KEY).unwrap().as_deref(),
-        Some(initial.as_str())
+        Some(bound(&initial, "42").as_str())
     );
 
     // Valid personal `allGroups` (`uid: "42"`) commits both rotated `.sina.com.cn` ALC and new `.weibo.com` SUB.
@@ -591,6 +637,261 @@ fn sina_sso_rolling_renewal_exchanges_service_ticket_and_rejects_guest_template_
 }
 
 #[test]
+fn legacy_login_needs_a_trusted_read_and_rejects_another_personal_account() {
+    let store = Arc::new(MemoryCredentialStore::new());
+    let original = r#"[{"name":"SUB","value":"account-a","domain":".weibo.com"},{"name":"SRT","value":"other-sso","domain":"passport.weibo.com"}]"#;
+    store.set(KEY, original).unwrap();
+    let build = || {
+        WeiboClient::builder()
+            .credential_store(store.clone())
+            .build()
+            .unwrap()
+    };
+    let client = build();
+    assert!(
+        !client
+            .recover_with_transport(|_, _| panic!("no identity evidence"))
+            .unwrap()
+    );
+    attempt(&client, &Mutex::new(None), Instant::now(), |_, _| {
+        panic!("unbound login")
+    })
+    .unwrap();
+    assert_eq!(store.get(KEY).unwrap().as_deref(), Some(original));
+
+    let login = client.login_id().unwrap();
+    client.confirm_feed_account(login, "42").unwrap();
+    let client = build();
+    let before = store.get(KEY).unwrap();
+    let mut calls = 0;
+    let result = client.recover_with_transport(|req, cookie| {
+        calls += 1;
+        let SsoRequest::Get(url) = req else {
+            panic!("unexpected POST")
+        };
+        let sent = cookie
+            .as_ref()
+            .and_then(|c| c.to_str().ok())
+            .unwrap_or_default();
+        let (headers, body) = match (calls, url.as_str()) {
+            (1, PASSPORT_VISITOR_RESTORE_URL) => {
+                assert!(sent.contains("SRT=other-sso") && !sent.contains("SUB=account-a"));
+                response(
+                    r#"restore_back({"retcode":20000000,"data":{"alt":"other-account"}});"#,
+                    &[],
+                )
+            }
+            (2, u) if u.starts_with(PASSPORT_SSO_V2_LOGIN_URL) => response(
+                "{}",
+                &["SUB=account-b; Domain=.weibo.com; Path=/; Max-Age=3600"],
+            ),
+            (3, DESKTOP_HOME_URL) => response("<html></html>", &[]),
+            (4, GROUPS_URL) => {
+                assert!(sent.contains("SUB=account-b"));
+                response(r#"{"ok":1,"groups":[{"gid":"123","uid":"43"}]}"#, &[])
+            }
+            _ => panic!("unexpected identity check"),
+        };
+        Ok(SsoResponse {
+            status: StatusCode::OK,
+            headers,
+            body,
+        })
+    });
+    assert!(result.is_err());
+    assert_eq!(calls, 4);
+    assert_eq!(store.get(KEY).unwrap(), before);
+    assert_eq!(client.login_id(), Some(login));
+    assert!(
+        client
+            .cookie_jar
+            .snapshot()
+            .iter()
+            .any(|c| c.value == "account-a")
+    );
+}
+
+#[test]
+fn final_groups_rotation_requires_its_own_proof_and_never_discards_a_read() {
+    for final_proof in ["challenge", "rotate_again", "verified"] {
+        let (client, store, _) = fixture("SUB=active-read");
+        let before = store.get(KEY).unwrap();
+        let login = client.login_id().unwrap();
+        let mut calls = 0;
+        let read = || -> Result<_, WeiboError> {
+            let groups = parse_all_groups_response(&serde_json::from_str(GROUPS).unwrap())?;
+            client.confirm_feed_account(login, personal_group_uid(&groups).unwrap())?;
+            attempt(&client, &Mutex::new(None), Instant::now(), |url, header| {
+                calls += 1;
+                let sent = header.to_str().unwrap();
+                Ok(match (calls, url.as_str()) {
+                    (1, DESKTOP_HOME_URL) => response("<html></html>", &[REPLACEMENT]),
+                    (2, GROUPS_URL) => {
+                        assert!(sent.contains("SUB=renewed"));
+                        response(GROUPS, &["SUB=last; Path=/; Max-Age=3600"])
+                    }
+                    (3, GROUPS_URL) => {
+                        assert!(sent.contains("SUB=last"));
+                        match final_proof {
+                            "challenge" => response(r#"{"ok":-100}"#, &[]),
+                            "rotate_again" => response(GROUPS, &[REPLACEMENT]),
+                            _ => response(GROUPS, &[]),
+                        }
+                    }
+                    _ => panic!("verification must be bounded"),
+                })
+            })?;
+            Ok(groups)
+        };
+        let groups = client
+            .execute_personal_read(read, || panic!("active login was not challenged"))
+            .unwrap();
+        assert_eq!(personal_group_uid(&groups), Some("42"));
+        assert_eq!(calls, 3);
+        assert!(!login.is_rejected());
+        if final_proof == "verified" {
+            assert_eq!(client.login_id(), Some(KEY.login_id("last")));
+        } else {
+            assert_eq!(client.login_id(), Some(login));
+            assert_eq!(store.get(KEY).unwrap(), before);
+            assert_eq!(client.cookie_jar.snapshot()[0].value, "active-read");
+        }
+    }
+}
+
+#[test]
+fn stale_client_adopts_only_a_verified_sibling_rotation() {
+    let (first, store, _) = fixture("SUB=shared-old; WBPSESS=obsolete; XSRF-TOKEN=old");
+    let build = || {
+        WeiboClient::builder()
+            .credential_store(Arc::clone(&store))
+            .build()
+            .unwrap()
+    };
+    let sibling = build();
+    let stale = build();
+    attempt(&first, &Mutex::new(None), Instant::now(), |url, _| {
+        Ok(match url.as_str() {
+            DESKTOP_HOME_URL => response(
+                "<html></html>",
+                &[
+                    "SUB=shared-new; Path=/; Max-Age=3600",
+                    "WBPSESS=; Path=/; Max-Age=0",
+                    "XSRF-TOKEN=fresh; Path=/; Max-Age=3600",
+                ],
+            ),
+            GROUPS_URL => response(GROUPS, &[]),
+            _ => panic!("unexpected renewal"),
+        })
+    })
+    .unwrap();
+    let rotated = store.get(KEY).unwrap().unwrap();
+    let revision = store.key_revision(KEY).unwrap();
+    assert_eq!(first.login_id(), Some(KEY.login_id("shared-new")));
+    // Keep recovery eligible but direct both requests to loopback. Only the read may adopt.
+    let server = MockHttpServer::from_queue(vec![
+        MockResponse::json(json!({"ok": -100})),
+        MockResponse::json(json!({"ok": -100})),
+        MockResponse::json(json!({"ok": 1})),
+    ]);
+    let mut headers = HeaderMap::new();
+    headers.insert("X-XSRF-TOKEN", HeaderValue::from_static("old"));
+    let err = sibling
+        .post_json_with_headers(
+            &format!("{}/ajax/friendships/create", server.base_url()),
+            &json!({"friend_uid": "42"}),
+            headers,
+            "follow",
+        )
+        .unwrap_err();
+    assert!(err.is_login_required());
+    assert_eq!(server.requests().len(), 1);
+    assert_eq!(sibling.login_id(), Some(KEY.login_id("shared-old")));
+    sibling
+        .get_json_with_xsrf(
+            &format!("{}/ajax/feed/friendstimeline", server.base_url()),
+            &[],
+            None,
+            true,
+            "timeline",
+        )
+        .unwrap();
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    for (request, (method, token)) in
+        requests
+            .iter()
+            .zip([("POST", "old"), ("GET", "old"), ("GET", "fresh")])
+    {
+        assert_eq!(request.method, method);
+        assert_eq!(request.header("x-xsrf-token"), Some(token));
+    }
+    assert_eq!(sibling.login_id(), Some(KEY.login_id("shared-new")));
+    assert!(
+        !sibling
+            .cookie_jar
+            .snapshot()
+            .iter()
+            .any(|c| c.name == "WBPSESS")
+    );
+    assert_eq!(store.key_revision(KEY).unwrap(), revision);
+    assert_eq!(
+        sibling.saved_weibo_credential(),
+        first.saved_weibo_credential()
+    );
+    for replacement in [
+        None,
+        Some(bound("SUB=manual", "42")),
+        Some(bound("SUB=other", "43")),
+        Some(rotated),
+    ] {
+        store.delete(KEY).unwrap();
+        if let Some(raw) = &replacement {
+            store.set(KEY, raw).unwrap();
+        }
+        assert!(
+            !stale
+                .recover_with_transport(|_, _| panic!("manual change wins"))
+                .unwrap()
+        );
+        assert_eq!(stale.login_id(), Some(KEY.login_id("shared-old")));
+        assert_eq!(store.get(KEY).unwrap(), replacement);
+    }
+}
+
+#[test]
+fn every_sso_only_anchor_throttles_failed_recovery() {
+    let mut ids = Vec::new();
+    for (name, domain) in [
+        ("SCF", "passport.weibo.com"),
+        ("SUB", "passport.weibo.com"),
+        ("SUB", ".sina.com.cn"),
+    ] {
+        let raw = format!(
+            r#"[{{"name":"SUB","value":"expired","domain":"weibo.com","expires":1}},{{"name":"{name}","domain":"{domain}","value":"only-anchor"}}]"#
+        );
+        let (client, store, _) = fixture(&raw);
+        let login = client.login_id().unwrap();
+        assert!(!ids.contains(&login));
+        ids.push(login);
+        let mut attempts = 0;
+        for _ in 0..2 {
+            let result = client.execute_personal_read(
+                || Err::<(), _>(WeiboError::login_required("missing SUB")),
+                || {
+                    attempts += 1;
+                    client.recover_with_transport(|_, _| Err(WeiboError::network("offline")))
+                },
+            );
+            assert!(result.unwrap_err().is_login_required());
+        }
+        assert_eq!(attempts, 1);
+        assert_eq!(store.key_revision(KEY).unwrap(), 1);
+        login.set_rejected(false);
+    }
+}
+
+#[test]
 fn reactive_challenge_recovery_retries_once_and_honors_failure_cooldown() {
     let future = current_epoch_seconds() + 30.0 * 86_400.0;
     let initial = serde_json::to_string(&vec![
@@ -614,51 +915,64 @@ fn reactive_challenge_recovery_retries_once_and_honors_failure_cooldown() {
         },
     ])
     .unwrap();
-    let (client, _store, _) = fixture(&initial);
+    let (client, store, _) = fixture(&initial);
+    let original = store.get(KEY).unwrap();
     let old_login = client.login_id().unwrap();
+    let challenge = || Err::<(), _>(WeiboError::login_required("read challenged"));
+    let first = client.execute_personal_read(challenge, || {
+        client.recover_with_transport(|_, _| Err(WeiboError::network("transient outage")))
+    });
+    assert!(first.unwrap_err().is_login_required());
+    assert!(old_login.is_rejected());
+    assert_eq!(store.get(KEY).unwrap(), original);
+    let blocked = client.execute_personal_read(challenge, || panic!("ignored cooldown"));
+    assert!(blocked.unwrap_err().is_login_required());
+    let cooldown = client.visitor_remint_cooldown;
+    w2g_core::lock_mutex(&client.personal_recovery)
+        .last_failed
+        .as_mut()
+        .unwrap()
+        .1 -= cooldown;
 
-    // Simulate a sibling worker completing SSO recovery while `execute_personal_request` sees ok=-100:
-    // the second attempt sees the rotated SUB and clears any rejection flag.
     let attempts = Cell::new(0);
     let out = client
-        .execute_personal_request(|| {
-            let n = attempts.get() + 1;
-            attempts.set(n);
-            if n == 1 {
-                // Recovery succeeds before retry:
-                client
-                    .recover_with_transport(|req, _| {
-                        let url = match req {
-                            SsoRequest::Get(u) | SsoRequest::PostForm(u, _) => u,
-                        };
-                        let (headers, body) = match url.as_str() {
-                            PASSPORT_VISITOR_RESTORE_URL => response(
-                                r#"restore_back({"retcode":20000000,"data":{"alt":"ALT-retry"}});"#,
-                                &[],
-                            ),
-                            u if u.starts_with(PASSPORT_SSO_V2_LOGIN_URL) => response(
-                                "{}",
-                                &["SUB=_2A25FreshRetry; Domain=.weibo.com; Path=/; Max-Age=604800"],
-                            ),
-                            DESKTOP_HOME_URL => response("<html></html>", &[]),
-                            GROUPS_URL => response(GROUPS, &[]),
-                            other => panic!("unexpected URL: {other}"),
-                        };
-                        Ok(SsoResponse {
-                            status: StatusCode::OK,
-                            headers,
-                            body,
-                        })
+        .execute_personal_read(
+            || {
+                attempts.set(attempts.get() + 1);
+                if attempts.get() == 1 {
+                    return Err(WeiboError::login_required("read challenged again"));
+                }
+                assert_eq!(client.login_id(), Some(KEY.login_id("_2A25FreshRetry")));
+                Ok("ok_after_sso_recovery")
+            },
+            || {
+                client.recover_with_transport(|req, _| {
+                    let url = match req {
+                        SsoRequest::Get(u) | SsoRequest::PostForm(u, _) => u,
+                    };
+                    let (headers, body) = match url.as_str() {
+                        PASSPORT_VISITOR_RESTORE_URL => response(
+                            r#"restore_back({"retcode":20000000,"data":{"alt":"ALT-retry"}});"#,
+                            &[],
+                        ),
+                        u if u.starts_with(PASSPORT_SSO_V2_LOGIN_URL) => response(
+                            "{}",
+                            &["SUB=_2A25FreshRetry; Domain=.weibo.com; Path=/; Max-Age=604800"],
+                        ),
+                        DESKTOP_HOME_URL => response("<html></html>", &[]),
+                        GROUPS_URL => response(GROUPS, &[]),
+                        other => panic!("unexpected URL: {other}"),
+                    };
+                    Ok(SsoResponse {
+                        status: StatusCode::OK,
+                        headers,
+                        body,
                     })
-                    .unwrap();
-                w2g_core::lock_mutex(&client.personal_recovery).generation += 1;
-                return Err(WeiboError::login_required(
-                    "Weibo login required (ok: -100)",
-                ));
-            }
-            Ok("ok_after_sso_recovery")
-        })
+                })
+            },
+        )
         .unwrap();
+    assert_ne!(store.get(KEY).unwrap(), original);
     assert_eq!(out, "ok_after_sso_recovery");
     assert_eq!(attempts.get(), 2);
     assert!(!old_login.is_rejected());

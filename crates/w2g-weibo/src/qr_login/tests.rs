@@ -262,7 +262,10 @@ fn qr_signin_full_lifecycle_waiting_scanned_confirmed_persists_valid_personal_co
         result.kept_names(),
         &["SUB", "SUBP", "XSRF-TOKEN", "WBPSESS", "ALF"]
     );
+    let stored: Value = serde_json::from_str(result.serialized()).unwrap();
+    assert_eq!(stored["uid"], "1000000001");
     let debug_text = format!("{result:?}");
+    assert!(!debug_text.contains("1000000001"));
     assert!(
         !debug_text.contains("_2A25QrSyntheticSub"),
         "Debug output must never expose serialized session contents"
@@ -435,6 +438,11 @@ fn qr_signin_allgroups_fallback_accepts_personal_groups_and_rejects_empty_groups
         "/" => TestResp::html("<html><body>Weibo SPA shell</body></html>")
             .with_header("Set-Cookie", "XSRF-TOKEN=FallbackXsrf; Path=/"),
         "/ajax/feed/allGroups" => {
+            assert!(
+                req.header("cookie")
+                    .unwrap_or_default()
+                    .contains("SUB=_2A25FallbackSub")
+            );
             if empty_bg.load(Ordering::SeqCst) {
                 TestResp::json(&json!({"ok": 1, "groups": []}))
             } else {
@@ -446,6 +454,7 @@ fn qr_signin_allgroups_fallback_accepts_personal_groups_and_rejects_empty_groups
                         ]
                     }
                 }))
+                .with_header("Set-Cookie", "SUB=not-verified; Path=/; Max-Age=3600")
             }
         }
         _ => TestResp::status(404, "Not Found"),
@@ -473,7 +482,12 @@ fn qr_signin_allgroups_fallback_accepts_personal_groups_and_rejects_empty_groups
         WeiboQrSession::start_for_test(passport_server.base_url(), weibo_server.base_url(), None)
             .expect("start QR session");
     let confirmed = session.poll(None).expect("fallback verification succeeds");
-    assert!(matches!(confirmed, QrPollOutcome::Confirmed(_)));
+    let QrPollOutcome::Confirmed(result) = confirmed else {
+        panic!("expected confirmed login")
+    };
+    let stored: Value = serde_json::from_str(result.serialized()).unwrap();
+    assert_eq!(stored["uid"], "1000000001");
+    assert_eq!(stored["cookies"][0]["value"], "_2A25FallbackSub");
 
     return_empty_groups.store(true, Ordering::SeqCst);
     let session2 =

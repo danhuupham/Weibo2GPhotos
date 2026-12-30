@@ -155,9 +155,10 @@ impl WeiboClient {
         err
     }
 
-    pub(super) fn execute_personal_request<T>(
+    pub(super) fn execute_personal_read<T>(
         &self,
         mut op: impl FnMut() -> Result<T, WeiboError>,
+        recover: impl FnOnce() -> Result<bool, WeiboError>,
     ) -> Result<T, WeiboError> {
         let gen_before = self.personal_recovery_generation();
         let login_before = self.login_id();
@@ -167,7 +168,7 @@ impl WeiboClient {
             Err(err) => return Err(Self::with_cookie_hint(login_before, err)),
         };
 
-        if !self.try_recover_after_challenge(gen_before, login_before) {
+        if !self.try_recover_after_challenge(gen_before, login_before, recover)? {
             return Err(Self::with_cookie_hint(login_before, first_err));
         }
 
@@ -188,7 +189,7 @@ impl WeiboClient {
         mut op: impl FnMut() -> Result<T, WeiboError>,
     ) -> Result<T, WeiboError> {
         if self.session_mode != WeiboSessionMode::Visitor {
-            return self.execute_personal_request(op);
+            return self.execute_personal_read(op, || self.recover_personal_session_live());
         }
 
         let gen_before = w2g_core::lock_mutex(&self.visitor_state).generation;

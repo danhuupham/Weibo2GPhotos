@@ -443,6 +443,7 @@ fn personal_weibo_cookie_sends_sub_and_propagates_fatal_login_required() {
         MockResponse::status(503, "Service Unavailable"),
         MockResponse::json(json!({"ok": 1, "data": {"list": []}})),
         MockResponse::json(json!({"ok": 1, "groups": []})),
+        MockResponse::json(json!({"ok": 1, "groups": [{"gid": "123", "uid": "42"}]})),
     ]);
 
     let client = WeiboClient::builder()
@@ -485,8 +486,10 @@ fn personal_weibo_cookie_sends_sub_and_propagates_fatal_login_required() {
         "A public wall cannot confirm a personal login"
     );
     client.get_feed_groups().unwrap();
+    assert!(login.is_rejected(), "Empty groups cannot confirm a login");
+    client.get_feed_groups().unwrap();
     assert!(!login.is_rejected());
-    assert_eq!(api_server.requests().len(), 5);
+    assert_eq!(api_server.requests().len(), 6);
     assert_eq!(unused_gen.requests().len(), 0);
 }
 

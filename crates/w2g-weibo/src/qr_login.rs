@@ -59,7 +59,7 @@ impl QrLoginResult {
         }
     }
 
-    /// Serialized JSON cookie array compatible with [`crate::session::personal_cookies`].
+    /// Verified account and cookies compatible with [`crate::session::personal_cookies`].
     #[must_use]
     pub fn serialized(&self) -> &str {
         &self.serialized

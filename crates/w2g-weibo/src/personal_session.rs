@@ -3,11 +3,12 @@
 use std::sync::{Arc, Mutex};
 
 use reqwest::header::{HeaderMap, SET_COOKIE};
+use serde::{Deserialize, Serialize};
 use url::Url;
 use w2g_core::credentials::{
     ConditionalSaveOutcome, CredentialBaseline, CredentialKey, CredentialSource, CredentialStore,
-    LoginId, MAX_KEYRING_SECRET_BYTES, ResolvedCredential, rotate_credential_if_current,
-    rotate_credential_if_unchanged, snapshot_credential_baseline,
+    LoginId, MAX_KEYRING_SECRET_BYTES, ResolvedCredential, rotate_credential_if_unchanged,
+    snapshot_credential_baseline,
 };
 use w2g_core::logging::{log_info, log_warn};
 use w2g_core::shutdown::StopEvent;
@@ -62,81 +63,131 @@ pub(crate) fn is_desktop_sub_cookie(cookie: &StorageCookie) -> bool {
             == Some(PersonalDomainScope::WeiboDesktop)
 }
 
-/// Return `true` when `cookies` include long-lived Weibo Passport or Sina SSO cookies capable of
-/// minting a fresh `weibo.com` `SUB` session without interactive re-login.
-pub(crate) fn has_recoverable_sso_cookies(cookies: &[StorageCookie]) -> bool {
-    cookies.iter().any(|c| {
-        !c.value.is_empty()
-            && match PersonalDomainScope::from_domain(&c.domain) {
-                Some(PersonalDomainScope::WeiboPassport) => {
-                    matches!(c.name.as_str(), "SRT" | "SRF" | "ALC" | "SCF" | "SUB")
+fn sso_anchor(cookies: &[StorageCookie]) -> Option<&StorageCookie> {
+    cookies
+        .iter()
+        .filter(|c| {
+            !c.value.is_empty()
+                && match PersonalDomainScope::from_domain(&c.domain) {
+                    Some(PersonalDomainScope::WeiboPassport) => {
+                        matches!(c.name.as_str(), "SRT" | "SRF" | "ALC" | "SCF" | "SUB")
+                    }
+                    Some(PersonalDomainScope::SinaSso) => {
+                        matches!(c.name.as_str(), "SUP" | "ALC" | "SUB")
+                    }
+                    _ => false,
                 }
-                Some(PersonalDomainScope::SinaSso) => {
-                    matches!(c.name.as_str(), "SUP" | "ALC" | "SUB")
-                }
-                _ => false,
-            }
-    })
+        })
+        .min_by_key(|c| (c.name.as_str(), c.domain.as_str()))
 }
 
-pub(crate) fn encode_personal_cookies_for_keyring(
-    cookies: &[StorageCookie],
-) -> Result<String, WeiboError> {
-    let mut ordered = cookies.to_vec();
-    ordered.sort_by_key(|c| {
-        let scope_rank = PersonalDomainScope::from_domain(&c.domain);
-        let name_rank = ESSENTIAL_WEIBO_COOKIE_NAMES
-            .iter()
-            .position(|&name| name == c.name)
-            .unwrap_or(usize::MAX);
-        (scope_rank, name_rank)
-    });
+pub(crate) fn is_valid_account_uid(uid: &str) -> bool {
+    !uid.is_empty()
+        && uid.len() <= 32
+        && uid.bytes().all(|b| b.is_ascii_digit())
+        && uid.bytes().any(|b| b != b'0')
+        && uid != crate::feed::GUEST_TEMPLATE_UID
+}
 
-    let drop_predicates: [&dyn Fn(&StorageCookie) -> bool; 5] = [
-        &|c| c.name == "XSRF-TOKEN",
-        &|c| c.name == "WBPSESS",
-        &|c| c.name == "SSOLoginState",
-        &|c| PersonalDomainScope::from_domain(&c.domain) == Some(PersonalDomainScope::WeiboCn),
-        &|c| {
-            c.name == "SUBP"
-                && PersonalDomainScope::from_domain(&c.domain)
-                    != Some(PersonalDomainScope::WeiboDesktop)
-        },
-    ];
+// Only automatic writes extend this run of keyring revisions. A new sign-in starts fresh.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Rotation {
+    since: u64,
+    at: u64,
+}
 
-    let mut serialized = serde_json::to_string(&ordered)
-        .map_err(|_| WeiboError::network("Could not encode Weibo session cookies"))?;
-    for should_drop in drop_predicates {
-        if serialized.len() <= MAX_KEYRING_SECRET_BYTES {
-            break;
+/// Account evidence is keyring metadata, never an HTTP cookie or a log field.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct StoredSession {
+    pub cookies: Vec<StorageCookie>,
+    pub uid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotation: Option<Rotation>,
+}
+
+impl StoredSession {
+    pub(crate) const fn new(cookies: Vec<StorageCookie>, uid: Option<String>) -> Self {
+        Self {
+            cookies,
+            uid,
+            rotation: None,
         }
-        ordered.retain(|c| !should_drop(c));
-        serialized = serde_json::to_string(&ordered)
-            .map_err(|_| WeiboError::network("Could not encode Weibo session cookies"))?;
     }
-    if serialized.len() > MAX_KEYRING_SECRET_BYTES {
-        return Err(WeiboError::network(format!(
-            "Weibo session cookies are {} bytes, exceeding the {MAX_KEYRING_SECRET_BYTES}-byte OS keyring limit",
-            serialized.len()
-        )));
+
+    fn serialize_entry(&self) -> Result<String, WeiboError> {
+        if self.uid.is_some() {
+            serde_json::to_string(self)
+        } else {
+            serde_json::to_string(&self.cookies)
+        }
+        .map_err(|_| WeiboError::network("Could not encode Weibo session cookies"))
     }
-    Ok(serialized)
+
+    pub(crate) fn encode(&mut self) -> Result<String, WeiboError> {
+        self.cookies.sort_by_key(|c| {
+            let scope_rank = PersonalDomainScope::from_domain(&c.domain);
+            let name_rank = ESSENTIAL_WEIBO_COOKIE_NAMES
+                .iter()
+                .position(|&name| name == c.name)
+                .unwrap_or(usize::MAX);
+            (scope_rank, name_rank)
+        });
+
+        let drop_predicates: [&dyn Fn(&StorageCookie) -> bool; 5] = [
+            &|c| c.name == "XSRF-TOKEN",
+            &|c| c.name == "WBPSESS",
+            &|c| c.name == "SSOLoginState",
+            &|c| PersonalDomainScope::from_domain(&c.domain) == Some(PersonalDomainScope::WeiboCn),
+            &|c| {
+                c.name == "SUBP"
+                    && PersonalDomainScope::from_domain(&c.domain)
+                        != Some(PersonalDomainScope::WeiboDesktop)
+            },
+        ];
+
+        let mut serialized = self.serialize_entry()?;
+        for should_drop in drop_predicates {
+            if serialized.len() <= MAX_KEYRING_SECRET_BYTES {
+                break;
+            }
+            self.cookies.retain(|c| !should_drop(c));
+            serialized = self.serialize_entry()?;
+        }
+        if serialized.len() > MAX_KEYRING_SECRET_BYTES {
+            return Err(WeiboError::network(format!(
+                "Weibo session cookies are {} bytes, exceeding the {MAX_KEYRING_SECRET_BYTES}-byte OS keyring limit",
+                serialized.len()
+            )));
+        }
+        Ok(serialized)
+    }
 }
 
 /// Read an imported header or stored cookies with server-provided scope and expiration.
 /// An expired personal login must never silently turn into Visitor access.
 pub fn personal_cookies(resolved: &ResolvedCredential) -> Result<Vec<StorageCookie>, WeiboError> {
+    Ok(stored_session(resolved)?.cookies)
+}
+
+pub(crate) fn stored_session(resolved: &ResolvedCredential) -> Result<StoredSession, WeiboError> {
     let raw = resolved.value.as_deref().unwrap_or_default();
     if matches!(
         resolved.source,
         CredentialSource::Keyring | CredentialSource::CredentialFile
-    ) && raw.starts_with('[')
+    ) && raw.starts_with(['[', '{'])
     {
         let invalid =
             || WeiboError::login_required("Invalid stored WEIBO_COOKIE. Save a fresh cookie.");
-        let Ok(mut cookies) = serde_json::from_str::<Vec<StorageCookie>>(raw) else {
-            return Err(invalid());
+        let mut session = if raw.starts_with('[') {
+            StoredSession::new(serde_json::from_str(raw).map_err(|_| invalid())?, None)
+        } else {
+            let bound: StoredSession = serde_json::from_str(raw).map_err(|_| invalid())?;
+            if !bound.uid.as_deref().is_some_and(is_valid_account_uid) {
+                return Err(invalid());
+            }
+            bound
         };
+        let cookies = &mut session.cookies;
         if cookies.iter().any(|c| {
             !ESSENTIAL_WEIBO_COOKIE_NAMES.contains(&c.name.as_str())
                 || !is_valid_auth_cookie_value(&c.value)
@@ -145,27 +196,26 @@ pub fn personal_cookies(resolved: &ResolvedCredential) -> Result<Vec<StorageCook
         }) {
             return Err(invalid());
         }
-        let allow_sso_recovery = resolved.source == CredentialSource::Keyring;
-        if !cookies.iter().any(is_desktop_sub_cookie)
-            && !(allow_sso_recovery && has_recoverable_sso_cookies(&cookies))
-        {
+        let usable = |cookies: &[StorageCookie]| {
+            cookies.iter().any(is_desktop_sub_cookie)
+                || (resolved.source == CredentialSource::Keyring && sso_anchor(cookies).is_some())
+        };
+        if !usable(cookies) || cookies.iter().filter(|c| is_desktop_sub_cookie(c)).count() > 1 {
             return Err(invalid());
         }
         let now = current_epoch_seconds();
         cookies.retain(|c| c.expires.is_none_or(|exp| exp > now));
-        if !cookies.iter().any(is_desktop_sub_cookie)
-            && !(allow_sso_recovery && has_recoverable_sso_cookies(&cookies))
-        {
+        if !usable(cookies) {
             return Err(WeiboError::LoginRequired {
                 message: "WEIBO_COOKIE expired. Sign in to Weibo and copy a fresh cookie."
                     .to_owned(),
                 expired: true,
             });
         }
-        return Ok(cookies);
+        return Ok(session);
     }
     let pairs = parse_weibo_cookie_str(raw)?.unwrap_or_default();
-    Ok(pairs
+    let cookies = pairs
         .into_iter()
         .map(|(name, value)| StorageCookie {
             name,
@@ -176,7 +226,8 @@ pub fn personal_cookies(resolved: &ResolvedCredential) -> Result<Vec<StorageCook
             secure: true,
             http_only: false,
         })
-        .collect())
+        .collect();
+    Ok(StoredSession::new(cookies, None))
 }
 
 /// Only the desktop `weibo.com` `SUB` (or recoverable SSO anchor while `SUB` awaits restoration)
@@ -186,40 +237,40 @@ pub fn personal_login_id(cookies: &[StorageCookie]) -> Option<LoginId> {
     if let Some(sub) = cookies.iter().find(|c| is_desktop_sub_cookie(c)) {
         return Some(CredentialKey::WeiboCookie.login_id(&sub.value));
     }
-    for name in ["SRT", "SUP", "ALC", "SRF"] {
-        if let Some(sso) = cookies.iter().find(|c| {
-            c.name == name
-                && !c.value.is_empty()
-                && matches!(
-                    PersonalDomainScope::from_domain(&c.domain),
-                    Some(PersonalDomainScope::WeiboPassport | PersonalDomainScope::SinaSso)
-                )
-        }) {
-            return Some(CredentialKey::WeiboCookie.login_id(&format!("sso:{name}:{}", sso.value)));
-        }
-    }
-    None
+    let anchor = sso_anchor(cookies)?;
+    Some(CredentialKey::WeiboCookie.login_id(&format!(
+        "sso:{}:{}:{}",
+        anchor.domain, anchor.name, anchor.value
+    )))
 }
 
 pub(crate) struct Renewal<'a> {
-    pub baseline: &'a CredentialBaseline,
     pub live_jar: &'a WeiboCookieJar,
     pub stop: Option<&'a StopEvent>,
+    pub uid: &'a str,
+    pub recovery: bool,
+}
+
+#[derive(Debug)]
+struct SavedSession {
+    credential: ResolvedCredential,
+    login: Option<LoginId>,
+    revision: Option<u64>,
 }
 
 #[derive(Debug)]
 pub(crate) struct KeyringSession {
     store: Arc<dyn CredentialStore>,
-    saved: Mutex<(ResolvedCredential, Option<LoginId>)>,
+    saved: Mutex<SavedSession>,
 }
 
 impl KeyringSession {
     pub(crate) fn saved_credential(&self) -> ResolvedCredential {
-        w2g_core::lock_mutex(&self.saved).0.clone()
+        w2g_core::lock_mutex(&self.saved).credential.clone()
     }
 
     pub(crate) fn login_id(&self) -> Option<LoginId> {
-        w2g_core::lock_mutex(&self.saved).1
+        w2g_core::lock_mutex(&self.saved).login
     }
 
     pub(crate) fn new(
@@ -227,9 +278,21 @@ impl KeyringSession {
         saved: ResolvedCredential,
         cookies: &[StorageCookie],
     ) -> Self {
+        let revision = if saved.source == CredentialSource::Keyring {
+            snapshot_credential_baseline(store.as_ref(), CredentialKey::WeiboCookie)
+                .ok()
+                .filter(|b| b.map_value(|v| Some(v) == saved.value.as_deref()) == Some(true))
+                .map(|b| b.revision())
+        } else {
+            None
+        };
         Self {
             store,
-            saved: Mutex::new((saved, personal_login_id(cookies))),
+            saved: Mutex::new(SavedSession {
+                credential: saved,
+                login: personal_login_id(cookies),
+                revision,
+            }),
         }
     }
 
@@ -248,7 +311,12 @@ impl KeyringSession {
         {
             return;
         }
-        self.save_updates(None, || persistent_updates(jar, url, headers));
+        let saved = self.saved_credential();
+        if saved.source == CredentialSource::Keyring
+            && let Some(baseline) = self.renewal_baseline(&saved)
+        {
+            self.save_updates(&baseline, None, || persistent_updates(jar, url, headers));
+        }
     }
 
     pub(crate) fn renewal_baseline(
@@ -257,95 +325,135 @@ impl KeyringSession {
     ) -> Option<CredentialBaseline> {
         let baseline =
             snapshot_credential_baseline(self.store.as_ref(), CredentialKey::WeiboCookie).ok()?;
-        baseline
-            .map_value(|v| Some(v) == saved.value.as_deref())?
-            .then_some(baseline)
+        (Some(baseline.revision()) == w2g_core::lock_mutex(&self.saved).revision
+            && baseline.map_value(|v| Some(v) == saved.value.as_deref())?)
+        .then_some(baseline)
+    }
+
+    /// Adopt only a verified continuation of this login, not a manual Set, QR login or Clear.
+    pub(crate) fn adopt_rotation(&self, jar: &WeiboCookieJar, stop: Option<&StopEvent>) -> bool {
+        let mut state = w2g_core::lock_mutex(&self.saved);
+        let Some(revision) = state.revision else {
+            return false;
+        };
+        let Ok(current) =
+            snapshot_credential_baseline(self.store.as_ref(), CredentialKey::WeiboCookie)
+        else {
+            return false;
+        };
+        if current.revision() <= revision || stop.is_some_and(StopEvent::is_set) {
+            return false;
+        }
+        let credential = ResolvedCredential {
+            source: CredentialSource::Keyring,
+            value: current.map_value(str::to_owned),
+        };
+        let Ok(next) = stored_session(&credential) else {
+            return false;
+        };
+        let Some(rotation) = next.rotation else {
+            return false;
+        };
+        if rotation.since > revision
+            || rotation.at != current.revision()
+            || !next.cookies.iter().any(is_desktop_sub_cookie)
+            || stored_session(&state.credential)
+                .is_ok_and(|old| old.uid.is_some() && old.uid != next.uid)
+        {
+            return false;
+        }
+        let login = personal_login_id(&next.cookies);
+        let changed = login != state.login;
+        if changed && login.is_some_and(LoginId::is_rejected) {
+            return false;
+        }
+        jar.replace_personal_session(&next.cookies);
+        if changed && let Some(previous) = state.login {
+            previous.set_rejected(false);
+        }
+        *state = SavedSession {
+            credential,
+            login,
+            revision: Some(current.revision()),
+        };
+        changed
     }
 
     pub(crate) fn save_updates(
         &self,
+        baseline: &CredentialBaseline,
         renewal: Option<Renewal<'_>>,
         collect: impl FnOnce() -> Vec<StorageCookie>,
     ) -> &'static str {
         // Match passive headers against the jar under the same lock as persistence.
         let mut state = w2g_core::lock_mutex(&self.saved);
-        let (saved, login) = &mut *state;
+        let SavedSession {
+            credential: saved,
+            login,
+            revision,
+        } = &mut *state;
         if saved.source != CredentialSource::Keyring
-            || renewal.as_ref().is_some_and(|r| {
-                r.baseline.map_value(|v| Some(v) == saved.value.as_deref()) != Some(true)
-                    || login.is_some_and(LoginId::is_rejected)
-            })
+            || *revision != Some(baseline.revision())
+            || baseline.map_value(|v| Some(v) == saved.value.as_deref()) != Some(true)
+            || renewal
+                .as_ref()
+                .is_some_and(|r| !r.recovery && login.is_some_and(LoginId::is_rejected))
         {
             return "superseded";
         }
         let updates = collect();
-        if updates.is_empty() {
-            return "unchanged";
-        }
-        let Ok(mut cookies) = personal_cookies(saved) else {
+        let Ok(mut entry) = stored_session(saved) else {
             return "invalid";
         };
-        let old_expiry = sub_expiry(&cookies);
-        cookies.retain(|c| {
-            ESSENTIAL_WEIBO_COOKIE_NAMES.contains(&c.name.as_str())
-                && PersonalDomainScope::from_domain(&c.domain).is_some()
-        });
-        for update in &updates {
-            let Some(update_scope) = PersonalDomainScope::from_domain(&update.domain) else {
-                continue;
-            };
-            if update.is_removal() {
-                if update.name == "SUB" && update_scope == PersonalDomainScope::WeiboDesktop {
-                    return "invalid";
-                }
-                cookies.retain(|c| {
-                    !(c.name == update.name
-                        && PersonalDomainScope::from_domain(&c.domain) == Some(update_scope))
-                });
-            } else if let Some(old) = cookies.iter_mut().find(|c| {
-                c.name == update.name
-                    && PersonalDomainScope::from_domain(&c.domain) == Some(update_scope)
-            }) {
-                old.clone_from(update);
-            } else {
-                cookies.push(update.clone());
+        let binding = entry.uid.is_none() && renewal.is_some();
+        if binding && !updates.is_empty() {
+            return "invalid";
+        }
+        if let Some(r) = &renewal {
+            if entry.uid.as_deref().is_some_and(|uid| uid != r.uid) || !is_valid_account_uid(r.uid)
+            {
+                return "invalid";
             }
+            entry.uid = Some(r.uid.to_owned());
         }
-        if !cookies.iter().any(is_desktop_sub_cookie) {
-            return "invalid";
-        }
-        let Ok(next) = encode_personal_cookies_for_keyring(&cookies) else {
-            return "invalid";
-        };
-        let Some(previous) = saved.value.as_deref() else {
-            return "superseded";
-        };
-        if previous == next {
+        if updates.is_empty() && !binding {
             return "unchanged";
         }
-        let result = if let Some(r) = &renewal {
-            rotate_credential_if_unchanged(self.store.as_ref(), r.baseline, &next, r.stop)
-                .map(|outcome| outcome == ConditionalSaveOutcome::Saved)
-        } else {
-            rotate_credential_if_current(
-                self.store.as_ref(),
-                CredentialKey::WeiboCookie,
-                previous,
-                &next,
-            )
+        let cookies = &mut entry.cookies;
+        let old_expiry = sub_expiry(cookies);
+        if !apply_updates(cookies, &updates)
+            || (renewal.is_none() && personal_login_id(cookies) != *login)
+        {
+            return "invalid";
+        }
+        if !binding && entry.encode().ok() == saved.value {
+            return "unchanged";
+        }
+        let Some(at) = baseline.revision().checked_add(1) else {
+            return "invalid";
         };
-        match result {
-            Ok(true) => {
+        let since = entry
+            .rotation
+            .filter(|r| r.at == baseline.revision())
+            .map_or(baseline.revision(), |r| r.since);
+        entry.rotation = Some(Rotation { since, at });
+        let Ok(next) = entry.encode() else {
+            return "invalid";
+        };
+        let stop = renewal.as_ref().and_then(|r| r.stop);
+        match rotate_credential_if_unchanged(self.store.as_ref(), baseline, &next, stop) {
+            Ok(ConditionalSaveOutcome::Saved) => {
                 if let Some(r) = renewal {
                     r.live_jar.apply_personal_updates(&updates);
                 }
-                let next_login = personal_login_id(&cookies);
+                let next_login = personal_login_id(&entry.cookies);
                 let rotated = *login != next_login;
                 let extended = old_expiry
-                    .zip(sub_expiry(&cookies))
+                    .zip(sub_expiry(&entry.cookies))
                     .is_some_and(|(old, new)| new > old);
                 saved.value = Some(next);
                 *login = next_login;
+                *revision = Some(at);
                 drop(state);
                 log_info(
                     "weibo.session",
@@ -358,7 +466,8 @@ impl KeyringSession {
                 );
                 "saved"
             }
-            Ok(false) => "superseded",
+            Ok(ConditionalSaveOutcome::Stale) => "superseded",
+            Ok(ConditionalSaveOutcome::Canceled) => "canceled",
             Err(_) => {
                 drop(state);
                 log_warn(
@@ -371,6 +480,22 @@ impl KeyringSession {
             }
         }
     }
+}
+
+fn apply_updates(cookies: &mut Vec<StorageCookie>, updates: &[StorageCookie]) -> bool {
+    cookies.retain(|c| ESSENTIAL_WEIBO_COOKIE_NAMES.contains(&c.name.as_str()));
+    for update in updates {
+        let Some(scope) = PersonalDomainScope::from_domain(&update.domain) else {
+            continue;
+        };
+        cookies.retain(|c| {
+            c.name != update.name || PersonalDomainScope::from_domain(&c.domain) != Some(scope)
+        });
+        if !update.is_removal() {
+            cookies.push(update.clone());
+        }
+    }
+    cookies.iter().any(is_desktop_sub_cookie)
 }
 
 fn sub_expiry(cookies: &[StorageCookie]) -> Option<f64> {
@@ -462,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn server_rotation_survives_restart_with_its_scope_and_expiry() {
+    fn same_sub_server_expiry_and_companion_updates_survive_restart() {
         let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
         store.set(KEY, ORIGINAL).unwrap();
         let session = test_session(&store);
@@ -474,7 +599,7 @@ mod tests {
             "https://weibo.com/ajax/test",
             1,
             &[
-                "SUB=rotated; Path=/; Max-Age=3600; HttpOnly",
+                "SUB=original; Path=/; Max-Age=3600; HttpOnly",
                 "XSRF-TOKEN=temporary; Path=/",
                 "tracker=irrelevant; Path=/; Max-Age=3600",
             ],
@@ -488,14 +613,13 @@ mod tests {
         );
         let saved = credential(store.as_ref());
         assert_eq!(session.saved_credential(), saved);
-        assert_ne!(session.login_id(), initial_login);
-        assert_eq!(session.login_id(), Some(KEY.login_id("rotated")));
+        assert_eq!(session.login_id(), initial_login);
         let client = WeiboClient::builder()
             .credential_store(store)
             .resolved_weibo_cookie(saved)
             .build()
             .unwrap();
-        assert!(!format!("{client:?}").contains("rotated"));
+        assert!(!format!("{client:?}").contains("original"));
         let cookies = client.cookie_jar().snapshot();
         assert_eq!(cookies.len(), 3);
         assert!(cookies.iter().any(|c| c.value == "companion"));
@@ -505,14 +629,14 @@ mod tests {
                 .any(|c| c.value == "updated" && c.domain == ".weibo.com")
         );
         let sub = cookies.iter().find(|c| c.name == "SUB").unwrap();
-        assert_eq!(sub.value, "rotated");
+        assert_eq!(sub.value, "original");
         assert_eq!(sub.domain, "weibo.com");
         assert!(sub.secure && sub.http_only);
         assert!(sub.expires.unwrap() > current_epoch_seconds());
     }
 
     #[test]
-    fn rotating_login_does_not_restore_a_removed_companion_cookie() {
+    fn extending_login_does_not_restore_a_removed_companion_cookie() {
         let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
         store.set(KEY, ORIGINAL).unwrap();
         let session = test_session(&store);
@@ -523,14 +647,14 @@ mod tests {
             "https://weibo.com/",
             1,
             &[
-                "SUB=rotated; Path=/; Max-Age=60",
+                "SUB=original; Path=/; Max-Age=60",
                 "SUBP=; Path=/; Max-Age=0",
             ],
         );
         let saved = credential(store.as_ref());
         let cookies = personal_cookies(&saved).unwrap();
         assert_eq!(cookies.len(), 1);
-        assert_eq!(cookies[0].value, "rotated");
+        assert_eq!(cookies[0].value, "original");
         respond(
             &session,
             &jar,
@@ -552,6 +676,7 @@ mod tests {
         for (url, ok, header) in [
             (home, -100, valid),
             (home, 0, valid),
+            (home, 1, valid),
             ("http://weibo.com/", 1, valid),
             (
                 "https://other.weibo.com/",
@@ -674,7 +799,7 @@ mod tests {
         })
         .unwrap();
         assert!(!keyring_cookies.iter().any(is_desktop_sub_cookie));
-        assert!(has_recoverable_sso_cookies(&keyring_cookies));
+        assert!(sso_anchor(&keyring_cookies).is_some());
         assert!(personal_login_id(&keyring_cookies).is_some());
 
         // Read-only credential files cannot write back rotated SUB tokens, so expired SUB stays fatal.
@@ -738,9 +863,13 @@ mod tests {
                 http_only: true,
             },
         ];
-        let encoded = encode_personal_cookies_for_keyring(&cookies).unwrap();
+        let encoded = StoredSession::new(cookies, Some("42".into()))
+            .encode()
+            .unwrap();
         assert!(encoded.len() <= MAX_KEYRING_SECRET_BYTES);
-        let roundtrip: Vec<StorageCookie> = serde_json::from_str(&encoded).unwrap();
+        let stored: StoredSession = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(stored.uid.as_deref(), Some("42"));
+        let roundtrip = stored.cookies;
         assert!(roundtrip.iter().any(is_desktop_sub_cookie));
         assert!(roundtrip.iter().any(|c| c.name == "SRT"));
         assert!(roundtrip.iter().any(|c| c.name == "ALC"));

@@ -95,8 +95,9 @@ user to [replace the cookie](../user-guide.md#weibo-asks-me-to-sign-in-again).
 
 The [credential module](../../crates/w2g-core/src/credentials.rs) tracks
 rejected logins in memory by service and a process-local fingerprint of the
-effective credential. For Weibo, the fingerprint uses only the personal `SUB`
-value so companion cookie updates cannot dismiss a login failure. A late result
+effective credential. For Weibo, the fingerprint uses the personal desktop `SUB`
+while present, or a domain-scoped Passport/Sina SSO cookie while it is expired.
+The same cookies qualify for recovery and identify its cooldown. A late result
 for an older value cannot change a new login's status. Reading the personal feed
 confirms a Weibo login. A public page cannot confirm it. For Google Photos, the
 token exchange and final authenticated RPC responses update the status.
@@ -116,8 +117,9 @@ credential files at their source; `auth set`, `auth qr-login`,
 
 For keyring sessions,
 [personal cookie handling](../../crates/w2g-weibo/src/personal_session.rs) saves
-persistent, root-path updates to essential cookies from successful
-`https://weibo.com` JSON responses (`ok: 1`). It preserves the server's domain
+persistent, root-path companion updates and same-value `SUB` expiry changes from
+successful `https://weibo.com` JSON responses (`ok: 1`). A passive response
+cannot replace the active `SUB` with an unverified value. It preserves the server's domain
 and expiry in the same keyring entry and checks that the stored entry still
 matches the one loaded by this client before writing. A failed save leaves the
 current session running. Session-only updates stay in memory. Mounted files and
@@ -128,8 +130,11 @@ Studio and the CLI serialize keyring writes using an empty lock file in
 Set or Clear, the app advances a separate nonsecret revision for that credential
 in the keyring. Clear keeps the revision even when no login exists. A pending QR
 sign-in checks both the revision and stored value under the lock; a newer Clear
-or replacement in either Studio or the CLI wins. A known expired `SUB` stops
-new requests. Weibo may also reject a session earlier.
+or replacement in either Studio or the CLI wins. A client records the keyring
+revision it loaded. Automatic writes carry the first and current revisions of
+that login so another client can adopt the complete verified cookie set after a
+challenge. A manual sign-in starts a new sequence; Clear or restoring an older
+entry breaks the sequence.
 
 **Active SSO renewal and 7-day auto-recovery (Windows keyring only).** Weibo
 limits a static `.weibo.com` `SUB` session to roughly 7 days while long-lived
@@ -141,13 +146,21 @@ refreshing Sina SSO (`updatetgt.php` / `sso/login.php` -> `wbsso/login`),
 Weibo Passport identity restore (`visitor?a=restore` / `genvisitor2` `data.alt`
 -> `sso/v2/login`), and desktop home cookies. If a personal `SUB` expires after
 7 days while the PC was offline or mid-run (`ok: -100`), the client
-automatically attempts one serialized SSO restoration (with a per-login
-cooldown) and retries the request before raising `WeiboError::LoginRequired`.
-Local status checks, public lookups, custom origins, Visitor sessions and
-read-only credentials never trigger renewal. Staged cookies are verified against
-`ajax/feed/allGroups` (strictly rejecting Weibo's unauthenticated guest template
-UID `GUEST_TEMPLATE_UID` and anonymous Visitor `genvisitor2` responses) before
-committing under the keyring revision lock.
+attempts one serialized SSO restoration per read (with a per-login cooldown)
+and retries the read once. A failed recovery can be retried after cooldown.
+Follow mutations are never automatically recovered, redirected or replayed.
+Local status checks, custom origins, Visitor sessions and read-only credentials
+never trigger renewal.
+
+The keyring stores the account UID verified during QR sign-in, or learned from
+an authenticated `ajax/feed/allGroups` read with the original desktop `SUB`.
+Old cookie arrays and pasted headers remain readable, but SSO cannot establish
+the original identity after that `SUB` has expired. The staged feed must report
+the same unambiguous, non-guest UID. If its response replaces `SUB`, the client
+checks the new value once more and discards the proposal if it changes again.
+A failed optional renewal leaves the successful read and active login intact;
+only a verified replacement can recover an already rejected session. Both paths
+check the keyring value and revision before committing.
 
 `weibo_session_renewal` records the check or recovery outcome (`saved`,
 `recovered`, `unchanged`, `superseded`, `deferred`, `login_required`,

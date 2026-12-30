@@ -4,6 +4,7 @@
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use cookie_store::{CookieDomain, CookieExpiration};
@@ -786,6 +787,7 @@ fn build_store_cookie(cookie: StorageCookie) -> Option<(cookie_store::Cookie<'st
 #[derive(Default)]
 pub struct WeiboCookieJar {
     store: Mutex<cookie_store::CookieStore>,
+    pin_sub: AtomicBool,
 }
 
 impl fmt::Debug for WeiboCookieJar {
@@ -850,6 +852,18 @@ impl WeiboCookieJar {
         } else {
             let _ = store.insert(store_cookie, &request_url);
         }
+    }
+
+    /// A response authenticates the SUB it received, not a replacement in its headers.
+    pub(crate) fn pin_desktop_sub(&self) {
+        self.pin_sub.store(true, Ordering::Relaxed);
+    }
+
+    /// Replace the entire session, including cookies removed by a sibling client.
+    pub(crate) fn replace_personal_session(&self, cookies: &[StorageCookie]) {
+        let replacement = Self::new();
+        replacement.apply_personal_updates(cookies);
+        *self.store_guard() = std::mem::take(&mut *replacement.store_guard());
     }
 
     /// Publish a verified batch together so a request never sees half a rotation.
@@ -921,13 +935,34 @@ impl WeiboCookieJar {
 
 impl ReqwestCookieStore for WeiboCookieJar {
     fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
-        let iter = cookie_headers.filter_map(|val| {
-            let raw = std::str::from_utf8(val.as_bytes()).ok()?;
-            let mut cookie = cookie::Cookie::parse(raw).ok()?;
+        let mut store = self.store_guard();
+        for val in cookie_headers {
+            let Some(mut cookie) = val
+                .to_str()
+                .ok()
+                .and_then(|s| cookie::Cookie::parse(s).ok())
+            else {
+                continue;
+            };
+            if self.pin_sub.load(Ordering::Relaxed)
+                && cookie.name().eq_ignore_ascii_case("SUB")
+                && !cookie.value().is_empty()
+                && store
+                    .get(
+                        cookie
+                            .domain()
+                            .or_else(|| url.host_str())
+                            .unwrap_or_default(),
+                        "/",
+                        "SUB",
+                    )
+                    .is_none_or(|active| active.value() != cookie.value())
+            {
+                continue;
+            }
             cookie.set_secure(true);
-            Some(cookie.into_owned())
-        });
-        self.store_guard().store_response_cookies(iter, url);
+            store.store_response_cookies(std::iter::once(cookie.into_owned()), url);
+        }
     }
 
     fn cookies(&self, url: &Url) -> Option<HeaderValue> {

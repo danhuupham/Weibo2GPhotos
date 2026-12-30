@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, REFERER, USER_AGENT};
+use reqwest::redirect::Policy;
 use w2g_core::credentials::{
     CredentialSource, CredentialStore, ResolvedCredential, default_credential_store,
 };
@@ -19,6 +20,7 @@ use super::{
     DEFAULT_VISITOR_REMINT_COOLDOWN, DEFAULT_WEIBO_BASE_URL, FOLLOW_LOGIN_REQUIRED_MSG,
     WeiboClient,
 };
+use crate::friendship::FOLLOW_CREATE_PATH;
 use crate::models::WeiboError;
 use crate::personal_session::{KeyringSession, personal_login_id};
 use crate::session::{
@@ -210,6 +212,18 @@ impl WeiboClientBuilder {
         let http = Client::builder()
             .dns_resolver(Arc::new(w2g_core::net::FastestIpResolver::for_weibo()))
             .cookie_provider(Arc::clone(&cookie_jar))
+            .redirect(Policy::custom(|attempt| {
+                // A 307/308 can replay the Follow POST before the caller sees the response.
+                if attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|url| url.path().ends_with(FOLLOW_CREATE_PATH))
+                {
+                    attempt.stop()
+                } else {
+                    Policy::default().redirect(attempt)
+                }
+            }))
             .connect_timeout(connect_timeout)
             .timeout(self.request_timeout)
             .default_headers(default_desktop_headers())
@@ -239,6 +253,9 @@ impl WeiboClientBuilder {
                     resolved.source,
                     CredentialSource::Keyring | CredentialSource::CredentialFile
                 ) {
+                    if resolved.source == CredentialSource::Keyring {
+                        cookie_jar.pin_desktop_sub();
+                    }
                     keyring_session = Some(KeyringSession::new(store, resolved, &cookies));
                     for cookie in cookies {
                         cookie_jar.set_cookie(cookie);

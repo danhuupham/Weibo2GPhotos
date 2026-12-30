@@ -23,12 +23,12 @@ use w2g_core::logging::log_info;
 use w2g_core::shutdown::StopEvent;
 use w2g_core::sina_cdn::DESKTOP_USER_AGENT;
 
-use super::request::{HTML_ACCEPT_VALUE, decode_json_body, handle_response};
+use super::request::{HTML_ACCEPT_VALUE, decode_json_body, handle_response, redirect_error};
 use super::{DEFAULT_WEIBO_BASE_URL, WeiboClient};
-use crate::feed::{has_personal_groups, parse_all_groups_response};
+use crate::feed::{parse_all_groups_response, personal_group_uid};
 use crate::models::WeiboError;
 use crate::personal_session::{
-    PersonalDomainScope, Renewal, is_desktop_sub_cookie, persistent_updates, personal_cookies,
+    PersonalDomainScope, Renewal, is_desktop_sub_cookie, persistent_updates, stored_session,
 };
 use crate::qr_login::{
     extract_balanced_json_object, extract_crossdomain_urls, extract_html_redirect_url,
@@ -82,42 +82,46 @@ impl WeiboClient {
         w2g_core::lock_mutex(&self.personal_recovery).generation
     }
 
-    pub(super) fn try_recover_personal_session(&self) -> bool {
-        let before = self.personal_recovery_generation();
-        let login = self.login_id();
-        self.try_recover_after_challenge(before, login)
-    }
-
     pub(super) fn try_recover_after_challenge(
         &self,
         gen_before: u64,
         login_before: Option<LoginId>,
-    ) -> bool {
-        if self.weibo_base_url != DEFAULT_WEIBO_BASE_URL || self.keyring_session.is_none() {
-            return false;
-        }
-        if self.stop_event.as_ref().is_some_and(StopEvent::is_set) {
-            return false;
+        recover: impl FnOnce() -> Result<bool, WeiboError>,
+    ) -> Result<bool, WeiboError> {
+        let Some(session) = &self.keyring_session else {
+            return Ok(false);
+        };
+        if self.weibo_base_url != DEFAULT_WEIBO_BASE_URL {
+            return Ok(false);
         }
         let mut state = w2g_core::lock_mutex(&self.personal_recovery);
-        if state.generation > gen_before || self.login_id() != login_before {
-            return true;
+        if self.stop_event.as_ref().is_some_and(StopEvent::is_set) {
+            return Err(WeiboError::aborted("Session recovery canceled"));
+        }
+        if state.generation != gen_before || self.login_id() != login_before {
+            return Ok(true);
+        }
+        if session.adopt_rotation(&self.cookie_jar, self.stop_event.as_ref()) {
+            state.generation = state.generation.wrapping_add(1);
+            state.last_failed = None;
+            return Ok(true);
         }
         if let Some((failed_id, at)) = state.last_failed
             && Some(failed_id) == login_before
             && at.elapsed() < self.visitor_remint_cooldown
         {
-            return false;
+            return Ok(false);
         }
-        match self.recover_personal_session_live() {
+        match recover() {
             Ok(true) => {
                 state.generation = state.generation.wrapping_add(1);
                 state.last_failed = None;
-                true
+                Ok(true)
             }
+            Err(err) if err.is_aborted() => Err(err),
             Ok(false) | Err(_) => {
                 state.last_failed = login_before.map(|id| (id, Instant::now()));
-                false
+                Ok(false)
             }
         }
     }
@@ -189,21 +193,71 @@ impl WeiboClient {
         })
     }
 
+    /// Bind legacy credentials only from a successful read with the original desktop SUB.
+    pub(crate) fn confirm_feed_account(
+        &self,
+        confirmed: LoginId,
+        uid: &str,
+    ) -> Result<(), WeiboError> {
+        let Some(session) = &self.keyring_session else {
+            return Ok(());
+        };
+        if self.weibo_base_url != DEFAULT_WEIBO_BASE_URL || session.login_id() != Some(confirmed) {
+            return Ok(());
+        }
+        let saved = session.saved_credential();
+        if let Some(expected) = stored_session(&saved)?.uid {
+            if expected != uid {
+                return Err(Self::with_cookie_hint(
+                    Some(confirmed),
+                    WeiboError::login_required(
+                        "Weibo returned a different account for the personal feed",
+                    ),
+                ));
+            }
+        } else if saved.source == CredentialSource::Keyring
+            && self
+                .cookie_jar
+                .store_guard()
+                .get("weibo.com", "/", "SUB")
+                .is_some_and(|c| CredentialKey::WeiboCookie.login_id(c.value()) == confirmed)
+            && let Some(baseline) = session.renewal_baseline(&saved)
+        {
+            confirmed.set_rejected(false);
+            session.save_updates(
+                &baseline,
+                Some(Renewal {
+                    live_jar: &self.cookie_jar,
+                    stop: self.stop_event.as_ref(),
+                    uid,
+                    recovery: false,
+                }),
+                Vec::new,
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn renew_personal_session(&self, confirmed: LoginId) -> Result<(), WeiboError> {
         // Build a separate transport only when due. Do not let an unverified
         // response mutate the active client's cookie jar.
+        self.renew_with_transport(confirmed, &NEXT_CHECK, Instant::now(), self.sso_transport())
+    }
+
+    pub(super) fn recover_personal_session_live(&self) -> Result<bool, WeiboError> {
+        self.recover_with_transport(self.sso_transport())
+    }
+
+    fn sso_transport(
+        &self,
+    ) -> impl FnMut(SsoRequest<'_>, Option<HeaderValue>) -> Result<SsoResponse, WeiboError> {
         let http = LazyCell::new(|| self.build_sso_http());
-        self.renew_with_transport(confirmed, &NEXT_CHECK, Instant::now(), |req, cookie| {
+        move |req, cookie| {
             let client = http
                 .as_ref()
                 .map_err(|err| WeiboError::network(err.to_string()))?;
             self.send_live_sso_request(client, req, cookie)
-        })
-    }
-
-    fn recover_personal_session_live(&self) -> Result<bool, WeiboError> {
-        let http = self.build_sso_http()?;
-        self.recover_with_transport(|req, cookie| self.send_live_sso_request(&http, req, cookie))
+        }
     }
 
     #[cfg(test)]
@@ -255,6 +309,10 @@ impl WeiboClient {
         {
             return Ok(());
         }
+        let Ok(entry) = stored_session(&saved) else {
+            return Ok(());
+        };
+        let Some(uid) = entry.uid else { return Ok(()) };
         {
             let mut next = w2g_core::lock_mutex(next_check);
             if next.is_some_and(|due| now < due) {
@@ -266,17 +324,19 @@ impl WeiboClient {
             return Ok(());
         };
         let stop = self.stop_event.as_ref();
-        let result = personal_cookies(&saved).and_then(|cookies| {
-            let updates = staged_sso_updates(cookies, false, exchange, stop)?;
-            Ok(session.save_updates(
-                Some(Renewal {
-                    baseline: &baseline,
-                    live_jar: &self.cookie_jar,
-                    stop,
-                }),
-                || updates,
-            ))
-        });
+        let result =
+            staged_sso_updates(entry.cookies, &uid, false, exchange, stop).map(|updates| {
+                session.save_updates(
+                    &baseline,
+                    Some(Renewal {
+                        live_jar: &self.cookie_jar,
+                        stop,
+                        uid: &uid,
+                        recovery: false,
+                    }),
+                    || updates,
+                )
+            });
         let outcome = match &result {
             Ok(outcome) => *outcome,
             Err(err) if err.is_login_required() => "login_required",
@@ -290,10 +350,9 @@ impl WeiboClient {
             "Checked Weibo session renewal.",
         );
         match result {
-            Err(err) if err.is_login_required() || err.is_aborted() => {
-                Err(Self::with_cookie_hint(Some(confirmed), err))
-            }
-            // A temporary failure must not discard a successful feed poll.
+            Err(err) if err.is_aborted() => Err(err),
+            Ok("canceled") => Err(WeiboError::aborted("Session renewal canceled")),
+            // A candidate challenge says nothing about the login that just read the feed.
             _ => Ok(()),
         }
     }
@@ -314,18 +373,21 @@ impl WeiboClient {
         if saved.source != CredentialSource::Keyring {
             return Ok(false);
         }
+        let stop = self.stop_event.as_ref();
         let Some(baseline) = session.renewal_baseline(&saved) else {
-            // Another process already updated the stored keyring entry; reload it if valid.
+            return Ok(session.adopt_rotation(&self.cookie_jar, stop));
+        };
+        let entry = stored_session(&saved)?;
+        let Some(uid) = entry.uid else {
             return Ok(false);
         };
-        let stop = self.stop_event.as_ref();
-        let cookies = personal_cookies(&saved)?;
+        let cookies = entry.cookies;
         // Without any companion or SSO cookie, no silent SSO exchange is possible.
         if !cookies.iter().any(|c| !is_desktop_sub_cookie(c)) {
             return Ok(false);
         }
         let old_login = session.login_id();
-        let result = staged_sso_updates(cookies, true, exchange, stop).map(|updates| {
+        let result = staged_sso_updates(cookies, &uid, true, exchange, stop).map(|updates| {
             if !updates
                 .iter()
                 .any(|c| is_desktop_sub_cookie(c) && !c.is_removal())
@@ -333,10 +395,12 @@ impl WeiboClient {
                 return "unchanged";
             }
             session.save_updates(
+                &baseline,
                 Some(Renewal {
-                    baseline: &baseline,
                     live_jar: &self.cookie_jar,
                     stop,
+                    uid: &uid,
+                    recovery: true,
                 }),
                 || updates,
             )
@@ -364,6 +428,8 @@ impl WeiboClient {
                 }
                 Ok(true)
             }
+            Ok("superseded") => Ok(session.adopt_rotation(&self.cookie_jar, stop)),
+            Ok("canceled") => Err(WeiboError::aborted("Session recovery canceled")),
             Ok(_) => Ok(false),
             Err(err) => Err(err),
         }
@@ -396,15 +462,14 @@ fn apply_issued_headers(
     tracked: &mut Vec<StorageCookie>,
     url: &Url,
     headers: &HeaderMap,
-) -> Vec<StorageCookie> {
+) {
     let issued = WeiboCookieJar::new();
     issued.set_cookies(&mut headers.get_all(SET_COOKIE).iter(), url);
     let changes = persistent_updates(&issued, url, headers);
     if !changes.is_empty() {
         jar.apply_personal_updates(&changes);
-        merge_updates(tracked, changes.clone());
+        merge_updates(tracked, changes);
     }
-    changes
 }
 
 fn validate_sso_url(url: &Url, is_initial_hop: bool) -> Result<(), WeiboError> {
@@ -700,21 +765,9 @@ fn run_passport_restore_refresh(
     Ok(())
 }
 
-fn is_login_challenge_location(headers: &HeaderMap, base: &Url) -> bool {
-    headers
-        .get(LOCATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|loc| base.join(loc).ok())
-        .is_some_and(|target| {
-            let s = target.as_str();
-            s.contains("passport.weibo.com")
-                || s.contains("weibo.com/login.php")
-                || s.contains("weibo.com/newlogin")
-        })
-}
-
 fn staged_sso_updates(
     cookies: Vec<StorageCookie>,
+    expected_uid: &str,
     force_restore: bool,
     mut exchange: impl FnMut(SsoRequest<'_>, Option<HeaderValue>) -> Result<SsoResponse, WeiboError>,
     stop: Option<&StopEvent>,
@@ -749,26 +802,27 @@ fn staged_sso_updates(
         run_passport_restore_refresh(&staged, &mut updates, &mut exchange, stop)?;
     }
 
-    for endpoint in [DESKTOP_HOME_URL, GROUPS_URL] {
+    // A groups response proves the SUB sent on that request. Verify one last rotation at most.
+    let mut rechecking = false;
+    for endpoint in [DESKTOP_HOME_URL, GROUPS_URL, GROUPS_URL] {
         if stop.is_some_and(StopEvent::is_set) {
             return Err(WeiboError::aborted("Session renewal canceled"));
         }
         let url = Url::parse(endpoint).expect("static Weibo URL");
-        if staged.store_guard().get("weibo.com", "/", "SUB").is_none() {
-            return Err(WeiboError::login_required(
-                "Weibo session cookie expired or was removed",
-            ));
-        }
         let cookie = sensitive_cookie_for(&staged, &url)
             .ok_or_else(|| WeiboError::login_required("Missing Weibo session"))?;
+        let sent_sub = cookie
+            .to_str()
+            .ok()
+            .and_then(|value| value.split("; ").find_map(|pair| pair.strip_prefix("SUB=")))
+            .filter(|sub| !sub.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                WeiboError::login_required("Weibo session cookie expired or was removed")
+            })?;
         let resp = exchange(SsoRequest::Get(&url), Some(cookie))?;
         if resp.status.is_redirection() {
-            if is_login_challenge_location(&resp.headers, &url) {
-                return Err(WeiboError::login_required(
-                    "Weibo requested sign-in during renewal",
-                ));
-            }
-            return Err(WeiboError::network("Session renewal redirected"));
+            return Err(redirect_error(&resp.headers, &url, ENDPOINT));
         }
         if endpoint == DESKTOP_HOME_URL {
             if resp.body.trim_start().starts_with('{') {
@@ -785,30 +839,31 @@ fn staged_sso_updates(
         } else {
             let payload = decode_json_body(&resp.body, ENDPOINT)?;
             if payload["ok"].as_i64() != Some(1)
-                || !has_personal_groups(&parse_all_groups_response(&payload)?)
+                || personal_group_uid(&parse_all_groups_response(&payload)?) != Some(expected_uid)
             {
                 return Err(WeiboError::network(
                     "Could not confirm the renewed personal feed",
                 ));
             }
         }
-        let changes = apply_issued_headers(&staged, &mut updates, &url, &resp.headers);
-        if changes.iter().any(|c| {
-            c.name == "SUB"
-                && c.is_removal()
-                && PersonalDomainScope::from_domain(&c.domain)
-                    == Some(PersonalDomainScope::WeiboDesktop)
-        }) || updates.iter().any(|c| {
-            c.name == "SUB"
-                && c.is_removal()
-                && PersonalDomainScope::from_domain(&c.domain)
-                    == Some(PersonalDomainScope::WeiboDesktop)
-        }) {
+        apply_issued_headers(&staged, &mut updates, &url, &resp.headers);
+        let store = staged.store_guard();
+        let Some(active) = store.get("weibo.com", "/", "SUB") else {
             return Err(WeiboError::login_required(
                 "Weibo removed the personal session",
             ));
-        }
-        if !force_restore && updates.is_empty() && endpoint == DESKTOP_HOME_URL {
+        };
+        if endpoint == GROUPS_URL {
+            if active.value() == sent_sub {
+                break;
+            }
+            if rechecking {
+                return Err(WeiboError::network(
+                    "Weibo kept changing the session during verification",
+                ));
+            }
+            rechecking = true;
+        } else if !force_restore && updates.is_empty() {
             break;
         }
     }
