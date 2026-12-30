@@ -7,24 +7,23 @@
 [Dashboard](#read-the-dashboard) · [Settings](#check-your-settings) · [Troubleshooting](#troubleshooting) ·
 [Album commands](#inspect-albums-and-photos) · [All docs](README.md)
 
+For CLI examples, [set `$w2g` once for your shell](cli-and-automation.md#run-the-examples).
+
 ## Check your settings
 
 - **Windows:** Desktop Studio **Settings** → **Accounts** and the
-  `weibo2gphotos auth` CLI use Windows Credential Manager.
-- **Linux:** Use [the headless setup](linux.md#set-up-linux-sync) and mount
-  credentials as owner-only files. `weibo2gphotos auth status` can read their
-  status. Studio shows them read-only in **Accounts**. Neither Studio nor
-  `auth set`/`auth qr-login`/`auth google-login`/`auth clear` can change the
-  files.
-
+  `auth` commands use Windows Credential Manager.
+- **Linux:** [Mount credentials as owner-only files](linux.md#set-up-linux-sync).
+  Check them with `"$w2g" auth status` or in **Accounts**. Neither Studio nor
+  the CLI can change the files.
 - **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). On
   Windows, choose **Sign in with QR…** in **Settings** → **Accounts** (or run
-  `weibo2gphotos auth qr-login`) to sign in with the Weibo mobile app in an
+  `& $w2g auth qr-login`) to sign in with the Weibo mobile app in an
   isolated session, or paste a browser `Cookie` header. Studio keeps only the
   essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
 - **Google Photos** — On Windows, choose **Connect Google Photos…** in
   **Settings** → **Accounts** (or pipe a Google Embedded Setup `oauth_token`
-  cookie to `weibo2gphotos auth google-login`) for an unofficial compatibility
+  cookie to `& $w2g auth google-login`) for an unofficial compatibility
   flow that exchanges the cookie for the same mobile `GP_AUTH_DATA` format used
   by manual setup (not a registered Google OAuth grant), verifies live access,
   and confirms the account before saving to the keyring. Account updates are
@@ -38,9 +37,8 @@
   user account (or mounted credential files on Linux) to isolate a different
   Google account. Manual `GP_AUTH_DATA` paste remains available using the
   [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format).
-  **Configured** means each required field has a value.
 
-Studio and `weibo2gphotos auth status` on either platform
+On both platforms, Studio and the `auth status` command
 [check the settings locally](../crates/w2g-desktop/src/auth_probe.rs).
 Select the Weibo and Google Photos statuses at the bottom of any workspace
 to open **Accounts**. Opening Accounts sends no requests to either service.
@@ -102,7 +100,7 @@ On Windows, drag the logo, workspace title or empty space in the top bar to
 move Studio. Select the sun or moon to switch between light and dark in one
 click. To follow the operating system again, choose **System** in **Color scheme**.
 
-Press **6** outside a text field to open **Settings**. Search in English or
+Press **Alt+6** to open **Settings**. Search in English or
 Vietnamese, with or without accents. Press **Tab** from search to reach the
 page list, use the arrow keys to move and press **Enter** to open a page.
 A dot before a page name marks unsaved changes. In
@@ -129,8 +127,8 @@ can still resize or tile Studio.
 **Apply appearance and language** saves all pending appearance and language
 previews in `studio-preferences.json` in the app home. **Cancel preview**
 restores them to their last saved values. While **Appearance & accessibility**
-is open, **Ctrl+S** (**Cmd+S** on macOS) applies the preview. **Reset to
-defaults** previews appearance defaults without changing your language. The
+is open, **Ctrl+S** applies the preview. **Reset to defaults** previews
+appearance defaults without changing your language. The
 [format](design/desktop-studio-ui.md#appearance-and-language) includes only
 appearance and language, not your installed font list.
 
@@ -209,11 +207,11 @@ successful request, the app can
 On Linux, the CLI never updates mounted credential files.
 
 1. On Windows, open **Settings** → **Accounts** and choose **Sign in with
-   QR…**, or run `weibo2gphotos auth qr-login`, then scan and confirm in the
+   QR…**, or run `& $w2g auth qr-login`, then scan and confirm in the
    Weibo mobile app.
 2. Alternatively, sign in to Weibo in a browser, copy a fresh cookie, and paste
    it into **Settings** → **Accounts** (**Save Cookie**) or pipe it to
-   `weibo2gphotos auth set weibo-cookie`. On Linux, replace the mounted
+   `& $w2g auth set weibo-cookie`. On Linux, replace the mounted
    `WEIBO_COOKIE` file through the service that provides it.
 
 Retry the interrupted operation. For public posts, clear the Windows keyring
@@ -221,10 +219,16 @@ entry or remove the Linux credential file to use Visitor mode.
 
 ### I can't find an account
 
-If you know the numeric UID, run `weibo2gphotos find-uid --uid <UID>` to look
-up that account directly. To search by Weibo name or pinyin, run
-`weibo2gphotos find-uid "<query>"`. Add `--org` to restrict text searches to
-organization accounts. Check the profile if several accounts have similar names.
+[Set up the CLI](cli-and-automation.md#run-the-examples), then search Weibo by
+name or pinyin, or look up a numeric UID directly:
+
+```powershell
+& $w2g find-uid "Account name"
+& $w2g find-uid --uid 1000000001
+```
+
+Add `--org` to restrict text searches to organization accounts. Check the
+profile if several accounts have similar names.
 If an account already belongs to an album, open that album in Studio to review
 the assignment. Each UID belongs to one album.
 
@@ -260,7 +264,7 @@ In Studio, open **Photos** and filter by album and status. Check
 and
 [duplicates](design/screening-and-deduplication.md#visual-deduplication-via-phash)
 for excluded photos. For failed or retrying photos, open **Issues** in Studio or
-run `weibo2gphotos issues` in the CLI.
+run `& $w2g issues` in the CLI.
 [Live Feed Watch](design/discovery-and-queue.md#two-phase-live-feed-watch)
 retries temporary failures even when there are no new posts.
 
@@ -309,25 +313,20 @@ Never include cookies or credentials in prompts.
 
 ## Inspect albums and photos
 
-Run these examples in PowerShell from the repository root. Set `$w2g` once per
-session and replace the sample values with your own.
+[Set up the CLI](cli-and-automation.md#run-the-examples) and replace the sample
+values with your own.
 
 ```powershell
-$w2g = './target/release/weibo2gphotos.exe'
-& $w2g album list --filter "Album" --json
-& $w2g album shards --by-year `
-    --min-uploaded 10000 --json
-& $w2g photo list --status uploaded --toon
+& $w2g album list --filter "Event" --json
+& $w2g album shards --by-year --min-uploaded 10000 --json
+& $w2g photo list --album "Event Archive" --status uploaded --toon
 ```
 
 `album list --filter` ignores case and Vietnamese accents. It shows the saved
 titles unchanged; use the exact title when updating an album.
 
-Use `--toon` for compact reports or `--json` for parsers such as
-PowerShell's `ConvertFrom-Json`. They have the same fields and exit codes.
-Choose one or neither; the `app` launcher takes neither option.
-Reports go to stdout, and argument errors go to stderr. Check `$LASTEXITCODE`
-even when you get a report.
+Reports go to stdout and argument errors to stderr. In PowerShell, use
+`ConvertFrom-Json` for JSON reports and check `$LASTEXITCODE`.
 
 Photos, captions and album years use
 [Weibo time (UTC+8)](design/media-formats.md#exif-timestamps-and-the-display-time-zone).
@@ -335,14 +334,13 @@ Studio shows app activity in your system time zone.
 
 ## Preview album and photo changes
 
-Use [the same PowerShell session](#inspect-albums-and-photos). Preview
+Use [the same shell session](#inspect-albums-and-photos). Preview
 [year splits](design/uploading-and-albums.md#year-sharded-overflow-albums) or
 check a photo by its PID. Both commands read only local state.
 
 ```powershell
-& $w2g album split --dry-run --json
-& $w2g photo trash --dry-run `
-    --pid "PHOTO_PID" --json
+& $w2g album split --album "Event Archive" --dry-run --json
+& $w2g photo trash --pid "PHOTO_PID" --dry-run --json
 ```
 
 If you stop a live `photo` command while eligible changes remain, the command
@@ -354,14 +352,12 @@ deduplication keys. This command uses `GP_AUTH_DATA` to look up the keys in
 Google Photos. It leaves the album unchanged without `--apply`.
 
 ```powershell
-& $w2g album remove-items `
-    --album "Album Name" `
-    --dedup-key "dk1,dk2" --json
+& $w2g album remove-items --album "Event Archive" --dedup-key "dk1,dk2" --json
 ```
 
 ## Apply album changes
 
-Use [the same PowerShell session](#inspect-albums-and-photos) and run only the
+Use [the same shell session](#inspect-albums-and-photos) and run only the
 command for the change you want.
 
 ### Remove items from an album
@@ -370,9 +366,7 @@ After [reviewing the preview](#preview-album-and-photo-changes), use the same
 album and keys with `--apply`. The photos stay in your Google Photos library.
 
 ```powershell
-& $w2g album remove-items `
-    --album "Album Name" `
-    --dedup-key "dk1,dk2" --apply --json
+& $w2g album remove-items --album "Event Archive" --dedup-key "dk1,dk2" --apply --json
 ```
 
 ### Rename an album
@@ -381,9 +375,7 @@ Supply the complete UID list. Check `remote_rename` in the JSON result for
 the status of the Google Photos titles.
 
 ```powershell
-& $w2g album set --name "New Name" `
-    --rename-from "Album Name" `
-    --uids "123456,789012" --json
+& $w2g album set --name "New Name" --rename-from "Event Archive" --uids "1000000001,1000000002" --json
 ```
 
 ### Stop syncing an album
@@ -400,6 +392,5 @@ Photos items. It also removes the album name from search filters in
 `config.toml`.
 
 ```powershell
-& $w2g album remove `
-    --name "New Name" --json
+& $w2g album remove --name "New Name" --json
 ```

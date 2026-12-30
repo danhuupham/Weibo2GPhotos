@@ -12,14 +12,15 @@
 #   [desktop]      tray behavior, built-in schedules, and Live Feed Watch
 #   [search_trash] Google Photos utility collections and keyword trash rules
 #
-# Albums live in state.sqlite3 — manage them with `weibo2gphotos album set`.
-# Secrets (GP_AUTH_DATA, optional WEIBO_COOKIE) live in the OS keyring, never here.
+# Albums live in state.sqlite3. Use Albums in Studio or `album set` in the CLI.
+# Keep GP_AUTH_DATA and optional WEIBO_COOKIE in Windows Credential Manager
+# or mounted credential files on Linux, never in this configuration.
 # ------------------------------------------------------------------
 
 [runtime]
 download_ceiling = 0 # 0 = auto ceiling (12); > 0 = max download concurrency ceiling for auto-balancer
 upload_ceiling = 0 # 0 = auto ceiling (8); > 0 = max upload concurrency ceiling for auto-balancer
-cpu_threads = 0 # 0 = auto (available_parallelism / 8, clamped 2..=3); YuNet runs on DirectML GPU
+cpu_threads = 0 # 0 = auto (available_parallelism / 8, clamped 2..=3)
 ready_pool_mb = 1024 # In-memory byte cap (MiB) for upload-ready screened photos (0 = default 1024)
 
 [discovery]
@@ -78,7 +79,7 @@ scheduled_search_allow_all_albums = false # Allow scheduled searches without an 
 scheduled_archive_allow_all_albums = false # Allow scheduled Archive-to-Trash across all tracked albums.
 
 # These filters apply to collections and keywords. Archive-to-Trash ignores them.
-# include_albums = ["Example Album"] # Omit for no limit. An empty list matches nothing.
+# include_albums = ["Event Archive"] # Omit for no limit. An empty list matches nothing.
 exclude_albums = []
 collections = [] # Select in Studio > Trash rules or use config set --collection.
 
@@ -86,7 +87,4 @@ collections = [] # Select in Studio > Trash rules or use config set --collection
 # Write one query per line, in search order. Each rule respects the shared filters above.
 # "poster"  = "all"
 # "cartoon" = { except = ["Album A", "Album B"] }
-# '"MENU"'  = { only = ["Album C"] } # Keep the inner quotes for an exact phrase.
-
-# Albums live in state.sqlite3 — add or update an album via:
-#   weibo2gphotos album set --name "Example Album" --uids 1234567890
+# '"MENU"'  = { only = ["Event Archive"] } # Keep the inner quotes for an exact phrase.

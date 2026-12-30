@@ -59,10 +59,10 @@
 
 ## Get started
 
-| Platform | Desktop Studio | Command line |
-| :--- | :--- | :--- |
-| Windows x64 | [Build from source](#build), with tray and login startup support | Included in the same build |
-| Linux x86_64 | [Optional native build](docs/linux.md#build-linux-studio) | [Headless archive or source build](docs/linux.md#install-or-build-the-linux-cli) |
+- **Windows x64:** [Build Desktop Studio and the CLI together](#build).
+- **Linux x86_64:** [Download or build the CLI](docs/linux.md#install-or-build-the-linux-cli).
+  The archive is CLI-only. To run the native desktop app,
+  [build Studio from source](docs/linux.md#build-linux-studio) with `--features gpui-studio`.
 
 ### Build
 
@@ -71,7 +71,7 @@ Visual Studio Build Tools for C++ and the Windows SDK. In PowerShell:
 
 ```powershell
 git clone https://github.com/danhuupham/Weibo2GPhotos.git
-Set-Location Weibo2GPhotos
+cd Weibo2GPhotos
 ```
 
 You can [try the demo](#try-studio-offline) now. For a real library, build
@@ -83,10 +83,10 @@ cargo build --release --locked -p weibo2gphotos
 
 ### Try Studio offline
 
-From a checkout with the Studio build prerequisites, run:
+From the repository root, run:
 
 ```sh
-cargo xtask demo normal --size 1280x720
+cargo xtask demo
 ```
 
 Explore the dashboard above, open **Photos** or edit a sample album. The demo
@@ -97,22 +97,21 @@ close the window. The first build may download dependencies.
 
 ### Choose a Windows library
 
-**Existing library?** Skip the setup script. Keep your current app home and
-[back it up](#state-database) before switching builds. If you use custom
-filters or captions, [keep your existing configuration](docs/cli-and-automation.md#keep-your-existing-curation-setup).
+**Existing library:** Skip the setup script. [Back up your app home](#state-database)
+before switching builds and [keep your configuration](docs/cli-and-automation.md#keep-your-existing-curation-setup).
 
 **New library:** Run this once from the repository root. It copies the
 [example configuration](config.example.toml) to `%LOCALAPPDATA%\Weibo2GPhotos`
 or your custom `W2G_HOME`, outside the checkout by default.
 
 ```powershell
-$appHome = Join-Path $env:LOCALAPPDATA 'Weibo2GPhotos'
+$appHome = "$env:LOCALAPPDATA\Weibo2GPhotos"
 if ($env:W2G_HOME -match '\S') { $appHome = $env:W2G_HOME.Trim() }
 if (-not (Test-Path config.toml) -and -not (Test-Path state.sqlite3) -and
     -not (Test-Path -LiteralPath "$appHome\config.toml") -and
     -not (Test-Path -LiteralPath "$appHome\state.sqlite3")) {
-  New-Item -ItemType Directory -Path $appHome -Force -ErrorAction Stop | Out-Null
-  Copy-Item config.example.toml -Destination "$appHome\config.toml"
+  mkdir $appHome -Force -ErrorAction Stop | Out-Null
+  cp config.example.toml "$appHome\config.toml"
 }
 ```
 
@@ -148,8 +147,8 @@ On Windows, launch Studio from the repository root:
    [Configured](docs/user-guide.md#check-your-settings) means the credentials
    passed local checks, not that the session is still valid.
 2. **Save a local profile.** Open **Albums** → **New**, enter a title and one
-   or more Weibo user IDs (UIDs), then choose **Save profile**. Use
-   `weibo2gphotos find-uid` to look up an account. Each UID belongs to one profile.
+   or more Weibo user IDs (UIDs), then choose **Save profile**. Each UID belongs
+   to one profile. [Look up a UID by name](docs/user-guide.md#i-cant-find-an-account).
 3. **Link the destination.** Under **Albums** → **Profile**, paste an existing
    Google Photos album ID. Choose **Review destination…** to check access
    online, verify the title and ID, then confirm. To find, create or replace a
@@ -174,32 +173,36 @@ On Windows, launch Studio from the repository root:
   Vietnamese. Under **Settings** → **Appearance & accessibility**, choose
   light and dark themes, adjust text size or enable **Reduce motion**.
 - Keep Studio running for built-in schedules and Live Feed Watch. On Windows,
-  use `weibo2gphotos-studio.exe --minimized` to start it in the tray.
+  you can [start Studio in the tray at sign-in](docs/cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli).
 
 ### Command line
 
-In PowerShell, from the repository root, replace `Album Name` with your saved
-profile title. **`--plan` is local only.** In contrast,
-[`--dry-run`](docs/cli-and-automation.md#inspect-one-album) contacts Weibo and
-can save pending photos that a later live sync uploads.
+In PowerShell, run this from the repository root. Replace `Event Archive` with
+your saved album title. For Bash, see [Linux setup](docs/linux.md#install-or-build-the-linux-cli).
 
 ```powershell
 $w2g = './target/release/weibo2gphotos.exe'
-& $w2g sync --plan --album "Album Name" --json
+& $w2g sync --plan --album "Event Archive"
 ```
+
+**`sync --plan` reads local state only.** [`sync --dry-run`](docs/cli-and-automation.md#inspect-one-album)
+contacts Weibo and can queue photos for a later upload. The sync commands below
+start **live uploads**.
 
 | Action | PowerShell |
 | :--- | :--- |
-| Sync one album | `& $w2g sync --album "Album Name"` |
+| Sync one album | `& $w2g sync --album "Event Archive"` |
 | Sync all albums in this terminal | `& $w2g sync` |
-| Sync all albums in Studio | `& $w2g sync --background` |
-| Inspect Studio, locks and runs | `& $w2g status --json` |
-| Request a graceful stop / quit Studio | `& $w2g stop` / `& $w2g quit` |
+| Sync all albums in Studio (Windows only) | `& $w2g sync --background` |
+| Inspect Studio, locks and runs | `& $w2g status` |
+| Start Studio in the tray (Windows only) | `& $w2g app --minimized` |
+| Stop the active Studio job | `& $w2g stop` |
+| Quit Studio | `& $w2g quit` |
 
-Run `& $w2g --help` to list commands or `& $w2g sync --help` for sync options.
-For scripts, use `--json` or compact [TOON](https://toonformat.dev/) output
-with `--toon`. See the [CLI & automation guide](docs/cli-and-automation.md)
-for examples, including album management, reports and scheduling.
+Use **Ctrl+C** to stop a foreground job in its terminal. Run `& $w2g --help`
+to list commands or `& $w2g sync --help` for sync options. See
+[CLI & automation](docs/cli-and-automation.md) for structured reports, album
+management and schedules.
 
 <details>
 <summary>All CLI subcommands</summary>
@@ -238,10 +241,9 @@ wrapper intact):
 git config core.hooksPath .githooks
 ```
 
-Use `cargo check-docs` for Markdown, scoped checks from
-[development tools](CONTRIBUTING.md#development-tools) while iterating, and the
-full `cargo gate` before pushing (see
-[quality gate](docs/design/architecture.md#quality-gate)).
+Use [scoped checks](CONTRIBUTING.md#development-tools) while editing.
+Before pushing, run `cargo gate` for code changes or `cargo gate --docs-only`
+for documentation alone.
 
 ## Documentation
 

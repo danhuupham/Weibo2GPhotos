@@ -12,7 +12,7 @@
 | :--- | :--- |
 | Set up the app | [Windows x64 Studio and CLI](../README.md#build) · [Linux x86_64 CLI](linux.md#headless-linux-x86_64) · [Linux Studio](linux.md#build-linux-studio) · [Check credentials](user-guide.md#check-your-settings) |
 | Read or adjust Studio | [Dashboard totals and filters](user-guide.md#read-the-dashboard) · [Window size, themes and text](user-guide.md#customize-studio) · [Activity and recovery](user-guide.md#review-activity-and-recover-photos) |
-| Run a sync | [Inspect the sync plan](cli-and-automation.md#inspect-one-album) · [Set up Linux sync](linux.md#set-up-linux-sync) · [Schedules](cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli) |
+| Run a sync | [First sync in Studio](../README.md#set-up-in-desktop-studio) · [CLI examples](cli-and-automation.md#run-the-examples) · [Plan vs. dry run](cli-and-automation.md#inspect-one-album) · [Linux sync](linux.md#set-up-linux-sync) · [Schedules](cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli) |
 | Fix a problem | [Check settings](user-guide.md#check-your-settings) · [Troubleshooting](user-guide.md#troubleshooting) |
 | Manage a library | [Album commands](user-guide.md#inspect-albums-and-photos) · [Preview changes](user-guide.md#preview-album-and-photo-changes) · [State database](design/storage-and-run-safety.md#the-state-database) |
 | Change the code | [Find the owning module](CODEBASE_MAP.md#task-map) · [Choose offline tests](CODEBASE_MAP.md#offline-tests) · [Run checks](../README.md#run-checks) |
