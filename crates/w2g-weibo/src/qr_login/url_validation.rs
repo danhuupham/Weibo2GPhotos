@@ -36,7 +36,7 @@ pub(super) fn validate_handoff_url(
     validate_production_handoff_url(url, &path_lower, is_initial_hop)
 }
 
-pub(super) fn validate_common_handoff_url(url: &Url) -> Result<String, WeiboError> {
+pub(crate) fn validate_common_handoff_url(url: &Url) -> Result<String, WeiboError> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err(WeiboError::network(
             "Blocked QR sign-in redirect URL with embedded credentials",
@@ -56,7 +56,7 @@ pub(super) fn validate_common_handoff_url(url: &Url) -> Result<String, WeiboErro
     Ok(path_lower)
 }
 
-pub(super) fn validate_production_handoff_url(
+pub(crate) fn validate_production_handoff_url(
     url: &Url,
     path_lower: &str,
     is_initial_hop: bool,

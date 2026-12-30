@@ -55,10 +55,13 @@ binary installs the backend, so offline tests never touch live credentials. On
 Windows, Studio **Sign in with QR…** and `weibo2gphotos auth qr-login`
 ([`qr_login.rs`](../../crates/w2g-weibo/src/qr_login.rs)) can establish an
 isolated personal Weibo session directly via Weibo's QR sign-in endpoints
-without sharing cookies with a desktop browser. Both QR sign-in and
-`weibo2gphotos auth set` / manual paste retain only the essential Weibo auth
-cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) as raw UTF-8 secret blobs
-within the 2,560-byte OS keyring limit.
+without sharing cookies with a desktop browser. QR sign-in executes Weibo's
+cross-domain SSO handoffs (`crossDomainUrlList`) and retains essential Weibo and
+Sina SSO cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`, `ALF`, `SCF`, `SRT`,
+`SRF`, `ALC`, `SUP`, `SSOLoginState`) across `weibo.com`, `passport.weibo.com`,
+`login.sina.com.cn`, and `passport.weibo.cn` as compact UTF-8 JSON within the
+2,560-byte OS keyring limit (`weibo2gphotos auth set` / manual paste retains the
+same essential names on `.weibo.com`).
 [`WeiboCookieJar`](../../crates/w2g-weibo/src/session.rs) marks imported and
 server-issued cookies as `Secure`. Use HTTPS for remote endpoints. The cookie
 store also accepts loopback HTTP for offline tests.
@@ -66,7 +69,7 @@ store also accepts loopback HTTP for offline tests.
 | `WEIBO_COOKIE` | Mode | On login challenge |
 | :--- | :--- | :--- |
 | Empty or unset | Visitor | Refresh once; persistent blocks stay scoped to the post or UID. |
-| Valid `SUB` or `Cookie` header | Personal | Abort discovery for the remaining UIDs. |
+| Valid `SUB` or `Cookie` header | Personal | Attempt SSO recovery once on Windows keyring sessions; abort discovery if rejected. |
 | Malformed value | Startup error | Fail without echoing the token. |
 
 Mode variants and error types in
@@ -125,9 +128,32 @@ Studio and the CLI serialize keyring writes using an empty lock file in
 Set or Clear, the app advances a separate nonsecret revision for that credential
 in the keyring. Clear keeps the revision even when no login exists. A pending QR
 sign-in checks both the revision and stored value under the lock; a newer Clear
-or replacement in either Studio or the CLI wins. The app makes no extra requests
-to keep a session alive. A known expired `SUB` stops new requests. Weibo may
-also reject a session earlier.
+or replacement in either Studio or the CLI wins. A known expired `SUB` stops
+new requests. Weibo may also reject a session earlier.
+
+**Active SSO renewal and 7-day auto-recovery (Windows keyring only).** Weibo
+limits a static `.weibo.com` `SUB` session to roughly 7 days while long-lived
+Passport (`SRT`, `SRF`, `SCF`) and Sina SSO (`SUP`, `ALC`, `ALF`) cookies allow
+silent ticket exchange. After a confirmed personal feed or `followContent` read,
+[the client](../../crates/w2g-weibo/src/client/renewal.rs) runs a rolling check
+at most once every 12 hours per process (shared between Watch and sync),
+refreshing Sina SSO (`updatetgt.php` / `sso/login.php` -> `wbsso/login`),
+Weibo Passport identity restore (`visitor?a=restore` / `genvisitor2` `data.alt`
+-> `sso/v2/login`), and desktop home cookies. If a personal `SUB` expires after
+7 days while the PC was offline or mid-run (`ok: -100`), the client
+automatically attempts one serialized SSO restoration (with a per-login
+cooldown) and retries the request before raising `WeiboError::LoginRequired`.
+Local status checks, public lookups, custom origins, Visitor sessions and
+read-only credentials never trigger renewal. Staged cookies are verified against
+`ajax/feed/allGroups` (strictly rejecting Weibo's unauthenticated guest template
+UID `GUEST_TEMPLATE_UID` and anonymous Visitor `genvisitor2` responses) before
+committing under the keyring revision lock.
+
+`weibo_session_renewal` records the check or recovery outcome (`saved`,
+`recovered`, `unchanged`, `superseded`, `deferred`, `login_required`,
+`canceled`). `weibo_cookie_updated` records `sub_rotated` and `expiry_extended`
+on successful keyring changes, including passive updates. Neither event contains
+cookie values, response bodies or account IDs.
 
 #### Visitor cache and refresh
 
@@ -165,7 +191,7 @@ also reject a session earlier.
 
 | Key | Default | Effect |
 | :--- | :--- | :--- |
-| `WEIBO_COOKIE` (host credential backend) | `""` (Visitor mode) | Optional personal `SUB` value or full `Cookie` header (stored as essential `SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) for `weibo-follow`, Live Feed Watch and logged-in crawling |
+| `WEIBO_COOKIE` (host credential backend) | `""` (Visitor mode) | Optional personal `SUB` value, `Cookie` header, or QR multi-domain SSO cookie set (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`, `ALF`, `SCF`, `SRT`, `SRF`, `ALC`, `SUP`, `SSOLoginState`) for `weibo-follow`, Live Feed Watch and logged-in crawling |
 | `VISITOR_CACHE_TTL_SECS` | `31536000` (`365` d) | Lifetime of cached Visitor `SUB`/`SUBP` tokens in `.weibo_visitor_cache.json` |
 | `DEFAULT_VISITOR_REMINT_COOLDOWN` | `300` s | Minimum interval between automatic `genvisitor2` refreshes |
 | `wall_page_delay` | `3.0` s | Base delay for `AdaptivePacer` wall page fetches (±10% jitter) |

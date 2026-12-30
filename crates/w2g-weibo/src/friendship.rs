@@ -107,6 +107,12 @@ impl WeiboClient {
             let Some((users, next_cursor, total_number)) = parse_follow_page(&payload) else {
                 break;
             };
+            if page == 1
+                && let Some(id) = self.login_id()
+            {
+                id.set_rejected(false);
+                self.renew_personal_session(id)?;
+            }
 
             let mut added = 0_usize;
             for raw_user in users {

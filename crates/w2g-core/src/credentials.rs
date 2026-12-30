@@ -441,6 +441,31 @@ pub fn save_credential_if_unchanged(
     value: &str,
     stop_event: Option<&StopEvent>,
 ) -> Result<ConditionalSaveOutcome, CredentialError> {
+    write_if_unchanged(store, key, baseline, value, stop_event, false)
+}
+
+/// Commit a verified server rotation without restarting the watcher. A manual
+/// replacement (including Clear + restoring the same value) wins over a slow request.
+pub fn rotate_credential_if_unchanged(
+    store: &dyn CredentialStore,
+    baseline: &CredentialBaseline,
+    replacement: &str,
+    stop_event: Option<&StopEvent>,
+) -> Result<ConditionalSaveOutcome, CredentialError> {
+    if !baseline.has_value() || replacement.is_empty() {
+        return Ok(ConditionalSaveOutcome::Stale);
+    }
+    write_if_unchanged(store, baseline.key, baseline, replacement, stop_event, true)
+}
+
+fn write_if_unchanged(
+    store: &dyn CredentialStore,
+    key: CredentialKey,
+    baseline: &CredentialBaseline,
+    value: &str,
+    stop_event: Option<&StopEvent>,
+    rotation: bool,
+) -> Result<ConditionalSaveOutcome, CredentialError> {
     if stop_event.is_some_and(StopEvent::is_set) {
         return Ok(ConditionalSaveOutcome::Canceled);
     }
@@ -462,7 +487,11 @@ pub fn save_credential_if_unchanged(
         validate_secret_size(key, value)?;
         store.set(key, value)?;
     }
-    bump_credential_generation();
+    if rotation {
+        LOGIN_REVISION.fetch_add(1, Ordering::Release);
+    } else {
+        bump_credential_generation();
+    }
     Ok(ConditionalSaveOutcome::Saved)
 }
 

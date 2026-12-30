@@ -19,8 +19,11 @@ For CLI examples, [set `$w2g` once for your shell](cli-and-automation.md#run-the
 - **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). On
   Windows, choose **Sign in with QR…** in **Settings** → **Accounts** (or run
   `& $w2g auth qr-login`) to sign in with the Weibo mobile app in an
-  isolated session, or paste a browser `Cookie` header. Studio keeps only the
-  essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
+  isolated session, or paste a browser `Cookie` header. QR sign-in captures
+  both `weibo.com` session cookies and long-lived Weibo Passport / Sina SSO
+  renewal cookies (`SUB`, `SUBP`, `SCF`, `ALF`, `SRT`, `SRF`, `ALC`, `SUP`,
+  `SSOLoginState`, `XSRF-TOKEN`, `WBPSESS`) in the keyring so the app can renew
+  `SUB` past its 7-day window.
 - **Google Photos** — On Windows, choose **Connect Google Photos…** in
   **Settings** → **Accounts** (or pipe a Google Embedded Setup `oauth_token`
   cookie to `& $w2g auth google-login`) for an unofficial compatibility
@@ -201,10 +204,17 @@ available in Google Photos.
 
 ### Weibo asks me to sign in again
 
-Weibo can reject a saved session. When it sends a persistent update during a
-successful request, the app can
-[save it in the Windows keyring](design/operations.md#personal-cookie-updates).
-On Linux, the CLI never updates mounted credential files.
+On Windows, sessions established via **Sign in with QR…** (or `auth qr-login`)
+store Weibo Passport and Sina SSO renewal cookies alongside `SUB`. Watch and
+sync automatically roll the session every 12 hours and silently restore `SUB`
+through Weibo SSO when the 7-day `SUB` token expires,
+[verifying and saving updates](design/operations.md#personal-cookie-updates)
+without accessing your browser. If you previously saved a `SUB`-only browser
+header (or signed in before multi-domain SSO cookies were stored), sign in once
+with **Sign in with QR…** to enable automatic renewal past 7 days. You still
+need to sign in again if you revoke the session in the Weibo app, change your
+password, or hit a Weibo security challenge. On Linux, the CLI never updates
+mounted credential files.
 
 1. On Windows, open **Settings** → **Accounts** and choose **Sign in with
    QR…**, or run `& $w2g auth qr-login`, then scan and confirm in the

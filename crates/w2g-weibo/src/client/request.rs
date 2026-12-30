@@ -19,8 +19,8 @@ use crate::user_parser::{parse_user, parse_user_search, parse_user_search_html};
 const UNAUTHORIZED_OK: i64 = -100;
 const LOGIN_REDIRECT_MARKERS: [&str; 2] = ["passport.weibo.com", "weibo.com/login.php"];
 const VISITOR_HTML_MARKERS: [&str; 2] = ["Sina Visitor System", "passport.weibo.com"];
-const LOGIN_MSG_MARKERS: [&str; 3] = ["未登录", "请先登录", "not logged in"];
-const HTML_ACCEPT_VALUE: HeaderValue =
+const LOGIN_MSG_MARKERS: [&str; 4] = ["未登录", "请先登录", "请登录", "not logged in"];
+pub(super) const HTML_ACCEPT_VALUE: HeaderValue =
     HeaderValue::from_static("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
 
 pub(crate) fn user_profile_referer(uid: &str) -> String {
@@ -75,7 +75,7 @@ impl WeiboClient {
         Ok(payload)
     }
 
-    fn wait_for_request(&self) -> Result<(), WeiboError> {
+    pub(super) fn wait_for_request(&self) -> Result<(), WeiboError> {
         self.throttle_gate
             .wait_if_throttled(self.stop_event.as_ref())?;
         if self.keyring_session.is_some()
@@ -85,14 +85,22 @@ impl WeiboClient {
                 .get("weibo.com", "/", "SUB")
                 .is_none_or(|c| c.value().is_empty())
         {
-            return Err(WeiboError::login_required(
-                "Weibo session cookie expired or was removed",
-            ));
+            let _ = self.try_recover_personal_session();
+            if self
+                .cookie_jar
+                .store_guard()
+                .get("weibo.com", "/", "SUB")
+                .is_none_or(|c| c.value().is_empty())
+            {
+                return Err(WeiboError::login_required(
+                    "Weibo session cookie expired or was removed",
+                ));
+            }
         }
         Ok(())
     }
 
-    fn observe_response_throttle(&self, resp: &Response, endpoint: &str) {
+    pub(super) fn observe_response_throttle(&self, resp: &Response, endpoint: &str) {
         let status = resp.status();
         if status.as_u16() == 418 || status.as_u16() == 429 {
             let retry_after = extract_retry_after_from_headers(resp.headers());
@@ -163,22 +171,21 @@ impl WeiboClient {
         headers: HeaderMap,
         endpoint: &str,
     ) -> Result<Value, WeiboError> {
-        let login = self.login_id();
-        self.wait_for_request()
-            .map_err(|err| Self::with_cookie_hint(login, err))?;
-        let resp = self
-            .http
-            .post(url)
-            .headers(headers)
-            .json(json_body)
-            .send()
-            .map_err(|e| {
-                let msg = format!("{endpoint} request failed: {}", format_error_chain(&e));
-                WeiboError::transport(msg, e)
-            })?;
-        self.observe_response_throttle(&resp, endpoint);
-        self.json_response(resp, endpoint)
-            .map_err(|err| Self::with_cookie_hint(login, err))
+        self.execute_personal_request(|| {
+            self.wait_for_request()?;
+            let resp = self
+                .http
+                .post(url)
+                .headers(headers.clone())
+                .json(json_body)
+                .send()
+                .map_err(|e| {
+                    let msg = format!("{endpoint} request failed: {}", format_error_chain(&e));
+                    WeiboError::transport(msg, e)
+                })?;
+            self.observe_response_throttle(&resp, endpoint);
+            self.json_response(resp, endpoint)
+        })
     }
 
     fn get_html(
@@ -448,7 +455,7 @@ pub(crate) fn handle_response(resp: &mut Response, endpoint: &str) -> Result<Str
     read_capped_text(resp, endpoint)
 }
 
-fn decode_json_body(body: &str, endpoint: &str) -> Result<Value, WeiboError> {
+pub(super) fn decode_json_body(body: &str, endpoint: &str) -> Result<Value, WeiboError> {
     let payload: Value = if let Ok(val) = serde_json::from_str(body) {
         val
     } else {

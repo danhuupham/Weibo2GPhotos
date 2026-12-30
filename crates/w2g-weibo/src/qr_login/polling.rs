@@ -24,6 +24,7 @@ const DEFAULT_QR_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const QR_IMAGE_SIZE: &str = "180";
 const QR_API_VERSION: &str = "20250520";
 const QR_ENTRY: &str = "miniblog";
+const QR_SAVE_STATE_DAYS: &str = "365";
 const QR_RETCODE_WAITING: i64 = 50_114_001;
 const QR_RETCODE_SCANNED: i64 = 50_114_002;
 const QR_RETCODE_EXPIRED_CODES: [i64; 4] = [50_114_003, 50_114_004, 50_114_008, 50_114_015];
@@ -109,6 +110,7 @@ impl WeiboQrSession {
             .query_pairs_mut()
             .append_pair("entry", QR_ENTRY)
             .append_pair("source", QR_ENTRY)
+            .append_pair("savestate", QR_SAVE_STATE_DAYS)
             .append_pair("url", &return_url);
         let signin_referer = referer_url.to_string();
 
@@ -278,6 +280,7 @@ impl WeiboQrSession {
                 .append_pair("entry", QR_ENTRY)
                 .append_pair("source", QR_ENTRY)
                 .append_pair("type", "3")
+                .append_pair("savestate", QR_SAVE_STATE_DAYS)
                 .append_pair("alt", alt)
                 .append_pair("url", &return_url);
             login_url

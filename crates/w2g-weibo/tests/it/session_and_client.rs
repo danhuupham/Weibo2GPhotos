@@ -242,11 +242,11 @@ fn normalize_weibo_cookie_retains_only_essential_cookies() {
     assert_eq!(normalize_weibo_cookie("   ").unwrap(), None);
     assert_eq!(normalize_weibo_cookie("WEIBO_COOKIE=\"\"").unwrap(), None);
 
-    let full = "Cookie: SINAGLOBAL=1.2.3; wbpsess=sess_tok; subp=0033xyz; UOR=google; SUB=_2A25main==; ALF=1700000; xsrf-token=csrf99; _s_tentry=direct; wb_view_log=1920x1080;";
+    let full = "Cookie: SINAGLOBAL=1.2.3; wbpsess=sess_tok; subp=0033xyz; UOR=google; SUB=_2A25main==; alf=1700000; xsrf-token=csrf99; _s_tentry=direct; wb_view_log=1920x1080;";
     let normalized = normalize_weibo_cookie(full).unwrap().unwrap();
     assert_eq!(
         normalized.serialized,
-        "SUB=_2A25main==; SUBP=0033xyz; XSRF-TOKEN=csrf99; WBPSESS=sess_tok"
+        "SUB=_2A25main==; SUBP=0033xyz; XSRF-TOKEN=csrf99; WBPSESS=sess_tok; ALF=1700000"
     );
     assert_eq!(
         normalized.kept_names,
@@ -254,10 +254,11 @@ fn normalize_weibo_cookie_retains_only_essential_cookies() {
             "SUB".to_owned(),
             "SUBP".to_owned(),
             "XSRF-TOKEN".to_owned(),
-            "WBPSESS".to_owned()
+            "WBPSESS".to_owned(),
+            "ALF".to_owned()
         ]
     );
-    assert_eq!(normalized.dropped_count, 5);
+    assert_eq!(normalized.dropped_count, 4);
     assert!(
         !format!("{normalized:?}").contains("_2A25main"),
         "Debug output must not leak raw cookies"

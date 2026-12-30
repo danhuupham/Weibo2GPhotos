@@ -7,6 +7,11 @@ mod polling;
 mod tests;
 mod url_validation;
 
+pub(crate) use handoff::{
+    extract_balanced_json_object, extract_crossdomain_urls, extract_html_redirect_url,
+};
+pub(crate) use url_validation::{validate_common_handoff_url, validate_production_handoff_url};
+
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;

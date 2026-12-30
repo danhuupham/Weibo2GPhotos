@@ -155,13 +155,40 @@ impl WeiboClient {
         err
     }
 
+    pub(super) fn execute_personal_request<T>(
+        &self,
+        mut op: impl FnMut() -> Result<T, WeiboError>,
+    ) -> Result<T, WeiboError> {
+        let gen_before = self.personal_recovery_generation();
+        let login_before = self.login_id();
+        let first_err = match op() {
+            Ok(val) => return Ok(val),
+            Err(err) if err.is_login_required() && self.keyring_session.is_some() => err,
+            Err(err) => return Err(Self::with_cookie_hint(login_before, err)),
+        };
+
+        if !self.try_recover_after_challenge(gen_before, login_before) {
+            return Err(Self::with_cookie_hint(login_before, first_err));
+        }
+
+        let next_login = self.login_id();
+        match op() {
+            Ok(val) => {
+                if let Some(id) = next_login {
+                    id.set_rejected(false);
+                }
+                Ok(val)
+            }
+            Err(err) => Err(Self::with_cookie_hint(next_login, err)),
+        }
+    }
+
     pub(super) fn execute_visitor_request<T>(
         &self,
         mut op: impl FnMut() -> Result<T, WeiboError>,
     ) -> Result<T, WeiboError> {
         if self.session_mode != WeiboSessionMode::Visitor {
-            let login = self.login_id();
-            return op().map_err(|err| Self::with_cookie_hint(login, err));
+            return self.execute_personal_request(op);
         }
 
         let gen_before = w2g_core::lock_mutex(&self.visitor_state).generation;

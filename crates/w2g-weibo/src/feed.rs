@@ -12,6 +12,9 @@ use crate::parser::{
     is_json_truthy, normalize_cursor_value, parse_weibo_datetime, value_as_id_string,
 };
 
+/// Default guest placeholder UID returned by `ajax/feed/allGroups` for unauthenticated or Visitor sessions.
+pub const GUEST_TEMPLATE_UID: &str = concat!("16415", "37045");
+
 const LATEST_WEIBO_TITLE: &str = "最新微博";
 const LATEST_GROUP_PREFIX: &str = "11000";
 const FEED_LOGIN_REQUIRED_MSG: &str = "Feed timeline discovery requires a logged-in Weibo session; configure WEIBO_COOKIE in Settings -> Accounts or via `weibo2gphotos auth set`.";
@@ -126,6 +129,15 @@ pub fn select_latest_weibo_group(groups: &[FeedGroup]) -> Option<&FeedGroup> {
                 .iter()
                 .find(|g| has_latest_prefix(g) && (g.gid.len() >= 10 || g.list_id.len() >= 10))
         })
+}
+
+pub(crate) fn has_personal_groups(groups: &[FeedGroup]) -> bool {
+    if groups.iter().any(|g| {
+        g.uid.as_deref() == Some(GUEST_TEMPLATE_UID) || g.gid.ends_with(GUEST_TEMPLATE_UID)
+    }) {
+        return false;
+    }
+    groups.iter().any(|g| g.uid.is_some()) || select_latest_weibo_group(groups).is_some()
 }
 
 fn status_has_photos(obj: &Map<String, Value>) -> bool {
@@ -285,6 +297,9 @@ impl WeiboClient {
         let groups = parse_all_groups_response(&payload)?;
         if let Some(id) = login {
             id.set_rejected(false);
+            if payload["ok"].as_i64() == Some(1) && has_personal_groups(&groups) {
+                self.renew_personal_session(id)?;
+            }
         }
         Ok(groups)
     }
@@ -338,6 +353,9 @@ impl WeiboClient {
         let page = parse_group_timeline_response(list_id, norm_max.as_deref(), &payload)?;
         if let Some(id) = login {
             id.set_rejected(false);
+            if norm_max.is_none() && payload["ok"].as_i64() == Some(1) {
+                self.renew_personal_session(id)?;
+            }
         }
         Ok(page)
     }

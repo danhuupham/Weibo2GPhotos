@@ -191,7 +191,8 @@ fn qr_signin_full_lifecycle_waiting_scanned_confirmed_persists_valid_personal_co
             .with_header(
                 "Set-Cookie",
                 "SUBP=0033QrSyntheticSubp; Path=/; Max-Age=31536000",
-            ),
+            )
+            .with_header("Set-Cookie", "ALF=1800000000; Path=/; Max-Age=86400"),
         "/" => {
             let cookie_hdr = req.header("cookie").unwrap_or("");
             if cookie_hdr.contains("SUB=_2A25QrSyntheticSub") {
@@ -259,7 +260,7 @@ fn qr_signin_full_lifecycle_waiting_scanned_confirmed_persists_valid_personal_co
     };
     assert_eq!(
         result.kept_names(),
-        &["SUB", "SUBP", "XSRF-TOKEN", "WBPSESS"]
+        &["SUB", "SUBP", "XSRF-TOKEN", "WBPSESS", "ALF"]
     );
     let debug_text = format!("{result:?}");
     assert!(
@@ -481,5 +482,101 @@ fn qr_signin_allgroups_fallback_accepts_personal_groups_and_rejects_empty_groups
     let err = session2
         .poll(None)
         .expect_err("empty allGroups must not validate a personal session");
+    assert!(err.is_login_required());
+}
+
+#[test]
+fn qr_signin_captures_multidomain_sso_cookies_and_rejects_guest_template_allgroups() {
+    let guest_mode = Arc::new(AtomicBool::new(false));
+    let guest_bg = Arc::clone(&guest_mode);
+    let crossdomain_hits = Arc::new(AtomicUsize::new(0));
+    let hits_bg = Arc::clone(&crossdomain_hits);
+
+    let weibo_server = TestHttpServer::start(move |req| match req.path.as_str() {
+        "/sso/v2/login" => {
+            let host = req.header("host").unwrap_or("127.0.0.1");
+            TestResp::json(&json!({
+                "retcode": 20_000_000,
+                "crossDomainUrlList": [
+                    format!("http://{host}/sso/crossdomain"),
+                    format!("http://{host}/")
+                ]
+            }))
+            .with_header(
+                "Set-Cookie",
+                "SUB=_2A25QrSsoSub; Path=/; Max-Age=604800; HttpOnly",
+            )
+            .with_header("Set-Cookie", "SUBP=0033QrSsoSubp; Path=/; Max-Age=31536000")
+            .with_header("Set-Cookie", "SCF=QrScfToken; Path=/; Max-Age=315360000")
+            .with_header(
+                "Set-Cookie",
+                "SRT=PassportSrtToken; Path=/; Max-Age=31536000",
+            )
+            .with_header("Set-Cookie", "SRF=1700000; Path=/; Max-Age=31536000")
+        }
+        "/sso/crossdomain" => {
+            hits_bg.fetch_add(1, Ordering::SeqCst);
+            TestResp::html("ok")
+                .with_header("Set-Cookie", "ALC=SinaAlcToken; Path=/; Max-Age=31536000")
+                .with_header(
+                    "Set-Cookie",
+                    "SUP=cv%3D1%26uid%3D1000000001; Path=/; Max-Age=86400",
+                )
+        }
+        "/" => TestResp::html("<html><body>SPA shell</body></html>"),
+        "/ajax/feed/allGroups" => {
+            let uid = if guest_bg.load(Ordering::SeqCst) {
+                crate::feed::GUEST_TEMPLATE_UID
+            } else {
+                "1000000001"
+            };
+            TestResp::json(&json!({
+                "ok": 1,
+                "groups": [{"gid": format!("11000{uid}"), "title": "最新微博", "uid": uid}]
+            }))
+        }
+        _ => TestResp::status(404, "Not Found"),
+    });
+    let weibo_base = weibo_server.base_url().to_owned();
+
+    let passport_server = TestHttpServer::start(move |req| match req.path.as_str() {
+        "/sso/signin" => TestResp::html("<html>signin</html>"),
+        "/sso/v2/qrcode/image" => {
+            let host = req.header("host").unwrap_or("127.0.0.1");
+            TestResp::json(&json!({
+                "retcode": 20_000_000,
+                "data": { "qrid": "3SsoQrId..", "image": format!("http://{host}/qr.png") }
+            }))
+        }
+        "/qr.png" => TestResp::bytes("image/png", TINY_PNG.to_vec()),
+        "/sso/v2/qrcode/check" => TestResp::json(&json!({
+            "retcode": 20_000_000,
+            "data": { "url": format!("{weibo_base}/sso/v2/login?alt=ALT-1") }
+        })),
+        _ => TestResp::status(404, "Not Found"),
+    });
+
+    let session =
+        WeiboQrSession::start_for_test(passport_server.base_url(), weibo_server.base_url(), None)
+            .unwrap();
+    let QrPollOutcome::Confirmed(result) = session.poll(None).unwrap() else {
+        panic!("expected Confirmed");
+    };
+    assert!(crossdomain_hits.load(Ordering::SeqCst) >= 1);
+    for expected in ["SUB", "SUBP", "SCF", "SRT", "SRF", "ALC", "SUP"] {
+        assert!(
+            result.kept_names().iter().any(|n| n == expected),
+            "missing {expected} in {:?}",
+            result.kept_names()
+        );
+    }
+
+    guest_mode.store(true, Ordering::SeqCst);
+    let guest_session =
+        WeiboQrSession::start_for_test(passport_server.base_url(), weibo_server.base_url(), None)
+            .unwrap();
+    let err = guest_session
+        .poll(None)
+        .expect_err("guest template UID must not verify as a personal login");
     assert!(err.is_login_required());
 }

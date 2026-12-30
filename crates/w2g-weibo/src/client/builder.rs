@@ -10,6 +10,7 @@ use w2g_core::credentials::{
 use w2g_core::shutdown::StopEvent;
 use w2g_core::sina_cdn::DESKTOP_USER_AGENT;
 
+use super::renewal::PersonalRecoveryState;
 use super::request::format_error_chain;
 use super::throttle::ApiThrottleGate;
 use super::visitor::VisitorState;
@@ -281,6 +282,7 @@ impl WeiboClientBuilder {
             search_base_url: self.search_base_url,
             visitor_urls: self.visitor_urls,
             visitor_state: Mutex::new(VisitorState::default()),
+            personal_recovery: Mutex::new(PersonalRecoveryState::default()),
         };
 
         if session_mode == WeiboSessionMode::Visitor {

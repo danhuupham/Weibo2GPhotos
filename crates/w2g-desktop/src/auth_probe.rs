@@ -240,10 +240,10 @@ fn format_weibo_status(
                     None,
                 );
             }
-            let names: Vec<&str> = cookies
+            let names: Vec<&str> = ESSENTIAL_WEIBO_COOKIE_NAMES
                 .iter()
-                .map(|c| c.name.as_str())
-                .filter(|name| ESSENTIAL_WEIBO_COOKIE_NAMES.contains(name))
+                .copied()
+                .filter(|&name| cookies.iter().any(|c| c.name == name))
                 .collect();
             let names = names.join(", ");
             (
@@ -427,5 +427,23 @@ mod tests {
         assert_eq!(probe.check_cached().gp_auth_status, LoginRequired);
         gp.login_id(&token).set_rejected(false);
         assert_eq!(probe.check_cached().gp_auth_status, Configured);
+    }
+
+    #[test]
+    fn multidomain_sso_status_deduplicates_cookie_names_and_stays_configured_when_recoverable() {
+        let dir = tempfile::tempdir().unwrap();
+        let future = (w2g_core::datetime::now_unix_seconds() + 30 * 86_400).to_string();
+        let credential = ResolvedCredential {
+            source: CredentialSource::Keyring,
+            value: Some(format!(
+                r#"[{{"name":"SUB","value":"expired_sub","domain":".weibo.com","expires":1}},{{"name":"SUBP","value":"0033subp","domain":".weibo.com","expires":{future}}},{{"name":"SRT","value":"srt_tok","domain":".passport.weibo.com","expires":{future}}},{{"name":"SUB","value":"sina_sub","domain":".sina.com.cn","expires":{future}}}]"#
+            )),
+        };
+        let (status, detail, _) = format_weibo_status(&credential, dir.path());
+        assert_eq!(status, ConnectionStatus::Configured);
+        assert_eq!(
+            detail,
+            "Personal cookie configured (SUB, SUBP, SRT). Checked locally."
+        );
     }
 }
