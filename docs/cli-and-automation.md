@@ -12,13 +12,16 @@
 
 ## Run the examples
 
-On **Windows**, [build the CLI](../README.md#build) and set `$w2g` once per
-PowerShell session from the repository root:
+On **Windows**, [download and verify the release](distributions.md#install-a-verified-download).
+Open PowerShell in the folder containing `weibo2gphotos.exe`:
 
 ```powershell
-$w2g = './target/release/weibo2gphotos.exe'
+$w2g = '.\weibo2gphotos.exe'
 & $w2g --help
 ```
+
+For a [Windows source build](../README.md#build), use
+`$w2g = '.\target\release\weibo2gphotos.exe'` from the repository root instead.
 
 On **Linux**, [set `w2g` and `W2G_HOME`](linux.md#install-or-build-the-linux-cli).
 In Bash, replace `& $w2g` with `"$w2g"`, as in `"$w2g" sync --help`.

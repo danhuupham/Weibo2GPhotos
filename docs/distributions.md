@@ -1,7 +1,8 @@
 # Download, install and update
 
-You do not need Rust, Git or a local build. Use the file for your platform and its matching
-`.sha256` from the [official GitHub Releases](https://github.com/danhuupham/Weibo2GPhotos/releases).
+Get the file for your platform and its matching `.sha256` from the
+[latest stable release](https://github.com/danhuupham/Weibo2GPhotos/releases/latest).
+You do not need Rust, Git or a local build.
 The table lists **stable release** assets. To try a build from before or between
 releases, follow the separate [CI snapshot instructions](#use-a-ci-snapshot).
 The stable release page lists the changes for that version.
@@ -44,6 +45,11 @@ directory. For archive downloads, extract into a new empty directory, never
 over an app home or live installation.
 Use only this project's Releases or CI: a matching hash detects damaged downloads,
 not a compromised publisher.
+
+The v0.1.0 Windows EXE is unsigned, so SmartScreen may warn about an unknown
+publisher. Leave SmartScreen enabled. Check that the download came from
+`danhuupham/Weibo2GPhotos` on GitHub and verify it before opening it. A
+matching checksum is not a publisher signature.
 
 Windows PowerShell, from the download folder:
 
