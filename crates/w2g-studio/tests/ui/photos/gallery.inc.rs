@@ -783,6 +783,8 @@ fn check_photo_notice(cx: &mut VisualTestContext, pane: &Entity<PhotosPane>, fix
     });
     assert!(populated.is_ok(), "{populated:?}");
     settle_gallery_layout(cx);
+    // Compare settled frames, not the workspace slide against the toast entrance.
+    crate::advance_motion(cx, 450);
     let geometry = |cx: &mut VisualTestContext| {
         ["photos-gallery", "photos-body", "photos-tile-last"].map(|name| cx.debug_bounds(name))
     };
@@ -798,8 +800,10 @@ fn check_photo_notice(cx: &mut VisualTestContext, pane: &Entity<PhotosPane>, fix
         ));
     });
     cx.run_until_parked();
-    let notice = cx.debug_bounds("studio-notice-photos");
-    assert!(notice.is_some_and(|notice| notice.size.height > px(80.)));
+    crate::advance_motion(cx, 450);
+    let notice = cx.debug_bounds("studio-notice-photos").unwrap();
+    assert!(notice.size.height > px(80.));
+    assert!(notice.bottom() < cx.debug_bounds("photos-pagination").unwrap().top());
     assert_eq!(
         geometry(cx),
         before,

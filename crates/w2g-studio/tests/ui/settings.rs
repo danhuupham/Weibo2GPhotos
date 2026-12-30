@@ -224,7 +224,7 @@ fn scaled_compact_settings(
 }
 
 #[gpui::test]
-fn settings_notices_park_and_redact_a_late_credential_completion(cx: &mut TestAppContext) {
+fn settings_notices_do_not_replay_but_show_a_late_completion_once(cx: &mut TestAppContext) {
     assert!(
         check_routes(cx).is_some(),
         "use the actual Settings route and notice controls"

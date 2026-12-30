@@ -42,9 +42,8 @@
 ## What it does
 
 - **Google Photos Unlimited.** The maintainer reports unlimited uploads in
-  Original quality through the unofficial Google Photos mobile API, as described
-  by [xob0t/gpmc](https://github.com/xob0t/gpmc). [Check how Google counts
-  uploads on your account](docs/user-guide.md#does-google-photos-count-uploads-against-my-storage).
+  Original quality through the unofficial Google Photos mobile API.
+  [Check how Google counts uploads on your account](docs/user-guide.md#does-google-photos-count-uploads-against-my-storage).
 - **Organize by artist.** Collect a performer’s publicity and concert photos
   from several authorized Weibo sources in one
   Google Photos album, pick a [cover](docs/design/metadata-and-covers.md#the-cover-review)

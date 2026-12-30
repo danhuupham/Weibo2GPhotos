@@ -376,9 +376,17 @@ fn verify_qr_dialog_cancel(
     driver: &qr_test_driver::StubQrDriver,
     trigger_focus: &gpui::FocusHandle,
 ) -> Option<()> {
+    const SAVED: &str = "Schedule saved.";
+    const RECEIPT: &str = "studio-notice-schedule";
+    pane.update(cx, |_, cx| show_notice(NoticeSource::Schedule, SAVED, cx));
+    assert_notice(cx, RECEIPT, SAVED, true)?;
     click(cx, "weibo-qr-signin")?;
     assert!(cx.debug_bounds("weibo-qr-image-frame").is_some());
     assert!(tree(cx)?.contains("Open the Weibo mobile app and scan this QR code to sign in."));
+    assert_notice(cx, RECEIPT, SAVED, false)?;
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_secs(6));
+    assert_notice(cx, RECEIPT, SAVED, false)?;
     let active_stop = driver.last_stop.lock().unwrap().clone()?;
     assert!(!active_stop.is_set());
     // Pressing Enter on the dialog body must not dismiss or cancel QR sign-in.
@@ -392,6 +400,7 @@ fn verify_qr_dialog_cancel(
     assert!(active_stop.is_set());
     assert!(pane.read_with(cx, |pane, _| pane.qr_signin.is_none()));
     assert!(cx.update(|window, _| trigger_focus.is_focused(window)));
+    assert_notice(cx, RECEIPT, SAVED, true)?;
     Some(())
 }
 

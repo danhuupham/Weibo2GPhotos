@@ -242,6 +242,9 @@ fn demo_sync_button_reports_the_offline_boundary(cx: &mut gpui::TestAppContext) 
     assert_eq!(bounds(cx), before);
     assert!(cx.debug_bounds("studio-notice-sync").is_some());
 
+    crate::advance_motion(cx, 450);
+    let toast = cx.debug_bounds("studio-notice-sync").unwrap();
+    assert!(toast.top() > cx.debug_bounds("studio-toolbar").unwrap().bottom());
     click_notice_test_control(cx, "dismiss-studio-notice-sync");
     assert!(cx.debug_bounds("studio-notice-sync").is_none());
     assert_eq!(
