@@ -98,6 +98,8 @@ impl PhotosPane {
             workspace_generation: 0,
             #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
             action_gate: None,
+            #[cfg(test)]
+            page_gate: None,
             busy: false,
             loupe: Loupe::default(),
             previews: Default::default(),
@@ -242,7 +244,15 @@ impl PhotosPane {
         });
         let data = Arc::clone(&self.data);
         let filters = self.filters.clone();
+        #[cfg(test)]
+        let gate = self.page_gate.take();
         let task = cx.background_spawn(async move {
+            #[cfg(test)]
+            if let Some(gate) = gate
+                && gate.recv().await.is_err()
+            {
+                return (Err("Fixture page read failed".to_owned()), None);
+            }
             let result = data
                 .photos_blocking(&filters.query())
                 .map_err(|err| err.to_string());
@@ -296,8 +306,6 @@ impl PhotosPane {
                             && let Some(photo) = this.page_items().get(index)
                         {
                             this.load_loupe_photo(photo.uid.clone(), photo.pid.clone(), cx);
-                        } else {
-                            this.queue_nearby_previews(cx);
                         }
                     }
                     Err(error) => {
@@ -307,6 +315,9 @@ impl PhotosPane {
                         this.error = Some(error);
                     }
                 }
+                // A failed turn leaves the old photo open. Its preview may have
+                // finished while the pending offset paused preview delivery.
+                this.queue_nearby_previews(cx);
                 cx.notify();
             });
         })

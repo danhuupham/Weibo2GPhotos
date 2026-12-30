@@ -218,7 +218,7 @@ impl AlbumsPane {
             window,
             cx,
         );
-        let thumbnail = self.covers.thumbnails.get(&saved.pid);
+        let thumbnail = self.covers.thumbnail(saved);
         let opacity = thumbnail_opacity(&id, thumbnail, window, cx);
         let unavailable = matches!(thumbnail, Some(None));
         let (pill_label, caption) = current_cover_pill_labels(saved, jump_page, unavailable);
@@ -477,7 +477,7 @@ impl AlbumsPane {
         let grid_width = cols as f32 * tile_edge + (cols - 1) as f32 * available.gap;
         let pending = visible_cells
             .iter()
-            .position(|cell| !self.covers.thumbnails.contains_key(&cell.pid));
+            .position(|cell| self.covers.thumbnail(cell).is_none());
         div()
             .relative()
             .w_full()
@@ -561,7 +561,7 @@ impl AlbumsPane {
             );
             enter.offset.y -= window.rem_size() * motion::HOVER_LIFT_REM * lift;
         }
-        let thumbnail = self.covers.thumbnails.get(&cell.pid);
+        let thumbnail = self.covers.thumbnail(cell);
         let opacity = thumbnail_opacity(&tile_id, thumbnail, window, cx);
         let confirmation = self
             .cover_pick_pulse

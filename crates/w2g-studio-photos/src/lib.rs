@@ -138,6 +138,8 @@ pub struct PhotosPane {
     workspace_generation: u64,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub action_gate: Option<async_channel::Receiver<()>>,
+    #[cfg(test)]
+    page_gate: Option<async_channel::Receiver<()>>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub busy: bool,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]

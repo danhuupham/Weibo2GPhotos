@@ -17,6 +17,8 @@ pub(super) struct Previews {
     fetching: HashSet<PreviewKey>,
     pub(super) nearby: VecDeque<PreviewKey>,
     pub(super) next_row: Vec<PreviewKey>,
+    #[cfg(test)]
+    pub(super) fetch_gate: Option<async_channel::Receiver<()>>,
 }
 
 impl Previews {
@@ -96,7 +98,13 @@ impl PhotosPane {
             return;
         }
         let data = Arc::clone(&self.data);
+        #[cfg(test)]
+        let gate = self.previews.fetch_gate.take();
         let task = cx.background_spawn(async move {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
             let ((_, pid), ext) = &key;
             let result = load_thumbnail(&data, pid, Some(ext), ThumbSize::Preview);
             (key, result)

@@ -110,25 +110,17 @@ fn cover_tile_rejects_stale_release_single_picks_on_enter_and_retries_failed_thu
     // 4. queue_thumbnails clears failed `None` entries while keeping valid cached thumbnails.
     albums.update(cx, |pane, cx| {
         pane.stage = Stage::Profile;
+        let first = ThumbnailSource::new("b-pid-01", ".jpg");
+        let second = ThumbnailSource::new("b-pid-02", ".jpg");
         pane.covers
             .thumbnails
-            .insert("b-pid-01".to_owned(), Some(border_fixture(24, 24)));
-        pane.covers.thumbnails.insert("b-pid-02".to_owned(), None);
+            .insert(first.clone(), Some(border_fixture(24, 24)));
+        pane.covers.thumbnails.insert(second.clone(), None);
         pane.queue_thumbnails(cx);
-        assert!(pane.covers.thumbnails.contains_key("b-pid-01"));
-        assert!(!pane.covers.thumbnails.contains_key("b-pid-02"));
-        assert!(
-            pane.covers
-                .thumbnail_queue
-                .iter()
-                .any(|c| c.pid == "b-pid-02")
-        );
-        assert!(
-            pane.covers
-                .thumbnail_queue
-                .iter()
-                .all(|c| c.pid != "b-pid-01")
-        );
+        assert!(pane.covers.thumbnails.contains_key(&first));
+        assert!(!pane.covers.thumbnails.contains_key(&second));
+        assert!(pane.covers.thumbnail_queue.contains(&second));
+        assert!(!pane.covers.thumbnail_queue.contains(&first));
     });
 }
 
@@ -190,7 +182,10 @@ fn assert_off_page_cover_visible(
     assert!(cx.debug_bounds("cover-jump-saved").is_some());
     albums.read_with(cx, |pane, _| {
         assert!(
-            pane.covers.thumbnails.get(pid).is_some_and(Option::is_some),
+            pane.covers
+                .thumbnails
+                .get(&ThumbnailSource::new(pid, ".jpg"))
+                .is_some_and(Option::is_some),
             "saved off-page cover thumbnail must load"
         );
     });
@@ -293,12 +288,7 @@ fn cover_pagination_reaches_every_candidate_resets_on_album_switch_and_keeps_sav
             assert_eq!(pane.covers.thumbnails.len(), cached.len());
             for (index, cell) in cached.iter().enumerate() {
                 assert_eq!(cell.pid, format!("full-pid-{:02}", start + index + 1));
-                assert!(
-                    pane.covers
-                        .thumbnails
-                        .get(&cell.pid)
-                        .is_some_and(Option::is_some)
-                );
+                assert!(pane.covers.thumbnail(cell).is_some_and(Option::is_some));
             }
         });
         let last = cx.debug_bounds(last_id).expect("last tile on page");
@@ -568,7 +558,7 @@ fn cover_pagination_boundary_keyboard_and_shard_reset(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("cover-pagination").is_some());
     assert!(cx.debug_bounds("cover-candidate-19").is_none());
     albums.read_with(cx, |pane, _| {
-        assert!(pane.covers.thumbnails["extra-pid-01"].is_some());
+        assert!(pane.covers.thumbnails[&ThumbnailSource::new("extra-pid-01", ".jpg")].is_some());
     });
 
     // Keyboard Enter on Next, disabled button no-ops, Space on Previous, Enter on Show page 2.

@@ -604,8 +604,10 @@ GPU cache and preloads the first row of the next page after the visible grid.
 Photo Loupe keeps up to eight decoded previews in memory, not on disk. After
 the current preview loads, it requests up to two photos in the direction of
 travel and one in the opposite direction, one at a time. It can reuse the
-next page's first row. Navigating replaces queued work; closing the viewer
-stops further requests. Failed previews are not cached. The
+next page's first row. If a page turn fails, the current photo stays open and
+can still display a preview that finished during the turn. Navigating replaces
+queued work; closing the viewer stops further requests. Failed previews are
+not cached. The
 [shared loader](../../crates/w2g-studio-core/src/thumbnails.rs)
 uses the [Sina CDN sizes](../reference/sina-cdn.md#where-the-sizes-are-set).
 

@@ -86,7 +86,7 @@ class Focus(NamedTuple):
 class Snapshot(NamedTuple):
     focus: Focus | None
     labels: set
-    dialog_names: set
+    dialog_labels: set
     list_rows: dict
 
     @property
@@ -124,7 +124,7 @@ class Journey:
             return None
         focused = []
         labels = set()
-        dialog_names = set()
+        dialog_labels = set()
         list_rows = {}
         stack = [(matches[0], (), False, None)]
         while stack:
@@ -145,7 +145,7 @@ class Journey:
                 list_rows[list_path].append((label[1], states.contains(Atspi.StateType.SELECTED)))
             in_dialog = in_dialog or label == DIALOG
             if in_dialog:
-                dialog_names.add(label[1])
+                dialog_labels.add(label)
             if states.contains(Atspi.StateType.FOCUSED):
                 focused.append(Focus(label, path))
             for i in range(node.get_child_count()):
@@ -153,7 +153,7 @@ class Journey:
                     stack.append((child, (*path, i), in_dialog, list_path))
         if len(focused) > 1:
             return None
-        return Snapshot(focused[0] if focused else None, labels, dialog_names, list_rows)
+        return Snapshot(focused[0] if focused else None, labels, dialog_labels, list_rows)
 
     def observe(self, description, predicate):
         def probe():
@@ -228,10 +228,9 @@ class Journey:
         filename = opener[1].removeprefix("Inspect ").removesuffix(" " + ALBUM)
         pid = filename.rsplit(".", 1)[0]
         self.keys("Return")
-        self.observe("photo preview with the selected local record", lambda s: (
-            DIALOG in s.labels and filename in s.dialog_names
-            and "Copy PID: " + pid in s.dialog_names
-        ))
+        self.observe("photo preview with the selected album and PID", lambda s: {
+            DIALOG, (Atspi.Role.HEADING, ALBUM), (BUTTON, "View album"), (BUTTON, "Copy PID: " + pid),
+        } <= s.dialog_labels)
         self.keys("Escape")
         self.observe("photo preview dismissed and exact Inspect focus restored",
                      lambda s: DIALOG not in s.labels and s.focus is not None

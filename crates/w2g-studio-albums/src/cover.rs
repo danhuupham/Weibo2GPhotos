@@ -44,6 +44,26 @@ impl FocusedCovers {
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
 pub type ThumbnailStub = Arc<dyn Fn(&str) -> Option<Arc<RenderImage>> + Send + Sync>;
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ThumbnailSource {
+    pid: String,
+    ext: String,
+}
+
+impl ThumbnailSource {
+    pub(crate) fn new(pid: &str, ext: &str) -> Self {
+        // Match DashboardState::resolve_thumb_url_with_ext_blocking; blank means DB lookup.
+        let mut ext = ext.trim().to_ascii_lowercase();
+        if !ext.is_empty() && !ext.starts_with('.') {
+            ext.insert(0, '.');
+        }
+        Self {
+            pid: pid.to_owned(),
+            ext,
+        }
+    }
+}
+
 enum CoverNotice {
     Picked(String),
     AlbumRequired,
@@ -94,9 +114,9 @@ pub struct CoverSheet {
     pub(crate) page: usize,
     pub(crate) page_size: usize,
     pub(crate) tile_generation: u64,
-    pub(crate) thumbnails_running: HashMap<String, u64>,
-    pub(crate) thumbnail_queue: Vec<PickerCell>,
-    pub(crate) thumbnails: HashMap<String, Option<Arc<RenderImage>>>,
+    pub(crate) thumbnails_running: HashMap<ThumbnailSource, u64>,
+    pub(crate) thumbnail_queue: Vec<ThumbnailSource>,
+    pub(crate) thumbnails: HashMap<ThumbnailSource, Option<Arc<RenderImage>>>,
     tile_focus: HashMap<ElementId, gpui::FocusHandle>,
     pub(crate) loading: bool,
     pub(crate) picking: bool,
@@ -180,6 +200,11 @@ impl CoverSheet {
         self.focused
             .targets()
             .find(|album| Some(album.start_year) == self.target)
+    }
+
+    pub(crate) fn thumbnail(&self, cell: &PickerCell) -> Option<&Option<Arc<RenderImage>>> {
+        self.thumbnails
+            .get(&ThumbnailSource::new(&cell.pid, &cell.ext))
     }
 
     pub(super) fn sync_tile_focus(&mut self, visible: bool, cx: &gpui::App) {

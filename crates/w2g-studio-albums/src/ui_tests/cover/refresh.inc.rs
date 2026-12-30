@@ -12,13 +12,7 @@ fn cover_workers_pause_off_workspace_and_resume_the_same_queue(cx: &mut TestAppC
             Some(border_fixture(300, 300))
         }));
         pane.covers.thumbnail_queue = (0..18)
-            .map(|cell| PickerCell {
-                cell,
-                uid: "300001".to_owned(),
-                pid: format!("synthetic-{cell}"),
-                ext: ".png".to_owned(),
-                media_key: None,
-            })
+            .map(|cell| ThumbnailSource::new(&format!("synthetic-{cell}"), ".png"))
             .collect();
         pane.next_thumbnail(cx);
         assert_eq!(pane.covers.thumbnails_running.len(), 4);
@@ -44,6 +38,64 @@ fn cover_workers_pause_off_workspace_and_resume_the_same_queue(cx: &mut TestAppC
     });
     cx.run_until_parked();
     assert_eq!(requested.load(Ordering::Relaxed), 18);
+}
+
+#[gpui::test]
+fn cover_slots_reuse_only_the_same_thumbnail_source(cx: &mut TestAppContext) {
+    let (_home, _db, albums, cx) = open_cover_fixture(cx, &[("Sources", "222222")]).unwrap();
+    let png = border_fixture(24, 48);
+    albums.update(cx, |pane, cx| {
+        let main = pane.covers.current().expect("main slot").clone();
+        for (year, ext) in [(2020, ".jpg"), (2021, " PNG "), (2022, ".png")] {
+            pane.covers.focused.picker.albums.push(PickerAlbum {
+                start_year: year,
+                end_year: year,
+                cells: vec![PickerCell {
+                    cell: 1,
+                    uid: format!("22{year}"),
+                    pid: "same-pid".to_owned(),
+                    ext: ext.to_owned(),
+                    media_key: Some(format!("media-{year}")),
+                }],
+                ..main.clone()
+            });
+        }
+        pane.covers.thumbnail_stub = Some(Arc::new(|_| None));
+        pane.set_cover_target(2020, cx);
+        let image = Arc::clone(&png);
+        pane.covers.thumbnail_stub = Some(Arc::new(move |_| Some(Arc::clone(&image))));
+    });
+    // Keep the failed JPG request in flight across both PNG selections.
+    draw_album_frame(cx);
+    click_before_cover_tasks(cx, "cover-target-2");
+    click_before_cover_tasks(cx, "cover-target-3");
+    albums.update(cx, |pane, _| {
+        assert_eq!(pane.covers.target, Some(2022));
+        assert_eq!(pane.covers.thumbnails_running.len(), 2, "one JPG, one PNG");
+        pane.covers.thumbnail_stub = Some(Arc::new(|_| None));
+    });
+    cx.run_until_parked();
+    let assert_png = |pane: &AlbumsPane, _: &gpui::App| {
+        assert_eq!(pane.covers.thumbnails.len(), 1);
+        let slot = pane.covers.current().expect("PNG slot");
+        let image = pane
+            .covers
+            .thumbnail(&slot.cells[0])
+            .and_then(Option::as_ref)
+            .expect("the old JPG failure must not replace the PNG");
+        assert!(Arc::ptr_eq(image, &png));
+    };
+    albums.read_with(cx, assert_png);
+    assert!(cx.debug_bounds(COVER_PREVIEW_IMAGE_SELECTOR).is_some());
+    assert!(cx.debug_bounds("cover-thumbnails-loading").is_none());
+    click_cover_control(cx, "cover-target-2");
+    albums.read_with(cx, assert_png);
+    click_cover_control(cx, "cover-target-1");
+    assert!(cx.debug_bounds(COVER_PREVIEW_IMAGE_SELECTOR).is_none());
+    albums.read_with(cx, |pane, _| {
+        assert_eq!(pane.covers.thumbnails.len(), 1);
+        assert!(pane.covers.thumbnails.values().all(Option::is_none));
+    });
 }
 
 fn draw_album_frame(cx: &mut VisualTestContext) {
@@ -275,12 +327,11 @@ fn loaded_cover_sheet_retains_second_page_through_refresh(cx: &mut TestAppContex
                 let page_size = pane.covers.page_size;
                 assert_eq!(visible.len(), page_size);
                 assert_eq!(visible[0].pid, format!("cover-pid-{:02}", page_size + 1));
-                assert!(visible.iter().all(|cell| {
-                    pane.covers
-                        .thumbnails
-                        .get(&cell.pid)
-                        .is_some_and(Option::is_some)
-                }));
+                assert!(
+                    visible
+                        .iter()
+                        .all(|cell| pane.covers.thumbnail(cell).is_some_and(Option::is_some))
+                );
             });
         });
     }
@@ -396,7 +447,7 @@ fn album_skeletons_only_replace_missing_content_and_leave_controls_in_place(
         pane.covers.thumbnails = thumbs;
         pane.covers
             .thumbnails
-            .insert("local-pid-01".to_owned(), None);
+            .insert(ThumbnailSource::new("local-pid-01", ".jpg"), None);
         cx.notify();
     });
     draw_album_frame(cx);

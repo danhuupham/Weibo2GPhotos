@@ -228,8 +228,8 @@ sticker, so the owner picks the cover visually in Desktop Studio.
   [Cover Sheet](../../crates/w2g-studio-albums/src/cover/actions.rs)
   prioritizes the saved cover and visible page, then preloads up to four
   thumbnails from the next page. At most four loads run concurrently. The
-  sheet reuses thumbnails still needed after a page change and releases
-  replaced GPU images.
+  sheet reuses pending and cached thumbnails only when the photo ID and
+  normalized CDN extension match. It releases replaced GPU images.
 
 ### Cover Sheet page
 
