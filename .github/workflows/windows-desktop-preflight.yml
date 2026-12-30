@@ -80,7 +80,7 @@ jobs:
       ${{ github.repository == 'danhuupham/Weibo2GPhotos' &&
       (github.event_name == 'workflow_dispatch' ||
       github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: windows-latest
+    runs-on: windows-2025-vs2026
     timeout-minutes: 48
     env:
       CARGO_PROFILE_DEV_DEBUG: 0

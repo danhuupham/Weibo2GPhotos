@@ -8014,6 +8014,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.24",
  "w2g-core",
@@ -8022,6 +8023,7 @@ dependencies = [
  "w2g-platform",
  "w2g-sync",
  "w2g-weibo",
+ "winreg",
 ]
 
 [[package]]

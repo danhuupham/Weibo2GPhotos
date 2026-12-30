@@ -148,7 +148,11 @@ impl SettingsPane {
             Section::Storage => page
                 .icon(IconName::HardDrive)
                 .description(tr("Library database, configuration file and diagnostics."))
-                .group(group.item(custom("diagnostics", Self::storage_diagnostics))),
+                .group(
+                    group
+                        .item(custom("diagnostics", Self::storage_diagnostics))
+                        .item(custom("studio-updates", Self::studio_updates)),
+                ),
         }
     }
 }

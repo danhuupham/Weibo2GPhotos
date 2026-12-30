@@ -391,6 +391,7 @@ impl SettingsPane {
             }));
         }
         let mut pane = Self {
+            updates: Default::default(),
             library: Vec::new(),
             settings,
             pickers,

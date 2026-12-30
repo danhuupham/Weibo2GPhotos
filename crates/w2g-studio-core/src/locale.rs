@@ -89,7 +89,8 @@ pub fn lock_component_locale_for_test() -> ComponentLocaleGuard {
 }
 
 // Each row defines a selectable and persistable locale whose catalog lives in
-// `crates/w2g-studio-core/locales/<id>.yml` (plus optional `gpui_component` entries in `locales/ui.yml`).
+// `crates/w2g-studio-core/locales/<id>.yml` and optional flat `*.<id>.yml` feature
+// catalogs (plus optional `gpui_component` entries in `locales/ui.yml`).
 // English uses the source strings; System is a preference, not a catalog.
 macro_rules! bundled_languages {
     ($($variant:ident($id:literal, $name:literal)),+ $(,)?) => {
@@ -410,36 +411,52 @@ mod tests {
                 available.iter().any(|item| item == locale),
                 "missing locale {locale:?} in {available:?}"
             );
-            let path = locales_dir.join(format!("{locale}.yml"));
-            let source = std::fs::read_to_string(&path)
-                .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
-            let entries = parse_flat_yaml_catalog(&source);
-            assert!(!entries.is_empty(), "{locale} catalog must not be empty");
-            let mut seen = HashSet::with_capacity(entries.len());
-            for (key, text) in &entries {
-                assert!(
-                    seen.insert(key.clone()),
-                    "duplicate key {key:?} in {}",
-                    path.display()
-                );
-                assert!(
-                    !key.starts_with(COMPONENT_NAMESPACE_PREFIX),
-                    "keep Studio keys outside {COMPONENT_NAMESPACE_PREFIX}: {key:?}"
-                );
-                assert!(!key.trim().is_empty() && !text.trim().is_empty(), "{key:?}");
-                assert_eq!(
-                    key.matches("{}").count(),
-                    text.matches("{}").count(),
-                    "{key}"
-                );
-                let names = named_parameters(key);
-                assert!(names.is_some(), "invalid placeholders in {key:?}");
-                assert_eq!(
-                    names,
-                    named_parameters(text),
-                    "named placeholders for {key:?}"
-                );
-                assert_eq!(language.translate(key), text.as_str(), "{key:?}");
+            let mut paths = vec![locales_dir.join(format!("{locale}.yml"))];
+            let feature_suffix = format!(".{locale}.yml");
+            paths.extend(
+                std::fs::read_dir(locales_dir)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .filter(|path| {
+                        path.is_file()
+                            && path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .is_some_and(|name| name.ends_with(&feature_suffix))
+                    }),
+            );
+            paths.sort_unstable();
+            let mut seen = HashSet::new();
+            for path in paths {
+                let source = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+                let entries = parse_flat_yaml_catalog(&source);
+                assert!(!entries.is_empty(), "{} must not be empty", path.display());
+                for (key, text) in &entries {
+                    assert!(
+                        seen.insert(key.clone()),
+                        "duplicate key {key:?} in {}",
+                        path.display()
+                    );
+                    assert!(
+                        !key.starts_with(COMPONENT_NAMESPACE_PREFIX),
+                        "keep Studio keys outside {COMPONENT_NAMESPACE_PREFIX}: {key:?}"
+                    );
+                    assert!(!key.trim().is_empty() && !text.trim().is_empty(), "{key:?}");
+                    assert_eq!(
+                        key.matches("{}").count(),
+                        text.matches("{}").count(),
+                        "{key}"
+                    );
+                    let names = named_parameters(key);
+                    assert!(names.is_some(), "invalid placeholders in {key:?}");
+                    assert_eq!(
+                        names,
+                        named_parameters(text),
+                        "named placeholders for {key:?}"
+                    );
+                    assert_eq!(language.translate(key), text.as_str(), "{key:?}");
+                }
             }
             if let Some(expected) = &first_catalog {
                 assert_eq!(&seen, expected, "missing or extra keys in {locale}");

@@ -121,6 +121,9 @@ impl SectionExt for Section {
                 "Configuration file",
                 "Diagnostics",
                 "Copy diagnostics",
+                "Studio updates",
+                "Check for updates",
+                "Download update",
             ],
         };
         let keys = commands

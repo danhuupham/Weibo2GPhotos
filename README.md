@@ -60,14 +60,15 @@
 
 ## Get started
 
-- **Windows x64:** [Build Desktop Studio and the CLI together](#build).
-- **Linux x86_64:** [Download or build the CLI](docs/linux.md#install-or-build-the-linux-cli).
-  The archive is CLI-only. To run the native desktop app,
-  [build Studio from source](docs/linux.md#build-linux-studio) with `--features gpui-studio`.
+[Download a prebuilt Studio + CLI for Windows or Linux](docs/distributions.md).
+Modern Windows ships one `weibo2gphotos.exe` for both Studio and CLI. Linux
+also has a [headless CLI](docs/linux.md#install-or-build-the-linux-cli).
+To update without rebuilding or replacing your library, follow
+[Update an existing installation](docs/distributions.md#update-an-existing-installation).
 
 ### Build
 
-On **Windows**, install Git, Rust with the `x86_64-pc-windows-msvc` toolchain,
+To build from source instead, on **Windows** install Git, Rust with the `x86_64-pc-windows-msvc` toolchain,
 Visual Studio Build Tools for C++ and the Windows SDK. In PowerShell:
 
 ```powershell
@@ -76,7 +77,7 @@ cd Weibo2GPhotos
 ```
 
 You can [try the demo](#try-studio-offline) now. For a real library, build
-both Windows executables and keep them together in `target/release`:
+the Windows host (and optional compatibility launcher) in `target/release`:
 
 ```powershell
 cargo build --release --locked -p weibo2gphotos
@@ -112,7 +113,7 @@ Use the [CLI setup](docs/cli-and-automation.md#run-the-examples) and point
 **Existing library:** Skip the setup script. [Back up your app home](#state-database)
 before switching builds and [keep your configuration](docs/cli-and-automation.md#keep-your-existing-curation-setup).
 
-**New library:** Run this once from the repository root. It copies the
+**New library:** Run this once from the extracted program folder or the repository root. It copies the
 [example configuration](config.example.toml) to `%LOCALAPPDATA%\Weibo2GPhotos`
 or your custom `W2G_HOME`, outside the checkout by default.
 
@@ -145,11 +146,9 @@ before falling back to Local AppData. Check the resolved paths in **Settings**
 > [Scheduled cleanup](docs/design/operations.md#scheduled-jobs) has separate rules.
 
 For Linux, follow [Linux account setup](docs/linux.md#set-up-linux-sync).
-On Windows, launch Studio from the repository root:
-
-```powershell
-./target/release/weibo2gphotos-studio.exe
-```
+On modern Windows, double-click `weibo2gphotos.exe` in the extracted folder;
+on older Windows, use `weibo2gphotos-studio.exe` from the compatibility ZIP.
+From a Windows source build, both are in `target/release`.
 
 1. **Connect accounts.** Open **Settings** → **Accounts** or click the service
    statuses at the bottom of any workspace. Leave Weibo blank for public posts

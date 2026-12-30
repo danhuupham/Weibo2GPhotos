@@ -18,4 +18,5 @@ pub mod runtime;
 pub mod scheduler;
 pub mod services;
 pub mod types;
+pub mod updates;
 pub mod watcher;

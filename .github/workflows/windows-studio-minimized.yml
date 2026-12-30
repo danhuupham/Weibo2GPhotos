@@ -5,7 +5,10 @@ on:
     paths:
       - '.github/workflows/windows-studio-minimized.yml'
       - '.github/scripts/smoke-windows-studio-minimized.py'
+      - '.github/scripts/check-windows-distribution.py'
       - '.github/scripts/windows-studio-presets.py'
+      - 'crates/weibo2gphotos/build.rs'
+      - 'crates/weibo2gphotos/assets/windows-host.manifest'
       - 'crates/w2g-platform/src/win32.rs'
       - 'crates/w2g-platform/src/session.rs'
       - 'crates/w2g-studio/src/root.rs'
@@ -31,7 +34,7 @@ jobs:
       ${{ github.repository == 'danhuupham/Weibo2GPhotos' &&
       (github.event_name == 'workflow_dispatch' ||
       github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: windows-latest
+    runs-on: windows-2025-vs2026
     timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -51,8 +54,23 @@ jobs:
         with:
           cache-bin: false
           cache-on-failure: true
-      - name: Build native Studio host
-        run: cargo build --locked -p weibo2gphotos --features gpui-studio --bin weibo2gphotos
+      - name: Build native Studio host and legacy launcher
+        run: cargo build --locked -p weibo2gphotos --features gpui-studio --bins
+      - name: Stage the single executable as in the downloadable distribution
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP ("w2g-modern-host-" + [Guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $stage
+          "W2G_MODERN_HOST_STAGE=$stage" >> $env:GITHUB_ENV
+          python -I -B .github/scripts/check-windows-distribution.py --finalize target/debug/weibo2gphotos.exe (Join-Path $stage "weibo2gphotos.exe")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath target/debug/DirectML.dll -Destination (Join-Path $stage "DirectML.dll")
       - name: Verify native presets, minimized startup and authenticated Show
         timeout-minutes: 8
-        run: python -I -B .github/scripts/smoke-windows-studio-minimized.py target/debug/weibo2gphotos.exe
+        run: python -I -B .github/scripts/smoke-windows-studio-minimized.py (Join-Path $env:W2G_MODERN_HOST_STAGE "weibo2gphotos.exe") target/debug/weibo2gphotos-studio.exe
+
+      - name: Remove isolated Studio staging folder
+        if: always()
+        run: |
+          if ($env:W2G_MODERN_HOST_STAGE -and (Test-Path -LiteralPath $env:W2G_MODERN_HOST_STAGE)) {
+            Remove-Item -LiteralPath $env:W2G_MODERN_HOST_STAGE -Recurse -Force
+          }

@@ -1,6 +1,6 @@
 [package]
 name = "w2g-desktop"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -23,11 +23,15 @@ rand.workspace = true
 reqwest = { workspace = true, features = ["blocking", "form", "json", "native-tls"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg.workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true
-tempfile.workspace = true
 w2g-db = { path = "../w2g-db", features = ["demo"] }
 
 [lints]

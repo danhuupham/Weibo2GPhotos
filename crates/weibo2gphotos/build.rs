@@ -16,6 +16,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
+    // GPUI already links its DPI-aware RT_MANIFEST #1. Do not ask link.exe
+    // to embed a second resource with the same ID. Windows distribution staging
+    // adds the detached-console policy to a copy of the linked host instead.
     let ico_path = manifest_dir.join(ICON_REL_PATH);
     if !ico_path.is_file() {
         return Err(format!("missing static Windows icon at {}", ico_path.display()).into());
