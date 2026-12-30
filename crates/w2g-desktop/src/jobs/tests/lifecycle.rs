@@ -174,7 +174,7 @@ fn incompatible_schema_stops_sync_and_history_writes() {
     assert_eq!(w2g_db::read_user_version(&runner.db_path), Some(20));
 
     let request = SyncStartReq {
-        album: Some("Alpine light".into()),
+        album: Some("Aster Vale".into()),
         dry_run: true,
         wall_pages: Some(1),
         uids: None,

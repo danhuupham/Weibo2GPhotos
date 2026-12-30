@@ -27,7 +27,7 @@ uia = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(uia)
 
 TITLE = "Weibo2GPhotos Studio · Offline demo · Normal"
-ALBUM = "Alpine light"
+ALBUM = "Aster Vale"
 DASHBOARD = (50024, "Dashboard")  # UIA_TreeItemControlTypeId
 PROFILE = (50019, "Profile")  # UIA_TabItemControlTypeId
 COVER = (50019, "Cover")  # UIA_TabItemControlTypeId

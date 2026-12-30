@@ -19,8 +19,8 @@ gi.require_version("Atspi", "2.0")
 Atspi = importlib.import_module("gi.repository.Atspi")
 GLib = importlib.import_module("gi.repository.GLib")
 
-ALBUM = "Bờ biển"
-FIRST_ROSTER_ITEM = "Alpine light · 1 Weibo source"
+ALBUM = "Bảo Lam"
+FIRST_ROSTER_ITEM = "Aster Vale · 1 Weibo source"
 SECOND_ROSTER_ITEM = ALBUM + " · 1 Weibo source · Needs cover"
 TITLE = "Weibo2GPhotos Studio · Offline demo · Errors"
 BUTTON = Atspi.Role.PUSH_BUTTON
@@ -196,19 +196,19 @@ class Journey:
     def inspect_album_photo(self):
         self.keys("alt+3")
         self.observe("initial album heading",
-                     lambda s: (Atspi.Role.HEADING, "Alpine light") in s.labels)
+                     lambda s: (Atspi.Role.HEADING, "Aster Vale") in s.labels)
         self.tab_to("saved album roster", lambda label: label[0] == Atspi.Role.LIST)
         self.observe("exact roster with the initial album highlighted", lambda s: (
-            roster_cursor(s, FIRST_ROSTER_ITEM) and (Atspi.Role.HEADING, "Alpine light") in s.labels
+            roster_cursor(s, FIRST_ROSTER_ITEM) and (Atspi.Role.HEADING, "Aster Vale") in s.labels
         ))
         self.keys("Down")
         self.observe("second album highlighted without switching the active profile", lambda s: (
             roster_cursor(s, SECOND_ROSTER_ITEM)
-            and (Atspi.Role.HEADING, "Alpine light") in s.labels
+            and (Atspi.Role.HEADING, "Aster Vale") in s.labels
             and (Atspi.Role.HEADING, ALBUM) not in s.labels
         ))
         self.keys("Return")
-        self.observe("selected Bờ biển heading",
+        self.observe("selected Bảo Lam heading",
                      lambda s: (Atspi.Role.HEADING, ALBUM) in s.labels)
         self.tab_to("View Photos", lambda label: label == (BUTTON, "View Photos"))
         self.keys("Return")
@@ -219,7 +219,7 @@ class Journey:
         def scoped(label):
             return inspect(label) and label[1].endswith(" " + ALBUM)
 
-        self.observe("photo results scoped to Bờ biển", lambda s: (
+        self.observe("photo results scoped to Bảo Lam", lambda s: (
             "Photo results" in s.names
             and any(scoped(label) for label in s.labels)
             and all(scoped(label) for label in s.labels if inspect(label))

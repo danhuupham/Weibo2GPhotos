@@ -78,7 +78,7 @@ class FractionalTests(unittest.TestCase):
                 "crates/w2g-studio-core/src/assets.rs",
                 "crates/w2g-studio-core/locales/vi.yml",
                 "crates/w2g-studio-core/locales/ui.yml",
-                "crates/w2g-studio-core/assets/fonts/IBMPlexMono-Regular.ttf",
+                "crates/w2g-studio-core/assets/fonts/SpaceMono-Regular.ttf",
                 "crates/w2g-studio-settings/Cargo.toml",
                 "crates/w2g-studio-settings/src/lib.rs",
                 "crates/w2g-studio-settings/src/view/general.rs",

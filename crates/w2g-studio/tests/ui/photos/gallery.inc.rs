@@ -212,10 +212,9 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
                 w2g_studio_core::assets::MONO_FONT_TTF,
             )])
             .unwrap();
-        // The headless shaper uses the same 0.6 em advance but lists no families.
-        FontCatalog::get_or_load(app, |_| vec!["IBM Plex Mono".to_owned()])
+        FontCatalog::get(app)
             .choices()
-            .find(|font| font.family() == "IBM Plex Mono")
+            .find(|font| font.family() == "Space Mono")
             .unwrap()
     });
     for (text_size, language, scheme, font) in [

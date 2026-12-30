@@ -1,4 +1,4 @@
-//! Deterministic landscape illustrations for the photo grid, cover sheet and full preview.
+//! Deterministic, fictional stage portraits for the photo grid, cover sheet and full preview.
 use image::{Rgb, RgbImage, codecs::jpeg::JpegEncoder};
 use w2g_core::net::sina_cdn::CdnError;
 
@@ -30,7 +30,7 @@ impl CdnFetcher for Artwork {
         };
         let mut bytes = Vec::new();
         JpegEncoder::new_with_quality(&mut bytes, 90)
-            .encode_image(&landscape(seed, w, h))
+            .encode_image(&stage_portrait(seed, w, h))
             .map_err(|e| CdnError::Fetch(e.to_string()))?;
         Ok(bytes)
     }
@@ -42,63 +42,66 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t.clamp(0., 1.))
 }
 
-fn landscape(seed: u32, width: u32, height: u32) -> RgbImage {
-    let (sky, horizon, rock): (Color, Color, Color) = match seed % 6 {
-        0 => ([27., 86., 132.], [255., 215., 139.], [16., 58., 77.]),
-        1 => ([100., 72., 144.], [255., 158., 124.], [38., 26., 74.]),
-        2 => ([21., 115., 136.], [222., 239., 170.], [6., 55., 62.]),
-        3 => ([26., 31., 76.], [151., 161., 220.], [6., 19., 50.]),
-        4 => ([192., 79., 77.], [255., 215., 151.], [84., 35., 50.]),
-        _ => ([102., 145., 177.], [255., 241., 221.], [50., 72., 92.]),
+// A poster-style performer framed by stage lighting. Coordinates use frame
+// height for both axes so faces stay round in portrait, square and wide shots.
+fn stage_portrait(seed: u32, width: u32, height: u32) -> RgbImage {
+    let (backdrop, accent): (Color, Color) = match seed % 4 {
+        0 => ([27., 24., 65.], [247., 135., 151.]),
+        1 => ([20., 56., 71.], [130., 227., 218.]),
+        2 => ([56., 31., 64.], [249., 196., 110.]),
+        _ => ([28., 38., 75.], [160., 165., 253.]),
     };
-    let mut canvas = RgbImage::new(width, height);
-    let phase = (seed % 813) as f32 / 37.;
-    let sun_x = 0.5 + phase.sin() * 0.27;
-    let sun_y = 0.31 + phase.cos() * 0.10;
-    let sun = [255., 248., 213.];
+    let face = match (seed / 4) % 3 {
+        0 => [242., 187., 147.],
+        1 => [202., 137., 101.],
+        _ => [163., 103., 81.],
+    };
+    let ink = [30., 24., 42.];
+    let center = 0.45 + (seed % 11) as f32 / 100.;
+    let facing = if seed.is_multiple_of(2) { 1. } else { -1. };
+    let jacket = mix(backdrop, accent, 0.32);
     let mut grain = seed;
-    for col in 0..width {
-        let x = col as f32 / width as f32;
-        let dx = (x - sun_x) * width as f32 / height as f32;
-        let ridges = [0., 1., 2., 3.].map(|layer| {
-            let a = phase + layer * 3.7 + x * (5. + layer);
-            0.44 + 0.087 * layer
-                + 0.082 * a.sin()
-                + 0.035 * (a * 2.7).sin()
-                + 0.013 * (a * 8.).cos()
-                + 0.005 * (a * 31.).sin()
-        });
-        for row in 0..height {
-            let y = row as f32 / height as f32;
-            grain = grain.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let noise = (grain >> 24) as f32 / 255. - 0.5;
-            let distance = dx * dx + (y - sun_y).powi(2);
-            let mut color = mix(sky, horizon, y * 1.8);
-            color = mix(
-                color,
-                sun,
-                if distance < 0.006 {
-                    1.
-                } else {
-                    0.009 / (distance + 0.012)
-                },
-            );
-            for (line, weight) in ridges.into_iter().zip([0.32, 0.53, 0.76, 1.]) {
-                if y > line {
-                    color = mix(horizon, rock, weight);
-                }
-            }
-            if y > 0.78 && seed.is_multiple_of(2) {
-                let ripple = (y * 390. + phase).sin() + noise * 0.4;
-                color = mix(horizon, rock, (y - 0.7) * 2.8 + ripple * 0.04);
-                if (dx + ripple * 0.05).abs() < 0.06 && ripple > 0. {
-                    color = mix(color, sun, 0.7);
-                }
-            }
-            canvas.put_pixel(col, row, Rgb(color.map(|c| (c + 6. * noise) as u8)));
+    RgbImage::from_fn(width, height, |col, row| {
+        let x = (col as f32 - center * width as f32) / height as f32 * facing;
+        let y = row as f32 / height as f32;
+        let ellipse = |cx: f32, cy: f32, rx: f32, ry: f32| {
+            ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) <= 1.
+        };
+
+        // Gelled spotlights behind the subject, then their jacket, collar,
+        // face and fringe. A small microphone marks alternate concert shots.
+        let beam = (1. - (x.abs() - (0.39 - y * 0.32)).abs() / (0.07 + y * 0.12)).max(0.);
+        let mut color = mix(backdrop, accent, 0.12 + beam * 0.56);
+        if ellipse(0., 1.1, 0.34, 0.47) {
+            color = if x.abs() < (1. - y) * 0.27 {
+                ink
+            } else {
+                jacket
+            };
         }
-    }
-    canvas
+        if x.abs() < 0.057 && (0.52..0.71).contains(&y) {
+            color = mix(face, ink, 0.24);
+        }
+        if ellipse(0., 0.43, 0.142, 0.199) {
+            color = ink;
+            if ellipse(0.018, 0.45, 0.113, 0.166) && y > 0.352 + x * 0.43 {
+                color = if ellipse(0.073, 0.446, 0.012, 0.006) {
+                    ink
+                } else {
+                    mix(face, accent, 0.12)
+                };
+            }
+        }
+        if seed.is_multiple_of(2)
+            && (ellipse(0.16, 0.55, 0.026, 0.032)
+                || ((0.56..0.82).contains(&y) && (x - 0.16 - (y - 0.56) * 0.34).abs() < 0.008))
+        {
+            color = ink;
+        }
+        grain = grain.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = (grain >> 24) as f32 / 255. - 0.5;
+        Rgb(color.map(|c| (c + 6. * noise) as u8))
+    })
 }
 
 #[test]

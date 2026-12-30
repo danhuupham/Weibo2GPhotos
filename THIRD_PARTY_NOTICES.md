@@ -1,19 +1,15 @@
 # Third-party notices
 
-## IBM Plex
+## Studio fonts
 
-The bundled IBM Plex fonts include their
-[SIL Open Font License](crates/w2g-studio-core/assets/fonts/OFL.txt).
-
-## Additional Studio fonts
-
-These font files are bundled unmodified from the pinned Google Fonts catalogue.
-Each family retains its own copyright notice and SIL Open Font License.
+Studio bundles the following font families under the SIL Open Font License
+1.1. Each row links to the upstream source and the license bundled with that family.
 
 | Family (upstream source) | License notice |
 | --- | --- |
 | [Be Vietnam Pro](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/bevietnampro) | [OFL 1.1](crates/w2g-studio-core/assets/fonts/BeVietnamPro-OFL.txt) |
 | [Crimson Pro](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/crimsonpro) | [OFL 1.1](crates/w2g-studio-core/assets/fonts/CrimsonPro-OFL.txt) |
+| [IBM Plex Sans](https://github.com/IBM/plex) | [OFL 1.1](crates/w2g-studio-core/assets/fonts/OFL.txt) |
 | [Lexend](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/lexend) | [OFL 1.1](crates/w2g-studio-core/assets/fonts/Lexend-OFL.txt) |
 | [Lora](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/lora) | [OFL 1.1](crates/w2g-studio-core/assets/fonts/Lora-OFL.txt) |
 | [Space Mono](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/spacemono) | [OFL 1.1](crates/w2g-studio-core/assets/fonts/SpaceMono-OFL.txt) |

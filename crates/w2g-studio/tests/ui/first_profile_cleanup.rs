@@ -159,7 +159,7 @@ fn archive_and_trash(
     select_aliases(pane, cx, "uploaded")?;
     let before = w2g_db::db_version_token(&db.db_path);
     click(cx, "photos-album")?;
-    click(cx, "photos-picker-choice-First synthetic profile")?;
+    click(cx, "photos-picker-choice-Aster Vale")?;
     require(
         pane.read_with(cx, |pane, _| {
             matches!(pane.page_items(), [item] if item.uid == SOURCE && item.pid == FIRST_PHOTO)

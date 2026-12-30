@@ -25,21 +25,21 @@ fn plan_modes_share_one_report_and_never_start_a_job() {
     let home = tempfile::tempdir().expect("isolated home");
     let path = home.path().join("state.sqlite3");
     let db = SyncDatabase::open(&path).expect("fixture schema");
-    for (name, uid) in [("Chosen", "101"), ("Other", "202")] {
+    for (name, uid) in [("Aster Vale", "101"), ("Bảo Lam", "202")] {
         db.albums
             .upsert_album_entry(None, AlbumEntry::new(name, vec![uid.to_owned()]))
             .expect("save synthetic source");
     }
     db.albums
-        .set_album_id("Chosen", "synthetic-remote-id")
+        .set_album_id("Aster Vale", "synthetic-remote-id")
         .expect("save synthetic binding");
     db.albums
-        .upsert_album_shard("Chosen", 2018, 2022, "synthetic-shard-id", false)
+        .upsert_album_shard("Aster Vale", 2018, 2022, "synthetic-shard-id", false)
         .expect("save synthetic year range");
     drop(db);
     let before = fs::read(&path).expect("baseline main database");
     let inspect = |format: &str| {
-        let res = cli(home.path(), &["--plan", "--album", "Chosen", format])
+        let res = cli(home.path(), &["--plan", "--album", "Aster Vale", format])
             .output()
             .expect("inspect chosen album");
         assert!(res.status.success(), "{res:?}");
@@ -65,14 +65,14 @@ fn plan_modes_share_one_report_and_never_start_a_job() {
         toon_format::decode_strict::<serde_json::Value>(&compact).expect("TOON report"),
         report
     );
-    let plain = cli(home.path(), &["--plan", "--album", "Chosen"])
+    let plain = cli(home.path(), &["--plan", "--album", "Aster Vale"])
         .output()
         .expect("inspect human format");
     assert!(plain.status.success(), "{plain:?}");
     let summary = String::from_utf8(plain.stdout).expect("text output");
     for expected in [
         "Scope: Selected local albums",
-        "Chosen",
+        "Aster Vale",
         "Source UIDs: 101",
         "Google album ID for 2018–2022: synthetic-shard-id",
         "Google album ID: synthetic-remote-id",
@@ -153,10 +153,13 @@ fn plan_exposes_request_page_ceiling_without_discovery() {
     let path = home.path().join("state.sqlite3");
     let db = SyncDatabase::open(&path).expect("fixture schema");
     db.albums
-        .upsert_album_entry(None, AlbumEntry::new("Trips", vec!["101".to_owned()]))
+        .upsert_album_entry(
+            None,
+            AlbumEntry::new("Aster Vale Live", vec!["101".to_owned()]),
+        )
         .expect("save source");
     db.albums
-        .set_album_id("Trips", "synthetic-remote-id")
+        .set_album_id("Aster Vale Live", "synthetic-remote-id")
         .expect("save binding");
     drop(db);
     let before = fs::read(&path).expect("baseline DB");
@@ -169,7 +172,7 @@ fn plan_exposes_request_page_ceiling_without_discovery() {
             "Image-wall pages per account: at most 1",
         ),
     ] {
-        let mut args = vec!["--plan", "--album", "Trips"];
+        let mut args = vec!["--plan", "--album", "Aster Vale Live"];
         if let Some(pages) = wall_pages {
             args.extend(["--wall-pages", pages]);
         }
@@ -192,7 +195,7 @@ fn explicitly_requested_uids_do_not_move_between_local_owners() {
     let home = tempfile::tempdir().expect("isolated home");
     let path = home.path().join("state.sqlite3");
     let db = SyncDatabase::open(&path).expect("fixture schema");
-    for (name, uid) in [("Trips", "101"), ("Other", "202")] {
+    for (name, uid) in [("Aster Vale Live", "101"), ("Bảo Lam", "202")] {
         db.albums
             .upsert_album_entry(None, AlbumEntry::new(name, vec![uid.to_owned()]))
             .expect("save source");
@@ -202,7 +205,7 @@ fn explicitly_requested_uids_do_not_move_between_local_owners() {
     }
     drop(db);
     let before = fs::read(&path).expect("baseline DB");
-    for (name, uid, excluded) in [("Trips", "101", "202"), ("Other", "202", "101")] {
+    for (name, uid, excluded) in [("Aster Vale Live", "101", "202"), ("Bảo Lam", "202", "101")] {
         let output = cli(
             home.path(),
             &["--plan", "--uids", uid, "--album", name, "--json"],
@@ -219,8 +222,8 @@ fn explicitly_requested_uids_do_not_move_between_local_owners() {
     // Omitted --album defaults to the ad-hoc Weibo Photos target, not a saved UID's owner.
     for invalid in [
         vec!["--plan", "--uids", "101"],
-        vec!["--plan", "--uids", "101", "--album", "Other"],
-        vec!["--plan", "--uids", "101,202", "--album", "Trips"],
+        vec!["--plan", "--uids", "101", "--album", "Bảo Lam"],
+        vec!["--plan", "--uids", "101,202", "--album", "Aster Vale Live"],
     ] {
         let output = cli(home.path(), &invalid)
             .output()

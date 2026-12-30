@@ -410,7 +410,7 @@ mod tests {
             theme::update(cx, style, gpui::WindowAppearance::Dark);
             assert_eq!(
                 gpui_component::Theme::global(cx).font_family.as_ref(),
-                "IBM Plex Serif"
+                "Crimson Pro"
             );
             let _palette = paint_scope(cx);
             let row = AlbumStatus {
@@ -433,7 +433,7 @@ mod tests {
                 let mut cell = column.cell(&row, cx);
                 let text = cell.text_style();
                 if numeric {
-                    assert_eq!(text.font_family.as_deref(), Some("IBM Plex Serif"));
+                    assert_eq!(text.font_family.as_deref(), Some("Crimson Pro"));
                 } else {
                     assert_eq!(text.font_family, None);
                 }

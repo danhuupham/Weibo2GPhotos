@@ -55,14 +55,14 @@ fn preview_distinguishes_no_parsed_entries_from_entries_missing_a_photo_id() {
 #[test]
 fn roster_matches_accented_title_han_and_uid_without_changing_name() {
     let album = AlbumConfigDto {
-        name: "Ảnh sự kiện".to_owned(),
+        name: "Bảo Lam".to_owned(),
         han: Some("示例".to_owned()),
         uids: vec!["123456".to_owned()],
         overrides: AlbumOverrides::default(),
     };
-    for input in ["ANH SU KIEN", "sự kiện", "示例", "3456"] {
+    for input in ["BAO LAM", "Bảo", "示例", "3456"] {
         assert!(matches_query(&album, &vietnamese_fold(input)));
     }
     assert!(!matches_query(&album, "absent"));
-    assert_eq!(album.name, "Ảnh sự kiện");
+    assert_eq!(album.name, "Bảo Lam");
 }

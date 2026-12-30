@@ -119,7 +119,7 @@ fn album_workspace_tabs_activate_only_on_commit_and_keep_the_dirty_route_guard(
         Arc::new(|| {}),
     );
     let initial = AlbumDraft {
-        name: "Ảnh sự kiện".to_owned(),
+        name: "Bảo Lam".to_owned(),
         uids_text: "123456".to_owned(),
         ..AlbumDraft::default()
     };
@@ -239,7 +239,7 @@ fn album_workspace_tabs_activate_only_on_commit_and_keep_the_dirty_route_guard(
     });
     albums.read_with(cx, |pane, _| {
         assert!(!pane.is_dirty());
-        assert_eq!(pane.draft.name, "Ảnh sự kiện");
+        assert_eq!(pane.draft.name, "Bảo Lam");
     });
 }
 
@@ -324,7 +324,7 @@ fn assert_dirty_library(
     });
     albums.read_with(cx, |pane, _| {
         assert!(pane.is_dirty());
-        assert_eq!(pane.draft.name, "Ảnh sự kiện draft");
+        assert_eq!(pane.draft.name, "Bảo Lam draft");
     });
 }
 
@@ -445,7 +445,7 @@ fn first_saved_profile_reviews_binding_and_preview_without_starting_sync(cx: &mu
     check_album_receipt(
         cx,
         Language::En,
-        "“First synthetic profile” · Untracked: 2 · Tracked for this source: 0 · Tracked for another source: 0 · Entries without a photo ID: 1. Counts are per source, before screening.",
+        "“Aster Vale” · Untracked: 2 · Tracked for this source: 0 · Tracked for another source: 0 · Entries without a photo ID: 1. Counts are per source, before screening.",
     );
     assert!(!sync_started.load(Ordering::Relaxed));
     assert!(profile_journey_has_no_photo_work(&db, &observed).unwrap());

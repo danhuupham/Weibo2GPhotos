@@ -22,7 +22,7 @@ $w2g = './target/release/weibo2gphotos.exe'
 
 On **Linux**, [set `w2g` and `W2G_HOME`](linux.md#install-or-build-the-linux-cli).
 In Bash, replace `& $w2g` with `"$w2g"`, as in `"$w2g" sync --help`.
-Use the same app home throughout. Replace `Event Archive` and sample IDs
+Use the same app home throughout. Replace the fictional artist name `Aster Vale` and sample IDs
 with your own values.
 
 Use `--json` for scripts or `--toon` for compact [TOON](https://toonformat.dev/)
@@ -39,10 +39,10 @@ totals and request only the details you need:
 $fixture = '<isolated synthetic home>'
 & $w2g --home "$fixture" stats --toon
 & $w2g --home "$fixture" status --toon
-& $w2g --home "$fixture" album list --filter "Event" --limit 5 --toon
-& $w2g --home "$fixture" photo list --album "Event Archive" --status pending --limit 5 --brief --toon
+& $w2g --home "$fixture" album list --filter "Aster" --limit 5 --toon
+& $w2g --home "$fixture" photo list --album "Aster Vale" --status pending --limit 5 --brief --toon
 & $w2g --home "$fixture" photo show --uid 1000000001 --pid "PHOTO_PID" --toon
-& $w2g --home "$fixture" sync --plan --album "Event Archive" --toon
+& $w2g --home "$fixture" sync --plan --album "Aster Vale" --toon
 ```
 
 `photo list --brief` returns only `uid`, `pid` and `status` per photo. Filters,
@@ -60,7 +60,7 @@ profile, [look up the UID](user-guide.md#i-cant-find-an-account) and save it fir
 Skip this command for an existing profile: it replaces the entire source list.
 
 ```powershell
-& $w2g album set --name "Event Archive" --uids 1000000001
+& $w2g album set --name "Aster Vale" --uids 1000000001
 ```
 
 For the saved profile:
@@ -69,7 +69,7 @@ For the saved profile:
    without changing them:
 
    ```powershell
-   & $w2g album bind --name "Event Archive" --json
+   & $w2g album bind --name "Aster Vale" --json
    ```
 
    To verify a saved ID without saving anything, pass that ID with `--id` and
@@ -80,13 +80,13 @@ For the saved profile:
    readable. Add `--apply` to save the binding:
 
    ```powershell
-   & $w2g album bind --name "Event Archive" --id "GOOGLE_ALBUM_ID" --apply
+   & $w2g album bind --name "Aster Vale" --id "GOOGLE_ALBUM_ID" --apply
    ```
 
    To create and bind a new empty Google Photos album instead:
 
    ```powershell
-   & $w2g album bind --name "Event Archive" --create --apply
+   & $w2g album bind --name "Aster Vale" --create --apply
    ```
 
    Creation uses the local title and refuses an existing exact-title match.
@@ -110,9 +110,9 @@ For the saved profile:
 Inspect one album, all profiles or one explicit UID:
 
 ```powershell
-& $w2g sync --plan --album "Event Archive"
+& $w2g sync --plan --album "Aster Vale"
 & $w2g sync --plan
-& $w2g sync --plan --album "Event Archive" --uids 1000000001 --wall-pages 1 --json
+& $w2g sync --plan --album "Aster Vale" --uids 1000000001 --wall-pages 1 --json
 ```
 
 With `--uids`, name the one album those UIDs belong to. Omitting `--album`
@@ -219,7 +219,7 @@ Read local dashboard totals, issues and ranked cover candidates:
 ```powershell
 & $w2g dashboard --hours 24 --json
 & $w2g issues --json
-& $w2g album cover-candidates --album "Event Archive" --json
+& $w2g album cover-candidates --album "Aster Vale" --json
 ```
 
 `photo preview` downloads one image from the Weibo CDN without overwriting an
@@ -252,7 +252,7 @@ watcher, run it separately; stop it with Ctrl+C or SIGTERM:
 ```
 
 To search a profile's own posts in Visitor mode, use
-`& $w2g find-uid --uid 1000000001 --search-posts "keyword"`. Add `--post-limit`
+`& $w2g find-uid --uid 1000000001 --search-posts "encore"`. Add `--post-limit`
 to cap the number of posts scanned.
 
 ## Configure schedules and Windows startup from the CLI

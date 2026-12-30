@@ -76,11 +76,20 @@ class DashboardTest(unittest.TestCase):
 
 
 class MountedAlbumControlsTest(unittest.TestCase):
+    def test_folded_album_probe_follows_each_revisions_seeded_names(self):
+        for first, second, folded in [("Aster Vale", "Bảo Lam", "bao lam"),
+                                      ("Alpine light", "Bờ biển", "bo bien")]:
+            matches = [f"{second} · {i:03}" for i in range(2, 101, 20)]
+            titles = [first + " · 001", *matches]
+            self.assertEqual(bench.album_probe(titles), (titles[0], folded, set(matches)))
+            with self.assertRaises(ValueError):
+                bench.album_probe(titles[:-1])
+
     def test_selects_only_one_real_roster_and_preserves_all_filtered_titles(self):
-        titles = {f"Bờ biển · {i:03}" for i in range(2, 101, 20)}
+        titles = {f"Bảo Lam · {i:03}" for i in range(2, 101, 20)}
         roster = [(f"{name} · 1 Weibo source", False) for name in titles]
         self.assertEqual(bench.roster_titles({1: roster, 2: [("Unrelated", True)]}), titles)
-        for empty in ({}, {1: roster, 2: roster}, {1: [("Bờ biển", True)]}):
+        for empty in ({}, {1: roster, 2: roster}, {1: [("Bảo Lam", True)]}):
             self.assertFalse(bench.roster_titles(empty))
         self.assertNotEqual(bench.roster_titles({1: roster[:-1]}), titles)
 
@@ -97,11 +106,11 @@ class MountedAlbumControlsTest(unittest.TestCase):
 class ScopedPhotosTest(unittest.TestCase):
     def test_requires_visible_gallery_and_exclusively_the_requested_photos(self):
         region = Role.LANDMARK, "Photo results"
-        one = Role.PUSH_BUTTON, "Inspect first.jpg Bờ biển · 002"
-        other = Role.PUSH_BUTTON, "Inspect second.jpg Alpine light · 001"
+        one = Role.PUSH_BUTTON, "Inspect first.jpg Bảo Lam · 002"
+        other = Role.PUSH_BUTTON, "Inspect second.jpg Aster Vale · 001"
         for transient in ([region], [one], [region, one, other], [region, other]):
-            self.assertFalse(bench.scoped_photos(transient, Role, "Bờ biển · 002"))
-        self.assertTrue(bench.scoped_photos([region, one], Role, "Bờ biển · 002"))
+            self.assertFalse(bench.scoped_photos(transient, Role, "Bảo Lam · 002"))
+        self.assertTrue(bench.scoped_photos([region, one], Role, "Bảo Lam · 002"))
 
 
 class ThumbnailCountsTest(unittest.TestCase):

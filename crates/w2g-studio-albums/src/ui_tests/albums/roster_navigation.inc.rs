@@ -401,7 +401,7 @@ async fn check_edit_navigation(cx: &mut TestAppContext) -> Result<(), Box<dyn st
         Arc::new(|| {}),
         Arc::new(|| {}),
     );
-    for (name, uid) in [("Ảnh sự kiện", "123456"), ("Ảnh du lịch", "987654")] {
+    for (name, uid) in [("Bảo Lam", "123456"), ("Sora Lin", "987654")] {
         let draft = AlbumDraft {
             name: name.to_owned(),
             uids_text: uid.to_owned(),
@@ -425,7 +425,7 @@ async fn check_edit_navigation(cx: &mut TestAppContext) -> Result<(), Box<dyn st
     cx.run_until_parked();
     let view = window.root(&cx)?;
     window.update(&mut cx, |pane, window, cx| {
-        pane.show_album("Ảnh sự kiện".to_owned(), window, cx);
+        pane.show_album("Bảo Lam".to_owned(), window, cx);
         pane.stage = Stage::Profile;
         pane.fields[Field::Name as usize]
             .read(cx)
@@ -436,20 +436,20 @@ async fn check_edit_navigation(cx: &mut TestAppContext) -> Result<(), Box<dyn st
     cx.simulate_keystrokes("end x");
     assert!(view.read_with(&cx, |pane, _| pane.is_dirty()));
     window.update(&mut cx, |pane, window, cx| {
-        pane.show_album("Ảnh du lịch".to_owned(), window, cx);
-        assert_eq!(pane.selected.as_deref(), Some("Ảnh sự kiện"));
+        pane.show_album("Sora Lin".to_owned(), window, cx);
+        assert_eq!(pane.selected.as_deref(), Some("Bảo Lam"));
         assert!(matches!(
             pane.confirmation,
             Some(Confirmation::Discard { .. })
         ));
         pane.answer(false, window, cx);
         assert!(pane.is_dirty());
-        pane.show_album("Ảnh du lịch".to_owned(), window, cx);
+        pane.show_album("Sora Lin".to_owned(), window, cx);
         pane.answer(true, window, cx);
-        assert_eq!(pane.selected.as_deref(), Some("Ảnh du lịch"));
+        assert_eq!(pane.selected.as_deref(), Some("Sora Lin"));
         assert!(!pane.is_dirty());
-        pane.show_album("Ảnh sự kiện".to_owned(), window, cx);
-        assert_eq!(pane.draft.name, "Ảnh sự kiện");
+        pane.show_album("Bảo Lam".to_owned(), window, cx);
+        assert_eq!(pane.draft.name, "Bảo Lam");
     })?;
     Ok(())
 }

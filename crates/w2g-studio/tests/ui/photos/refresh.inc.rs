@@ -8,7 +8,7 @@ fn first_scoped_entry_queries_only_the_requested_album_and_viewport(cx: &mut Tes
     let path = home.path().join("state.sqlite3");
     let db = w2g_db::SyncDatabase::open(&path).expect("create synthetic library");
     db.albums
-        .upsert_album_entry(None, AlbumEntry::new("Bờ biển", vec!["31000".to_owned()]))
+        .upsert_album_entry(None, AlbumEntry::new("Bảo Lam", vec!["31000".to_owned()]))
         .expect("seed the scoped route");
     drop(db);
     let runtime = offline_runtime(DesktopRuntime::with_credential_store(
@@ -28,13 +28,13 @@ fn first_scoped_entry_queries_only_the_requested_album_and_viewport(cx: &mut Tes
     cx.run_until_parked();
     cx.update(|window, app| {
         studio.update(app, |studio, cx| {
-            studio.navigate(StudioRoute::PhotosAlbum("Bờ biển".to_owned()), window, cx);
+            studio.navigate(StudioRoute::PhotosAlbum("Bảo Lam".to_owned()), window, cx);
         });
     });
     cx.run_until_parked();
     let pane = studio.read_with(cx, |studio, _| studio.photos.as_ref().unwrap().clone());
     pane.read_with(cx, |pane, _| {
-        assert_eq!(pane.filters.album, "Bờ biển");
+        assert_eq!(pane.filters.album, "Bảo Lam");
         assert_eq!(pane.picker_choices, PickerChoices::Ready);
         assert_eq!(pane.page.as_ref().unwrap().per_page, pane.filters.per_page);
         assert_eq!(
