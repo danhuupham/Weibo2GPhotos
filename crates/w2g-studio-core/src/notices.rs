@@ -5,8 +5,9 @@ use gpui::{
     point, prelude::*, px, rems,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, WindowExt,
-    button::Button,
+    ActiveTheme, Icon, IconName, Sizable as _, WindowExt,
+    button::{Button, ButtonVariants as _},
+    h_flex,
     notification::{Notification, NotificationDelivery},
     scroll::ScrollableElement,
 };
@@ -31,18 +32,16 @@ pub enum NoticeSource {
 }
 
 impl NoticeSource {
-    const fn is_visible_in(self, workspace: Workspace) -> bool {
+    const fn workspace(self) -> Option<Workspace> {
         match self {
             Self::General
             | Self::Schedule
             | Self::Credentials
             | Self::Watch
             | Self::Appearance
-            | Self::Diagnostics => {
-                matches!(workspace, Workspace::Settings)
-            }
-            Self::Sync => true,
-            Self::Photos => matches!(workspace, Workspace::Photos),
+            | Self::Diagnostics => Some(Workspace::Settings),
+            Self::Sync => None,
+            Self::Photos => Some(Workspace::Photos),
         }
     }
 
@@ -263,9 +262,16 @@ impl Notices {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let left_settings = self.workspace == Workspace::Settings && workspace != self.workspace;
         self.workspace = workspace;
         self.suspended = suspended;
         self.reconcile(window, cx);
+        // Only an actual departure consumes Settings receipts. A completion
+        // delivered while away still gets its first showing on return.
+        if left_settings {
+            self.active
+                .retain(|notice| notice.source.workspace() != Some(Workspace::Settings));
+        }
     }
 
     pub fn update(&mut self, event: &NoticeEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -382,18 +388,22 @@ impl Notices {
 
     fn reconcile(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let owner = cx.weak_entity();
+        let visible = |notice: &Notice| {
+            !self.suspended
+                && notice
+                    .source
+                    .workspace()
+                    .is_none_or(|page| page == self.workspace)
+        };
         for notice in &mut self.active {
-            if self.suspended || !notice.source.is_visible_in(self.workspace) {
+            if !visible(notice) {
                 notice.unmount(window, cx);
             }
         }
         // Open older entries first; the newest receipt is the front toast in
         // Kit's stack. Re-entering a workspace never replays a backend command.
         for notice in self.active.iter_mut().rev() {
-            if self.suspended
-                || !notice.source.is_visible_in(self.workspace)
-                || notice.mounted.is_some()
-            {
+            if !visible(notice) || notice.mounted.is_some() {
                 continue;
             }
             notice.mount(owner.clone(), window, cx);
@@ -416,7 +426,7 @@ impl Notice {
         let key = source.id();
         let visible = Rc::new(Cell::new(true));
         let content_visible = Rc::clone(&visible);
-        let action_visible = Rc::clone(&visible);
+        let close_visible = Rc::clone(&visible);
         let dismiss_focus = cx.focus_handle().tab_stop(true);
         let action_focus = dismiss_focus.clone();
         let message_focus = cx.focus_handle().tab_stop(true);
@@ -425,113 +435,130 @@ impl Notice {
         #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
         let test_scroll = scroll.clone();
         let text = self.message.clone();
-        let target = owner;
-        // Do not put receipt text in Kit's immutable message/title fields.
-        // remove_notification1 starts an exit animation, not an immediate
-        // unmount. The per-projection flag redacts content, including the
-        // accessibility label, on the first frame after route departure.
-        let notification = match self.level {
-            NoticeLevel::Success => Notification::success(""),
-            NoticeLevel::Warning => Notification::warning(""),
-            NoticeLevel::Error => Notification::error(""),
-        }
-        .id1::<NoticeTag>(key)
-        .delivery(NotificationDelivery::InApp)
-        .placement(match source {
-            NoticeSource::Photos | NoticeSource::Sync => Anchor::RightCenter,
-            _ => Anchor::BottomLeft,
-        })
-        .timeout(None)
-        .closable(false)
-        .content(move |note, window, cx| {
-            let _locale = super::theme::paint_scope(cx);
-            // Kit orders notifications above dialogs. Read the actual
-            // window overlay state, including dialogs owned by individual
-            // workspaces, without coupling the shell to their flows.
-            // WindowState is an observed render dependency, and opening/
-            // closing a modal also refreshes the window via focus.
-            let visible = projection_visible(&content_visible, window, cx);
-            note.style().display = Some(if visible {
-                Display::Flex
-            } else {
-                Display::None
-            });
-            // Kit owns the toast's exit. Never keep a hidden receipt or its
-            // accessibility label mounted for the sake of a content fade.
-            if !visible {
-                return Empty.into_any_element();
+        let level = self.level;
+        let dismiss = move |window: &mut Window, cx: &mut gpui::App| {
+            // An old exit callback must not dismiss a newer receipt with the same key.
+            if close_visible.get() {
+                let _ = owner.update(cx, |notices, cx| notices.dismiss(source, window, cx));
             }
-            let page_scroll = scroll.clone();
-            let ring = cx.theme().ring;
-            let message = gpui::SharedString::from(text.text());
-            div()
-                .id(gpui::SharedString::from(format!("studio-notice-{key}")))
-                .debug_selector(move || format!("studio-notice-{key}"))
-                .w_full()
-                .min_w_0()
-                .child(
-                    div()
-                        .id("message")
-                        .debug_selector(move || format!("studio-notice-message-{key}"))
-                        .role(Role::Status)
-                        .aria_label(message.clone())
-                        .max_h(rems(8.))
-                        .overflow_y_scroll()
-                        .track_scroll(&scroll)
-                        .track_focus(&content_focus)
-                        .border_1()
-                        .border_color(gpui::transparent_black())
-                        .focus_visible(move |style| style.border_color(ring))
-                        .on_key_down(move |event, window, cx| {
-                            if event.keystroke.modifiers != Modifiers::none() {
-                                return;
+        };
+        // Kit reserves a line even for an empty message. Keep all three columns
+        // in one content row so they align and can be redacted together.
+        let notification = Notification::new()
+            .id1::<NoticeTag>(key)
+            .delivery(NotificationDelivery::InApp)
+            .placement(if source == NoticeSource::Sync {
+                Anchor::TopRight
+            } else {
+                Anchor::BottomRight
+            })
+            .autohide(
+                source.workspace() == Some(Workspace::Settings)
+                    && matches!(level, NoticeLevel::Success),
+            )
+            .closable(false)
+            .on_close(dismiss.clone())
+            .p_0()
+            .content(move |note, window, cx| {
+                let _locale = super::theme::paint_scope(cx);
+                // Kit orders notifications above dialogs. Read the actual
+                // window overlay state, including dialogs owned by individual
+                // workspaces, without coupling the shell to their flows.
+                // WindowState is an observed render dependency, and opening/
+                // closing a modal also refreshes the window via focus.
+                let visible = projection_visible(&content_visible, window, cx);
+                note.style().display = Some(if visible {
+                    Display::Flex
+                } else {
+                    Display::None
+                });
+                // Kit owns the toast's exit. Never keep a hidden receipt or its
+                // accessibility label mounted for the sake of a content fade.
+                if !visible {
+                    return Empty.into_any_element();
+                }
+                let page_scroll = scroll.clone();
+                let ring = cx.theme().ring;
+                let message = gpui::SharedString::from(text.text());
+                let (icon, color) = match level {
+                    NoticeLevel::Success => (IconName::CircleCheck, cx.theme().success),
+                    NoticeLevel::Warning => (IconName::TriangleAlert, cx.theme().warning),
+                    NoticeLevel::Error => (IconName::CircleX, cx.theme().danger),
+                };
+                let dismiss = dismiss.clone();
+                h_flex()
+                    .id(gpui::SharedString::from(format!("studio-notice-{key}")))
+                    .debug_selector(move || format!("studio-notice-{key}"))
+                    .w_full()
+                    .min_w_0()
+                    .pl_3()
+                    .pr_2()
+                    .py_2()
+                    .gap_2()
+                    .text_sm()
+                    .line_height(rems(1.25))
+                    .text_color(cx.theme().popover_foreground)
+                    .child(Icon::new(icon).size_4().flex_none().text_color(color))
+                    .child(
+                        div()
+                            .id("message")
+                            .debug_selector(move || format!("studio-notice-message-{key}"))
+                            .role(Role::Status)
+                            .aria_label(message.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .track_focus(&content_focus)
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .focus_visible(move |style| style.border_color(ring))
+                            .on_key_down(move |event, window, cx| {
+                                if event.keystroke.modifiers != Modifiers::none() {
+                                    return;
+                                }
+                                let height = page_scroll.bounds().size.height;
+                                let delta = match event.keystroke.key.as_str() {
+                                    "pageup" => height,
+                                    "pagedown" => -height,
+                                    _ => return,
+                                };
+                                let offset = page_scroll.offset();
+                                page_scroll.set_offset(point(
+                                    offset.x,
+                                    (offset.y + delta).clamp(-page_scroll.max_offset().y, px(0.)),
+                                ));
+                                window.refresh();
+                                cx.stop_propagation();
+                            })
+                            // Keep the focus border outside the scrollbar's measured viewport.
+                            .child(
+                                div()
+                                    .id("body")
+                                    .max_h(rems(8.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&scroll)
+                                    .child(div().pr_3().child(message))
+                                    .vertical_scrollbar(&scroll),
+                            ),
+                    )
+                    .child(
+                        Button::new(gpui::SharedString::from(format!(
+                            "dismiss-studio-notice-{key}"
+                        )))
+                        .debug_selector(move || format!("dismiss-studio-notice-{key}"))
+                        .track_focus(&action_focus)
+                        .ghost()
+                        .small()
+                        .icon_tooltip(tr("Dismiss"))
+                        .accessibility_label(tr("Dismiss"))
+                        .on_click(move |_, window, cx| {
+                            if !crate::input::modal_open(window, cx) {
+                                dismiss(window, cx);
                             }
-                            let height = page_scroll.bounds().size.height;
-                            let delta = match event.keystroke.key.as_str() {
-                                "pageup" => height,
-                                "pagedown" => -height,
-                                _ => return,
-                            };
-                            let offset = page_scroll.offset();
-                            page_scroll.set_offset(point(
-                                offset.x,
-                                (offset.y + delta).clamp(-page_scroll.max_offset().y, px(0.)),
-                            ));
-                            window.refresh();
-                            cx.stop_propagation();
                         })
-                        .child(message)
-                        .vertical_scrollbar(&scroll),
-                )
-                .into_any_element()
-        })
-        .action(move |_, window, cx| {
-            let _locale = super::theme::paint_scope(cx);
-            let target = target.clone();
-            let flag = Rc::clone(&action_visible);
-            let visible = projection_visible(&flag, window, cx);
-            let id = gpui::SharedString::from(format!("dismiss-studio-notice-{key}"));
-            let (icon, hover) = crate::motion::HoverIcon::from(gpui_component::IconName::Close)
-                .bind(id.clone(), window, cx);
-            Button::new(id)
-                .track_focus(&action_focus)
-                .icon(icon)
-                .on_hover(hover)
-                .icon_tooltip(tr("Dismiss"))
-                .accessibility_label(tr("Dismiss"))
-                .disabled(!visible)
-                .when(visible, |button| {
-                    button.debug_selector(move || format!("dismiss-studio-notice-{key}"))
-                })
-                .on_click(move |_, window, cx| {
-                    // A stale action from an exiting toast cannot clear a
-                    // later receipt from the same source.
-                    if projection_visible(&flag, window, cx) {
-                        let _ =
-                            target.update(cx, |notices, cx| notices.dismiss(source, window, cx));
-                    }
-                })
-        });
+                        .hover_icon(IconName::Close),
+                    )
+                    .into_any_element()
+            });
         self.mounted = Some(Projection {
             visible,
             dismiss_focus,

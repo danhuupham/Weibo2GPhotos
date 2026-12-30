@@ -4,7 +4,7 @@ use crate::{PhotosPane, PickerChoices, STATUSES};
 use gpui::prelude::*;
 use gpui::{
     App, Context, Div, ElementId, Entity, FocusHandle, Focusable as _, Role, SharedString,
-    Stateful, Subscription, Window, div, px,
+    Stateful, Subscription, Window, div, px, rems,
 };
 use gpui_component::button::Button;
 use gpui_component::combobox::{Combobox, ComboboxEvent, ComboboxState};
@@ -12,7 +12,7 @@ use gpui_component::group_box::GroupBox;
 use gpui_component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_component::skeleton::Skeleton;
-use gpui_component::{ActiveTheme as _, Disableable as _, IconName};
+use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _};
 use w2g_core::text::{vietnamese_fold, vietnamese_sort_key};
 use w2g_db::queries::PhotoSortOrder;
 use w2g_studio_core::input::{modal_open, number, studio_input_with_inert};
@@ -477,8 +477,10 @@ impl PhotosPane {
             .child(
                 Select::new(&self.pickers.status)
                     .id("photos-status-select")
+                    .small()
+                    .h_8()
                     .w_full()
-                    .menu_width(px(220.))
+                    .menu_width(rems(12.))
                     .placeholder(placeholder)
                     .disabled(disabled)
                     .accessibility_label(tr("Status")),
@@ -494,8 +496,10 @@ impl PhotosPane {
             .child(
                 Select::new(&self.pickers.sort)
                     .id("photos-sort-select")
+                    .small()
+                    .h_8()
                     .w_full()
-                    .menu_width(px(220.))
+                    .menu_width(rems(10.5))
                     .disabled(disabled)
                     .accessibility_label(tr("Sort")),
             )
@@ -594,9 +598,12 @@ impl PhotosPane {
             .flex_none()
             .child(
                 Combobox::new(state)
+                    // Compact menu rows, but keep the trigger level with note search.
+                    .small()
+                    .h_8()
                     .w_full()
-                    .menu_width(px(340.))
-                    .menu_max_h(px(186.))
+                    .menu_width(rems(14.))
+                    .menu_max_h(rems(10.5))
                     .variable_item_height(self.pickers.wrap_rows[picker.index()])
                     .disabled(disabled)
                     .placeholder(placeholder)

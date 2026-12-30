@@ -12,8 +12,15 @@ fn check_routes(cx: &mut TestAppContext) -> Option<()> {
     cx.simulate_keystrokes("ctrl-j");
     assert_notice(cx, SCHEDULE.0, EARLY, true)?;
 
+    // Expand the front receipt and dismiss an older one independently.
+    pane.update(cx, |_, cx| {
+        show_notice(NoticeSource::Watch, "Check requested", cx)
+    });
+    expand_stack(cx, WATCH.0)?;
+    dismiss(cx, SCHEDULE)?;
+    assert_notice(cx, WATCH.0, "Check requested", true)?;
     cx.simulate_keystrokes("1");
-    assert_notice(cx, SCHEDULE.0, EARLY, false)?;
+    assert_notice(cx, WATCH.0, "Check requested", false)?;
     pane.update_in(cx, |pane, window, cx| {
         // Deliver a synthetic response at the real completion boundary:
         // no credential request, keyring write, or provider call.
@@ -50,19 +57,9 @@ fn check_routes(cx: &mut TestAppContext) -> Option<()> {
     assert_notice(cx, CREDENTIALS.0, SAVED, false)?;
 
     cx.simulate_keystrokes("6");
-    assert_notice(cx, SCHEDULE.0, EARLY, true)?;
+    assert_notice(cx, WATCH.0, "Check requested", false)?;
     assert_notice(cx, CREDENTIALS.0, SAVED, true)?;
     assert!(!tree(cx)?.contains(CANARY));
-    // Hover the front receipt to expand Kit's stack before clicking the older one.
-    expand_stack(cx, CREDENTIALS.0)?;
-    dismiss(cx, SCHEDULE)?;
-    assert_notice(cx, CREDENTIALS.0, SAVED, true)?;
-
-    cx.simulate_keystrokes("1");
-    assert_notice(cx, CREDENTIALS.0, SAVED, false)?;
-    cx.simulate_keystrokes("6");
-    assert_notice(cx, SCHEDULE.0, EARLY, false)?;
-    assert_notice(cx, CREDENTIALS.0, SAVED, true)?;
     // Keep the same completion; no keyring request or backend success message is replayed.
     cx.update(|window, app| {
         studio.update(app, |studio, cx| {
@@ -78,7 +75,58 @@ fn check_routes(cx: &mut TestAppContext) -> Option<()> {
         true,
     )?;
     assert!(!tree(cx)?.contains(CANARY));
+    cx.simulate_keystrokes("1");
+    assert_notice(cx, CREDENTIALS.0, SAVED, false)?;
+    cx.simulate_keystrokes("6");
+    assert_notice(
+        cx,
+        CREDENTIALS.0,
+        "Đã lưu thông tin đăng nhập Google Photos.",
+        false,
+    )?;
     Some(())
+}
+
+#[gpui::test]
+fn settings_notice_aligns_above_the_footer_and_expires(cx: &mut TestAppContext) {
+    let (studio, cx, _temp) = scaled_compact_settings(cx, Language::En, 1.25).unwrap();
+    select_page(cx, Section::Schedule);
+    let pane = studio
+        .read_with(cx, |studio, _| studio.settings.clone())
+        .unwrap();
+    pane.update(cx, |_, cx| {
+        show_notice(NoticeSource::Schedule, "Schedule saved.", cx)
+    });
+    assert_notice(cx, SCHEDULE.0, "Schedule saved.", true).unwrap();
+    let notices = studio.read_with(cx, |studio, _| studio.notices.clone());
+    let scroll = notices
+        .read_with(cx, |notices, _| {
+            notices.test_message_scroll(NoticeSource::Schedule)
+        })
+        .unwrap();
+    for (width, height) in [(960., 560.), (1440., 900.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        redraw(cx);
+        let form = cx.debug_bounds("settings-form-viewport").unwrap();
+        let row = cx.debug_bounds(SCHEDULE.0).unwrap();
+        let message = cx.debug_bounds("studio-notice-message-schedule").unwrap();
+        let close = cx.debug_bounds(SCHEDULE.1).unwrap();
+        let rem = cx.update(|window, _| window.rem_size());
+        assert!(row.left() > form.center().x && row.right() < form.right());
+        assert!(row.bottom() < form.bottom() && form.bottom() - row.bottom() < rem * 2.);
+        assert!(row.size.height <= rem * 3.);
+        assert_eq!(scroll.max_offset().y, px(0.));
+        assert!((message.center().y - close.center().y).abs() <= px(1.));
+    }
+    let close = cx.debug_bounds(SCHEDULE.1).unwrap();
+    cx.simulate_mouse_move(close.center(), None, Modifiers::none());
+    crate::advance_motion(cx, 6_000);
+    assert_notice(cx, SCHEDULE.0, "Schedule saved.", true).unwrap();
+    cx.simulate_mouse_move(point(px(0.), px(0.)), None, Modifiers::none());
+    crate::advance_motion(cx, 6_000);
+    assert_notice(cx, SCHEDULE.0, "Schedule saved.", false).unwrap();
+    cx.simulate_keystrokes("ctrl-j ctrl-j");
+    assert_notice(cx, SCHEDULE.0, "Schedule saved.", false).unwrap();
 }
 
 fn check_rejected_schedule(cx: &mut TestAppContext) -> Option<()> {

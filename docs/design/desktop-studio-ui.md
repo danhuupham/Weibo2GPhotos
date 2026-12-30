@@ -290,9 +290,11 @@ Global **Oldest taken** note searches read the dated section of the note index
 in reverse, then the undated section forward, using the same order as browsing.
 The single filter bar holds note search, searchable album and account pickers,
 status and sort dropdowns, **Reset filters** when a filter or non-default sort
-is active, and **Select page**. The album and account menus open below their
-controls. Long labels wrap in short lists; large rosters keep virtualized,
-single-line rows. An open menu keeps its rows stable during a roster refresh.
+is active, and **Select page**. The filter menus use compact rows and scale
+with text size without shrinking the toolbar controls. Album and account
+menus open below their controls. Long labels wrap in short lists; large rosters
+keep virtualized, single-line rows. An open menu keeps its rows stable during
+a roster refresh.
 In status and sort menus, type to highlight a choice and press Enter to apply
 it. Press Escape to close a menu and keep the current filter. Use
 the round control in the top-right corner of a photo or **Select page** to
@@ -469,13 +471,17 @@ diagnostics report as Activity.
 **Language** picker, marking unsaved previews together. Ctrl/Cmd+S
 saves only the displayed page. Empty results and **Accounts** never submit a
 draft. Credential fields stay masked and require explicit per-service actions.
-Kit's native `Notification` stack owns receipt entrances and exits. Receipts
-do not change the workspace layout or send system notifications. A newer
-receipt from the same source replaces its predecessor. Read longer messages
-by scrolling the message body; use **Dismiss** to clear a receipt. Settings
-receipts appear only in Settings, and photo receipts are hidden immediately
-upon leaving Photos. While a dialog or sheet is open, receipts stay hidden
-from both the screen and the accessibility tree.
+Kit's native `Notification` stack shows Settings and Photos receipts at the
+bottom right above the action strip or pager. Sync results appear separately
+below the toolbar. Receipts do not change the workspace layout or send system
+notifications. A newer receipt from the same source replaces its predecessor.
+Scroll long messages or focus the text and use Page Up and Page Down.
+
+Settings confirmations disappear after five seconds unless hovered or focused.
+Leaving Settings clears its receipts; a result that arrives while away appears
+on the next visit. Photo receipts stay local to Photos. Use **Dismiss** to
+clear a receipt manually. Dialogs and sheets temporarily hide receipts from
+both the screen and the accessibility tree.
 
 If no command or saved album matches, Quick Launcher also searches Settings
 pages. Enter **cleanup mode** and select **Settings · Sync & schedules** to

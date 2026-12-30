@@ -217,28 +217,24 @@ impl PhotosPane {
             .aria_label(tr("Photo results"))
             .w_full()
             .when_else(compact, Styled::flex_none, |gallery| {
-                self.observe_gallery_height(
-                    gallery
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.gallery_scroll),
-                    window,
-                    cx,
-                )
+                gallery
+                    .size_full()
+                    // Keep the filter gap inside the scroll mask so first-row cards can lift.
+                    .pt(super::FILTER_GAP)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.gallery_scroll)
+            });
+        // Measure the frame, not the padded scroller: Kit's full-size measurement
+        // canvas would otherwise count toward the scroll range as well as the gap.
+        let frame = div()
+            .w_full()
+            .when_else(compact, Styled::flex_none, |frame| {
+                self.observe_gallery_height(frame.relative().flex_1().min_h_0(), window, cx)
             });
         let wrap = |content: Stateful<Div>| {
-            if compact {
-                div().w_full().flex_none().child(content)
-            } else {
-                // Keep scrolling available if the window is too short to fit usable tiles.
-                div()
-                    .relative()
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .child(content)
-                    .vertical_scrollbar(&self.gallery_scroll)
-            }
+            frame.child(content).when(!compact, |frame| {
+                frame.vertical_scrollbar(&self.gallery_scroll)
+            })
         };
         if self.results_loading(cx)
             && !self.retaining_refresh_results(cx)
@@ -288,12 +284,7 @@ impl PhotosPane {
         wrap(scroll.child(div().w_full().flex().justify_center().child(grid)))
     }
 
-    fn observe_gallery_height(
-        &self,
-        gallery: Stateful<Div>,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> Stateful<Div> {
+    fn observe_gallery_height(&self, gallery: Div, window: &Window, cx: &Context<'_, Self>) -> Div {
         let prior = self.wide_gallery_chrome;
         let viewport = content_viewport(window);
         let pane = cx.weak_entity();

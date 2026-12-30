@@ -79,6 +79,38 @@ fn decoded_thumbnails_fade_once_without_new_queries_or_idle_frames(cx: &mut Test
 }
 
 #[gpui::test]
+fn first_row_hover_paints_the_full_top_border_without_reflow(cx: &mut TestAppContext) {
+    use gpui_component::ActiveTheme as _;
+
+    let home = tempfile::tempdir().unwrap();
+    let (_pane, _, cx) = mount(cx, &home);
+    tick(cx, 500);
+    let card = bounds(cx, "photos-tile-last");
+    let neighbor = bounds(cx, "photos-media-0");
+    let pager = bounds(cx, "photos-pagination");
+    cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
+    tick(cx, 150);
+    let lifted = bounds(cx, "photos-tile-last");
+    assert!(lifted.top() < card.top());
+    assert_eq!(lifted.size, card.size);
+    assert_eq!(bounds(cx, "photos-media-0"), neighbor);
+    assert_eq!(bounds(cx, "photos-pagination"), pager);
+    cx.update(|window, app| {
+        let center = lifted.center().scale(window.scale_factor());
+        assert!(
+            window.painted_quads().iter().any(|quad| {
+                quad.bounds.contains(&center)
+                    && quad.border_color == app.theme().primary
+                    && quad.border_widths.top > gpui::ScaledPixels(0.)
+                    && quad.content_mask.bounds.origin == quad.bounds.origin
+                    && quad.content_mask.bounds.right() == quad.bounds.right()
+            }),
+            "the gallery must not clip the lifted card's top border"
+        );
+    });
+}
+
+#[gpui::test]
 fn selection_reverses_without_reflow_and_reduced_motion_unmounts_immediately(
     cx: &mut TestAppContext,
 ) {

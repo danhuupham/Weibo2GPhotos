@@ -166,6 +166,13 @@ pub fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
         theme.sheet.margin_top = px(0.);
         theme.font_family = font_family.clone();
         theme.font_size = px(f32::from(style.size));
+        // Leave a 1rem gutter below the toolbar and above the status bar (1.5rem)
+        // plus the Settings action strip or Photos pager (3rem).
+        theme.notification.width = theme.font_size * 20.;
+        theme.notification.margins.right = theme.font_size;
+        theme.notification.margins.top =
+            theme.font_size * (crate::input::STUDIO_HEADER_HEIGHT_REM + 1.);
+        theme.notification.margins.bottom = theme.font_size * 5.5;
     });
     if let Some((background, rail, mode, name)) = previous
         && (cx.theme().background != background
