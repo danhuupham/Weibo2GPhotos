@@ -64,6 +64,7 @@ class Packages(unittest.TestCase):
                 if kind == "windows-legacy":
                     self.assertEqual(archive.read(root + "/weibo2gphotos-studio.exe"), b"fixture")
                 self.assertEqual({p for p in members if p.endswith(".dll")}, {"DirectML.dll"})
+                self.assertEqual(archive.read(root + "/CHANGELOG.md"), (dist.ROOT / "CHANGELOG.md").read_bytes())
                 self.assertIn("licenses/runtime/directml/LICENSE.txt", members)
                 self.assertIn("licenses/themes/solarized-MIT.txt", members)
                 self.assertTrue(any(p.endswith("OFL.txt") for p in members))
@@ -77,6 +78,7 @@ class Packages(unittest.TestCase):
                 files = archive.getmembers()
                 self.assertEqual({f.name for f in files if f.mode & 0o111}, {root + "/weibo2gphotos"})
                 self.assertTrue(all(f.isfile() and f.name.startswith(root + "/") for f in files))
+                self.assertEqual(archive.extractfile(root + "/CHANGELOG.md").read(), (dist.ROOT / "CHANGELOG.md").read_bytes())
                 self.assertIn(root + "/support/install-linux-ort.py", archive.getnames())
                 self.assertEqual(any(f.name.endswith("OFL.txt") for f in files), kind == "linux-studio")
                 self.assertFalse(any(f.name.endswith((".exe", ".dll", "state.sqlite3", "config.toml")) for f in files))
@@ -89,11 +91,12 @@ class Packages(unittest.TestCase):
                 if kind.startswith("windows"):
                     with ZipFile(archive) as z:
                         names = z.namelist()
-                        guides = [z.read(root + file).decode() for file in ("README.md", "THIRD_PARTY_NOTICES.md")]
+                        guides = [z.read(root + file).decode() for file in ("README.md", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md")]
                 else:
                     with tarfile.open(archive) as t:
                         names = t.getnames()
-                        guides = [t.extractfile(root + file).read().decode() for file in ("README.md", "THIRD_PARTY_NOTICES.md")]
+                        guides = [t.extractfile(root + file).read().decode() for file in ("README.md", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md")]
+                self.assertIn("[Changelog](CHANGELOG.md)", guides[0])
                 self.assertIn(f"/blob/{SHA}/docs/distributions.md", guides[0])
                 self.assertIn(f"/blob/{SHA}/docs/linux.md", guides[0])
                 for guide in guides:
