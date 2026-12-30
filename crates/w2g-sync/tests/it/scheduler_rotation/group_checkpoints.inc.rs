@@ -168,7 +168,7 @@ fn grouped_commit_excludes_content_trashed_since_screening() {
             .iter()
             .flat_map(|batch| collect_upload_items(&batch.results))
             .collect();
-        let staged = stage_batch_upload(&ctx.gp_client, &items, 1, true, None).unwrap();
+        let staged = stage_batch_upload(&ctx.gp_client, &items, 1, None).unwrap();
         if in_flight {
             *backend.trash_during_commit.lock().unwrap() = Some(Arc::clone(&ctx.db));
         } else {
@@ -223,7 +223,7 @@ fn ambiguous_upload_selection_fails_before_any_commit() {
             _ => {
                 group.batches.truncate(1);
                 let items = collect_upload_items(&group.batches[0].results);
-                let mut staged = stage_batch_upload(&ctx.gp_client, &items, 1, true, None).unwrap();
+                let mut staged = stage_batch_upload(&ctx.gp_client, &items, 1, None).unwrap();
                 staged.staged.staged_commits[0].sha1_hash[0] ^= 1;
                 group.staged = Some(staged);
             }

@@ -242,12 +242,6 @@ impl Style {
             return None;
         }
         let mut style = serde_json::from_slice::<Self>(data).ok()?;
-        // v6 predates window presets. Preserve every other preference and only
-        // write v7 when the user next applies a saved change.
-        if style.version == 6 {
-            style.version = STYLE_VERSION;
-            style.window_size = WindowSizePreset::default();
-        }
         if style.version != STYLE_VERSION || !matches!(style.size, 14 | 16 | 18) {
             return None;
         }
@@ -400,9 +394,27 @@ mod tests {
     }
 
     #[test]
-    fn version_six_keeps_other_settings_and_only_a_named_preset_round_trips() {
+    fn version_six_is_rejected_without_rewriting_saved_file() {
         let previous = br#"{"version":6,"color_scheme":"dark","light_theme":"default","dark_theme":"solarized-dark","language":"vi","font":"serif","size":18,"reduce_motion":true}"#;
-        let style = Style::parse(previous).expect("v6 reads with a standard window");
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("preferences.json");
+        std::fs::write(&path, previous).unwrap();
+        assert_eq!(
+            Style::read(&path).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), previous);
+
+        // Even a valid named preset must not make a v6 file a v7 file.
+        let mut value: serde_json::Value = serde_json::from_slice(previous).unwrap();
+        value["window_size"] = serde_json::json!("large");
+        assert!(Style::parse(&serde_json::to_vec(&value).unwrap()).is_none());
+    }
+
+    #[test]
+    fn version_seven_keeps_settings_and_only_a_named_preset_round_trips() {
+        let current = br#"{"version":7,"color_scheme":"dark","light_theme":"default","dark_theme":"solarized-dark","language":"vi","font":"serif","size":18,"reduce_motion":true,"window_size":"standard"}"#;
+        let style = Style::parse(current).expect("current v7 style");
         assert_eq!(style.window_size, WindowSizePreset::Standard);
         assert_eq!(style.language, Language::Vi);
         assert_eq!(style.dark_theme, DarkTheme::SolarizedDark);

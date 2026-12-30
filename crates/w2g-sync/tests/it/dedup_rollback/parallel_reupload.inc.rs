@@ -206,7 +206,6 @@ fn replace_identical_items_uses_configured_threads_for_reupload() {
             results: &results,
             post_records: &post_records,
             threads: 4,
-            force_upload: true,
             staged: None,
             favorite_min_score: None,
         },

@@ -370,10 +370,6 @@ impl Draft {
                 ))
                 .child(fields(0..2, window, cx))
                 .child(toggle!(
-                    safety.check_remote_duplicates,
-                    tr("Check for duplicates in Google Photos")
-                ))
-                .child(toggle!(
                     safety.trash_displaced_duplicates,
                     tr("Move replaced duplicates to Trash")
                 ))

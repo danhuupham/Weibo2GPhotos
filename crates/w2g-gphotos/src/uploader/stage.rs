@@ -69,12 +69,11 @@ pub fn stage_one_upload(
     gp_client: &Client,
     item: &UploadItem,
     max_concurrent: usize,
-    force_upload: bool,
     prioritize: bool,
     stop_event: Option<&StopEvent>,
 ) -> Result<StagedSingleItem, RpcError> {
     gp_client
-        .stage_single_item(item, force_upload, max_concurrent, prioritize, stop_event)
+        .stage_single_item(item, max_concurrent, prioritize, stop_event)
         .map_err(|mut err| {
             redact_error_urls(&mut err);
             normalize_auth_error(err)
@@ -86,12 +85,11 @@ pub fn stage_batch_upload(
     gp_client: &Client,
     items_to_upload: &[UploadItem],
     threads: usize,
-    force_upload: bool,
     stop_event: Option<&StopEvent>,
 ) -> Result<StagedBatch, RpcError> {
     let started_at = Instant::now();
     let staged = gp_client
-        .stage_upload(items_to_upload, threads, force_upload, stop_event)
+        .stage_upload(items_to_upload, threads, stop_event)
         .map_err(normalize_auth_error)?;
     Ok(StagedBatch { staged, started_at })
 }

@@ -72,7 +72,6 @@ pub(super) fn build_prepared_group_from_staged(
     let mut order: Vec<usize> = Vec::new();
     let mut buckets: HashMap<usize, AlbumBucket> = HashMap::new();
     let mut combined_staged = StagedUpload::default();
-    let mut has_staged_tickets = false;
 
     for mut entry in staged_items {
         let uid = entry.item.resolved_uid().to_owned();
@@ -90,30 +89,8 @@ pub(super) fn build_prepared_group_from_staged(
         bucket.stats_delta.matched += 1;
 
         match entry.outcome {
-            StagedItemOutcome::Commit(ci) => {
-                has_staged_tickets = true;
-                combined_staged.staged_commits.push(ci);
-                if let Some(res) = entry.item.reservation.take() {
-                    bucket.reservations.push(res);
-                }
-                bucket.results.push(entry.item.result);
-            }
-            StagedItemOutcome::ExistingKey(mk) => {
-                has_staged_tickets = true;
-                if let Some(ref fname) = entry.item.result.filename {
-                    combined_staged.uploaded_items.insert(fname.clone(), mk);
-                }
-                if let Some(res) = entry.item.reservation.take() {
-                    bucket.reservations.push(res);
-                }
-                bucket.results.push(entry.item.result);
-            }
-            StagedItemOutcome::AttachPending => {
-                if let Some(res) = entry.item.reservation.take() {
-                    bucket.reservations.push(res);
-                }
-                bucket.results.push(entry.item.result);
-            }
+            StagedItemOutcome::Commit(ci) => combined_staged.staged_commits.push(ci),
+            StagedItemOutcome::AttachPending => {}
             StagedItemOutcome::Failed(err_msg) => {
                 if let Some(mut res) = entry.item.reservation.take() {
                     res.release();
@@ -122,9 +99,12 @@ pub(super) fn build_prepared_group_from_staged(
                 entry.item.result.data = None;
                 entry.item.result.error = Some(err_msg);
                 entry.item.result.failure_kind = FailureKind::Retryable;
-                bucket.results.push(entry.item.result);
             }
         }
+        if let Some(res) = entry.item.reservation.take() {
+            bucket.reservations.push(res);
+        }
+        bucket.results.push(entry.item.result);
     }
 
     for nu in non_uploads {
@@ -178,7 +158,7 @@ pub(super) fn build_prepared_group_from_staged(
 
     PreparedGroup {
         batches,
-        staged: has_staged_tickets.then(|| StagedBatch {
+        staged: (!combined_staged.staged_commits.is_empty()).then(|| StagedBatch {
             staged: combined_staged,
             started_at: Instant::now(),
         }),

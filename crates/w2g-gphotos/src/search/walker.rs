@@ -154,6 +154,7 @@ fn fetch_keyword_page(
     keys: &mut Vec<String>,
     mode: KeywordPageMode,
     options: &mut SearchOptions<'_>,
+    on_page: &mut dyn FnMut(),
 ) -> Result<PageOutcome, RpcError> {
     let (required_more, reserve_calls) = match mode {
         KeywordPageMode::Required { more_required } => (more_required, 0),
@@ -223,6 +224,7 @@ fn fetch_keyword_page(
     }
     cursor.pages_fetched += 1;
     let (items, next_tok) = decode_jspb_items_and_token(&payload);
+    on_page();
     cursor.page_token = next_tok;
     let class_new = extract_jspb_dedup_keys(&items, &mut cursor.class_seen);
     let class_new_empty = class_new.is_empty();
@@ -277,6 +279,7 @@ fn walk_keywords_guaranteed(
     keywords: &[String],
     options: &mut SearchOptions<'_>,
     states: &mut Vec<KeywordWalkState>,
+    on_page: &mut dyn FnMut(),
 ) -> Result<Option<SearchWalkBlock>, RpcError> {
     for (index, keyword) in keywords.iter().enumerate() {
         if options.stop_event.is_some_and(StopEvent::is_set) {
@@ -322,6 +325,7 @@ fn walk_keywords_guaranteed(
                         more_required: page + 1 < depth,
                     },
                     options,
+                    on_page,
                 ) {
                     Err(error) => {
                         state.emit = false;
@@ -359,6 +363,7 @@ fn deepen_keywords(
     states: &mut [KeywordWalkState],
     options: &mut SearchOptions<'_>,
     purpose: SearchPurpose,
+    on_page: &mut dyn FnMut(),
 ) -> Result<Option<SearchWalkBlock>, RpcError> {
     for _round in 0..DEEPEN_MAX_EXTRA_PAGES {
         let mut fetched_any = false;
@@ -385,6 +390,7 @@ fn deepen_keywords(
                     &mut state.keys,
                     KeywordPageMode::OptionalDeepen { reserve_calls },
                     options,
+                    on_page,
                 );
                 match outcome {
                     Ok(PageOutcome::Proceed | PageOutcome::Halt(SearchWalkBlock::Stalled)) => {}
@@ -442,6 +448,7 @@ where
         &[],
         options,
         SearchPurpose::KeywordCallback,
+        &mut || {},
         |_, label, keys| {
             on_result(label, keys);
         },
@@ -457,12 +464,32 @@ pub fn collect_search_dedup_keys(
     options: SearchOptions<'_>,
     on_result: impl FnMut(SearchSourceKind, String, Vec<String>),
 ) -> Result<SearchWalkReport, RpcError> {
+    collect_search_dedup_keys_with_progress(
+        client,
+        keywords,
+        collections,
+        options,
+        &mut || {},
+        on_result,
+    )
+}
+
+/// Same search; notify once per successfully decoded keyword or collection result page.
+pub fn collect_search_dedup_keys_with_progress(
+    client: &Client,
+    keywords: &[String],
+    collections: &[String],
+    options: SearchOptions<'_>,
+    on_page: &mut dyn FnMut(),
+    on_result: impl FnMut(SearchSourceKind, String, Vec<String>),
+) -> Result<SearchWalkReport, RpcError> {
     collect_search_sources(
         client,
         keywords,
         collections,
         options,
         SearchPurpose::Cleanup,
+        on_page,
         on_result,
     )
 }
@@ -473,11 +500,12 @@ fn collect_search_sources(
     collections: &[String],
     mut options: SearchOptions<'_>,
     purpose: SearchPurpose,
+    on_page: &mut dyn FnMut(),
     mut on_result: impl FnMut(SearchSourceKind, String, Vec<String>),
 ) -> Result<SearchWalkReport, RpcError> {
     let mut states: Vec<KeywordWalkState> = Vec::new();
     let mut collection_results = Vec::new();
-    let required = walk_keywords_guaranteed(client, keywords, &mut options, &mut states);
+    let required = walk_keywords_guaranteed(client, keywords, &mut options, &mut states, on_page);
     states.retain(|state| state.cursors.iter().any(|class| class.pages_fetched != 0));
     let pages_read = states
         .iter()
@@ -522,6 +550,7 @@ fn collect_search_sources(
                 DEFAULT_COLLECTION_MAX_PAGES,
                 &mut options,
                 &mut collection,
+                on_page,
             ) {
                 Ok(Some(result)) if collection.completed_sources > 0 => {
                     collection_results.push(result);
@@ -556,7 +585,8 @@ fn collect_search_sources(
         }
         if blocked.is_none()
             && report.can_continue()
-            && let Some(reason) = deepen_keywords(client, &mut states, &mut options, purpose)?
+            && let Some(reason) =
+                deepen_keywords(client, &mut states, &mut options, purpose, on_page)?
         {
             report.blocked = Some(reason);
         }
@@ -579,6 +609,7 @@ fn walk_collection(
     max_pages: usize,
     options: &mut SearchOptions<'_>,
     report: &mut SearchWalkReport,
+    on_page: &mut dyn FnMut(),
 ) -> Result<Option<(String, Vec<String>)>, RpcError> {
     if options.stop_event.is_some_and(StopEvent::is_set) {
         report.blocked = Some(SearchWalkBlock::Stopped);
@@ -614,7 +645,15 @@ fn walk_collection(
         report.unavailable_collections.push(name.to_owned());
         return Ok(None);
     };
-    let keys = walk_collection_pages(client, &label, &filter_bytes, max_pages, options, report)?;
+    let keys = walk_collection_pages(
+        client,
+        &label,
+        &filter_bytes,
+        max_pages,
+        options,
+        report,
+        on_page,
+    )?;
     report.completed_sources = usize::from(report.blocked.is_none());
     Ok(Some((label, keys)))
 }
@@ -626,6 +665,7 @@ fn walk_collection_pages(
     max_pages: usize,
     options: &mut SearchOptions<'_>,
     report: &mut SearchWalkReport,
+    on_page: &mut dyn FnMut(),
 ) -> Result<Vec<String>, RpcError> {
     let hint = format!("'{label}'");
     let mut seen = HashSet::new();
@@ -694,6 +734,7 @@ fn walk_collection_pages(
         };
 
         let (page_keys, next_tok) = decode_proto_search_page(&body)?;
+        on_page();
         report.sources_checked = 1;
         report.pages_read += 1;
         if !page_keys.is_empty() {
@@ -759,9 +800,14 @@ where
     };
     for name in names {
         let mut collection = SearchWalkReport::default();
-        if let Some((label, keys)) =
-            walk_collection(client, name, effective_max, &mut options, &mut collection)?
-            && collection.pages_read != 0
+        if let Some((label, keys)) = walk_collection(
+            client,
+            name,
+            effective_max,
+            &mut options,
+            &mut collection,
+            &mut || {},
+        )? && collection.pages_read != 0
         {
             on_result(label, keys);
         }

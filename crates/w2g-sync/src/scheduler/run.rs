@@ -192,7 +192,6 @@ pub struct SchedulerConfig {
     pub max_wall_pages: Option<u64>,
     pub scoped_run: bool,
     pub feed_discovery: FeedDiscoveryConfig,
-    pub force_upload: bool,
     pub trash_displaced_duplicates: bool,
     pub dry_run: bool,
     pub startup_metadata: Option<StartupMetadataBacklog>,
@@ -215,7 +214,6 @@ impl fmt::Debug for SchedulerConfig {
                 "filtered_uids",
                 &self.pending_attempts_by_uid.as_ref().map(HashMap::len),
             )
-            .field("force_upload", &self.force_upload)
             .field("dry_run", &self.dry_run)
             .field("run_id", &self.run_id)
             .finish_non_exhaustive()
@@ -529,7 +527,6 @@ pub fn sync_all_albums_discovery_first(cfg: SchedulerConfig) -> (SyncStats, Resu
         max_wall_pages: cfg.max_wall_pages,
         scoped_run: cfg.scoped_run,
         feed_discovery: cfg.feed_discovery,
-        force_upload: cfg.force_upload,
         trash_displaced_duplicates: cfg.trash_displaced_duplicates,
         dry_run: cfg.dry_run,
         pipeline_depth,

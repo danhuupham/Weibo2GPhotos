@@ -34,7 +34,7 @@ pub const CONFIG_TOML_HEADER: &str = "\
 #   [phash]        perceptual deduplication thresholds and UID overrides
 #   [favorites]    aesthetic scoring thresholds
 #   [metadata]     preserve camera time or curate photo metadata
-#   [safety]       remote duplicate guard
+#   [safety]       consent to move displaced duplicates to Trash
 #   [desktop]      tray behavior, built-in schedules, and Live Feed Watch
 #   [search_trash] Google Photos utility collections and keyword trash rules
 #

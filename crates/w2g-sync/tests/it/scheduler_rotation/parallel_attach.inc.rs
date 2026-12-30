@@ -175,7 +175,6 @@ fn commit_prepared_group_attaches_existing_albums_concurrently() {
         max_wall_pages: None,
         scoped_run: false,
         feed_discovery: FeedDiscoveryConfig::default(),
-        force_upload: true,
         trash_displaced_duplicates: false,
         dry_run: false,
         pipeline_depth: 3,

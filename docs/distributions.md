@@ -2,13 +2,9 @@
 
 You do not need Rust, Git or a local build. Use the file for your platform and its matching
 `.sha256` from the [official GitHub Releases](https://github.com/danhuupham/Weibo2GPhotos/releases).
-If no stable version has been published yet, sign in to GitHub, open a successful
-[CI run on main](https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml?query=branch%3Amain),
-choose the artifact with the matching name and unzip the **outer Actions download**
-first. Snapshot artifacts expire after 14 days. The CI archive's `BUILD-INFO.txt`
-identifies its exact source commit; snapshots between releases can share a version.
-Each archive includes the project's `CHANGELOG.md`; the stable release page
-contains the changes for that version.
+The table lists **stable release** assets. To try a build from before or between
+releases, follow the separate [CI snapshot instructions](#use-a-ci-snapshot).
+The stable release page lists the changes for that version.
 
 | Platform | File | Run |
 | --- | --- | --- |
@@ -62,8 +58,7 @@ if ($expected -notmatch '^[0-9a-f]{64}$' -or
 ```
 
 For the Windows compatibility ZIP, check its matching `.sha256` the same way,
-then extract the entire ZIP. An Actions snapshot is also an archive; its modern
-`weibo2gphotos.exe` is the same portable binary that can be promoted for release.
+then extract the entire ZIP.
 
 Linux, from the download folder:
 
@@ -76,6 +71,35 @@ sha256sum --check "$archive.sha256" && tar -xzf "$archive" -C "$stage"
 Keep the verified program in a stable, user-writable location separate from
 your data. For archives, retain the complete extracted directory and check the
 program's `--version` there before starting.
+
+### Use a CI snapshot
+
+Sign in to GitHub and open a successful
+[CI run on main](https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml?query=branch%3Amain).
+For modern Windows, download the **Actions artifact**
+`weibo2gphotos-windows-x86_64`. Unzip the **outer Actions download** to a new
+empty folder, then open PowerShell **in that folder**. Unlike the stable
+release, the snapshot contains an inner `weibo2gphotos-windows-x86_64.zip`
+and its `.zip.sha256`, not a separate EXE checksum. Verify the inner ZIP
+before extracting or running anything:
+
+```powershell
+$archive = "weibo2gphotos-windows-x86_64.zip"
+$expected = (Get-Content -LiteralPath "$archive.sha256" -Raw).Split(' ')[0]
+if ($expected -notmatch '^[0-9a-f]{64}$' -or
+    (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $expected) {
+  throw "Snapshot checksum mismatch; do not extract."
+}
+Expand-Archive -LiteralPath $archive -DestinationPath .\snapshot
+.\snapshot\weibo2gphotos-windows-x86_64\weibo2gphotos.exe --version
+```
+
+For legacy Windows or Linux, choose the artifact named after the package in
+the table (without `.zip` or `.tar.gz`). Extract the outer Actions download,
+then verify the inner archive against its accompanying checksum as above.
+Snapshots expire after 14 days. The inner archive includes `BUILD-INFO.txt`
+with the exact source commit and a copy of `CHANGELOG.md`; snapshots between
+releases can report the same version.
 
 ## Update an existing installation
 

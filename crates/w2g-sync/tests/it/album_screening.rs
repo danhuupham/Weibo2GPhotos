@@ -10,9 +10,7 @@ use w2g_core::config_profiles::{AlbumConfig, AlbumOverrides};
 use w2g_core::shutdown::GracefulShutdown;
 use w2g_db::{PendingPhoto, PostRecord};
 use w2g_media::face_filter::{ClearFaceFilter, FaceFilterError, FaceRow, YunetDetector};
-use w2g_sync::sync_run::{
-    SyncDeps, SyncRunOptions, run_sync_with_deps_options, should_force_upload,
-};
+use w2g_sync::sync_run::{SyncDeps, SyncRunOptions, run_sync_with_deps_options};
 
 struct TwoFaces;
 
@@ -127,7 +125,6 @@ fn same_image_uses_each_albums_face_policy_on_preview_and_original() {
             activity: None,
         },
         None,
-        should_force_upload(&settings),
         SyncRunOptions {
             skip_discovery: true,
             skip_startup_metadata: true,
@@ -196,7 +193,6 @@ fn all_photos_accepts_unrated_images_and_retains_format_checks() {
             activity: None,
         },
         None,
-        should_force_upload(&settings),
         SyncRunOptions {
             skip_discovery: true,
             skip_startup_metadata: true,

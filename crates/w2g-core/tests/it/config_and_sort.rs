@@ -55,6 +55,31 @@ fn missing_metadata_settings_keep_legacy_curation() {
 }
 
 #[test]
+fn legacy_remote_duplicate_flag_is_input_only() {
+    for enabled in [false, true] {
+        let doc = parse_config_doc_str(&format!("[safety]\ncheck_remote_duplicates = {enabled}"))
+            .unwrap();
+        assert_eq!(doc, ConfigDocument::default());
+        let rendered = render_config_toml(&doc).unwrap();
+        assert!(!rendered.contains("check_remote_duplicates"));
+    }
+}
+
+#[test]
+fn safety_settings_reject_typos_and_non_booleans() {
+    for field in [
+        "check_remote_duplicate = true",
+        "check_remote_duplicates = 'true'",
+        "trash_displaced_duplicates = 1",
+    ] {
+        assert!(
+            parse_config_doc_str(&format!("[safety]\n{field}")).is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
 fn test_shipped_config_toml_loading() {
     let repo_root = std::env::current_dir().unwrap().join("../..");
     let example_path = repo_root.join("config.example.toml");
@@ -65,6 +90,7 @@ fn test_shipped_config_toml_loading() {
     );
     let raw_example = fs::read_to_string(&example_path)
         .unwrap_or_else(|e| panic!("read config.example.toml: {e}"));
+    assert!(!raw_example.contains("check_remote_duplicates"));
     let doc = load_config_doc(&example_path)
         .unwrap_or_else(|e| panic!("config.example.toml parses: {e}"));
     let mut expected = ConfigDocument::default();

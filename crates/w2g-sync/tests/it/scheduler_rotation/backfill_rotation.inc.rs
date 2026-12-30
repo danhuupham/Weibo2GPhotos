@@ -127,7 +127,6 @@ fn sliced_backfill_rotates_8_pages_per_turn_before_tier1() {
             activity: None,
         },
         None,
-        false,
     )
     .unwrap();
 
@@ -220,7 +219,6 @@ fn adaptive_ttl_skips_fresh_completed_uid_only_when_live_paced() {
         max_wall_pages: None,
         scoped_run: false,
         feed_discovery: FeedDiscoveryConfig::default(),
-        force_upload: false,
         trash_displaced_duplicates: false,
         dry_run: false,
         pipeline_depth: 1,

@@ -58,7 +58,6 @@ fn uploader_does_not_replace_a_rejected_saved_id_by_title() {
             threads: 1,
             max_upload_attempts: RETRY_UPLOAD.attempts,
             batch: 1,
-            force_upload: true,
             stop_event: None,
             staged: None,
         },
@@ -483,7 +482,6 @@ fn create_album_sets_sort_order_once() {
             threads: 1,
             max_upload_attempts: 2,
             batch: 1,
-            force_upload: true,
             stop_event: None,
             staged: None,
         },
@@ -502,7 +500,7 @@ fn create_album_sets_sort_order_once() {
         vec!["Album A".to_owned()]
     );
 
-    let staged = stage_batch_upload(&client2, &items, 1, true, None).unwrap();
+    let staged = stage_batch_upload(&client2, &items, 1, None).unwrap();
     let res_staged = upload_batch_to_album(
         &client2,
         BatchUploadRequest {
@@ -512,7 +510,6 @@ fn create_album_sets_sort_order_once() {
             threads: 1,
             max_upload_attempts: 2,
             batch: 2,
-            force_upload: true,
             stop_event: None,
             staged: Some(&staged),
         },
@@ -563,7 +560,6 @@ fn sort_order_failure_on_create_leaves_album_unsorted_without_failing_upload() {
             threads: 1,
             max_upload_attempts: 2,
             batch: 1,
-            force_upload: true,
             stop_event: None,
             staged: None,
         },
@@ -632,7 +628,6 @@ fn uploader_routes_mixed_years_to_the_saved_shard_and_primary() {
             threads: 1,
             max_upload_attempts: 1,
             batch: 1,
-            force_upload: true,
             stop_event: None,
             staged: None,
         },
@@ -699,7 +694,6 @@ fn split_library_upload_and_per_album_attach_shares_commit_rpc_across_albums() {
             threads: 2,
             max_upload_attempts: 1,
             batch: 1,
-            force_upload: true,
             stop_event: None,
             staged: None,
         },
@@ -796,7 +790,6 @@ fn transient_album_listing_failure_does_not_create_a_duplicate_album() {
             threads: 1,
             max_upload_attempts: 1,
             batch: 1,
-            force_upload: true,
             stop_event: None,
             staged: None,
         },
@@ -850,7 +843,6 @@ fn transient_attach_failure_retries_only_the_saved_id() {
             threads: 1,
             max_upload_attempts: 1,
             batch: 1,
-            force_upload: true,
             stop_event: None,
             staged: None,
         },

@@ -142,6 +142,20 @@ fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui
     open(ConfigGroup::Duplicates, cx);
     let range = format!("0–{} bits", w2g_core::constants::PIGEONHOLE_MAX_DISTANCE);
     assert!(tree(cx).contains(&range));
+    assert!(cx.debug_bounds("check_remote_duplicates").is_none());
+    assert!(
+        crate::search_sections("check_remote_duplicates")
+            .next()
+            .is_none()
+    );
+    click(cx, "trash_displaced_duplicates");
+    click(cx, "library-save");
+    assert!(
+        load_config_doc(&path)
+            .unwrap()
+            .safety
+            .trash_displaced_duplicates
+    );
     click(cx, "library-add");
     click(cx, "library-revert");
     pane.update(cx, |pane, _| assert!(pane.is_dirty()));

@@ -42,7 +42,7 @@ fn config_editor_round_trip() {
         "screening.mode=\"all_photos\"",
         "metadata.mode=\"preserve\"",
         "favorites.min_score=65.0",
-        "safety.check_remote_duplicates=true",
+        "safety.trash_displaced_duplicates=true",
         "desktop.live_watch_interval_minutes=10",
         "phash.same_uid_overrides={ 2 = [\"111\"] }",
         "search_trash.include_albums=[]",
@@ -63,6 +63,10 @@ fn config_editor_round_trip() {
         json!(["Identity", "Books & magazines"])
     );
     assert_eq!(actual["runtime"]["cpu_threads"], 7);
+    assert_eq!(
+        actual["safety"],
+        json!({"trash_displaced_duplicates": true})
+    );
     assert!(
         w2g_core::config::load_config_doc(&cfg)
             .unwrap()
@@ -78,7 +82,8 @@ fn config_editor_round_trip() {
         "discovery.bad=true",
         "desktop.auto_sync_enabled=true",
         "search_trash.collections=[\"unknown\"]",
-        "safety.check_remote_duplicates=42",
+        "safety.check_remote_duplicates=true",
+        "safety.trash_displaced_duplicates=42",
         "runtime.cpu_threads=5\nupload_ceiling=8",
     ] {
         assert_ne!(run(&["config", "set", "--json", invalid]).0, 0, "{invalid}");
@@ -129,7 +134,8 @@ fn config_show_describes_saved_values_with_defaults() {
     let dir = TempDir::new().unwrap();
     let cfg = dir.path().join("custom.toml");
     let db = dir.path().join("unused.sqlite3");
-    let saved = "[search_trash]\ncollections = ['receipts', 'Receipts']\n";
+    let saved = "[safety]\ncheck_remote_duplicates = true\n\
+                 [search_trash]\ncollections = ['receipts', 'Receipts']\n";
     std::fs::write(&cfg, saved).unwrap();
     let (code, values) =
         run_json_cli_with_paths(dir.path(), &cfg, &db, &["config", "show", "--json"]);
@@ -139,6 +145,10 @@ fn config_show_describes_saved_values_with_defaults() {
         json!(["receipts", "Receipts"])
     );
     assert!(values["runtime"].is_object());
+    assert_eq!(
+        values["safety"],
+        json!({"trash_displaced_duplicates": false})
+    );
     assert_eq!(std::fs::read_to_string(cfg).unwrap(), saved);
     assert!(!db.exists());
 

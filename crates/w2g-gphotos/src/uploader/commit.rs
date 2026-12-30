@@ -26,7 +26,6 @@ pub struct LibraryUploadRequest<'a> {
     pub threads: usize,
     pub max_upload_attempts: usize,
     pub batch: usize,
-    pub force_upload: bool,
     pub stop_event: Option<&'a StopEvent>,
     pub staged: Option<&'a StagedBatch>,
 }
@@ -38,7 +37,6 @@ impl fmt::Debug for LibraryUploadRequest<'_> {
             .field("threads", &self.threads)
             .field("max_upload_attempts", &self.max_upload_attempts)
             .field("batch", &self.batch)
-            .field("force_upload", &self.force_upload)
             .finish_non_exhaustive()
     }
 }
@@ -97,18 +95,13 @@ fn dispatch_upload_attempt(
         req.threads
     };
     if pending_indices.len() == req.items.len() {
-        return gp_client.upload_with_stop_detailed(
-            req.items,
-            threads,
-            req.force_upload,
-            req.stop_event,
-        );
+        return gp_client.upload_with_stop_detailed(req.items, threads, req.stop_event);
     }
     let subset: Vec<UploadItem> = pending_indices
         .iter()
         .map(|&idx| req.items[idx].clone())
         .collect();
-    gp_client.upload_with_stop_detailed(&subset, threads, req.force_upload, req.stop_event)
+    gp_client.upload_with_stop_detailed(&subset, threads, req.stop_event)
 }
 
 fn merge_attempt_outcome(
@@ -160,7 +153,7 @@ fn upload_items_with_retry(
         match dispatch_upload_attempt(gp_client, req, attempt, &pending_indices) {
             Ok(outcome) => {
                 merge_attempt_outcome(outcome, &mut all_upload_results, &mut all_item_errors);
-                // An unresolved commit may have landed. A forced retry would skip dedup.
+                // Never re-stage an unresolved commit: it may have landed.
                 pending_indices.retain(|&idx| {
                     let name = &req.items[idx].filename;
                     !all_upload_results.contains_key(name)
@@ -345,7 +338,6 @@ pub fn upload_batch_to_album_detailed(
             threads: req.threads,
             max_upload_attempts: req.max_upload_attempts,
             batch: req.batch,
-            force_upload: req.force_upload,
             stop_event: req.stop_event,
             staged: req.staged,
         },

@@ -446,7 +446,6 @@ pub fn replace_identical_items(
             threads: input.threads.max(1),
             max_upload_attempts: 2,
             batch: 0,
-            force_upload: true,
             stop_event: committer.stop_event,
             staged: None,
         },

@@ -498,15 +498,8 @@ pub fn run_sync_with_deps(
     settings: &Settings,
     deps: SyncDeps,
     max_wall_pages: Option<u64>,
-    force_upload: bool,
 ) -> Result<SyncStats, SyncError> {
-    run_sync_with_deps_options(
-        settings,
-        deps,
-        max_wall_pages,
-        force_upload,
-        SyncRunOptions::default(),
-    )
+    run_sync_with_deps_options(settings, deps, max_wall_pages, SyncRunOptions::default())
 }
 
 /// Execute a sync run with injected clients and optional discovery/metadata/bridge overrides.
@@ -514,11 +507,9 @@ pub fn run_sync_with_deps_options(
     settings: &Settings,
     deps: SyncDeps,
     max_wall_pages: Option<u64>,
-    force_upload: bool,
     options: SyncRunOptions,
 ) -> Result<SyncStats, SyncError> {
-    run_sync_with_deps_outcome(settings, deps, max_wall_pages, force_upload, options)
-        .map(|outcome| outcome.stats)
+    run_sync_with_deps_outcome(settings, deps, max_wall_pages, options).map(|outcome| outcome.stats)
 }
 
 /// A successful pipeline can have stopped early; the state here is the one recorded in run history.
@@ -533,7 +524,6 @@ pub fn run_sync_with_deps_outcome(
     settings: &Settings,
     deps: SyncDeps,
     max_wall_pages: Option<u64>,
-    force_upload: bool,
     options: SyncRunOptions,
 ) -> Result<SyncRunOutcome, SyncError> {
     let started_at = std::time::Instant::now();
@@ -618,7 +608,6 @@ pub fn run_sync_with_deps_outcome(
         max_wall_pages: plan.max_wall_pages_per_uid,
         scoped_run: settings.scoped,
         feed_discovery,
-        force_upload,
         trash_displaced_duplicates: settings.safety.trash_displaced_duplicates,
         dry_run: settings.dry_run,
         startup_metadata,
@@ -726,12 +715,6 @@ fn finalize_run_status(
     }
 }
 
-/// Return `true` when uploads should skip remote hash lookups before transferring bytes.
-#[must_use]
-pub const fn should_force_upload(settings: &Settings) -> bool {
-    !settings.safety.check_remote_duplicates
-}
-
 /// Construct production dependencies from `settings` and execute [`run_sync_with_deps`].
 pub fn run_sync(
     settings: &Settings,
@@ -834,7 +817,6 @@ pub fn run_sync_with_outcome(
             activity,
         },
         max_wall_pages,
-        should_force_upload(settings),
         options,
     )
 }

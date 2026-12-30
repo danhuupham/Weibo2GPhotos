@@ -53,7 +53,6 @@ fn explicit_uid_scope_drains_only_selected_pending_photos() {
                 activity: None,
             },
             None,
-            true,
             SyncRunOptions {
                 skip_discovery: true,
                 skip_startup_metadata: true,
@@ -359,7 +358,6 @@ fn single_album_straggler_bypasses_and_packs_full_commit_batch() {
             activity: None,
         },
         None,
-        true,
         SyncRunOptions {
             skip_discovery: true,
             skip_startup_metadata: true,

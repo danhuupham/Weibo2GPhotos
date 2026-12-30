@@ -22,13 +22,11 @@ fn active_snapshot_keeps_each_accepted_lane_and_its_real_lifecycle() {
             .reserve_slot(JobSlotTarget::Maint { lane, kind }, false)
             .unwrap();
         let queued = runner.snapshot_for_app_state();
-        let progress = &queued.active_jobs.last().unwrap().progress;
-        assert_eq!(progress.phase, JobPhase::Queued);
-        assert_eq!(progress.message, "");
-        assert_eq!(
-            queued.maintenance_job.unwrap().progress.phase,
-            JobPhase::Starting
-        );
+        let job = queued.active_jobs.last().unwrap();
+        assert_eq!(job.progress.phase, JobPhase::Queued);
+        assert_eq!(job.progress.message, "");
+        assert_eq!(queued.maintenance_job.as_ref(), Some(job));
+        assert_eq!(queued.active_job.as_ref(), Some(job));
         assert!(
             runner
                 .reserve_slot(JobSlotTarget::Maint { lane, kind }, false)
@@ -388,6 +386,8 @@ fn active_job_run_id_round_trips_and_defaults_to_none() {
         assert_eq!(snapshot.active_jobs[0].run_id, run_id);
         let job = snapshot.active_job.unwrap();
         assert_eq!(job.run_id, run_id);
+        assert_eq!(job.progress.phase, JobPhase::Queued);
+        assert_eq!(&job, &snapshot.active_jobs[0]);
         let json = serde_json::to_value(&job).unwrap();
         assert_eq!(json.get("run_id").is_some(), run_id.is_some());
         assert_eq!(serde_json::from_value::<ActiveJobDto>(json).unwrap(), job);

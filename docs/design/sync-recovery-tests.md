@@ -5,7 +5,7 @@
 The [campaign](../../crates/w2g-sync/tests/it/recovery_stress.rs) drives the real
 album commit path with already-screened synthetic bytes. It creates two
 disposable SQLite databases. One uses the application's schema and stores
-queue state. The other belongs to the fake provider. A second forced commit of
+queue state. The other belongs to the fake provider. A second commit of
 the same bytes creates a **second object** there; the fake does not deduplicate
 away the failure under test. Album membership is idempotent by object ID.
 The fake records forbidden create, metadata, reorder, trash, restore, archive

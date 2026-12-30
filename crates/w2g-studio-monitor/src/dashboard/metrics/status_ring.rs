@@ -58,7 +58,11 @@ fn ring_bounds(slot: Bounds<Pixels>) -> Bounds<Pixels> {
 
 impl Plot for StatusRing {
     fn id(&self) -> Option<ElementId> {
-        self.hover.as_ref().map(|_| "photo-status-donut".into())
+        Some("photo-status-donut".into())
+    }
+
+    fn interactive(&self) -> bool {
+        self.hover.is_some()
     }
 
     fn appear(&mut self, appear: PlotAppear, window: &mut Window, cx: &mut App) {
@@ -120,19 +124,25 @@ mod tests {
 
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     #[gpui::test]
-    fn status_ring_forwards_the_native_appear_cycle(cx: &mut gpui::TestAppContext) {
+    fn status_ring_appears_once_across_client_area_leave_and_reentry(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use crate::ui_tests::tick;
         use gpui::{div, prelude::*};
         use gpui_component::ActiveTheme as _;
 
-        struct Ring;
+        struct Ring {
+            pointer_in_client_area: bool,
+        }
         impl Render for Ring {
             fn render(
                 &mut self,
                 window: &mut Window,
                 cx: &mut gpui::Context<'_, Self>,
             ) -> impl IntoElement {
-                let hover = window.use_keyed_state("hover", cx, |_, _| StatusHover::default());
+                let hover = self
+                    .pointer_in_client_area
+                    .then(|| window.use_keyed_state("hover", cx, |_, _| StatusHover::default()));
                 let slice = StatusSlice {
                     count: 1,
                     name: "Uploaded".into(),
@@ -140,20 +150,53 @@ mod tests {
                 };
                 div()
                     .size_full()
-                    .child(StatusRing::new(std::iter::once(slice), 1, Some(hover)))
+                    .child(StatusRing::new(std::iter::once(slice), 1, hover))
             }
         }
         cx.update(gpui_component::init);
-        let (_, cx) = cx.add_window_view(|_, _| Ring);
-        cx.run_until_parked();
-        assert!(tick(cx, 200) > 0);
-        assert!(tick(cx, 1000) > 0);
-        assert_eq!(tick(cx, 500), 0);
+        let (view, win) = cx.add_window_view(|_, _| Ring {
+            pointer_in_client_area: true,
+        });
+        win.run_until_parked();
+        assert!(tick(win, 200) > 0);
+        assert!(tick(win, 1000) > 0);
+        assert_eq!(tick(win, 500), 0);
+
+        // Native title-bar crossings change pointer eligibility, not the data or pane.
+        // Test backends do not issue native client-area enter/leave notifications.
+        for inside in [false, true, false, true] {
+            if inside {
+                win.update(|window, _| window.activate_window());
+            } else {
+                win.deactivate_window();
+            }
+            view.update(win, |view, cx| {
+                view.pointer_in_client_area = inside;
+                cx.notify();
+            });
+            win.run_until_parked();
+            // PlotElement can request a frame to update hitbox visibility, but
+            // an already completed sweep must not keep requesting more.
+            tick(win, 50);
+            assert_eq!(tick(win, 50), 0, "unexpected repaint after inside={inside}");
+        }
+
+        cx.update(|app| app.set_reduce_motion(true));
+        let (_, reduced) = cx.add_window_view(|_, _| Ring {
+            pointer_in_client_area: true,
+        });
+        reduced.run_until_parked();
+        tick(reduced, 50);
+        assert_eq!(tick(reduced, 50), 0, "reduced motion must skip the sweep");
     }
 
     #[test]
-    fn leaving_the_window_drops_kits_cached_plot_cursor() {
+    fn outside_the_window_the_ring_has_identity_but_no_tooltip_hitbox() {
         let ring = StatusRing::new(std::iter::empty(), 0, None);
-        assert!(ring.id().is_none());
+        assert!(
+            !ring.interactive(),
+            "stale native cursor must not hit the plot"
+        );
+        assert_eq!(ring.id(), Some("photo-status-donut".into()));
     }
 }

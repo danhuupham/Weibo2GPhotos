@@ -505,3 +505,78 @@ fn scheduled_archive_to_trash_reports_partial_apply_after_stop() {
     let stopped_report = serde_json::to_value(&stopped.archive).unwrap();
     assert_eq!(stopped_report["not_completed"], 1);
 }
+
+#[test]
+fn search_trash_progress_tracks_decoded_pages_and_committed_batches() {
+    use w2g_sync::maint::search_trash::{
+        SearchTrashProgress::{Applying, PageRead},
+        auto_trash_pass_with_progress, search_and_trash_pass_with_progress,
+    };
+    let dir = TempDir::new().unwrap();
+    let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+    let path = db.db_path.clone();
+    db.photos
+        .record_batch_sync(
+            "u",
+            1,
+            &["p"],
+            &[make_uploaded_dedup_photo("pid", "p", "dk-target")],
+            Some("Allowed"),
+            &[PostRecord::new("p")],
+        )
+        .unwrap();
+    settings.search_trash.keywords = [("MENU".into(), KeywordScope::All)].into();
+    settings.search_trash.include_albums = Some(vec!["Allowed".into()]);
+    let backend = Arc::new(PaginatedAutoTrashBackend::default());
+    let rpc: Arc<dyn RpcBackend> = Arc::<PaginatedAutoTrashBackend>::clone(&backend);
+    let client = GPhotosClient::with_backend("auth=mock", rpc);
+    let mut events = Vec::new();
+    let preview = search_and_trash_pass_with_progress(
+        &settings,
+        &path,
+        Some(&client),
+        true,
+        None,
+        false,
+        &mut |e| events.push(e),
+    )
+    .unwrap();
+    assert_eq!(preview.matched, 1);
+    assert_eq!(events, vec![PageRead, PageRead, PageRead]);
+    assert!(backend.trashed.lock().unwrap().is_empty());
+    events.clear();
+    let live =
+        auto_trash_pass_with_progress(&settings, &path, Some(&client), None, false, &mut |e| {
+            if let Applying { trashed, .. } = e {
+                assert_eq!(trashed, backend.trashed.lock().unwrap().len());
+                assert_eq!(
+                    trashed != 0,
+                    !db.photos
+                        .trashed_dedup_keys_with_note("search:MENU")
+                        .unwrap()
+                        .is_empty()
+                );
+            }
+            events.push(e);
+        })
+        .unwrap();
+    assert_eq!(live.search.trashed, 1);
+    assert_eq!(
+        events,
+        [
+            PageRead,
+            PageRead,
+            PageRead,
+            Applying {
+                matched: 1,
+                trashed: 0,
+                failed: 0
+            },
+            Applying {
+                matched: 1,
+                trashed: 1,
+                failed: 0
+            }
+        ]
+    );
+}

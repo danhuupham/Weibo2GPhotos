@@ -9,8 +9,8 @@ use w2g_core::config_profiles::ScheduledCleanup;
 use w2g_core::shutdown::GracefulShutdown;
 use w2g_sync::maint::search_trash::{
     ArchiveTrashSummary, AutoTrashSummary, RestoreReport, SearchArchiveSummary, SearchScanStatus,
-    SearchTrashSummary, archive_to_trash_pass, auto_trash_pass, restore_trash_report,
-    search_and_archive_pass, search_and_trash_pass,
+    SearchTrashProgress, SearchTrashSummary, archive_to_trash_pass, auto_trash_pass_with_progress,
+    restore_trash_report, search_and_archive_pass, search_and_trash_pass_with_progress,
 };
 
 pub(super) fn no_mutation_text(
@@ -167,10 +167,12 @@ fn search_scan_summary(
             ],
         );
     }
-    if !status.is_complete() {
+    // A blocked receipt already explains why nothing changed and names unavailable sources.
+    let can_apply = status.can_apply(completed_sources);
+    if can_apply && !status.is_complete() {
         text = JobText::compose("{} · {}", [text, status.description().into()]);
     }
-    if !unavailable.is_empty() {
+    if can_apply && !unavailable.is_empty() {
         text = JobText::compose(
             "{} {}",
             [
@@ -192,10 +194,9 @@ fn search_scan_summary(
 }
 
 pub(super) fn search_trash_summary(sum: &SearchTrashSummary, dry_run: bool) -> JobText {
-    if !sum.status.can_apply(sum.completed_sources) {
-        return no_mutation_text(sum.status, sum.matched, &sum.unavailable_collections);
-    }
-    let text = if let Some(remaining) = sum.not_completed {
+    let text = if !sum.status.can_apply(sum.completed_sources) {
+        no_mutation_text(sum.status, sum.matched, &sum.unavailable_collections)
+    } else if let Some(remaining) = sum.not_completed {
         JobText::new(
             "Search apply stopped: {} trashed, {} failed, {} not completed.",
             [
@@ -223,14 +224,28 @@ pub(super) fn search_trash_summary(sum: &SearchTrashSummary, dry_run: bool) -> J
             [sum.trashed.to_string(), sum.matched.to_string()],
         )
     };
-    search_scan_summary(
+    let text = search_scan_summary(
         text,
         sum.status,
         &sum.unavailable_collections,
         &sum.capped_collections,
         sum.completed_sources,
         sum.sources_checked,
-    )
+    );
+    if sum.required_pages_read > 0 || sum.status == SearchScanStatus::Deferred {
+        JobText::compose(
+            "{} · {}",
+            [
+                text,
+                JobText::new(
+                    "Required pages read: {}",
+                    [sum.required_pages_read.to_string()],
+                ),
+            ],
+        )
+    } else {
+        text
+    }
 }
 
 pub(super) fn search_archive_summary(sum: &SearchArchiveSummary, dry_run: bool) -> JobText {
@@ -328,6 +343,34 @@ impl JobRunner {
         self.start_guarded_gphotos_job(JobKind::SearchAndTrash, Self::run_auto_trash_job)
     }
 
+    fn search_progress<'a>(
+        &'a self,
+        progress: &'a Arc<Mutex<JobProgressDto>>,
+        phase: JobPhase,
+    ) -> impl FnMut(SearchTrashProgress) + 'a {
+        let mut pages = 0usize;
+        move |event| {
+            let text = match event {
+                SearchTrashProgress::PageRead => {
+                    pages += 1;
+                    JobText::new("Search pages read: {}", [pages.to_string()])
+                }
+                SearchTrashProgress::Applying {
+                    matched,
+                    trashed,
+                    failed,
+                } => JobText::new(
+                    "Matched: {} · Trashed: {} · Failed: {}",
+                    [matched.to_string(), trashed.to_string(), failed.to_string()],
+                ),
+                SearchTrashProgress::CheckingArchive => {
+                    "Listing Google Photos Archive items to trash...".into()
+                }
+            };
+            self.set_job_progress(progress, phase, text);
+        }
+    }
+
     fn run_auto_trash_job(
         &self,
         shutdown: &Arc<GracefulShutdown>,
@@ -350,7 +393,14 @@ impl JobRunner {
             JobPhase::ArchiveToTrash
         };
         self.set_job_progress(progress, phase, "Running authorized scheduled cleanup...");
-        let sum = auto_trash_pass(&settings, &self.db_path, None, Some(&shutdown.stop_event))?;
+        let sum = auto_trash_pass_with_progress(
+            &settings,
+            &self.db_path,
+            None,
+            Some(&shutdown.stop_event),
+            true,
+            &mut self.search_progress(progress, phase),
+        )?;
         Self::auto_trash_job_result(&sum, mode)
     }
 
@@ -399,12 +449,14 @@ impl JobRunner {
             .config
             .load_runtime_settings(None, None, None, dry_run, true)
             .map_err(|e| DesktopJobError::Settings(e.message))?;
-        let sum = search_and_trash_pass(
+        let sum = search_and_trash_pass_with_progress(
             &settings,
             &self.db_path,
             None,
             dry_run,
             Some(&shutdown.stop_event),
+            true,
+            &mut self.search_progress(progress, JobPhase::SearchAndTrash),
         )?;
         Self::search_trash_job_result(&sum, dry_run)
     }

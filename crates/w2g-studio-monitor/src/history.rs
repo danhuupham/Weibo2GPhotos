@@ -197,10 +197,23 @@ impl HistoryEntry {
             HistorySummary::Job(text) => text.render(tr),
             HistorySummary::Text(text) => text.clone(),
         };
+        // A matched count identifies a measured search result. Do not relabel a
+        // generic maintenance error or infer missing counts in an older row.
+        let keys = if self.kind == JobKind::SearchAndTrash && self.counts[3].is_some() {
+            [
+                "Trashed: {}",
+                "Out-of-scope hits: {}",
+                "Failed: {}",
+                "Matched: {}",
+                "Not completed: {}",
+            ]
+        } else {
+            COUNT_KEYS
+        };
         let counts = self
             .counts
             .into_iter()
-            .zip(COUNT_KEYS)
+            .zip(keys)
             .filter_map(|(value, key)| value.map(|value| message(key, &[&number(value)])))
             .collect();
         (Some(summary), counts)
@@ -868,6 +881,35 @@ mod tests {
         let (summary, counts) = HistoryEntry::from_job(&job).unwrap().summary_and_counts();
         assert_eq!(summary.as_deref(), Some("done"));
         assert_eq!(counts, ["Processed: 1,234", "Failed: 0"]);
+    }
+
+    #[test]
+    fn search_history_labels_only_measured_search_counts() {
+        let mut job = job_run(2, "search_and_trash", "2026-12-23 11:00:00");
+        job.processed = Some(3);
+        job.matched = Some(8);
+        job.skipped = Some(2);
+        job.failed = Some(1);
+        job.remaining = Some(4);
+        let labels =
+            |job: &JobRunRecord| HistoryEntry::from_job(job).unwrap().summary_and_counts().1;
+        assert_eq!(
+            labels(&job),
+            [
+                "Trashed: 3",
+                "Out-of-scope hits: 2",
+                "Failed: 1",
+                "Matched: 8",
+                "Not completed: 4"
+            ]
+        );
+        job.processed = None;
+        job.failed = None;
+        job.remaining = None;
+        job.dry_run = true;
+        assert_eq!(labels(&job), ["Out-of-scope hits: 2", "Matched: 8"]);
+        job.kind = "search_and_archive".into();
+        assert_eq!(labels(&job), ["Skipped: 2", "Matched: 8"]);
     }
 
     #[test]

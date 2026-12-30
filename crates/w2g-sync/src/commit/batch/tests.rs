@@ -137,7 +137,6 @@ fn split_prep_defers_trashed_reservation_release_until_finish() {
         seen_posts: &[("100".to_owned(), "post_trash".to_owned())],
         results: std::slice::from_ref(&result),
         threads: 1,
-        force_upload: true,
         staged: None,
         favorite_min_score: None,
     };

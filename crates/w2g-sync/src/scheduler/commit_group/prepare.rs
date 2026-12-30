@@ -62,7 +62,6 @@ pub(super) fn commit_inputs<'a>(
         seen_posts: &batch.posts,
         results: &batch.results,
         threads: ctx.balancer.target_upload(),
-        force_upload: ctx.force_upload,
         staged: batch.staged.as_ref(),
         favorite_min_score: min_score,
     };
@@ -260,7 +259,6 @@ fn run_library_upload_phase(
             threads: upload_concurrency,
             max_upload_attempts: 2,
             batch: progress_batch_num,
-            force_upload: ctx.force_upload,
             stop_event: Some(ctx.abort.stop_event()),
             staged: group.staged.as_ref(),
         },

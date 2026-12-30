@@ -345,7 +345,6 @@ fn setup_four_album_group(
         max_wall_pages: None,
         scoped_run: false,
         feed_discovery: FeedDiscoveryConfig::default(),
-        force_upload: true,
         trash_displaced_duplicates: false,
         dry_run: false,
         pipeline_depth: 3,
