@@ -682,17 +682,10 @@ the fixed synthetic candidate image retained for three days. Inspect its actual
 pixels separately: successful accessibility and geometry checks alone do not
 prove visible styling. Blank or unavailable capture fails this optional check.
 
-To refresh the README images, manually dispatch the Windows desktop preflight
-on `main` with `readme_dashboard` enabled. This uses two disposable Normal demo
-windows (500 photos, 20 albums), explicit English light/dark preferences and
-the Large (1600×900) logical viewport. Only bounded, owner-checked client PNGs
-with exactly 1600×900 physical pixels are uploaded after both journeys succeed.
-A screenshot-only preflight checks the hosted monitor at 96 DPI before the
-build. If needed, the built-in ServerCore display cmdlets must support a
-verified temporary 1920×1080 mode; both the preflight and capture restore the
-observed original mode. Unavailable display modes or different native pixel
-sizes fail without uploading or resizing. Inspect the pixels before replacing
-the README assets. Routine runs do not capture them or change display mode.
+Generate README images locally using the [offline Studio demo](../../CONTRIBUTING.md#offline-studio-demo)
+with `normal --size 1600x900 --readme-theme light` (or `dark`). Inspect the
+actual window pixels before replacing an image. GitHub runs only the native
+acceptance journeys described here.
 
 The job logs the actual window DPI and client size. These checks test offline
 Studio workspaces, not the production shell, tray Open/Quit or active jobs; a
