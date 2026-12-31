@@ -110,6 +110,35 @@ weekly. [Coverage](.github/workflows/coverage.yml) runs weekly or by manual
 dispatch on `main` and publishes headless Linux test coverage to Codecov.
 Neither is a PR merge gate.
 
+### Windows update and restart acceptance
+
+The [native Windows preflight](.github/workflows/windows-desktop-preflight.yml)
+runs the six native updater safety cases and the independent, fresh local
+Shell activation control using `--hosted-safety-controls`. Real file
+restoration tests after a simulated prelaunch refusal also run in the Windows
+unit tests. Hosted success does not establish activation of Internet-marked
+executables: the runner cannot reliably complete ordinary Windows security
+decisions.
+
+For changes to the in-place updater, handoff or applicable packaging, also
+run the full acceptance fixture from an isolated checkout on a normal,
+non-elevated interactive Windows x64 session on NTFS:
+
+```powershell
+cargo build --locked -p w2g-desktop --example windows-update-fixture --example windows-update-local-shell-control
+.\target\debug\examples\windows-update-fixture.exe
+```
+
+The no-argument invocation requires all nine cases, including actual marked
+loader refusal, early exit and successful restart, plus the independent local
+Shell control. It creates disposable synthetic EXEs and app homes under TEMP;
+never substitute an installed Studio binary or a personal library. Only the
+operator may make normal Windows security decisions. Do not alter protections,
+remove Internet-zone marks or bypass security prompts. Record the reviewed
+source commit, Windows build, exit code and all case results (including the
+distinct old/new PID receipt for a successful restart) in the PR before merge.
+A refusal or timeout in the successful-restart case fails acceptance.
+
 ## Album shard property fuzzing
 
 The [weekly fuzz job](.github/workflows/fuzz.yml) checks that generated

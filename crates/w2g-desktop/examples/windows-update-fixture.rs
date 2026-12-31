@@ -1,6 +1,28 @@
-//! Hosted Windows acceptance fixture, not shipped with Studio. A real old process exits,
+//! Native Windows acceptance fixture, not shipped with Studio. A real old process exits,
 //! its helper replaces a disposable EXE, and a distinct new process claims the same home.
 //! The marked EXE is opened by Windows Shell under its normal consent policy.
+
+#[cfg(any(windows, test))]
+use std::ffi::OsString;
+
+#[cfg(any(windows, test))]
+const SAFETY_CASES: &[&str] = &[
+    "wrong-digest",
+    "missing-zone",
+    "occupied-backup",
+    "busy",
+    "locked",
+    "changed-stage",
+];
+
+#[cfg(any(windows, test))]
+fn attended_cases(args: &[OsString]) -> Option<&'static [&'static str]> {
+    match args {
+        [_] => Some(&["invalid-image", "early-exit", "success"]),
+        [_, flag] if flag == "--hosted-safety-controls" => Some(&[]),
+        _ => None,
+    }
+}
 
 #[cfg(not(windows))]
 fn main() -> std::process::ExitCode {
@@ -254,7 +276,14 @@ mod fixture {
     pub(super) fn run(args: &[OsString]) -> Result<ExitCode> {
         let exe = std::env::current_exe()?;
         if exe.file_name() != Some(OsStr::new(APP)) {
-            require(args.len() == 1, "fixture controller takes no inputs")?;
+            let attended = super::attended_cases(args).ok_or(FixtureError::Assertion(
+                "fixture controller takes no inputs or --hosted-safety-controls",
+            ))?;
+            if attended.is_empty() {
+                println!(
+                    "Hosted safety controls only: invalid-image, early-exit and success require attended Windows; this run is not marked update/restart acceptance"
+                );
+            }
             let mut failures = Vec::new();
             match local_shell_control() {
                 Ok(()) => println!(
@@ -268,17 +297,7 @@ mod fixture {
                     failures.push("local-shell-control");
                 }
             }
-            for case in [
-                "wrong-digest",
-                "missing-zone",
-                "occupied-backup",
-                "busy",
-                "locked",
-                "changed-stage",
-                "invalid-image",
-                "early-exit",
-                "success",
-            ] {
+            for &case in super::SAFETY_CASES.iter().chain(attended) {
                 match check(case) {
                     Ok(()) => println!("Windows update fixture: {case} passed"),
                     Err(error) => {
@@ -837,5 +856,44 @@ mod fixture {
         )?;
         evidence.passed = true;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod campaign_tests {
+    use super::*;
+
+    #[test]
+    fn default_preserves_full_acceptance_and_hosted_omits_only_policy_dependent_cases() {
+        let controller = OsString::from("windows-update-fixture");
+        assert_eq!(
+            SAFETY_CASES,
+            [
+                "wrong-digest",
+                "missing-zone",
+                "occupied-backup",
+                "busy",
+                "locked",
+                "changed-stage",
+            ]
+        );
+        assert_eq!(
+            attended_cases(std::slice::from_ref(&controller)),
+            Some(&["invalid-image", "early-exit", "success"][..])
+        );
+        assert_eq!(
+            attended_cases(&[controller.clone(), "--hosted-safety-controls".into()]),
+            Some(&[][..])
+        );
+        assert!(attended_cases(&[]).is_none());
+        assert!(attended_cases(&[controller.clone(), "--skip".into()]).is_none());
+        assert!(
+            attended_cases(&[
+                controller,
+                "--hosted-safety-controls".into(),
+                "extra".into()
+            ])
+            .is_none()
+        );
     }
 }
