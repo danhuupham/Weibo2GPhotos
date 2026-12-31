@@ -8,7 +8,7 @@ use crate::constants::{
     DEFAULT_FAVORITE_MIN_SCORE, DEFAULT_READY_POOL_MB,
 };
 
-/// Preferred processor for portrait inference. Persist adapter identity, never its position in a list.
+/// Preferred processor for face inference. Persist adapter identity, never its position in a list.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum InferenceDevice {
@@ -59,7 +59,7 @@ pub struct RuntimeConfig {
     pub upload_ceiling: usize,
     /// CPU screening worker limit (`0` = automatic based on core count).
     pub cpu_threads: usize,
-    /// Shared by CLI sync and Studio portrait screening; omitted legacy values use Auto.
+    /// Shared by CLI sync and Studio face screening; omitted legacy values use Auto.
     pub inference_device: InferenceDevice,
     /// Byte budget (MiB) for screened, upload-ready items held in RAM (`0` = default 1024 MiB).
     pub ready_pool_mb: usize,
@@ -133,9 +133,10 @@ impl Default for DiscoveryConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScreeningMode {
-    /// Preserve the legacy face and aspect-ratio screening policy.
+    /// Require a qualifying face and apply the optional aspect-ratio filter.
     #[default]
-    Portrait,
+    #[serde(rename = "portrait")]
+    Faces,
     /// Skip both curation gates, retaining format validation and deduplication.
     AllPhotos,
 }
@@ -157,7 +158,7 @@ impl ScreeningConfig {
     /// Whether sync should run `YuNet` face detection and scoring.
     #[must_use]
     pub const fn uses_face_screening(&self) -> bool {
-        matches!(self.mode, ScreeningMode::Portrait)
+        matches!(self.mode, ScreeningMode::Faces)
     }
 
     /// Whether to enforce the configured aspect-ratio list.

@@ -111,6 +111,7 @@ impl PhotosPane {
         let active = snapshot.is_none();
         let photo = snapshot.map_or(&self.loupe, |snapshot| &snapshot.photo);
         let nav = [(-1, tr("Previous"), "←"), (1, tr("Next"), "→")];
+        let compact = content_viewport(window).width < window.rem_size() * 44.;
         div()
             .id("photo-loupe")
             .when(active, |body| {
@@ -128,7 +129,12 @@ impl PhotosPane {
                 h_flex()
                     .gap_2()
                     .flex_none()
-                    .child(Self::loupe_heading(photo, active, cx))
+                    .child(Self::loupe_heading(
+                        photo,
+                        active,
+                        &self.loupe_details_scroll.album,
+                        cx,
+                    ))
                     .children(
                         nav.into_iter()
                             .enumerate()
@@ -143,12 +149,12 @@ impl PhotosPane {
                                 let (icon, hover) = HoverIcon::from(arrow).bind(id, window, cx);
                                 Button::new(id)
                                     .ghost()
-                                    .label(label)
+                                    .when(!compact, |button| button.label(label))
                                     .accessibility_label(format!("{label} ({key})"))
                                     .debug_selector(|| format!("kbd:{key}"))
                                     .on_hover(hover)
                                     .map(|button| {
-                                        if delta < 0 {
+                                        if delta < 0 || compact {
                                             button.icon(icon)
                                         } else {
                                             button.child(icon.size_4())
@@ -165,7 +171,8 @@ impl PhotosPane {
                     .child(
                         Button::new("photos-loupe-close")
                             .ghost()
-                            .label(tr("Close"))
+                            .when(!compact, |button| button.label(tr("Close")))
+                            .accessibility_label(tr("Close"))
                             .debug_selector(|| "photos-loupe-close".to_owned())
                             .disabled(!active)
                             .when(active, |button| {
@@ -177,12 +184,20 @@ impl PhotosPane {
             .child(self.loupe_body(snapshot, window, cx))
     }
 
-    fn loupe_heading(photo: &Loupe, active: bool, cx: &Context<'_, Self>) -> Div {
+    fn loupe_heading(
+        photo: &Loupe,
+        active: bool,
+        focus: &FocusHandle,
+        cx: &Context<'_, Self>,
+    ) -> Div {
         let album = photo.album_name();
         let title = SharedString::from(album.unwrap_or(tr("Photo preview")).to_owned());
-        let enabled =
-            active && photo.detail.is_some() && album.is_some() && photo.pending_offset.is_none();
-        let version = photo.version;
+        let enabled = active
+            && photo.detail.is_some()
+            && album.is_some()
+            && photo.pending_offset.is_none()
+            && photo.error.is_none();
+        let revision = photo.action_revision;
         h_flex()
             .flex_1()
             .min_w_0()
@@ -201,15 +216,16 @@ impl PhotosPane {
                     .child(title),
             )
             .child(
-                Button::new("photos-loupe-album")
+                Button::new(("photos-loupe-album", revision))
                     .debug_selector(|| "photos-loupe-album".to_owned())
                     .ghost()
                     .label(tr("View album"))
                     .disabled(!enabled)
                     .tab_stop(enabled)
+                    .when(active, |button| button.track_focus(focus))
                     .when(enabled, |button| {
                         button.on_click(cx.listener(move |this, _, window, cx| {
-                            if this.loupe.version == version
+                            if this.loupe.action_revision == revision
                                 && this.loupe.pending_offset.is_none()
                                 && this.loupe_is_active(window, cx)
                                 && let Some(album) = this.loupe.album_name()
@@ -265,7 +281,7 @@ impl PhotosPane {
                 &self.loupe_details_scroll.handle,
             ),
         };
-        let step = if photo.step_epoch == 0 || photo.pending_offset.is_some() {
+        let step = if photo.step_epoch == 0 || photo.pending_offset.is_some() || photo.turn_failed {
             SlideFadeSample::default()
         } else {
             motion::enter_slide_fade(
@@ -279,7 +295,16 @@ impl PhotosPane {
                 cx,
             )
         };
+        let gallery_refresh_failed = active
+            && matches!(
+                self.extension_failure,
+                Some(crate::feed::FeedFailure::Refresh)
+            );
         let (loading_label, preview_error) = match (&photo.detail, &photo.preview) {
+            _ if photo.pending_offset.is_some() => (Some(tr("Loading photos…")), None),
+            _ if photo.turn_failed => (None, Some(tr("Could not change photo. Try again."))),
+            _ if gallery_refresh_failed => (None, Some(tr("Photo list not refreshed"))),
+            _ if photo.detail_refreshing => (Some(tr("Refreshing photo details…")), None),
             _ if photo.gif_preview.is_some() => (None, None),
             (None, _) if photo.error.is_none() => (Some(tr("Loading photo details…")), None),
             (Some(_), None) => (Some(tr("Loading preview…")), None),
@@ -318,24 +343,46 @@ impl PhotosPane {
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .when_some(loading_label, StatefulInteractiveElement::aria_label)
-                            .when(loading_label.is_some() && thumbnail.is_some(), |slot| {
-                                slot.child(
-                                    div()
-                                        .id(LOUPE_PREVIEW_LOADING_SELECTOR)
-                                        .debug_selector(|| {
-                                            LOUPE_PREVIEW_LOADING_SELECTOR.to_owned()
-                                        })
-                                        .w_16()
-                                        .child(Skeleton::new().h_2().rounded_full()),
-                                )
-                            })
+                            .when(
+                                loading_label.is_some()
+                                    && (thumbnail.is_some()
+                                        || photo.preview.as_ref().is_some_and(Result::is_ok)
+                                        || photo.gif_preview.is_some()),
+                                |slot| {
+                                    slot.child(
+                                        div()
+                                            .id(LOUPE_PREVIEW_LOADING_SELECTOR)
+                                            .debug_selector(|| {
+                                                LOUPE_PREVIEW_LOADING_SELECTOR.to_owned()
+                                            })
+                                            .w_16()
+                                            .child(Skeleton::new().h_2().rounded_full()),
+                                    )
+                                },
+                            )
                             .when_some(preview_error, |slot, label| {
                                 slot.aria_label(label).child(
                                     div()
                                         .debug_selector(|| LOUPE_PREVIEW_ERROR_SELECTOR.to_owned())
+                                        .flex_1()
                                         .min_w_0()
                                         .truncate()
                                         .child(label),
+                                )
+                            })
+                            .when(gallery_refresh_failed, |slot| {
+                                slot.child(
+                                    Button::new("photos-loupe-retry-refresh")
+                                        .debug_selector(|| "photos-loupe-retry-refresh".to_owned())
+                                        .small()
+                                        .ghost()
+                                        .label(tr("Retry loading"))
+                                        .disabled(self.loading)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if this.loupe_is_active(window, cx) {
+                                                this.refresh(window, cx);
+                                            }
+                                        })),
                                 )
                             }),
                     ),
@@ -344,7 +391,7 @@ impl PhotosPane {
             .child(
                 div()
                     .relative()
-                    .w(gpui::rems(20.))
+                    .w((window.rem_size() * 24.).min(px(400.)))
                     .max_w(gpui::relative(0.58))
                     .h_full()
                     .flex_none()
@@ -377,7 +424,7 @@ impl PhotosPane {
         let Some(detail) = &loupe.detail else {
             return if let Some(error) = &loupe.error {
                 panel.child(
-                    Alert::error("photos-loupe-details-error", error.clone())
+                    Alert::error("photos-loupe-details-error", error.text().to_owned())
                         .title(tr("Photo details unavailable"))
                         .small(),
                 )
@@ -402,7 +449,14 @@ impl PhotosPane {
             };
         };
         let photo = &detail.item;
-        let can_pick = active && !loupe.cover_busy && loupe.cover_slot.is_some();
+        let revision = loupe.action_revision;
+        let cover_busy = loupe.cover_busy || self.cover_in_flight;
+        let can_pick = active
+            && !cover_busy
+            && !loupe.detail_refreshing
+            && loupe.error.is_none()
+            && loupe.pending_offset.is_none()
+            && loupe.cover_slot.is_some();
         let weibo_url = w2g_desktop::formatting::format_weibo_url(detail);
         panel
             .child(
@@ -410,20 +464,31 @@ impl PhotosPane {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .mb_1()
-                    .child(gpui::text!(format!(
-                        "{} · {} · {}",
-                        photo_status_label(&photo.status),
-                        loupe.album_name().unwrap_or(tr("Unassigned")),
-                        detail.screen_name.as_deref().unwrap_or(&photo.uid)
-                    ))),
+                    .child(gpui::text!({
+                        let mut label = format!(
+                            "{} · {}",
+                            photo_status_label(&photo.status),
+                            loupe.album_name().unwrap_or(tr("Unassigned")),
+                        );
+                        if let Some(name) = detail
+                            .screen_name
+                            .as_deref()
+                            .filter(|name| !name.trim().is_empty())
+                        {
+                            label.push_str(" · ");
+                            label.push_str(name);
+                        }
+                        label
+                    })),
             )
             .child(
                 row()
                     .mb_1()
                     .debug_selector(|| LOUPE_DETAILS_ACTIONS_SELECTOR.to_owned())
                     .child(
-                        Button::new("photos-loupe-cover")
-                            .label(if loupe.cover_busy {
+                        Button::new(("photos-loupe-cover", revision))
+                            .debug_selector(|| "photos-loupe-cover".to_owned())
+                            .label(if cover_busy {
                                 tr("Setting cover…")
                             } else {
                                 tr("Set as cover")
@@ -437,8 +502,10 @@ impl PhotosPane {
                             })
                             .tab_stop(can_pick)
                             .when(can_pick, |el| {
-                                el.on_click(cx.listener(|this, _, window, cx| {
-                                    if this.loupe_is_active(window, cx) {
+                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                    if this.loupe.action_revision == revision
+                                        && this.loupe_is_active(window, cx)
+                                    {
                                         this.pick_cover(cx);
                                     }
                                 }))
@@ -446,13 +513,20 @@ impl PhotosPane {
                     )
                     .when(!self.runtime.is_demo(), |row| {
                         row.child(
-                            Button::new("photos-loupe-weibo")
+                            Button::new(("photos-loupe-weibo", revision))
+                                .debug_selector(|| "photos-loupe-weibo".to_owned())
                                 .label(tr("Open on Weibo"))
                                 .disabled(!active)
                                 .when(active, |button| {
                                     button
                                         .track_focus(&self.loupe_details_scroll.actions[1])
-                                        .on_click(move |_, _, cx| cx.open_url(&weibo_url))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if this.loupe.action_revision == revision
+                                                && this.loupe_is_active(window, cx)
+                                            {
+                                                cx.open_url(&weibo_url);
+                                            }
+                                        }))
                                 })
                                 .hover_icon(IconName::ExternalLink),
                         )
@@ -467,14 +541,74 @@ impl PhotosPane {
                     .when_some(loupe.cover_result.as_ref(), |row, outcome| {
                         row.child(gpui::text!(outcome.text()))
                     })
-                    .child(ledger_metadata(detail, cx)),
+                    .when_some(loupe.error.as_ref(), |row, error| {
+                        row.child(
+                            Alert::error("photos-loupe-refresh-error", error.text().to_owned())
+                                .title(tr("Last recorded photo details"))
+                                .small(),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(tr("File name")),
+                            )
+                            .child(div().text_sm().whitespace_normal().child(gpui::text!(
+                                    detail
+                                        .item
+                                        .filename
+                                        .as_deref()
+                                        .filter(|name| !name.trim().is_empty())
+                                        .unwrap_or("—")
+                                        .to_owned()
+                                ))),
+                    )
+                    .child(ledger_metadata(detail, false, cx)),
             )
-            .children(ledger_copy_rows(
-                detail,
-                active.then_some(&self.loupe_details_scroll.copies),
-                cx,
-            ))
-            .children(ledger_tail(detail, cx))
+            .child(div().children(ledger_post(detail, cx)))
+            .child(
+                Button::new(("photos-loupe-technical", revision))
+                    .debug_selector(|| "photos-loupe-technical".to_owned())
+                    .ghost()
+                    .w_full()
+                    .label(tr("Technical details"))
+                    .icon(if loupe.technical_expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .aria_expanded(loupe.technical_expanded)
+                    .disabled(!active)
+                    .when(active, |button| {
+                        button
+                            .track_focus(&self.loupe_details_scroll.actions[2])
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.loupe.action_revision == revision
+                                    && this.loupe_is_active(window, cx)
+                                {
+                                    this.loupe.technical_expanded = !this.loupe.technical_expanded;
+                                    cx.notify();
+                                }
+                            }))
+                    }),
+            )
+            .when(loupe.technical_expanded, |panel| {
+                panel
+                    .child(ledger_metadata(detail, true, cx))
+                    .children(ledger_copy_rows(
+                        detail,
+                        active.then_some(&self.loupe_details_scroll.copies),
+                        revision,
+                        cx,
+                    ))
+                    .children(ledger_error(detail, cx))
+            })
     }
 }
 
@@ -503,6 +637,10 @@ fn loupe_media_well(
         let image = Arc::clone(image);
         let source = image.size(0);
         let frame = gpui::container_query(move |well, window, cx| {
+            let pixel = px(1. / window.scale_factor());
+            if well.width < pixel || well.height < pixel {
+                return div().size_full();
+            }
             // Keep the first displayed ratio in either load order, but only for
             // differences within a single pixel of the smaller raster.
             let first = *window
@@ -517,7 +655,15 @@ fn loupe_media_well(
             };
             let frame =
                 LOUPE_IMAGE_FIT.get_bounds(gpui::Bounds::new(Default::default(), well), reference);
-            let ratio = reference.width.0 as f32 / reference.height.0 as f32;
+            // Use the snapped Contain rectangle's ratio for the image leaf:
+            // otherwise Taffy can re-expand the rounded width into a height
+            // that exceeds the well. A subpixel short side still gets one
+            // physical pixel, preserving visibility without clipping.
+            let width = window.pixel_snap(frame.size.width).clamp(pixel, well.width);
+            let height = window
+                .pixel_snap(frame.size.height)
+                .clamp(pixel, well.height);
+            let ratio = width / height;
             div()
                 .size_full()
                 .flex()
@@ -528,8 +674,8 @@ fn loupe_media_well(
                     div()
                         .relative()
                         .flex_none()
-                        .w(frame.size.width)
-                        .h(frame.size.height)
+                        .w(width)
+                        .h(height)
                         .when_some(underlay, |frame, thumb| {
                             frame.child(
                                 img(thumb)
@@ -583,78 +729,106 @@ fn loupe_media_well(
         )
 }
 
-fn ledger_metadata(detail: &PhotoDetail, cx: &App) -> DescriptionList {
+fn file_size(bytes: i64) -> String {
+    if bytes < 0 {
+        return "—".to_owned();
+    }
+    let value = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KiB", value / 1024.)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.2} MiB", value / (1024. * 1024.))
+    } else {
+        format!("{:.2} GiB", value / (1024. * 1024. * 1024.))
+    }
+}
+
+fn ledger_metadata(detail: &PhotoDetail, technical: bool, cx: &App) -> DescriptionList {
     let p = &detail.item;
     let none = "—";
-    let metadata = vec![
-        (tr("Photo score"), format!("{:.1}", p.photo_score)),
-        (
-            tr("Face confidence"),
-            p.face_confidence
-                .map_or_else(|| none.to_owned(), |v| format!("{:.1}%", v * 100.0)),
-        ),
-        (
-            tr("Face count"),
-            detail
-                .face_count
-                .map_or_else(|| none.to_owned(), |v| v.to_string()),
-        ),
-        (
-            tr("Dimensions"),
-            p.width
-                .zip(p.height)
-                .map_or_else(|| none.to_owned(), |(w, h)| format!("{w} × {h}")),
-        ),
-        (
-            tr("File bytes"),
-            p.final_bytes.map_or_else(|| none.to_owned(), number),
-        ),
-        (
-            tr("Taken (UTC+8)"),
-            p.taken_at
-                .as_deref()
-                .and_then(format_weibo_datetime)
-                .or_else(|| p.taken_at.clone())
-                .unwrap_or_else(|| none.to_owned()),
-        ),
-        (
-            tr("Upload time (device time zone)"),
-            p.uploaded_at
-                .as_deref()
-                .and_then(parse_stored_datetime)
-                .and_then(w2g_core::datetime::ArchiveTimestamp::in_local_zone)
-                .map(w2g_core::datetime::ArchiveTimestamp::minute_label)
-                .or_else(|| p.uploaded_at.clone())
-                .unwrap_or_else(|| none.to_owned()),
-        ),
-        (
-            tr("Post frame"),
-            format!("{} / {} ({})", p.pic_idx, p.total_pics, p.ext),
-        ),
-        (
-            tr("Caption"),
-            message(
-                if detail.caption_attempts == 1 {
-                    "{} ({} attempt)"
-                } else {
-                    "{} ({} attempts)"
-                },
-                &[
-                    &match p.caption_status.as_str() {
-                        "" => tr("Pending"),
-                        "applied" => tr("Applied"),
-                        "failed" => tr("Failed"),
-                        unknown => unknown,
-                    },
-                    &detail.caption_attempts,
-                ],
+    let metadata = if technical {
+        vec![
+            ("UID", p.uid.clone()),
+            (tr("Photo score"), format!("{:.1}", p.photo_score)),
+            (
+                tr("Face confidence"),
+                p.face_confidence
+                    .map_or_else(|| none.to_owned(), |v| format!("{:.1}%", v * 100.0)),
             ),
-        ),
-        (
-            "pHash",
-            detail.phash.clone().unwrap_or_else(|| none.to_owned()),
-        ),
-    ];
+            (
+                tr("Face count"),
+                detail
+                    .face_count
+                    .map_or_else(|| none.to_owned(), |v| v.to_string()),
+            ),
+            (
+                tr("File bytes"),
+                p.final_bytes
+                    .filter(|bytes| *bytes >= 0)
+                    .map_or_else(|| none.to_owned(), number),
+            ),
+            (
+                tr("Post frame"),
+                format!("{} / {} ({})", p.pic_idx, p.total_pics, p.ext),
+            ),
+            (
+                tr("Caption"),
+                message(
+                    if detail.caption_attempts == 1 {
+                        "{} ({} attempt)"
+                    } else {
+                        "{} ({} attempts)"
+                    },
+                    &[
+                        &match p.caption_status.as_str() {
+                            "" => tr("Pending"),
+                            "applied" => tr("Applied"),
+                            "failed" => tr("Failed"),
+                            unknown => unknown,
+                        },
+                        &detail.caption_attempts,
+                    ],
+                ),
+            ),
+            (
+                "pHash",
+                detail.phash.clone().unwrap_or_else(|| none.to_owned()),
+            ),
+        ]
+    } else {
+        vec![
+            (
+                tr("Dimensions"),
+                p.width
+                    .zip(p.height)
+                    .map_or_else(|| none.to_owned(), |(w, h)| format!("{w} × {h}")),
+            ),
+            (
+                tr("File size"),
+                p.final_bytes.map_or_else(|| none.to_owned(), file_size),
+            ),
+            (
+                tr("Taken (UTC+8)"),
+                p.taken_at
+                    .as_deref()
+                    .and_then(format_weibo_datetime)
+                    .or_else(|| p.taken_at.clone())
+                    .unwrap_or_else(|| none.to_owned()),
+            ),
+            (
+                tr("Uploaded"),
+                p.uploaded_at
+                    .as_deref()
+                    .and_then(parse_stored_datetime)
+                    .and_then(w2g_core::datetime::ArchiveTimestamp::in_local_zone)
+                    .map(|stamp| stamp.date_and_tooltip().1)
+                    .or_else(|| p.uploaded_at.clone())
+                    .unwrap_or_else(|| none.to_owned()),
+            ),
+        ]
+    };
     DescriptionList::horizontal()
         .bordered(false)
         .columns(1)
@@ -670,7 +844,17 @@ fn ledger_metadata(detail: &PhotoDetail, cx: &App) -> DescriptionList {
                             .py_0p5()
                             .pr_2()
                             .text_color(cx.theme().muted_foreground)
-                            .child(gpui::text!(id = ("loupe-metadata-label", index), label))
+                            .child(gpui::text!(
+                                id = (
+                                    if technical {
+                                        "loupe-technical-label"
+                                    } else {
+                                        "loupe-metadata-label"
+                                    },
+                                    index
+                                ),
+                                label
+                            ))
                             .into_any_element(),
                     )
                     .value(
@@ -680,7 +864,17 @@ fn ledger_metadata(detail: &PhotoDetail, cx: &App) -> DescriptionList {
                             .when(value == none, |el| {
                                 el.text_color(cx.theme().muted_foreground)
                             })
-                            .child(gpui::text!(id = ("loupe-metadata-value", index), value))
+                            .child(gpui::text!(
+                                id = (
+                                    if technical {
+                                        "loupe-technical-value"
+                                    } else {
+                                        "loupe-metadata-value"
+                                    },
+                                    index
+                                ),
+                                value
+                            ))
                             .into_any_element(),
                     )
                 }),
@@ -690,7 +884,8 @@ fn ledger_metadata(detail: &PhotoDetail, cx: &App) -> DescriptionList {
 fn ledger_copy_rows(
     detail: &PhotoDetail,
     handles: Option<&[FocusHandle; 3]>,
-    cx: &App,
+    revision: u64,
+    cx: &Context<'_, PhotosPane>,
 ) -> impl Iterator<Item = gpui::AnyElement> {
     let muted = cx.theme().muted_foreground;
     let photo = &detail.item;
@@ -705,7 +900,7 @@ fn ledger_copy_rows(
     .filter_map(move |(ix, ((label, value), selector))| {
         let value = value?.clone();
         Some(
-            Button::new(SharedString::from(format!("photos-copy-{label}")))
+            Button::new((selector, revision))
                 .small()
                 .ghost()
                 .w_full()
@@ -724,18 +919,22 @@ fn ledger_copy_rows(
                         .child(value.clone()),
                 )
                 .when(handles.is_some(), |button| {
-                    button.on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-                    })
+                    button.on_click(cx.listener(move |this, _, window, cx| {
+                        if this.loupe.action_revision == revision
+                            && this.loupe_is_active(window, cx)
+                        {
+                            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                        }
+                    }))
                 })
                 .hover_icon(IconName::Copy),
         )
     })
 }
 
-fn ledger_tail(detail: &PhotoDetail, cx: &App) -> impl Iterator<Item = Div> {
+fn ledger_error(detail: &PhotoDetail, cx: &App) -> Option<Div> {
     let photo = &detail.item;
-    let error = photo.last_error.as_ref().map(|error| {
+    photo.last_error.as_ref().map(|error| {
         div()
             .mt_1()
             .p_2()
@@ -747,27 +946,112 @@ fn ledger_tail(detail: &PhotoDetail, cx: &App) -> impl Iterator<Item = Div> {
                 "Last error (attempt {}): {}",
                 &[&photo.attempts, &error],
             ))
-    });
+    })
+}
+
+fn ledger_post(detail: &PhotoDetail, cx: &App) -> Option<Div> {
     let border = cx.theme().border;
     let muted = cx.theme().muted_foreground;
-    error
-        .into_iter()
-        .chain(detail.post_content.clone().map(move |post| {
-            div()
-                .mt_2()
-                .pt_2()
-                .border_t_1()
-                .border_color(border)
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(muted)
-                        .child(tr("Weibo post")),
-                )
-                .child(div().text_sm().whitespace_normal().child(post))
-        }))
+    detail.post_content.clone().map(move |post| {
+        div()
+            .mt_2()
+            .pt_2()
+            .border_t_1()
+            .border_color(border)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(muted)
+                    .child(tr("Weibo post")),
+            )
+            .child(div().text_sm().whitespace_normal().child(post))
+    })
+}
+
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+#[gpui::test]
+fn loupe_media_well_respects_zero_and_one_device_pixel_viewports(cx: &mut gpui::TestAppContext) {
+    use gpui::{Pixels, RenderImage, Size, size};
+    use image::{Frame, Rgba, RgbaImage};
+
+    struct Probe {
+        photo: Loupe,
+        viewport: Size<Pixels>,
+    }
+
+    impl Render for Probe {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .w(self.viewport.width)
+                    .h(self.viewport.height)
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(loupe_media_well(
+                        &self.photo,
+                        None,
+                        false,
+                        SlideFadeSample::default(),
+                        window,
+                        cx,
+                    )),
+            )
+        }
+    }
+
+    cx.update(w2g_studio_core::theme::init_kit);
+    let (probe, cx) = cx.add_window_view(|_, _| Probe {
+        photo: Loupe::default(),
+        viewport: size(px(1.), px(1.)),
+    });
+    for (width, height) in [(1, 1280), (1280, 1)] {
+        let image = Arc::new(RenderImage::new([Frame::new(RgbaImage::from_pixel(
+            width,
+            height,
+            Rgba([30, 90, 180, 255]),
+        ))]));
+        probe.update(cx, |probe, cx| {
+            probe.photo.preview = Some(Ok(image));
+            probe.photo.version += 1;
+            cx.notify();
+        });
+        for scale in [1., 1.25, 1.5, 2.] {
+            cx.simulate_scale_factor_change(scale);
+            for (w, h) in [(0., 4.), (4., 0.), (1., 4.), (4., 1.), (1., 1.)] {
+                probe.update(cx, |probe, cx| {
+                    probe.viewport = size(px(w / scale), px(h / scale));
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                cx.update(|window, app| window.draw(app).clear(app));
+                let well = cx.debug_bounds(LOUPE_WELL_SELECTOR).unwrap();
+                assert_eq!((f32::from(well.size.width) * scale).round(), w);
+                assert_eq!((f32::from(well.size.height) * scale).round(), h);
+                let image = cx.debug_bounds(LOUPE_IMAGE_SELECTOR);
+                if w == 0. || h == 0. {
+                    assert!(
+                        image.is_none(),
+                        "zero-sized axis must not paint a fake pixel"
+                    );
+                } else {
+                    let image = image.expect("a real device pixel remains visible");
+                    let edges = |bounds: gpui::Bounds<Pixels>| {
+                        [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
+                            .map(|edge| (f32::from(edge) * scale).round() as i32)
+                    };
+                    let [left, top, right, bottom] = edges(well);
+                    let [il, it, ir, ib] = edges(image);
+                    assert!(left <= il && top <= it && right >= ir && bottom >= ib);
+                    assert!(ir > il && ib > it);
+                }
+            }
+        }
+    }
 }

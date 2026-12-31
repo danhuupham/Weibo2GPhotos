@@ -874,8 +874,8 @@ fn screening_choices_form_one_control_and_edit_only_the_draft(cx: &mut TestAppCo
             "{bounds:?} outside {stage:?}"
         );
     }
-    click_album_action(cx, "profile-solo").expect("open solo portrait dropdown");
-    click_album_action(cx, "profile-choice-on").expect("enable solo portraits");
+    click_album_action(cx, "profile-solo").expect("open single-face dropdown");
+    click_album_action(cx, "profile-choice-on").expect("enable single-face filter");
     assert!(
         pane.read_with(cx, |pane, _| pane.draft.solo_only == TriBool::True
             && pane.is_dirty())

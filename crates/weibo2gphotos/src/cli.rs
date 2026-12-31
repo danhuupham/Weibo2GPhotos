@@ -99,7 +99,7 @@ pub enum Commands {
     Schedule(schedule::ScheduleArgs),
     /// Inspect or edit local config.toml without starting a job.
     Config(config::ConfigArgs),
-    /// Diagnose local portrait inference without opening a library or connecting to an account.
+    /// Diagnose local face inference without opening a library or connecting to an account.
     Inference(inference::InferenceArgs),
     /// Inspect or manage Windows run-at-login registration.
     Startup(schedule::StartupArgs),

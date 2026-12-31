@@ -143,4 +143,6 @@ mod scope_picker_tests;
 
 include!("photos/feed_anchor.inc.rs");
 
+include!("photos/fullscreen.inc.rs");
+
 mod preview_paint;

@@ -9,7 +9,7 @@ A candidate can fail a local check, a preview check or a full-size check. The
 album's perceptual hash (pHash) index then helps choose between visually similar
 photos.
 
-In the `portrait`
+In Faces only (`portrait`)
 [screening mode](configuration-and-profiles.md#screening-mode), the preview and
 original stages run the configured face and aspect-ratio checks. In
 `all_photos`, they still validate and hash supported stills but skip those
@@ -68,7 +68,7 @@ Gate identifiers and types:
 
 ### YuNet execution and thresholds
 
-- `OrtYunetDetector` reads the global [portrait inference preference](configuration-and-profiles.md#global-settings).
+- `OrtYunetDetector` reads the global [face inference preference](configuration-and-profiles.md#global-settings).
   CPU is explicit; Auto can use an eligible WebGPU hardware adapter and
   falls back to CPU when acceleration is unavailable. A saved adapter is
   identified by model and OS-reported slot/instance, not menu order. Dawn

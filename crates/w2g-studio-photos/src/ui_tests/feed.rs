@@ -1006,3 +1006,94 @@ fn active_selection_toggles_clicks_but_keyboard_can_inspect(cx: &mut TestAppCont
     assert!(pane.read_with(cx, |pane, _| pane.loupe_is_open()));
     assert_eq!(w2g_db::db_version_token(&path), version);
 }
+
+#[gpui::test]
+fn delayed_fullscreen_requests_serialize_and_reverse_the_latest_intent(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    seed_cleanup_pages(&home.path().join("state.sqlite3"), 20).unwrap();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(gpui_component::init);
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_resize(size(px(960.), px(560.)));
+    draw(cx);
+    // Simulate an enter that has been requested but not confirmed by a compositor.
+    pane.update_in(cx, |pane, window, cx| {
+        assert!(!window.is_fullscreen());
+        pane.fullscreen_epoch = 1;
+        pane.fullscreen_request = Some(GalleryFullscreenRequest {
+            pending: true,
+            desired: true,
+            id: 1,
+            unconfirmed: false,
+        });
+        pane.watch_fullscreen_confirmation(window, cx, 1);
+        pane.request_gallery_fullscreen(true, window, cx);
+        assert!(
+            !window.is_fullscreen(),
+            "duplicate enter must not toggle the platform"
+        );
+        pane.focus.focus(window, cx);
+    });
+    cx.background_executor.advance_clock(Duration::from_secs(3));
+    draw(cx);
+    assert!(pane.read_with(cx, |pane, _| pane.fullscreen_change_unconfirmed()));
+    assert!(!cx.update(|window, _| window.is_fullscreen()));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    pane.update_in(cx, |pane, window, cx| {
+        assert_eq!(
+            pane.fullscreen_request,
+            Some(GalleryFullscreenRequest {
+                pending: true,
+                desired: false,
+                id: 1,
+                unconfirmed: true
+            })
+        );
+        pane.leave_workspace(window, cx);
+        pane.enter_workspace(cx);
+        assert_eq!(
+            pane.fullscreen_request,
+            Some(GalleryFullscreenRequest {
+                pending: true,
+                desired: false,
+                id: 1,
+                unconfirmed: true
+            })
+        );
+        // The delayed platform enter must be corrected once, even after route reentry.
+        window.toggle_fullscreen();
+    });
+    draw(cx);
+    assert!(!cx.update(|window, _| window.is_fullscreen()));
+    assert!(pane.read_with(cx, |pane, _| pane.fullscreen_request.is_none()));
+
+    // A refused or delayed exit cannot cause repeated toggles. The normal
+    // chrome may return immediately, allowing navigation and window controls.
+    cx.update(|window, _| window.toggle_fullscreen());
+    draw(cx);
+    pane.update_in(cx, |pane, window, cx| {
+        crate::test_support::hold_fullscreen_exit(pane, window, cx);
+        pane.request_gallery_fullscreen(false, window, cx);
+        pane.leave_workspace(window, cx);
+        assert!(
+            window.is_fullscreen(),
+            "duplicate exit must not toggle the platform"
+        );
+        assert!(pane.waiting_to_exit_fullscreen(window));
+        assert!(!pane.immersive_gallery(window));
+    });
+    cx.background_executor.advance_clock(Duration::from_secs(3));
+    draw(cx);
+    pane.update_in(cx, |pane, window, _| {
+        assert!(
+            window.is_fullscreen(),
+            "no acknowledgement must never authorize a second toggle"
+        );
+        assert!(pane.fullscreen_change_unconfirmed());
+        window.toggle_fullscreen();
+    });
+    draw(cx);
+    assert!(!cx.update(|window, _| window.is_fullscreen()));
+    assert!(pane.read_with(cx, |pane, _| pane.fullscreen_request.is_none()));
+}

@@ -6,23 +6,39 @@ copying the full commit log.
 
 ## [Unreleased]
 
+## [0.4.0]
+
+### Added
+
+- In Photos, enter fullscreen with F11 for a larger gallery while keeping
+  search, filters and selection. Exit fullscreen or switch workspaces to
+  return to the normal window.
+- Drag across thumbnails to select a group. Actions appear only when needed,
+  and the result count stays with the filters.
+
 ### Changed
 
 - On supported portable Windows installations, **Update & restart** checks
   for a new release, verifies it, and restarts in one click. Other builds
   still offer a verified manual download.
-- In Photos, drag across thumbnails to select a group. Actions appear only
-  when needed, and the result count stays with the filters. The gallery crops
-  ultra-wide landscapes to fill their tiles and fits tall portraits without
-  further cropping. Fitted photos blend into the gallery background; open a
-  photo for its full frame.
-  The information panel no longer slides when moving between photos.
+- The Photos gallery crops ultra-wide landscapes to fill their tiles and
+  fits tall portraits without further cropping. Fitted photos blend into
+  the gallery background; open a photo for its full frame. The information
+  panel no longer slides when moving between photos.
 - The Dashboard photo status chart uses distinct colors for each status.
-- Studio notifications use consistent top-right cards with labeled dismissal;
-  higher-priority receipts appear first and queued receipts remain available.
-- Studio offers Standard (1280×720), Large (1600×900, default), and Extra Large
-  (1920×1080) window presets, fitting smaller displays without losing the saved
-  choice. Previous Compact preferences read as Standard.
+  Studio notifications use consistent cards in the top-right corner, with
+  clear dismissal controls.
+- Settings offers three 16:9 window sizes: Standard (1280 × 720), Large
+  (1600 × 900, default) and Extra Large (1920 × 1080). Windows still fit
+  smaller displays without replacing the saved size preference.
+- Studio calls its face-screening mode **Faces only**; the existing
+  `portrait` configuration and report value is unchanged.
+
+### Fixed
+
+- The photo viewer keeps the complete image within its available space,
+  retains the current photo when a gallery refresh fails, and has safer
+  fullscreen transition and exit controls.
 
 ## [0.3.1]
 

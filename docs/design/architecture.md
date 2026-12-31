@@ -15,7 +15,7 @@ the checks that enforce the workspace rules.
 SQLite behind the database API and run YuNet through ONNX Runtime.
 
 **Context.** CPU-only face detection can saturate several cores during a
-background sync. Studio and CLI share a configurable inference device for portrait screening.
+background sync. Studio and CLI share a configurable inference device for face screening.
 
 ### Runtime boundaries
 
@@ -147,7 +147,7 @@ inventories.
 | Layer | Crate | Depends on | Responsibility |
 | :--- | :--- | :--- | :--- |
 | Native leaf | [`w2g-native-time`](../../crates/w2g-native-time/Cargo.toml) | None | [Read-only Windows zone flags and biases](../../crates/w2g-native-time/src/lib.rs), guarded to one read-only WinAPI call alongside [`w2g-platform`](../../crates/w2g-platform/Cargo.toml) |
-| Native leaf | [`w2g-native-webgpu`](../../crates/w2g-native-webgpu/Cargo.toml) | None | Discover and bind the same native Dawn adapter used by portrait inference |
+| Native leaf | [`w2g-native-webgpu`](../../crates/w2g-native-webgpu/Cargo.toml) | None | Discover and bind the same native Dawn adapter used by face inference |
 | 0 | [`w2g-core`](../../crates/w2g-core/Cargo.toml) | Native leaf on Windows only | [Domain types and shared primitives](../../crates/w2g-core/src/lib.rs), configuration, credentials, pacing and shared helpers |
 | 0 | [`w2g-motion-photo`](../../crates/w2g-motion-photo/Cargo.toml) | None | Dependency-free [JPEG Motion Photo muxing](media-formats.md#live-photo-muxing) |
 | 1 | [`w2g-db`](../../crates/w2g-db/Cargo.toml) | 0 | [SQLite stores](../../crates/w2g-db/src/lib.rs), schema, queries and transactions |

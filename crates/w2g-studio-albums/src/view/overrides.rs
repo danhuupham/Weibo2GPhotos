@@ -84,7 +84,7 @@ impl OverridePickers {
         cx: &mut Context<'_, AlbumsPane>,
     ) -> Div {
         let fields = [
-            ("profile-solo", "Solo portraits only", draft.solo_only),
+            ("profile-solo", "Only one person", draft.solo_only),
             (
                 "profile-favorite",
                 "Favorite best photos",

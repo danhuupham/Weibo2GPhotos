@@ -70,6 +70,75 @@ fn metadata_config_cli_keeps_legacy_modes_in_json_toon_and_saved_toml() {
 }
 
 #[test]
+fn faces_only_keeps_the_screening_token_in_config_json_and_toon() {
+    let dir = TempDir::new().unwrap();
+    let cfg = dir.path().join("config.toml");
+    let db = dir.path().join("unused.sqlite3");
+    let run = |args: &[&str]| run_json_cli_with_paths(dir.path(), &cfg, &db, args);
+    let (code, defaults) = run(&["config", "show", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(defaults["screening"]["mode"], "portrait");
+
+    for mode in ["portrait", "all_photos"] {
+        assert_eq!(
+            run(&[
+                "config",
+                "set",
+                "--json",
+                &format!("screening.mode='{mode}'")
+            ])
+            .0,
+            0
+        );
+        let saved = w2g_core::config::load_config_doc(&cfg).unwrap();
+        assert_eq!(saved.screening.uses_face_screening(), mode == "portrait");
+        let (code, json) = run(&["config", "show", "--json"]);
+        assert_eq!(code, 0);
+        assert_eq!(json["screening"]["mode"], mode);
+        let mut toon = Vec::new();
+        assert_eq!(
+            run_with_args_io(
+                [
+                    "w2g",
+                    "--home",
+                    dir.path().to_str().unwrap(),
+                    "config",
+                    "show",
+                    "--toon",
+                ],
+                &mut toon,
+                &mut Vec::new(),
+            ),
+            0,
+        );
+        let decoded: Value =
+            toon_format::decode_strict(std::str::from_utf8(&toon).unwrap()).unwrap();
+        assert_eq!(decoded["screening"]["mode"], mode);
+        let toon_doc: w2g_core::config_profiles::ConfigDocument =
+            serde_json::from_value(decoded).unwrap();
+        let json_doc: w2g_core::config_profiles::ConfigDocument =
+            serde_json::from_value(json).unwrap();
+        assert_eq!(toon_doc, saved);
+        assert_eq!(json_doc, saved);
+    }
+
+    let before = std::fs::read(&cfg).unwrap();
+    assert_ne!(
+        run(&["config", "set", "--json", "screening.mode='faces'"]).0,
+        0
+    );
+    assert_eq!(std::fs::read(&cfg).unwrap(), before);
+    assert_eq!(
+        run(&["config", "set", "--json", "--unset", "screening.mode"]).0,
+        0
+    );
+    let (code, reset) = run(&["config", "show", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(reset["screening"]["mode"], "portrait");
+    assert!(!db.exists());
+}
+
+#[test]
 fn config_editor_round_trip() {
     let dir = TempDir::new().unwrap();
     let cfg = dir.path().join("custom.toml");

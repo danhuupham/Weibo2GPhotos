@@ -16,6 +16,18 @@ beside a fitted image blends into the gallery background. Open a photo to see
 the full frame. Studio requests a bounded preview, then a smaller full-frame
 image if needed. Only the gallery can fall back to a cropped thumbnail.
 
+**Fullscreen** (F11) uses the platform window's real fullscreen mode, with
+Photos filters, selection and gallery controls still available. The Studio rail,
+header and status bar are hidden. On the same display width, freed rail space
+makes the existing columns wider instead of adding narrower ones. The viewport
+anchor adapts to the larger display; the normal window returns on exit or when
+leaving Photos. Escape keeps dialog, drag and selection priority before
+exiting when idle. If the platform delays a fullscreen change, Studio sends
+only one toggle at a time and restores the normal chrome while exiting.
+If the platform does not confirm an exit, Studio offers an explicit Quit
+control once jobs and unsaved edits are settled; it never retries a toggle
+or quits automatically.
+
 Browsing does not run face detection or update stored face metadata. Hover or
 keyboard-focus a tile to reveal a single-line caption and its lower-right
 selection circle. A selected photo keeps its circle visible. **Highest score**

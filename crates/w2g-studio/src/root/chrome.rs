@@ -8,12 +8,13 @@ use gpui_component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::toolbar::{Toolbar, ToolbarGroup};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Collapsible, IconName, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme, Collapsible, Disableable as _, IconName, Sizable as _, h_flex};
 use std::sync::Arc;
 use w2g_studio_albums::AlbumsPane;
 use w2g_studio_core::assets::W2G_LOGO_PNG;
 use w2g_studio_core::input::{
     COMPACT_RAIL_BREAKPOINT, STUDIO_HEADER_HEIGHT_REM, STUDIO_RAIL_WIDTH, content_viewport,
+    modal_open,
 };
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::motion::{HoverIcon, HoverIconExt as _, LiveIndicator};
@@ -224,7 +225,13 @@ impl StudioRoot {
             }))
     }
 
-    fn render_toolbar(&self, compact: bool, narrow: bool, cx: &Context<'_, Self>) -> gpui::Div {
+    fn render_toolbar(
+        &self,
+        compact: bool,
+        narrow: bool,
+        fullscreen_recovery: Option<(bool, bool)>,
+        cx: &Context<'_, Self>,
+    ) -> gpui::Div {
         let app = self.dashboard.read(cx).app.as_ref();
         let library_locked = app.is_some_and(|app| app.external_lock_holder.is_some());
         let refresh_hint = if cfg!(target_os = "macos") {
@@ -302,6 +309,66 @@ impl StudioRoot {
                                 ToolbarGroup::new("studio-workspace-actions")
                                     .flex_none()
                                     .when_else(compact_actions, Styled::gap_1, Styled::gap_1p5)
+                                    .when_some(fullscreen_recovery, |group, (waiting, unconfirmed)| {
+                                        let epoch = self.workspace_epoch;
+                                        if waiting && unconfirmed {
+                                            // An unacknowledged toggle cannot safely be repeated.
+                                            // Explicit Quit uses the normal native runtime shutdown,
+                                            // never close-to-tray or an automatic forced exit.
+                                            let blocked = self.has_unsaved_form(cx) || self.runtime.tray_snapshot().any_job_active;
+                                            let reason = if blocked {
+                                                tr("Finish active work and save changes before quitting.")
+                                            } else {
+                                                tr("Fullscreen change not confirmed")
+                                            };
+                                            group.content(
+                                                Button::new("studio-quit-fullscreen-recovery")
+                                                    .ghost()
+                                                    .occlude()
+                                                    .label(tr("Quit Studio"))
+                                                    .accessibility_label(tr("Quit Studio"))
+                                                    .icon_tooltip(reason)
+                                                    .debug_selector(|| "studio-quit-fullscreen-recovery".into())
+                                                    .disabled(blocked)
+                                                    .on_click(cx.listener(move |root, _, window, cx| {
+                                                        if root.workspace_epoch == epoch
+                                                            && window.is_fullscreen()
+                                                            && !modal_open(window, cx)
+                                                            && root.photos.as_ref().is_some_and(|pane| {
+                                                                let pane = pane.read(cx);
+                                                                pane.waiting_to_exit_fullscreen(window) && pane.fullscreen_change_unconfirmed()
+                                                            })
+                                                            && !root.runtime.tray_snapshot().any_job_active
+                                                            && !root.has_unsaved_form(cx)
+                                                            && root.request_window_close(window, cx)
+                                                        {
+                                                            root.runtime.request_quit();
+                                                        }
+                                                    })),
+                                            )
+                                        } else {
+                                            let label = if waiting { tr("Waiting to exit fullscreen") } else { tr("Exit fullscreen") };
+                                            group.content(
+                                                Button::new("studio-exit-gallery-fullscreen")
+                                                    .ghost()
+                                                    .occlude()
+                                                    .accessibility_label(label)
+                                                    .icon_tooltip(label)
+                                                    .debug_selector(|| "studio-exit-gallery-fullscreen".into())
+                                                    .disabled(waiting)
+                                                    .when(!compact, |button| button.label(label))
+                                                    .icon(IconName::WindowRestore)
+                                                    .on_click(cx.listener(move |root, _, window, cx| {
+                                                        if !waiting && root.workspace_epoch == epoch && root.page != Workspace::Photos
+                                                            && window.is_fullscreen() && !modal_open(window, cx)
+                                                            && let Some(pane) = &root.photos
+                                                        {
+                                                            pane.update(cx, |pane, cx| pane.exit_gallery_fullscreen(window, cx));
+                                                        }
+                                                    })),
+                                            )
+                                        }
+                                    })
                                     .content(
                                         Button::new("studio-theme")
                                             .ghost()
@@ -477,8 +544,29 @@ impl Render for StudioRoot {
                 .as_ref()
                 .is_some_and(|pane| pane.read(cx).dialog_is_open());
         let width = content_viewport(window).width;
+        // Native fullscreen in Photos is a focused gallery, not another size preset.
+        let immersive = page == Workspace::Photos
+            && self
+                .photos
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).immersive_gallery(window));
+        // If a compositor is still exiting after route navigation, the normal
+        // shell stays usable. A pending native toggle must not be sent again.
+        let fullscreen_recovery = if !immersive && window.is_fullscreen() {
+            self.photos.as_ref().map(|pane| {
+                let pane = pane.read(cx);
+                (
+                    pane.waiting_to_exit_fullscreen(window),
+                    pane.fullscreen_change_unconfirmed(),
+                )
+            })
+        } else {
+            None
+        };
         let compact = width < px(COMPACT_RAIL_BREAKPOINT);
-        let rail_width = if compact {
+        let rail_width = if immersive {
+            px(0.)
+        } else if compact {
             gpui_component::sidebar::COLLAPSED_WIDTH
         } else {
             px(STUDIO_RAIL_WIDTH)
@@ -486,24 +574,27 @@ impl Render for StudioRoot {
         let workspace_width = width - rail_width;
         // An expanded rail can still leave the Albums tabs short of space at 18px.
         let compact_toolbar = compact || workspace_width < window.rem_size() * 61.;
-        let logo = self.scaled_logo(window, cx);
         let blocked = dialog_open || shell_overlay_open;
-        let rail = self
-            .render_rail_shell(logo, compact, blocked, window, cx)
-            .w(rail_width);
-        let status = self.dashboard.read(cx).status_bar(
-            workspace_width,
-            blocked,
-            window,
-            cx.listener(|root, _, window, cx| {
-                root.navigate(
-                    StudioRoute::Settings(SettingsSection::Connections),
-                    window,
-                    cx,
-                );
-            }),
-            cx,
-        );
+        let rail = (!immersive).then(|| {
+            let logo = self.scaled_logo(window, cx);
+            self.render_rail_shell(logo, compact, blocked, window, cx)
+                .w(rail_width)
+        });
+        let status = (!immersive).then(|| {
+            self.dashboard.read(cx).status_bar(
+                workspace_width,
+                blocked,
+                window,
+                cx.listener(|root, _, window, cx| {
+                    root.navigate(
+                        StudioRoute::Settings(SettingsSection::Connections),
+                        window,
+                        cx,
+                    );
+                }),
+                cx,
+            )
+        });
         div()
             .id("studio")
             .debug_selector(|| "studio-frame".into())
@@ -575,33 +666,33 @@ impl Render for StudioRoot {
                     )
             })
             .child(
-                div().flex().flex_1().min_h_0().child(rail).child(
+                div().flex().flex_1().min_h_0().children(rail).child(
                     div()
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(
-                            self.render_toolbar(compact_toolbar, workspace_width < window.rem_size() * 45., cx).when(
+                        .when(!immersive, |workspace| workspace.child(
+                            self.render_toolbar(compact_toolbar, workspace_width < window.rem_size() * 45., fullscreen_recovery, cx).when(
                                 blocked,
                                 |toolbar| {
                                     toolbar.child(loupe_input_shield("studio-loupe-toolbar-shield"))
                                 },
                             ),
-                        )
+                        ))
                         .when(self.style_failed, |workspace| workspace.child(
                             div().px_5().text_color(cx.theme().warning).child(tr("Appearance could not be saved. Changes apply only to this session."))
                         ))
                         .children(self.render_workspace(window, cx))
-                        .child(
+                        .when_some(status, |workspace, status| workspace.child(
                             div()
                                 .relative()
                                 .flex_none()
                                 .debug_selector(|| "studio-status-bar".into())
                                 .child(status)
                                 .when(blocked, |bar| bar.child(loupe_input_shield("studio-status-shield"))),
-                        ),
+                        )),
                 ),
             )
             .child(motion::theme_crossfade_veil(rail_width, window, cx))

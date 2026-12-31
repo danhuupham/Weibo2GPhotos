@@ -228,9 +228,11 @@ section, or create the section if it is missing:
 mode = "all_photos"
 ```
 
-`all_photos` skips face and aspect-ratio screening and does not load YuNet or
-automatically favorite photos. `portrait` retains the existing screening rules.
-Omitting `mode` also retains portrait behavior; a copy of
+**All photos** (`all_photos`) skips face and aspect-ratio screening and does
+not load YuNet or automatically favorite photos. **Faces only** uses the
+configured face filters and optional aspect-ratio filter. Its persisted value
+remains `portrait` in TOML, JSON and TOON for compatibility. Omitting
+`mode` selects Faces only; a copy of
 [`config.example.toml`](../config.example.toml) explicitly selects `all_photos`.
 
 This applies to CLI, Studio, scheduled and Watch-triggered sync. It does not
@@ -265,9 +267,9 @@ is in scope.
 
 Keep your `config.toml` and [state database](../README.md#keep-your-library-safe).
 Existing titles, source order and valid Google Photos IDs are retained. Leave
-the mode keys unset, or choose `portrait` screening and `curate` metadata
-explicitly, to keep the existing curation behavior. Nothing requires changing
-how you name albums.
+the mode keys unset, or choose Faces only (`portrait`) screening and Weibo
+metadata (`curate`) explicitly, to keep the existing curation behavior. Nothing
+requires changing how you name albums.
 
 One safety default changes: ordinary sync will not move displaced duplicates to
 Trash without an explicit setting. Older queued moves stay pending.

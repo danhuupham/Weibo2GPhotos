@@ -65,10 +65,10 @@ impl SectionExt for Section {
                  theo dõi bảng tin phút lưu lịch"
             }
             Self::Library(ConfigGroup::Performance) => {
-                "runtime inference_device WebGPU GPU CPU YuNet portrait screening thiết bị nhận diện khuôn mặt discovery download_ceiling upload_ceiling cpu_threads ready_pool_mb wall_page_delay feed_discovery feed_group_id tải lên tải xuống bộ nhớ bảng tin"
+                "runtime inference_device WebGPU GPU CPU YuNet face screening portrait device thiết bị nhận diện khuôn mặt discovery download_ceiling upload_ceiling cpu_threads ready_pool_mb wall_page_delay feed_discovery feed_group_id tải lên tải xuống bộ nhớ bảng tin"
             }
             Self::Library(ConfigGroup::Photos) => {
-                "screening mode portrait all_photos face_confidence_threshold min_face_ratio solo_only multi_face_confidence_threshold enable_aspect_ratio_filter aspect_ratios favorites best_photos min_score metadata preserve curate lọc ảnh chân dung tỷ lệ yêu thích chú thích"
+                "screening mode faces only có khuôn mặt portrait all_photos face_confidence_threshold min_face_ratio solo_only multi_face_confidence_threshold enable_aspect_ratio_filter aspect_ratios favorites best_photos min_score metadata preserve curate lọc ảnh chân dung tỷ lệ yêu thích chú thích"
             }
             Self::Library(ConfigGroup::Duplicates) => {
                 "phash same_uid_threshold cross_uid_threshold same_uid_overrides safety trash_displaced_duplicates chống trùng ngưỡng an toàn"

@@ -848,7 +848,7 @@ mod screening_mode_tests {
                 .is_none()
         );
         assert!(!settings.yunet_model_path.exists());
-        settings.screening.mode = ScreeningMode::Portrait;
+        settings.screening.mode = ScreeningMode::Faces;
         assert!(matches!(
             resolve_face_filter(&settings, None, fail_if_called),
             Err(SyncError::FaceFilter(FaceFilterError::DownloadFailed(_)))
