@@ -12,7 +12,8 @@ git config user.email 'fixture@example.invalid'
 git config core.fileMode true
 mkdir -p docs/design .github/workflows
 echo original >docs/design/example.md
-echo 'Tool runs all subcommands directly (`sync`).' >README.md
+echo '[CLI](docs/cli-and-automation.md)' >README.md
+echo 'Tool runs all subcommands directly (`sync`).' >docs/cli-and-automation.md
 echo original >example.rs
 echo original >.github/workflows/example.yml
 git add .
@@ -79,13 +80,31 @@ echo 'More narrative documentation.' >>README.md
 readme=$(commit_fixture readme)
 assert_classification docs pull_request "$base" "$readme" 'README prose edit'
 
-echo 'Tool runs all subcommands directly (`sync`, `watch`).' >README.md
-commands=$(commit_fixture commands)
-assert_classification full pull_request "$base" "$commands" 'README command list edit'
+echo 'Guide link removed' >README.md
+missing_link=$(commit_fixture missing-link)
+assert_classification cli pull_request "$base" "$missing_link" 'README CLI link removed'
 
-echo 'No command list' >README.md
-missing_commands=$(commit_fixture missing-commands)
-assert_classification full pull_request "$base" "$missing_commands" 'README command list missing'
+for path in docs/cli-and-automation.md docs/reference/gphotos-rpc.md docs/agent-integration.md \
+  crates/weibo2gphotos/src/cli/weibo.rs crates/weibo2gphotos/tests/it/maintenance_cli.rs; do
+  git checkout -q --detach "$base"
+  mkdir -p "$(dirname -- "$path")"
+  echo changed >"$path"
+  change=$(commit_fixture cli)
+  assert_classification cli pull_request "$base" "$change" "CLI/test contract: $path"
+done
+mkdir -p crates/w2g-studio/src
+echo changed >crates/w2g-studio/src/window.rs
+mixed_ui=$(commit_fixture ui)
+assert_classification rust pull_request "$base" "$mixed_ui" 'CLI plus native source'
+
+for path in Cargo.toml Cargo.lock crates/weibo2gphotos/build.rs crates/w2g-media/src/yunet.rs \
+  crates/w2g-native-webgpu/src/native.rs crates/w2g-platform/src/system_directml.rs; do
+  git checkout -q --detach "$base"
+  mkdir -p "$(dirname -- "$path")"
+  echo changed >"$path"
+  change=$(commit_fixture distributions)
+  assert_classification full pull_request "$base" "$change" "runtime/build contract: $path"
+done
 
 git checkout -q --detach "$base"
 git mv docs/design/example.md docs/design/renamed.md
@@ -151,5 +170,25 @@ git checkout -q --detach "$guides"
 git update-index --add --cacheinfo "120000,$link,.agents/skills/dev/references/link.md"
 git commit -qm guide-link
 assert_classification full pull_request "$guides" "$(git rev-parse HEAD)" 'owned guide symlink'
+
+# Verify the real final check: a missing, skipped, cancelled or failed required
+# job must never turn green merely because the aggregate itself was scheduled.
+gate="${classifier%/*}/require-ci-results.sh"
+export EVENT_NAME=pull_request CLASSIFIER_RESULT=success DOCS_ONLY=false NATIVE=false DISTRIBUTIONS=false
+export WINDOWS_RESULT=success WINDOWS_DIST_RESULT=success LINUX_RESULT=success STUDIO_RESULT=skipped LINUX_DIST_RESULT=skipped
+bash "$gate" # CLI-only PR
+for failed in CLASSIFIER_RESULT WINDOWS_RESULT WINDOWS_DIST_RESULT LINUX_RESULT; do
+  for result in skipped cancelled failure ''; do
+    if env "$failed=$result" bash "$gate"; then echo "Accepted $failed=$result" >&2; exit 1; fi
+  done
+done
+for setting in DOCS_ONLY NATIVE DISTRIBUTIONS; do
+  if env "$setting=" bash "$gate"; then echo "Accepted missing $setting" >&2; exit 1; fi
+done
+if NATIVE=true bash "$gate"; then echo 'Accepted skipped native job' >&2; exit 1; fi
+if DISTRIBUTIONS=true bash "$gate"; then echo 'Accepted skipped packaging' >&2; exit 1; fi
+NATIVE=true STUDIO_RESULT=success DISTRIBUTIONS=true LINUX_DIST_RESULT=success bash "$gate"
+DOCS_ONLY=true WINDOWS_RESULT=skipped WINDOWS_DIST_RESULT=skipped LINUX_RESULT=skipped bash "$gate"
+EVENT_NAME=push DISTRIBUTIONS=true LINUX_DIST_RESULT=success WINDOWS_RESULT=skipped bash "$gate"
 
 echo 'CI classifier fixtures passed'

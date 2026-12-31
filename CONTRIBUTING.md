@@ -99,8 +99,13 @@ feature set stable. Keep test data and paths relative to the active checkout.
 
 ### Hosted checks
 
-Docs-only pull requests can use the fast CI path; other changes exercise
-the native and headless builds. The
+PRs first scan full Git history. Prose runs the documentation and fixture gate;
+CLI-only changes run Windows and Linux checks without the native Studio journeys.
+Studio and shared Rust changes add the UI checks. Packaging, toolchain and
+unclassified changes use the full path. The
+[manual distribution snapshot](.github/workflows/snapshot.yml) on `main`
+builds all four packages and requires X11, Wayland and both native Windows
+checks before acceptance. The
 [PR Artifacts publisher](.github/workflows/pr-artifacts.yml) provides
 `ci-report` for matching open pull requests. Check its commit before relying
 on the results.
