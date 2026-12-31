@@ -9,6 +9,7 @@ source_guard() {
   git merge-base --is-ancestor "$commit" refs/remotes/origin/main
   case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
     workflow_dispatch:refs/heads/main) ;;
+    push:refs/heads/main) test "$EVENT_DELETED" = false ;;
     push:refs/tags/v*)
       test "$EVENT_DELETED" = false
       test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$commit"
@@ -30,8 +31,17 @@ accept() {
   ' <<< "$RESULTS" >/dev/null
 }
 
+accept_main() {
+  jq -e '
+    keys == ["scope", "snapshot"] and .scope.result == "success"
+    and ((.scope.outputs.full == "true" and .snapshot.result == "success")
+         or (.scope.outputs.full == "false" and .snapshot.result == "skipped"))
+  ' <<< "$RESULTS" >/dev/null
+}
+
 case "${1:-}" in
   source) source_guard ;;
   acceptance) accept ;;
-  *) echo 'Usage: snapshot-guard.sh source|acceptance' >&2; exit 2 ;;
+  main-acceptance) accept_main ;;
+  *) echo 'Usage: snapshot-guard.sh source|acceptance|main-acceptance' >&2; exit 2 ;;
 esac

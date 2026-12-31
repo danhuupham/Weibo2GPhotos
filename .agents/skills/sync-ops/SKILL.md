@@ -51,21 +51,21 @@ if (Test-Path target/release/weibo2gphotos.exe) { ./target/release/weibo2gphotos
 
 ### Cold-starting Desktop Studio in the background (Windows)
 
-Launch the
-[windowless Studio launcher](../../../docs/design/operations.md#window-tray-and-job-lanes)
+Launch the [modern Studio host](../../../docs/design/operations.md#window-tray-and-job-lanes)
 in the user's interactive Windows session. Avoid isolated sessions or shells
-that terminate child processes on exit. Leave the internal `--gui-host` flag to
-the launcher.
+that terminate child processes on exit. Set `$appHome` to the explicitly
+intended library path, not an incidental working directory.
 
 ```powershell
-Start-Process -FilePath (Join-Path $PWD 'target/release/weibo2gphotos-studio.exe') `
-  -ArgumentList "--home `"$PWD`" --minimized" `
+Start-Process -FilePath (Join-Path $PWD 'target/release/weibo2gphotos.exe') `
+  -ArgumentList "--home `"$appHome`" app --minimized" `
   -WorkingDirectory "$PWD"
 ```
 
-Use the intended application home. Omit `--minimized` for a visible window. Once
-Studio is ready, send `sync --background` with the requested scope only if the
-user asked to start a sync.
+Only the compatibility ZIP uses the separate `weibo2gphotos-studio.exe`
+launcher. Leave the internal `--gui-host` flag to that launcher. Omit
+`--minimized` for a visible window. Once Studio is ready, send `sync --background`
+with the requested scope only if the user asked to start a sync.
 
 ### Scope a sync
 

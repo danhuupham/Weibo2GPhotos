@@ -5,12 +5,17 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
+    inputs:
+      snapshot:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: fast-ci-${{ github.event_name }}-${{ github.ref }}
+  # A snapshot has its own acceptance evidence, independent of ordinary main CI.
+  group: fast-ci-${{ inputs.snapshot && github.run_id || github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -22,6 +27,8 @@ jobs:
       headless: ${{ steps.scope.outputs.headless }}
       studio: ${{ steps.scope.outputs.studio }}
       windows: ${{ steps.scope.outputs.windows }}
+      windows_gpu: ${{ steps.scope.outputs.windows_gpu }}
+      windows_updater: ${{ steps.scope.outputs.windows_updater }}
     steps:
       - name: Checkout Git history for the diff
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -185,24 +192,21 @@ jobs:
           shared-key: hosted-studio-demo
           cache-bin: false
       - *model
-      - name: Run workspace tests on Windows, including native backend and demo tests
-        run: cargo test --locked --workspace --features w2g-desktop/demo,w2g-desktop/test-support
+      - name: Check Windows workspace targets including Studio UI and DirectML integration tests
+        run: cargo check --locked --workspace --all-targets --features weibo2gphotos/gpui-ui-test,weibo2gphotos/studio-demo,weibo2gphotos/system-directml
+      - name: Check the independent modern WebGPU host profile
+        run: cargo check --locked -p weibo2gphotos -p w2g-media -p w2g-native-webgpu -p w2g-sync --all-targets --features weibo2gphotos/gpui-studio,weibo2gphotos/native-webgpu
+      - name: Exercise focused native platform and desktop safety tests
+        run: cargo test --locked -p w2g-core -p w2g-platform -p w2g-desktop --features w2g-desktop/demo,w2g-desktop/test-support --lib --tests
       - name: Test native system DirectML detection
+        if: needs.secrets.outputs.windows_gpu == 'true'
         run: cargo test --locked -p w2g-platform --features system-directml --lib system_directml::tests
       - name: Run the system DirectML synthetic portrait integration test
+        if: needs.secrets.outputs.windows_gpu == 'true'
         run: cargo test --locked -p weibo2gphotos --features system-directml --test windows_system_directml test_yunet_ort_synthetic_face_offline -- --nocapture
-      - name: Exercise Windows-only GPUI cases with the Studio feature suite
-        if: needs.secrets.outputs.studio == 'true'
-        run: python -I -B .github/scripts/dev-check.py studio --all
-      - name: Compile and link the Windows host with its shipping features
-        run: cargo build --locked -p weibo2gphotos --features gpui-studio,native-webgpu --bins
       - name: Test hosted updater case selection
+        if: needs.secrets.outputs.windows_updater == 'true'
         run: cargo test --locked -p w2g-desktop --example windows-update-fixture
-      - name: Build synthetic Windows updater fixture and control
-        run: cargo build --locked -p w2g-desktop --example windows-update-fixture --example windows-update-local-shell-control
-      - name: Exercise native handoff safety against disposable installations
-        timeout-minutes: 15
-        run: .\target\debug\examples\windows-update-fixture.exe --hosted-safety-controls
 
   fast:
     name: Fast CI

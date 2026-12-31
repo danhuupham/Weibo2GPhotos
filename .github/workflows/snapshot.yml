@@ -37,6 +37,8 @@ jobs:
   ci:
     needs: source
     uses: ./.github/workflows/ci.yml
+    with:
+      snapshot: true
   wayland:
     needs: source
     uses: ./.github/workflows/native-wayland-experimental.yml

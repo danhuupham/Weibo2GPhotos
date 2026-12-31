@@ -86,11 +86,13 @@ program's `--version` there before starting.
 
 ### Use a CI snapshot
 
-Regular PR and main checks do not build downloads. For a pre-release build,
-maintainers can dispatch [Distribution snapshot](../.github/workflows/snapshot.yml)
-on `main`. Sign in to GitHub and open a successful
-[snapshot run on main](https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/snapshot.yml?query=branch%3Amain).
-Wait for **Accept main distribution snapshot** before downloading its artifacts.
+PR checks do not build downloads. [Main validation](../.github/workflows/main-snapshot.yml)
+automatically builds snapshots after code and build-input changes. Maintainers
+can also dispatch [Distribution snapshot](../.github/workflows/snapshot.yml)
+on `main` for diagnostics. Open a successful
+[main validation run](https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/main-snapshot.yml)
+and require **Accept main distribution snapshot** (inside `snapshot`) before
+downloading its artifacts. A docs-only main run has no new packages.
 For modern Windows, download the **Actions artifact**
 `weibo2gphotos-windows-x86_64`. Unzip the **outer Actions download** to a new
 empty folder, then open PowerShell **in that folder**. Unlike the stable
@@ -173,6 +175,36 @@ Then:
    resume jobs. Keeping an old binary is not a database downgrade strategy:
    newer versions can migrate the schema.
 
+### Windows update and restart acceptance (developers)
+
+The [native Windows preflight](../.github/workflows/windows-desktop-preflight.yml)
+runs the six native updater safety cases and the independent, fresh local
+Shell activation control using `--hosted-safety-controls`. Real file
+restoration tests after a simulated prelaunch refusal also run in the Windows
+unit tests. Hosted success does not establish activation of Internet-marked
+executables: the runner cannot reliably complete ordinary Windows security
+decisions.
+
+For changes to the in-place updater, handoff or applicable packaging, also
+run the full acceptance fixture from an isolated checkout on a normal,
+non-elevated interactive Windows x64 session on NTFS:
+
+```powershell
+cargo build --locked -p w2g-desktop --example windows-update-fixture --example windows-update-local-shell-control
+.\target\debug\examples\windows-update-fixture.exe
+```
+
+The no-argument invocation requires all nine cases, including actual marked
+loader refusal, early exit and successful restart, plus the independent local
+Shell control. It creates disposable synthetic EXEs and app homes under TEMP;
+never substitute an installed Studio binary or a personal library. Only the
+operator may make normal Windows security decisions. Do not alter protections,
+remove Internet-zone marks or bypass security prompts. Record the reviewed
+source commit, Windows build, exit code and all case results (including the
+distinct old/new PID receipt for a successful restart) in the PR before merge.
+A refusal or timeout in the successful-restart case fails acceptance.
+
+
 ## Publish a stable version (maintainers)
 
 Windows CI jobs, including the native desktop preflight and minimized check, use
@@ -189,22 +221,22 @@ Do not include internal-only commit noise or claim a publish date in advance.
 Bump `workspace.package.version`, refresh the lockfile and merge normally.
 Push a stable `vMAJOR.MINOR.PATCH` tag at the intended commit on `main`.
 That is sufficient: the tag workflow checks the version, changelog and main
-ancestry, then runs the full Windows/Linux test, native smoke, package and
-Extended CodeQL checks **before** publishing. CodeQL scans Rust, C/C++ and
+ancestry, then requires the full Windows/Linux test, native smoke, package and
+Extended CodeQL evidence **before** publishing. CodeQL scans Rust, C/C++ and
 GitHub Actions on the actual release tag or exact main preflight. A separate
 weekly scan of main does not replace release evidence.
 A failed scan or High/Critical security finding blocks publication. A green scan
 is not proof that CodeQL modeled all source files or found every vulnerability.
 
-If the latest manual main snapshot for the **same commit** is already green,
-the tag workflow reuses that run; it never rebuilds approved artifacts or
-substitutes an ordinary CI/PR run. An in-progress or failed matching preflight
-blocks publication rather than launching a duplicate. All four distributions'
+The tag workflow reuses a completed, accepted automatic or manual snapshot
+for the **same main commit** only if all four release artifact carriers are
+present and unexpired. A successful docs-only wrapper, ordinary CI/PR run,
+unfinished, cancelled, failed or expired snapshot is not release evidence;
+the tag automatically runs the complete matrix instead. All four distributions'
 embedded versions, commit, changelog and checksums are verified. For modern Windows it
 publishes only the verified archive's EXE and that EXE's SHA-256 checksum,
 not the carrier ZIP. The matching changelog section becomes the release notes;
 there is no rebuild or publication of PR artifacts. A rerun never overwrites a release or draft with different notes or
 assets.
-If a matching manual snapshot is still running, rerun the tag workflow after
-the snapshot succeeds. Do not rely on a preflight with expired artifacts. Repository owners should restrict
-creation and updates of release tags to their release maintainers.
+No manual preflight is required. Repository owners should restrict creation
+and updates of release tags to their release maintainers.

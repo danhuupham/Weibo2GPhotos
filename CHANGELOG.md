@@ -18,6 +18,11 @@ copying the full commit log.
   photo for its full frame.
   The information panel no longer slides when moving between photos.
 - The Dashboard photo status chart uses distinct colors for each status.
+- Studio notifications use consistent top-right cards with labeled dismissal;
+  higher-priority receipts appear first and queued receipts remain available.
+- Studio offers Standard (1280×720), Large (1600×900, default), and Extra Large
+  (1920×1080) window presets, fitting smaller displays without losing the saved
+  choice. Previous Compact preferences read as Standard.
 
 ## [0.3.1]
 

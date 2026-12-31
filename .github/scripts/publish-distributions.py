@@ -1,5 +1,6 @@
 """Promote verified packages from one trusted main run; never execute a build or extract an archive tree."""
 
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -155,29 +156,84 @@ def gh(*args):
     return subprocess.check_output(["gh", *args], text=True).strip()
 
 
-def find_snapshot(commit):
-    """Reuse only the latest explicit main preflight for this exact source, never PR artifacts."""
-    if not re.fullmatch("[0-9a-f]{40}", commit):
+def latest_main_run(commit, workflow, event):
+    """Look up only a trusted workflow on the exact first-party main commit."""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Invalid snapshot commit")
     repo = os.environ["GITHUB_REPOSITORY"]
     response = json.loads(gh(
-        "api", "--method", "GET", f"repos/{repo}/actions/workflows/snapshot.yml/runs",
-        "-f", "branch=main", "-f", "event=workflow_dispatch", "-f", f"head_sha={commit}", "-F", "per_page=1",
+        "api", "--method", "GET", f"repos/{repo}/actions/workflows/{workflow}/runs",
+        "-f", "branch=main", "-f", f"event={event}", "-f", f"head_sha={commit}", "-F", "per_page=1",
     ))
     runs = response["workflow_runs"]
-    if not isinstance(runs, list):
+    if not isinstance(runs, list) or len(runs) > 1:
         raise ValueError("Invalid snapshot response")
     if not runs:
-        return ""  # Normal tag-only path: run the full candidate once inside this release.
+        return None
     [run] = runs
     rid = run["id"]
-    if (run["path"] != ".github/workflows/snapshot.yml" or run["event"] != "workflow_dispatch"
+    if (run["path"] != f".github/workflows/{workflow}" or run["event"] != event
             or run["head_repository"]["full_name"] != repo or run["head_branch"] != "main"
             or run["head_sha"] != commit or type(rid) is not int or rid <= 0):
         raise ValueError("Refusing snapshot with unverified provenance")
-    if run["status"] != "completed" or run["conclusion"] != "success":
-        raise ValueError(f"Snapshot {rid} is unfinished or failed. Resolve it, then rerun the tag workflow.")
-    return str(rid)
+    return run
+
+
+def successful(run):
+    return run is not None and run["status"] == "completed" and run["conclusion"] == "success"
+
+
+def accepted_job(run, name):
+    repo = os.environ["GITHUB_REPOSITORY"]
+    jobs = json.loads(gh("api", "--method", "GET", f"repos/{repo}/actions/runs/{run['id']}/jobs",
+                         "-f", "filter=latest", "-F", "per_page=100"))["jobs"]
+    matches = [job for job in jobs if job["name"] == name]
+    return (len(matches) == 1 and successful(matches[0]) and matches[0]["run_id"] == run["id"]
+            and matches[0]["head_sha"] == run["head_sha"])
+
+
+def main_covered(commit):
+    """A docs-only push may inherit completed validation, never cancel it away."""
+    run = latest_main_run(commit, "main-snapshot.yml", "push")
+    return successful(run) and accepted_job(run, "Accept main validation")
+
+
+def artifacts_available(run):
+    repo = os.environ["GITHUB_REPOSITORY"]
+    artifacts = json.loads(gh("api", "--method", "GET", f"repos/{repo}/actions/runs/{run['id']}/artifacts",
+                              "-F", "per_page=100"))["artifacts"]
+    now = datetime.now(timezone.utc)
+    for name in PACKAGES:
+        matches = [item for item in artifacts if item["name"] == name]
+        if len(matches) != 1:
+            return False
+        [item] = matches
+        source = item["workflow_run"]
+        if (item["expired"] is not False or item["size_in_bytes"] <= 0
+                or datetime.fromisoformat(item["expires_at"]) <= now
+                or source["id"] != run["id"] or source["head_sha"] != run["head_sha"]
+                or source["head_branch"] != "main"):
+            return False
+    return True
+
+
+def find_snapshot(commit):
+    """Reuse a complete, accepted main snapshot, otherwise build on the tag."""
+    for workflow, event, acceptance in (
+        ("snapshot.yml", "workflow_dispatch", "Accept main distribution snapshot"),
+        ("main-snapshot.yml", "push", "snapshot / Accept main distribution snapshot"),
+    ):
+        run = latest_main_run(commit, workflow, event)
+        # Pending, failed, cancelled or expired preflights are not release
+        # evidence. The tag workflow automatically runs its own full matrix.
+        if not successful(run):
+            continue
+        if event == "push" and not accepted_job(run, "Accept main validation"):
+            continue
+        # A green docs-only wrapper does not produce a distribution snapshot.
+        if accepted_job(run, acceptance) and artifacts_available(run):
+            return str(run["id"])
+    return ""
 
 
 def publish(directory, tag, commit, run, *, source=ROOT):
@@ -227,8 +283,10 @@ if __name__ == "__main__":
         release_metadata(ROOT, os.environ["GITHUB_REF_NAME"])
     elif len(sys.argv) == 3 and sys.argv[1] == "--find-snapshot":
         print(find_snapshot(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--main-covered":
+        print(str(main_covered(sys.argv[2])).lower())
     elif not sys.argv[1:]:
         with tempfile.TemporaryDirectory() as temporary:
             publish(Path(temporary), os.environ["GITHUB_REF_NAME"], os.environ["SOURCE_COMMIT"], os.environ["SOURCE_RUN"])
     else:
-        raise SystemExit("Usage: publish-distributions.py [--validate-notes | --find-snapshot COMMIT]")
+        raise SystemExit("Usage: publish-distributions.py [--validate-notes | --find-snapshot COMMIT | --main-covered COMMIT]")

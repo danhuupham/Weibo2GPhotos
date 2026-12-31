@@ -99,26 +99,99 @@ class PromotionTest(unittest.TestCase):
         with patch.object(promote, "gh", self.gh):
             promote.publish(self.root, TAG, COMMIT, RUN, source=self.source)
 
-    def test_tag_builds_only_without_a_matching_snapshot(self):
-        run = {"id": 17, "head_repository": {"full_name": REPO}, "path": ".github/workflows/snapshot.yml",
-               "head_sha": COMMIT, "head_branch": "main", "event": "workflow_dispatch",
-               "status": "completed", "conclusion": "success"}
-        with patch.object(promote, "gh") as api:
-            api.return_value = json.dumps({"workflow_runs": []})
-            self.assertEqual(promote.find_snapshot(COMMIT), "")
-            api.assert_called_once_with(
-                "api", "--method", "GET", f"repos/{REPO}/actions/workflows/snapshot.yml/runs",
-                "-f", "branch=main", "-f", "event=workflow_dispatch", "-f", f"head_sha={COMMIT}", "-F", "per_page=1",
-            )
-            api.return_value = json.dumps({"workflow_runs": [run]})
+    def test_only_exact_accepted_main_snapshots_with_live_artifacts_are_reusable(self):
+        manual = {"id": 17, "head_repository": {"full_name": REPO}, "path": ".github/workflows/snapshot.yml",
+                  "head_sha": COMMIT, "head_branch": "main", "event": "workflow_dispatch",
+                  "status": "completed", "conclusion": "success"}
+        automatic = manual | {"id": 18, "path": ".github/workflows/main-snapshot.yml", "event": "push"}
+        run_data = {"snapshot.yml": [manual], "main-snapshot.yml": [automatic]}
+
+        def job(run, name):
+            return {"name": name, "status": "completed", "conclusion": "success",
+                    "run_id": run["id"], "head_sha": COMMIT}
+
+        def artifacts(run):
+            return [{"name": name, "expired": False, "expires_at": "2999-01-01T00:00:00Z", "size_in_bytes": 100,
+                     "workflow_run": {"id": run["id"], "head_sha": COMMIT, "head_branch": "main"}}
+                    for name in promote.PACKAGES]
+
+        manual_acceptance = job(manual, "Accept main distribution snapshot")
+        automatic_acceptance = job(automatic, "snapshot / Accept main distribution snapshot")
+        wrapper_acceptance = job(automatic, "Accept main validation")
+        jobs = {17: [manual_acceptance], 18: [wrapper_acceptance, automatic_acceptance]}
+        carriers = {17: artifacts(manual), 18: artifacts(automatic)}
+
+        def api(*args):
+            self.assertEqual(args[:3], ("api", "--method", "GET"))
+            route = args[3]
+            if route.endswith("/runs"):
+                workflow = route.split("/")[-2]
+                event = "workflow_dispatch" if workflow == "snapshot.yml" else "push"
+                self.assertEqual(args[4:], ("-f", "branch=main", "-f", f"event={event}", "-f", f"head_sha={COMMIT}", "-F", "per_page=1"))
+                return json.dumps({"workflow_runs": run_data[workflow]})
+            rid = int(route.split("/")[-2])
+            if route.endswith("/jobs"):
+                self.assertEqual(args[4:], ("-f", "filter=latest", "-F", "per_page=100"))
+                return json.dumps({"jobs": jobs[rid]})
+            self.assertTrue(route.endswith("/artifacts"))
+            self.assertEqual(args[4:], ("-F", "per_page=100"))
+            return json.dumps({"artifacts": carriers[rid]})
+
+        with patch.object(promote, "gh", side_effect=api):
             self.assertEqual(promote.find_snapshot(COMMIT), "17")
+            self.assertTrue(promote.main_covered(COMMIT))
             for field, wrong in (("path", ".github/workflows/ci.yml"), ("head_repository", {"full_name": "fork/r"}),
-                                 ("head_branch", "feature"), ("event", "pull_request"), ("head_sha", "b" * 40),
-                                 ("id", False), ("status", "in_progress"), ("conclusion", "failure"),
-                                 ("conclusion", "skipped"), ("conclusion", "cancelled")):
-                api.return_value = json.dumps({"workflow_runs": [run | {field: wrong}]})
+                                 ("head_branch", "feature"), ("event", "pull_request"), ("head_sha", "b" * 40), ("id", False)):
+                run_data["snapshot.yml"] = [manual | {field: wrong}]
                 with self.subTest(field=field, wrong=wrong), self.assertRaises(ValueError):
                     promote.find_snapshot(COMMIT)
+            # An unfinished/failed/cancelled manual preflight cannot block a
+            # valid automatic snapshot or the tag's own complete candidate.
+            for patch_run in ({"status": "in_progress"}, {"conclusion": "failure"}, {"conclusion": "cancelled"}):
+                run_data["snapshot.yml"] = [manual | patch_run]
+                self.assertEqual(promote.find_snapshot(COMMIT), "18")
+                run_data["main-snapshot.yml"] = [automatic | patch_run]
+                self.assertFalse(promote.main_covered(COMMIT))
+                self.assertEqual(promote.find_snapshot(COMMIT), "")
+                run_data["main-snapshot.yml"] = [automatic]
+            run_data["snapshot.yml"] = []
+            self.assertEqual(promote.find_snapshot(COMMIT), "18")
+            # A successful docs-only wrapper proves coverage carry-forward,
+            # but cannot supply release packages for its distinct commit.
+            jobs[18] = [wrapper_acceptance]
+            self.assertTrue(promote.main_covered(COMMIT))
+            self.assertEqual(promote.find_snapshot(COMMIT), "")
+            for invalid in ([], [wrapper_acceptance | {"conclusion": "failure"}],
+                            [wrapper_acceptance | {"head_sha": "b" * 40}],
+                            [wrapper_acceptance, wrapper_acceptance]):
+                jobs[18] = invalid + [automatic_acceptance]
+                self.assertFalse(promote.main_covered(COMMIT))
+                self.assertEqual(promote.find_snapshot(COMMIT), "")
+            for invalid in ({"conclusion": "skipped"}, {"conclusion": "failure"}, {"head_sha": "b" * 40}, {"run_id": 17}):
+                jobs[18] = [wrapper_acceptance, automatic_acceptance | invalid]
+                self.assertTrue(promote.main_covered(COMMIT))
+                self.assertEqual(promote.find_snapshot(COMMIT), "")
+            jobs[18] = [wrapper_acceptance, automatic_acceptance]
+            intact = artifacts(automatic)
+            for invalid in ([*intact[1:]], [*intact, intact[0]],
+                            *([intact[0] | wrong, *intact[1:]] for wrong in (
+                                {"expired": True}, {"expires_at": "2000-01-01T00:00:00Z"}, {"size_in_bytes": 0},
+                                {"workflow_run": intact[0]["workflow_run"] | {"head_sha": "b" * 40}},
+                                {"workflow_run": intact[0]["workflow_run"] | {"id": 17}},
+                            ))):
+                carriers[18] = invalid
+                self.assertEqual(promote.find_snapshot(COMMIT), "")
+                self.assertTrue(promote.main_covered(COMMIT))  # tests still valid, archives unavailable
+            carriers[18] = intact
+            self.assertEqual(promote.find_snapshot(COMMIT), "18")
+            run_data["snapshot.yml"] = [manual]
+            carriers[17] = []
+            self.assertEqual(promote.find_snapshot(COMMIT), "18")
+            # A successful run with missing acceptance must still be rebuilt.
+            run_data["main-snapshot.yml"] = []
+            jobs[17] = []
+            self.assertFalse(promote.main_covered(COMMIT))
+            self.assertEqual(promote.find_snapshot(COMMIT), "")
 
     def test_stable_tag_publishes_all_eight_verified_assets(self):
         self.promote()

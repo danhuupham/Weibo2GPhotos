@@ -11,9 +11,9 @@
   [development](.agents/skills/dev/SKILL.md) for code;
   [GPUI Kit coding](.agents/skills/gpui-kit/SKILL.md) and
   [design](.agents/skills/gpui-kit-design-guides/SKILL.md) for Studio UI.
-- Use [scoped checks](CONTRIBUTING.md#development-tools), add regression tests,
-  update affected docs, and run `cargo gate` before pushing (docs-only:
-  `cargo gate --docs-only`). Require applicable CI before merging.
+- Use [scoped checks](CONTRIBUTING.md#development-tools), add regression tests
+  and update affected docs. Require selected hosted CI and independent review
+  before merging; full local gates are optional. Check automatic main validation.
 - Follow [GitHub flow and Conventional Commits](CONTRIBUTING.md#publish-a-pull-request).
   Never force-push or publish [private data](SECURITY.md).
 - Review the outgoing diff once. Rely on hooks and CI for routine checks;

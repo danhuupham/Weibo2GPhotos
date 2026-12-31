@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Timed, scoped developer checks. The full cargo gate still runs before push."""
+"""Timed, scoped developer checks; full hosted validation runs automatically."""
 
 import argparse
 from pathlib import Path
@@ -144,7 +144,7 @@ def run(args):
         print("Type-check passed; no tests were executed.")
     else:
         print(f"Scoped tests passed: {passed}")
-    print("Before pushing, run cargo gate; required hosted CI still applies.")
+    print("Scoped result only; required hosted CI still applies.")
     return 0
 
 
