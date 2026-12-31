@@ -6,11 +6,15 @@ copying the full commit log.
 
 ## [Unreleased]
 
+## [0.3.0]
+
 ### Added
 
 - Eligible portable Windows installations can update and restart Studio in place,
   keeping the same EXE path and library. Installation requires an explicit
   confirmation; other distributions keep the verified manual download option.
+- MCP can include an explicitly selected private workflow note when a trusted
+  client connects. This supplies preferences only, not extra permissions.
 
 ### Changed
 
@@ -24,6 +28,19 @@ copying the full commit log.
 - Photo cleanup applies to eligible selected photos across the feed, not
   just the current screen. A confirmation defaults to Cancel when eligible
   selections are offscreen.
+- Dashboard metrics update during active jobs without reloading for every
+  progress event. Refresh still reads new changes immediately.
+- The built-in agent guide now describes a complete CLI-first workflow.
+  Weibo lookup ranks exact screen names first and retries transient errors
+  within a fixed limit. MCP reports provider backoff, including a server retry
+  delay when supplied, and rejects concurrent calls with a retryable busy
+  response without replaying writes.
+- Album creation guidance distinguishes an unbound local album from a verified
+  Google Photos destination; remote changes still require separate approval.
+- **MCP compatibility:** `sync_plan` returns the first 10 excluded UIDs by
+  default. Pass `exclusions_next_offset` back as `exclusions_offset` until
+  null to read the rest; `exclusions_total` reports the full count. CLI
+  reports and execution scope checks still use all exclusions.
 
 ## [0.2.0]
 

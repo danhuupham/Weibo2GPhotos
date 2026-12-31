@@ -45,7 +45,7 @@
 - **Sync automatically.** Keep Studio running for schedules and Live Feed Watch.
   The durable local queue resumes interrupted work; review failures in Issues.
 - **Use Studio, the CLI or an AI assistant.** English and Vietnamese interface,
-  structured CLI reports, and built-in MCP and public agent skills in v0.2.0.
+  structured CLI reports, and built-in MCP and public agent skills.
 
 ### What an uploaded photo looks like
 
