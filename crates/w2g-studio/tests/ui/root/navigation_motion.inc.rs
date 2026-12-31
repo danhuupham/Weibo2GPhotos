@@ -407,6 +407,13 @@ fn gallery_selection_scroll_and_io_stay_stable_during_navigation_and_overlays(
     runtime.fixture_cdn = Some(cdn.clone());
     let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
     let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+    // Kit's overlay scrollbar uses a wall clock, unlike the GPUI test clock
+    // driving the workspace cue and selection transitions below. Keep its
+    // track visible in this fixture so the wheel gesture cannot start that
+    // unrelated timer/fade. The pointer is never on the scrollbar thumb.
+    cx.update(|_, app| {
+        Theme::set_scrollbar_mode(gpui_component::scroll::ScrollbarMode::Always, app);
+    });
     // Compact Photos intentionally scrolls the body; wide pages fit their viewport.
     cx.simulate_resize(size(px(960.), px(560.)));
     cx.run_until_parked();
@@ -431,6 +438,8 @@ fn gallery_selection_scroll_and_io_stay_stable_during_navigation_and_overlays(
         ..Default::default()
     });
     cx.run_until_parked();
+    let pointer = cx.update(|window, _| window.mouse_position());
+    assert!(body.contains(&pointer) && pointer.x < body.right() - px(40.));
     // The initial wheel scroll can request an adjacent masonry batch. Deliver
     // its deferred layout/IO at the same clock instant before measuring motion;
     // a real window has this frame loop even before opening an overlay.
@@ -449,6 +458,9 @@ fn gallery_selection_scroll_and_io_stay_stable_during_navigation_and_overlays(
                 p.selection.selected.clone(),
                 p.thumbnails.len(),
                 cdn.0.load(Ordering::Relaxed),
+                p.page
+                    .as_ref()
+                    .map(|page| (page.page, page.items.len(), page.total)),
             )
         })
     };
@@ -495,8 +507,19 @@ fn gallery_selection_scroll_and_io_stay_stable_during_navigation_and_overlays(
         assert_eq!(cx.debug_bounds("photos-body"), Some(settled));
     }
     assert_eq!(cue_alpha(cx), 0.);
-    assert_motion_idle(cx);
-    assert_eq!(state(cx), saved);
+
+    assert!(cx.update(|_, app| {
+        !app.reduce_motion()
+            && app.theme().scrollbar_mode == gpui_component::scroll::ScrollbarMode::Always
+    }));
+    // No periodic redraw is acceptable after the navigation motion deadline,
+    // even with the pointer still over the Photos gallery.
+    for _ in 0..2 {
+        assert_motion_idle(cx);
+        assert_eq!(state(cx), saved);
+        assert_eq!(cx.debug_bounds("photos-body"), Some(settled));
+        assert!(cx.update(|w, _| opener.is_focused(w) && w.mouse_position() == pointer));
+    }
 }
 
 #[gpui::test]

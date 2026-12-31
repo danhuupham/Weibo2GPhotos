@@ -405,10 +405,16 @@ fn check_general_settings(cx: &mut TestAppContext) -> Option<()> {
         "ctrl-k"
     });
     redraw(cx);
+    assert!(
+        studio.read_with(cx, |studio, _| studio.launcher_open()),
+        "the real launcher shortcut must open from General"
+    );
     cx.simulate_input("khoi dong");
     assert!(tree(cx)?.contains("Settings · General"));
     cx.simulate_keystrokes("enter");
     redraw(cx);
+    assert!(!studio.read_with(cx, |studio, _| studio.launcher_open()));
+    assert!(cx.debug_bounds("settings-general-content").is_some());
     assert!(cx.debug_bounds("timer-0").is_none());
     Some(())
 }
@@ -466,9 +472,27 @@ fn check_windows_general_draft(
                 .value()
                 == "bad draft"
     }));
+    // Both saves produced receipts. The top-right card is a floating
+    // overlay, so acknowledge both actual confirmations before clicking the
+    // form again. The second toggle must really change the draft; a click
+    // covered by a receipt is not a successful revert test.
+    const GENERAL: (&str, &str) = ("studio-notice-general", "dismiss-studio-notice-general");
+    assert_notice(cx, SCHEDULE.0, "Schedule saved.", true)?;
+    assert!(tree(cx)?.contains("1 more notification"));
+    dismiss(cx, SCHEDULE)?;
+    assert_notice(cx, GENERAL.0, "General settings saved.", true)?;
+    dismiss(cx, GENERAL)?;
     click(cx, "settings-close-to-tray")?;
+    assert!(pane.read_with(cx, |pane, _| pane.general_dirty_for_test()));
     click(cx, "settings-revert-general")?;
     assert!(!pane.read_with(cx, |pane, _| pane.general_dirty_for_test()));
+    assert!(cx.update(|window, app| {
+        window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains("Studio"))
+            && window.focused(app).is_some()
+    }));
     assert!(pane.read_with(cx, |pane, _| pane.schedule_dirty));
     assert!(
         w2g_core::config::load_config_doc(config)
