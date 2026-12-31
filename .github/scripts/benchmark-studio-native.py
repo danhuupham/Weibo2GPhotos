@@ -25,8 +25,13 @@ def settled_thumbnail_counts(descriptions, expected):
     # terminal and reported, never silently counted as decoded image pixels.
     if not expected or descriptions.keys() != expected:
         return None
-    ready = sum(value == "" for value in descriptions.values())
-    failed = sum(value == "Thumbnail unavailable" for value in descriptions.values())
+    # Earlier builds exposed only thumbnail state. The masonry wall gives the
+    # tile a richer description: status, optional badges/score, then any error.
+    metadata = r"(?:Uploaded|Pending|Failed)(?: · ★)?(?: · Live)?(?: · Photo score: -?[0-9]+(?:\.[0-9]+)?)?"
+    ready = sum(value == "" or re.fullmatch(metadata, value) is not None for value in descriptions.values())
+    failed = sum(value == "Thumbnail unavailable"
+                 or re.fullmatch(metadata + " · Thumbnail unavailable", value) is not None
+                 for value in descriptions.values())
     if ready + failed != len(expected):
         return None
     return ready, failed
@@ -186,11 +191,13 @@ def prepare(worktree):
 
 
 def page_summary(names):
+    summaries = []
     for name in names:
-        match = re.fullmatch(r"([0-9,]+) photos? · Page ([0-9,]+) of ([0-9,]+)", name)
-        if match:
-            return tuple(int(n.replace(",", "")) for n in match.groups())
-    return None
+        if match := re.fullmatch(r"([0-9,]+) photos? · Page ([0-9,]+) of ([0-9,]+)", name):
+            summaries.append(tuple(int(n.replace(",", "")) for n in match.groups()))
+        elif match := re.fullmatch(r"Total photos: ([0-9,]+)", name):
+            summaries.append((int(match[1].replace(",", "")), None, None))
+    return summaries[0] if len(summaries) == 1 else None
 
 
 def rss_kib(pid):
@@ -380,15 +387,16 @@ def run(args):
                     lambda: journey.keys("ctrl+a", "BackSpace", "Return"))
             def inspect_labels(s):
                 return {n for r, n in s.labels if r == helper.BUTTON and n.startswith("Inspect ")}
-            count = len(inspect_labels(journey.state()))
-            if not count:
-                raise RuntimeError("no visible photo tiles before sorting")
+            # Masonry can mount a different number of tiles for the new aspect
+            # ratios. Validate this snapshot's cardinality, never the old grid's.
             with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
-                expected_top = {
+                ranked = [
                     f"Inspect {filename} {second}" for filename, in conn.execute(
                         "SELECT p.filename" + album_scope + " ORDER BY p.score_sort DESC, "
-                        "p.taken_ts DESC, p.uid, p.pid LIMIT ?", (second, count))
-                }
+                        "p.taken_ts DESC, p.uid, p.pid", (second,))
+                ]
+            if len(set(ranked)) != total:
+                raise RuntimeError("ambiguous filenames in synthetic album")
             journey.tab_to("sort", lambda l: l[1] == "Sort")
             journey.keys("Return")
             def sort_cursor(name):
@@ -400,30 +408,48 @@ def run(args):
             helper.wait("sort list initially highlights Newest taken", lambda: sort_cursor("Newest taken"), (app, wm))
             journey.keys("Down", "Down", "Down")
             helper.wait("Highest score highlighted", lambda: sort_cursor("Highest score"), (app, wm))
-            observe("sort by highest score", lambda s: inspect_labels(s) == expected_top,
-                    lambda: journey.keys("Return"))
-            summary = settled_page(journey.state())
-            if not summary or summary[0] != total or summary[2] < 2:
-                raise RuntimeError("cannot jump in an incomplete gallery")
-            deep = min(400, summary[2])
-            journey.tab_to("page input", lambda l: l[1] == "Page")
-            def deep_jump():
-                journey.keys("ctrl+a")
-                helper.command("xdotool", "type", "--clearmodifiers", str(deep))
-                journey.keys("Return")
+            def sorted_start(snapshot):
+                labels = inspect_labels(snapshot)
+                return labels and labels == set(ranked[:len(labels)]) and (settled_page(snapshot) or (None,))[0] == total
+            sorted_view = observe("sort by highest score", sorted_start, lambda: journey.keys("Return"))
+            summary = settled_page(sorted_view)
+            if summary[2] is not None:
+                if summary[2] < 2:
+                    raise RuntimeError("cannot jump in an incomplete gallery")
+                deep = min(400, summary[2])
+                journey.tab_to("page input", lambda l: l[1] == "Page")
+                def deep_jump():
+                    journey.keys("ctrl+a")
+                    helper.command("xdotool", "type", "--clearmodifiers", str(deep))
+                    journey.keys("Return")
+                def at_destination(s):
+                    return scoped(s) and (settled_page(s) or (0, 0))[:2] == (total, deep)
+                metric, settled_metric = f"scoped deep page {deep}", "deep-page-thumbnails-settled"
+                navigate = deep_jump
+            else:
+                # No page-number input on the continuous feed. This measures
+                # one real batch advance, NOT a seek to arbitrary page 400.
+                previous = inspect_labels(sorted_view)
+                first = ranked[0]
+                next_unloaded = ranked[len(previous)]
+                journey.tab_to("photo tile", lambda l: l == (helper.BUTTON, first))
+                def at_destination(s):
+                    labels = inspect_labels(s)
+                    return (scoped(s) and next_unloaded in labels and (settled_page(s) or (0,))[0] == total)
+                metric, settled_metric = "scoped masonry advance", "masonry-advance-thumbnails-settled"
+                def navigate():
+                    journey.keys("ctrl+Right")
             started = time.monotonic()
-            gallery = observe(f"scoped deep page {deep}", lambda s: scoped(s) and (settled_page(s) or (0, 0))[:2] == (total, deep),
-                              deep_jump)
-            thumbnails_settled("deep-page-thumbnails-settled", started, gallery)
+            gallery = observe(metric, at_destination, navigate)
+            thumbnails_settled(settled_metric, started, gallery)
             # Same retained workspace, different real screens. Sample every cycle;
             # do not interpret a plateau from just the process' peak high-water mark.
             for _ in range(10):
                 observe("dashboard-revisit", dash, lambda: journey.keys(routes["Dashboard"]))
                 started = time.monotonic()
                 gallery = observe("photos-revisit",
-                                  lambda s: scoped(s) and (settled_page(s) or (0, 0))[:2] == (total, deep),
-                                  lambda: journey.keys(routes["Photos"]))
-            thumbnails_settled("revisited-deep-page-thumbnails-settled", started, gallery)
+                                  at_destination, lambda: journey.keys(routes["Photos"]))
+            thumbnails_settled("revisited-" + settled_metric, started, gallery)
             report("navigation-settled")
         journey.keys("alt+F4")
         if app.wait(timeout=25) != 0:

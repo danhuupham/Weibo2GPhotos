@@ -16,7 +16,7 @@ mod weibo_qr;
 mod weibo_signin;
 
 #[cfg(test)]
-#[cfg(all(windows, feature = "gpui-ui-test", debug_assertions))]
+#[cfg(all(feature = "gpui-ui-test", debug_assertions))]
 mod ui_tests;
 
 use crate::google_auth::{GoogleAuthDriver, GoogleSignInFlow};
@@ -74,7 +74,6 @@ pub struct SettingsPane {
     section_epoch: u64,
     section_direction: i8,
     section_slide: w2g_studio_core::motion::SlideFadeSample,
-    sidebar_slots: w2g_studio_core::motion::RailSlots,
     original: Option<Style>,
     runtime: DesktopRuntime,
     updates: view::UpdateState,

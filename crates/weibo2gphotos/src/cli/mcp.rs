@@ -57,6 +57,8 @@ struct Pending {
 
 struct Server {
     home: PathBuf,
+    #[cfg(test)]
+    weibo_test_base_url: Option<String>,
     config: PathBuf,
     db: PathBuf,
     options: McpArgs,
@@ -264,6 +266,10 @@ struct ToolFailure {
     provider: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hint: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after_seconds: Option<f64>,
 }
 
 impl ToolFailure {
@@ -273,6 +279,8 @@ impl ToolFailure {
             message: message.into(),
             provider: None,
             hint: None,
+            http_status: None,
+            retry_after_seconds: None,
         }
     }
 
@@ -285,6 +293,8 @@ impl Server {
     fn new(options: &McpArgs, home: &Path, config: &Path, db: &Path) -> Result<Self, AppError> {
         Ok(Self {
             home: home.into(),
+            #[cfg(test)]
+            weibo_test_base_url: None,
             config: config.into(),
             db: db.into(),
             options: options.clone(),

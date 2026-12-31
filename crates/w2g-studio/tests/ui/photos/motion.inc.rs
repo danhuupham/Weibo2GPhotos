@@ -33,7 +33,8 @@ fn motion_gallery(
     let cdn = Arc::new(CountedThumbnails::default());
     runtime.fixture_cdn = Some(cdn.clone());
     let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
-    cx.simulate_resize(size(px(1920.), px(1200.)));
+    // Keep the fifth row (tile 21) in the painted viewport with five large columns.
+    cx.simulate_resize(size(px(1280.), px(1600.)));
     cx.run_until_parked();
     cx.simulate_keystrokes("2");
     settle_gallery_layout(cx);
@@ -119,12 +120,12 @@ fn selection_bar_motion_reverses_on_reselection_without_moving_the_grid(cx: &mut
     let (_home, pane, _cdn, cx) = motion_gallery(cx, 2);
     crate::advance_motion(cx, 600);
     let layout = |cx: &mut VisualTestContext| {
-        ["photos-media-0", "photos-pagination"].map(|id| cx.debug_bounds(id).expect(id))
+        ["photos-media-0", "photos-footer"].map(|id| cx.debug_bounds(id).expect(id))
     };
     let bar = |cx: &mut VisualTestContext| cx.debug_bounds("photos-selection-bar");
     let original = layout(cx);
     assert!(bar(cx).is_none());
-    click_cleanup_control(cx, "photos-select-page").unwrap();
+    click_cleanup_control(cx, "photos-select-0").unwrap();
     let start = bar(cx).unwrap();
     crate::advance_motion(cx, 180);
     let present = bar(cx).unwrap();
@@ -139,11 +140,11 @@ fn selection_bar_motion_reverses_on_reselection_without_moving_the_grid(cx: &mut
     crate::advance_motion(cx, 70);
     let exiting = bar(cx).unwrap();
     assert!(present.left() < exiting.left() && exiting.left() < start.left());
-    click_cleanup_control(cx, "photos-select-page").unwrap();
+    click_cleanup_control(cx, "photos-select-0").unwrap();
     assert_eq!(bar(cx), Some(exiting));
     assert_eq!(
         pane.read_with(cx, |pane, _| pane.selection.selected.len()),
-        2
+        1
     );
     crate::advance_motion(cx, 180);
     assert_eq!(bar(cx), Some(present));
@@ -155,7 +156,7 @@ fn selection_bar_motion_reverses_on_reselection_without_moving_the_grid(cx: &mut
     crate::assert_motion_idle(cx);
 
     cx.update(|_, app| app.set_reduce_motion(true));
-    click_cleanup_control(cx, "photos-select-page").unwrap();
+    click_cleanup_control(cx, "photos-select-0").unwrap();
     assert_eq!(bar(cx), Some(present));
     crate::assert_motion_idle(cx);
     click_cleanup_control(cx, "photos-clear").unwrap();

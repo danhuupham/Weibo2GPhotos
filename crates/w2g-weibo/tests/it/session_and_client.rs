@@ -977,7 +977,7 @@ fn exact_uid_lookup_rejects_unverified_identity_without_retrying_or_claiming_abs
         );
         assert!(
             matches!(report.uid_entries.as_slice(),
-                [FindUidUidEntry::Error {uid,error,login_required:false}]
+                [FindUidUidEntry::Error {uid,error,login_required:false,..}]
                     if uid == "77" && error.contains("verify") && !error.contains("not found")
             ),
             "invalid user identity must produce an unverified result"
@@ -1058,7 +1058,7 @@ fn profile_absence_requires_an_unambiguous_identity_envelope() {
         );
         assert!(
             matches!(report.uid_entries.as_slice(),
-                [FindUidUidEntry::Error {uid,error,login_required:false}]
+                [FindUidUidEntry::Error {uid,error,login_required:false,..}]
                     if uid == "77" && error.contains("verify") && !error.contains("not found")
             ),
             "a conflicting identity must not be reported as a missing account"

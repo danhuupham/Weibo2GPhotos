@@ -15,7 +15,7 @@ use w2g_db::ReadOnlyDb;
 use w2g_desktop::services::sino_vietnamese::HanTranscriptResult;
 use w2g_weibo::{
     client::WeiboClient,
-    find_uid::{FindUidReport, FindUidRequest, FindUidUserRecord, lookup_find_uid},
+    find_uid::{FindUidBackoff, FindUidReport, FindUidRequest, FindUidUserRecord, lookup_find_uid},
 };
 
 use super::{Server, ToolFailure, VERSION, read_doc, tool};
@@ -366,17 +366,25 @@ impl Server {
             Call::Research(req) => {
                 // The ordinary CLI may refresh persisted personal or visitor credentials;
                 // the research tool deliberately does not mint, read, or save them.
-                let client = WeiboClient::builder()
+                let builder = WeiboClient::builder()
                     .app_home(&self.home)
                     .load_cookies(false)
-                    .stop_event(stop.clone())
-                    .build()
-                    .map_err(|_| weibo_unavailable())?;
+                    .stop_event(stop.clone());
+                #[cfg(test)]
+                let builder = if let Some(base) = &self.weibo_test_base_url {
+                    builder.base_urls(base, base)
+                } else {
+                    builder
+                };
+                let client = builder.build().map_err(|_| weibo_unavailable())?;
                 let outcome = lookup_find_uid(&client, &req, &mut |duration| {
                     let _ = stop.wait_timeout(duration);
                 });
                 if cancelled() {
                     return Err(ToolFailure::new("cancelled", "The request was cancelled."));
+                }
+                if let Some(backoff) = outcome.backoff() {
+                    return Err(weibo_backoff(backoff));
                 }
                 if outcome.has_failures() {
                     return Err(weibo_unavailable());
@@ -426,6 +434,18 @@ fn local_unavailable() -> ToolFailure {
         "Could not read the local database. No remote state was inferred.",
     )
 }
+fn weibo_backoff(backoff: &FindUidBackoff) -> ToolFailure {
+    ToolFailure {
+        provider: Some("weibo"),
+        http_status: backoff.http_status,
+        retry_after_seconds: backoff.retry_after.map(|delay| delay.as_secs_f64()),
+        ..ToolFailure::new(
+            "provider_backoff",
+            "Weibo requested backoff. Wait before trying another lookup; do not switch sessions to retry.",
+        )
+    }
+}
+
 fn weibo_unavailable() -> ToolFailure {
     ToolFailure {
         provider: Some("weibo"),

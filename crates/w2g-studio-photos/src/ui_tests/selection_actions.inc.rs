@@ -1,6 +1,6 @@
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn cleanup_requires_a_selected_uploaded_photo_on_this_page(cx: &mut TestAppContext) {
+fn offscreen_selection_requires_exact_fresh_confirmation(cx: &mut TestAppContext) {
     use gpui::{px, size};
     use w2g_studio_core::{
         preferences::{Language, Style},
@@ -25,73 +25,187 @@ fn cleanup_requires_a_selected_uploaded_photo_on_this_page(cx: &mut TestAppConte
     cx.update(|window, cx| {
         let mut style = Style::current(cx);
         style.language = Language::En;
+        style.reduce_motion = true;
         theme::update(cx, style, window.appearance());
     });
     cx.run_until_parked();
     let per_page = pane.read_with(cx, |pane, _| pane.filters.per_page);
-    let keys = seed_cleanup_pages(&db_path, per_page).expect("seed both fixture pages");
+    let keys =
+        seed_cleanup_pages(&db_path, 5 * per_page).expect("seed more than four fixture batches");
     let version = w2g_db::db_version_token(&db_path);
     pane.update_in(cx, |pane, window, cx| {
-        // Suppress CDN fetches on both pages, including the prefetched page.
-        for key in keys {
+        // Suppress thumbnail reads for all synthetic batches.
+        for key in &keys {
             pane.thumbnails
-                .insert(key, Err("offline fixture".to_owned()));
+                .insert(key.clone(), Err("offline fixture".to_owned()));
         }
         pane.refresh(window, cx);
     });
     cx.run_until_parked();
 
-    let previous = pane.read_with(cx, |pane, _| {
-        let snapshot = pane.page.as_ref().expect("read the first fixture page");
-        assert_eq!((snapshot.page, snapshot.pages), (1, 2));
-        photo_key(&snapshot.items[0])
+    click_cleanup_control(cx, "photos-select-0").expect("select the first visible photo");
+    let hidden = pane.read_with(cx, |pane, _| {
+        let page = pane.page.as_ref().unwrap();
+        assert!(page.pages > 4);
+        keys.iter()
+            .find(|key| !page.items.iter().any(|item| photo_key(item) == **key))
+            .expect("a real selected photo in a distant batch")
+            .clone()
     });
-    click_cleanup_control(cx, "photos-select-0").expect("select a photo on the first page");
-    cx.update(|window, app| pane.update(app, |pane, cx| pane.focus.focus(window, cx)));
-    cx.run_until_parked();
-    cx.simulate_keystrokes("ctrl-right");
-    cx.run_until_parked();
-
-    let current = pane.read_with(cx, |pane, _| {
-        let snapshot = pane.page.as_ref().expect("read the second fixture page");
-        assert_eq!((snapshot.page, snapshot.items.len()), (2, 1));
-        assert_eq!(pane.selection.selected.len(), 1);
-        assert!(pane.selection.selected.contains_key(&previous));
-        photo_key(&snapshot.items[0])
+    pane.update(cx, |pane, cx| {
+        pane.selection
+            .selected
+            .insert(hidden.clone(), "uploaded".into());
+        cx.notify();
     });
-    assert_ne!(current, previous);
-
-    let actions = ["Archive", "Trash"];
+    cx.run_until_parked();
+    let selected = pane.read_with(cx, |pane, _| pane.selection.selected.clone());
     let (hold, gate) = async_channel::bounded(1);
     pane.update(cx, |pane, _| pane.action_gate = Some(gate));
-    for label in actions {
-        click_cleanup_control(cx, label).expect("try a disabled page action");
+
+    // Change the selection between button press and release, before the next frame.
+    // A still-mounted button labelled “Archive (2)” cannot dispatch a different set.
+    let position = cx.debug_bounds("Archive").unwrap().center();
+    cx.update(|window, app| {
+        let modifiers = gpui::Modifiers::default();
+        window.dispatch_event(
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            app,
+        );
+        pane.update(app, |pane, _| {
+            let first = pane.page_items()[0].clone();
+            pane.selection.toggle(&first);
+        });
+        window.dispatch_event(
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position,
+                modifiers,
+                click_count: 1,
+            }),
+            app,
+        );
+        pane.update(app, |pane, cx| {
+            assert!(!pane.busy && !pane.dialog_is_open() && pane.action_gate.is_some());
+            let first = pane.page_items()[0].clone();
+            pane.selection.toggle(&first);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    for cancel in ["enter", "escape"] {
+        click_cleanup_control(cx, "Trash").unwrap();
+        assert!(cx.debug_bounds("photos-cleanup-confirm").is_some());
+        let tree = cx.update(|window, app| {
+            window.draw(app).clear(app);
+            window.debug_a11y_tree_json().unwrap()
+        });
+        assert!(tree.contains(
+            "This affects 2 of the selected photos, including 1 outside the current view."
+        ));
+        let keystroke = gpui::Keystroke::parse(cancel).unwrap();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        cx.run_until_parked();
         pane.read_with(cx, |pane, _| {
-            assert!(pane.action_gate.is_some() && !pane.busy)
+            assert!(!pane.dialog_is_open() && !pane.busy && pane.action_gate.is_some());
+            assert_eq!(pane.selection.selected, selected);
         });
     }
+
+    // Capture Kit's real alert host when opening, before the first render gives
+    // focus to the default Cancel button. A click on noninteractive title/padding
+    // may preserve Cancel focus; it must never approve or close the alert.
+    let host = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let _opened = cx.update(|window, app| {
+        let host = host.clone();
+        window.subscribe(
+            &pane,
+            app,
+            move |pane, _: &PhotoDialogChanged, window, app| {
+                if pane.read(app).cleanup_dialog.is_some() {
+                    *host.borrow_mut() = window.focused(app);
+                }
+            },
+        )
+    });
+    click_cleanup_control(cx, "Trash").unwrap();
+    let cancel_focus = cx
+        .update(|window, app| window.focused(app))
+        .expect("initial Cancel focus");
+    let host = host.borrow_mut().take().expect("Kit alert host at opening");
+    let dialog = cx.debug_bounds("dialog-0").expect("mounted cleanup alert");
+    cx.simulate_click(
+        gpui::point(dialog.center().x, dialog.top() + gpui::px(3.)),
+        gpui::Modifiers::default(),
+    );
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.dialog_is_open() && !pane.busy && pane.action_gate.is_some());
+        assert_eq!(pane.selection.selected, selected);
+    });
+    // The host is a separate focusable surface. Test its key routing directly
+    // rather than pretending the decorative title has to take focus.
+    cx.update(|window, app| {
+        assert_ne!(host, cancel_focus);
+        assert!(host.contains(&cancel_focus, window));
+        host.focus(window, app);
+        assert!(host.is_focused(window));
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.dialog_is_open() && !pane.busy && pane.action_gate.is_some());
+        assert_eq!(pane.selection.selected, selected);
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, app| assert!(pane.read(app).focus.is_focused(window)));
+    pane.read_with(cx, |pane, _| {
+        assert!(!pane.dialog_is_open() && !pane.busy && pane.action_gate.is_some());
+        assert_eq!(pane.selection.selected, selected);
+    });
     assert_eq!(w2g_db::db_version_token(&db_path), version);
 
-    click_cleanup_control(cx, "photos-select-0").expect("select the photo on the second page");
-    let selected = pane.read_with(cx, |pane, _| pane.selection.selected.clone());
-    assert_eq!(selected.len(), 2);
-    assert!(selected.contains_key(&previous) && selected.contains_key(&current));
-    assert!(cx.debug_bounds("photos-all-pages").is_some());
-    for status in ["pending", "trashed", "uploaded"] {
+    // A held answer cannot authorize a changed selection or superseded query.
+    for change_query in [false, true] {
+        click_cleanup_control(cx, "Archive").unwrap();
+        assert!(pane.read_with(cx, |pane, _| pane.dialog_is_open()));
+        pane.update(cx, |pane, _| {
+            if change_query {
+                pane.query_id = pane.query_id.wrapping_add(1);
+            } else {
+                pane.selection
+                    .selected
+                    .insert(hidden.clone(), "pending".into());
+            }
+        });
+        click_cleanup_control(cx, "photos-cleanup-confirm").unwrap();
         pane.update(cx, |pane, cx| {
-            let items = &mut pane.page.as_mut().unwrap().items;
-            items[0].status = status.to_owned();
-            pane.selection.update_statuses(items);
+            assert!(pane.action_gate.is_some() && !pane.busy && !pane.dialog_is_open());
+            pane.selection.selected.clone_from(&selected);
             cx.notify();
         });
         cx.run_until_parked();
-        click_cleanup_control(cx, "Archive").expect("activate the actual Archive button");
-        pane.read_with(cx, |pane, _| {
-            assert_eq!(pane.busy, status == "uploaded");
-            assert_eq!(pane.action_gate.is_none(), pane.busy);
-            assert!(!pane.dialog_is_open());
-        });
     }
+
+    click_cleanup_control(cx, "Archive").unwrap();
+    click_cleanup_control(cx, "photos-cleanup-confirm").unwrap();
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.busy && pane.action_gate.is_none() && !pane.dialog_is_open());
+    });
     drop(hold);
     cx.run_until_parked();
     assert_eq!(

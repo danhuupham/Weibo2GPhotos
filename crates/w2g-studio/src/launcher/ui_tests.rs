@@ -501,6 +501,54 @@ fn mount_studio_launcher(
     (temp, studio, cx)
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn launcher_and_active_workspace_fit_both_rails_at_large_text(cx: &mut TestAppContext) {
+    use w2g_studio_core::preferences::{Language, Style};
+
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    cx.update(|app| {
+        let mut style = Style::default().with_language(Language::Vi);
+        style.size = 18;
+        style.reduce_motion = true;
+        app.set_global(style);
+    });
+    let (_temp, studio, cx) = mount_studio_launcher(cx);
+    for (width, height) in [(960., 560.), (1100., 640.), (1440., 900.)] {
+        cx.simulate_keystrokes("escape");
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("kbd:1").unwrap();
+        let rail = cx.debug_bounds("studio-rail").unwrap();
+        assert!(cx.debug_bounds("kbd:6").unwrap().bottom() <= rail.bottom());
+        let search = cx.debug_bounds("studio-search").unwrap();
+        let actions = cx.debug_bounds("studio-theme").unwrap();
+        assert_eq!(search.center().y, actions.center().y);
+        assert!(search.right() < actions.left());
+        cx.update(|window, app| {
+            let scale = window.scale_factor();
+            let quads = window.painted_quads();
+            for bounds in [row, search] {
+                let bounds = bounds.scale(scale);
+                let diameter = bounds.size.width.0.min(bounds.size.height.0);
+                assert!(
+                    quads.iter().any(|quad| {
+                        quad.bounds == bounds && quad.corner_radii.top_left.0 * 2. >= diameter
+                    }),
+                    "missing pill at {bounds:?}"
+                );
+            }
+            assert!(quads.iter().any(|quad| {
+                quad.bounds == row.scale(scale)
+                    && quad.background.as_solid() == Some(app.theme().sidebar_accent)
+            }));
+        });
+        cx.simulate_click(search.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |root, _| root.launcher_open()));
+    }
+}
+
 #[gpui::test]
 fn launcher_rows_settle_once_and_ignore_a_previous_openings_command(cx: &mut TestAppContext) {
     let _locale = w2g_studio_core::locale::lock_component_locale_for_test();

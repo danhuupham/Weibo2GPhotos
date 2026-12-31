@@ -3,7 +3,7 @@ use crate::{SettingsPane, show_notice};
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Window};
 use gpui_component::button::Button;
-use gpui_component::{ActiveTheme, Disableable, IconName, h_flex, v_flex};
+use gpui_component::{Disableable, IconName, h_flex, v_flex};
 use w2g_studio_core::diagnostics::{
     DIAGNOSTICS_DISCLOSURE, copy_diagnostics_button, diagnostics_clipboard,
 };
@@ -18,7 +18,7 @@ impl SettingsPane {
         cx: &mut Context<'_, Self>,
     ) -> Div {
         v_flex()
-            .gap_4()
+            .gap_6()
             .debug_selector(|| "settings-storage-content".to_owned())
             .child(local_path(
                 tr("Library database"),
@@ -90,12 +90,6 @@ fn local_path(label: &str, id: &'static str, path: Option<&str>, cx: &App) -> Di
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .px_2p5()
-                .py_1()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().secondary)
                 .child(
                     note(gpui::text!(id = id, path.to_owned()), cx)
                         .flex_1()

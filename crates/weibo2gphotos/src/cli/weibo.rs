@@ -290,6 +290,7 @@ pub fn run_find_uid_cli(
                 uid,
                 error,
                 login_required: true,
+                ..
             } = entry
             {
                 let _ = writeln!(err, "{uid}: {error}");
@@ -331,6 +332,7 @@ pub fn run_find_uid_cli(
                 uid,
                 error,
                 login_required,
+                ..
             } => {
                 let _ = writeln!(out, "{uid}: {error}");
                 if *login_required {
@@ -363,6 +365,7 @@ pub fn run_find_uid_cli(
                 query,
                 error,
                 login_required,
+                ..
             } => {
                 if opts.org_only {
                     let _ = writeln!(out, "Search (org): {query}");

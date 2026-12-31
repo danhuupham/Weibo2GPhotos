@@ -1,4 +1,4 @@
-//! Fail-closed local validation for Studio Archive and Trash only.
+//! Fail-closed local validation for Studio selection actions.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -42,15 +42,10 @@ pub fn preview_photo_cleanup(
     action: PhotoActionKind,
     mut targets: Vec<(String, String)>,
 ) -> Result<PhotoCleanupPreview, MaintError> {
-    if !matches!(action, PhotoActionKind::Archive | PhotoActionKind::Trash) {
-        return Err(MaintError::InvalidInput(
-            "Only Archive and Trash use this preview.".to_owned(),
-        ));
-    }
     targets.sort_unstable();
     targets.dedup();
     let owners = ReadOnlyDb::open(db_path)?.query_photo_cleanup_rows(&targets)?;
-    let prepared = prepare_preview(&targets, &owners);
+    let prepared = prepare_preview(action, &targets, &owners);
     Ok(PhotoCleanupPreview {
         action,
         targets,
@@ -93,7 +88,11 @@ pub fn apply_photo_cleanup_preview(
     )
 }
 
-fn prepare_preview(targets: &[(String, String)], owners: &[PhotoCleanupRow]) -> PreparedItems {
+fn prepare_preview(
+    action: PhotoActionKind,
+    targets: &[(String, String)],
+    owners: &[PhotoCleanupRow],
+) -> PreparedItems {
     let selected: HashSet<_> = targets.iter().collect();
     let by_target: BTreeMap<_, _> = owners.iter().map(|row| (&row.target, row)).collect();
     let mut groups = BTreeMap::<String, Vec<usize>>::new();
@@ -109,7 +108,7 @@ fn prepare_preview(targets: &[(String, String)], owners: &[PhotoCleanupRow]) -> 
             ));
             continue;
         };
-        let eligible = eligible_key(row, owners, &selected);
+        let eligible = eligible_key(action, row, owners, &selected);
         let (outcome, reason) = match eligible {
             Ok(key) => {
                 groups.entry(key.to_owned()).or_default().push(items.len());
@@ -138,24 +137,52 @@ fn prepare_preview(targets: &[(String, String)], owners: &[PhotoCleanupRow]) -> 
 }
 
 fn eligible_key<'a>(
+    action: PhotoActionKind,
     row: &'a PhotoCleanupRow,
     owners: &[PhotoCleanupRow],
     selected: &HashSet<&(String, String)>,
 ) -> Result<&'a str, String> {
-    if row.status != "uploaded" {
-        return Err("This photo is no longer uploaded.".to_owned());
+    let status = if action == PhotoActionKind::Restore {
+        "trashed"
+    } else {
+        "uploaded"
+    };
+    if row.status != status {
+        return Err(format!("This photo is no longer {status}."));
     }
-    let (Some(key), Some(media)) = (
-        exact_key(row.dedup_key.as_deref()),
-        exact_key(row.media_key.as_deref()),
-    ) else {
+    let destructive = matches!(action, PhotoActionKind::Trash | PhotoActionKind::Archive);
+    let Some(key) = exact_key(row.dedup_key.as_deref()) else {
         return Err("The Google Photos identity is missing or incomplete.".to_owned());
+    };
+    let media = if destructive {
+        let Some(media) = exact_key(row.media_key.as_deref()) else {
+            return Err("The Google Photos identity is missing or incomplete.".to_owned());
+        };
+        Some(media)
+    } else {
+        // Legacy recovery requires the exact library key but may have no saved
+        // media key or album destination. Gather any known media identity from
+        // all dedup aliases so a missing key cannot conceal a conflicting alias.
+        let media: HashSet<_> = owners
+            .iter()
+            .filter(|other| canonical_cleanup_key(other.dedup_key.as_deref()) == Some(key))
+            .filter_map(|other| canonical_cleanup_key(other.media_key.as_deref()))
+            .collect();
+        if media.len() > 1 {
+            return Err(
+                "A linked photo has an uncertain identity, status, or saved destination."
+                    .to_owned(),
+            );
+        }
+        media.into_iter().next()
     };
     let linked: Vec<_> = owners
         .iter()
         .filter(|other| {
             canonical_cleanup_key(other.dedup_key.as_deref()) == Some(key)
-                || canonical_cleanup_key(other.media_key.as_deref()) == Some(media)
+                || media.is_some_and(|media| {
+                    canonical_cleanup_key(other.media_key.as_deref()) == Some(media)
+                })
         })
         .collect();
     if linked.iter().any(|other| !selected.contains(&other.target)) {
@@ -183,9 +210,9 @@ fn eligible_key<'a>(
     }
     if linked.iter().any(|other| {
         other.dedup_key.as_deref() != Some(key)
-            || other.media_key.as_deref() != Some(media)
-            || other.status != "uploaded"
-            || !other.has_saved_destination()
+            || other.status != status
+            || (destructive
+                && (other.media_key.as_deref() != media || !other.has_saved_destination()))
     }) {
         return Err(
             "A linked photo has an uncertain identity, status, or saved destination.".to_owned(),

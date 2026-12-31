@@ -53,7 +53,7 @@ impl Render for NavigationCue {
             .h_0p5()
             .rounded_full()
             .debug_selector(|| "workspace-nav-cue".into())
-            .bg(cx.theme().list_highlight_foreground.opacity(alpha))
+            .bg(cx.theme().primary.opacity(alpha))
             .into_any_element()
     }
 }

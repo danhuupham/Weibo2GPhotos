@@ -372,3 +372,82 @@ fn dashboard_refresh_retains_metrics_until_changed_overview_settles(cx: &mut gpu
     }
     assert!(dashboard.read_with(cx, |pane, _| pane.state_task.is_none()));
 }
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+#[gpui::test]
+fn dashboard_pending_tracks_committed_photos_before_sync_finishes(cx: &mut gpui::TestAppContext) {
+    use std::time::Duration;
+
+    let clock = cx.executor();
+    let (home, studio, dashboard, cx) =
+        studio_loader_fixture(cx, gpui::size(px(1280.), px(720.))).unwrap();
+    let path = home.path().join("state.sqlite3");
+    w2g_db::SyncDatabase::open(&path).unwrap().close();
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    studio.update_in(cx, StudioRoot::on_window_shown);
+    cx.run_until_parked();
+    assert!(studio_loader_labels(cx).unwrap().contains("Pending: 0."));
+
+    let mut active = hydrated_loader_app();
+    active.active_job = Some(ActiveJobDto {
+        id: 9,
+        run_id: None,
+        kind: JobKind::Sync,
+        scope: None,
+        started_at: String::new(),
+        stop_requested: false,
+        dry_run: false,
+        progress: JobProgressDto::default(),
+    });
+    let snapshot = |app: &AppStateDto, cx: &mut gpui::VisualTestContext| {
+        let mut app = app.clone();
+        app.db_version = w2g_db::db_version_token(&path);
+        dashboard.update(cx, |pane, cx| pane.apply_snapshot_for_test(app, cx));
+        // Drain ready tasks without advancing the fake clock to the timer.
+        while clock.tick() {}
+    };
+    writer
+        .execute_batch(
+            "INSERT INTO posts(uid,post_id,status) VALUES('100','p','pending');
+         INSERT INTO photos(uid,pid,post_id,status,attempts) VALUES
+             ('100','1','p','pending',0), ('100','2','p','pending',2),
+             ('100','3','p','uploaded',1), ('100','4','p','failed',3);",
+        )
+        .unwrap();
+    snapshot(&active, cx);
+    clock.advance_clock(Duration::from_secs(10));
+    writer
+        .execute_batch(
+            "INSERT INTO photos(uid,pid,post_id,status) VALUES('100','5','p','pending');",
+        )
+        .unwrap();
+    for _ in 0..4 {
+        snapshot(&active, cx);
+        assert!(studio_loader_labels(cx).unwrap().contains("Pending: 0."));
+    }
+    // A burst of notifications did not trigger (or indefinitely postpone) a scan.
+    clock.advance_clock(Duration::from_secs(5));
+    while clock.tick() {}
+    let labels = studio_loader_labels(cx).unwrap();
+    for label in [
+        "Pending: 3.",
+        "1 retrying",
+        "Uploaded total: 1.",
+        "Failed photos: 1.",
+    ] {
+        assert!(labels.contains(label), "missing {label}");
+    }
+    assert!(dashboard.read_with(cx, |pane, _| {
+        pane.app.as_ref().unwrap().active_job.is_some()
+    }));
+
+    writer
+        .execute_batch("UPDATE photos SET status='uploaded' WHERE status='pending'")
+        .unwrap();
+    snapshot(&active, cx);
+    let mut idle = active;
+    idle.active_job = None;
+    snapshot(&idle, cx);
+    let labels = studio_loader_labels(cx).unwrap();
+    assert!(labels.contains("Pending: 0.") && labels.contains("Uploaded total: 4."));
+}

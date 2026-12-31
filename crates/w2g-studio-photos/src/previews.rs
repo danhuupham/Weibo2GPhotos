@@ -4,6 +4,7 @@ use crate::{PhotoKey, PhotosPane, photo_key};
 use gpui::{AppContext as _, Context, RenderImage};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_studio_core::thumbnails::load_thumbnail;
 
@@ -15,19 +16,37 @@ type PreviewKey = (PhotoKey, String);
 pub(super) struct Previews {
     cache: VecDeque<(PreviewKey, Arc<RenderImage>)>,
     fetching: HashSet<PreviewKey>,
+    gif_job: Option<Arc<AtomicBool>>,
     pub(super) nearby: VecDeque<PreviewKey>,
     pub(super) next_row: Vec<PreviewKey>,
     #[cfg(test)]
     pub(super) fetch_gate: Option<async_channel::Receiver<()>>,
 }
 
+impl Drop for Previews {
+    fn drop(&mut self) {
+        self.cancel_selected_gif();
+    }
+}
+
 impl Previews {
+    pub(super) fn cancel_selected_gif(&self) {
+        if let Some(cancelled) = &self.gif_job {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn cached(&mut self, key: &PreviewKey) -> Option<Arc<RenderImage>> {
         let index = self.cache.iter().position(|(cached, _)| cached == key)?;
         let entry = self.cache.remove(index)?;
         let image = Arc::clone(&entry.1);
         self.cache.push_front(entry);
         Some(image)
+    }
+
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    pub(super) fn cached_len(&self) -> usize {
+        self.cache.len()
     }
 }
 
@@ -58,12 +77,13 @@ impl PhotosPane {
     }
 
     fn drive_previews(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(detail) = &self.loupe.detail else {
-            return;
-        };
         if !self.workspace_active || self.loupe.pending_offset.is_some() {
             return;
         }
+        self.load_selected_gif(cx);
+        let Some(detail) = &self.loupe.detail else {
+            return;
+        };
         if self.loupe.preview.is_none() {
             let key = (photo_key(&detail.item), detail.item.ext.clone());
             if let Some(image) = self.previews.cached(&key) {
@@ -91,6 +111,50 @@ impl PhotosPane {
                 break;
             }
         }
+    }
+
+    fn load_selected_gif(&mut self, cx: &mut Context<'_, Self>) {
+        use w2g_core::net::sina_cdn::SelectedGifSource;
+        if self.previews.gif_job.is_some() || self.loupe.gif_requested || cx.reduce_motion() {
+            return;
+        }
+        let Some(detail) = &self.loupe.detail else {
+            return;
+        };
+        let item = &detail.item;
+        let Some(source) = SelectedGifSource::from_record(&item.pid, &item.ext, &item.status)
+        else {
+            return;
+        };
+        self.loupe.gif_requested = true;
+        let version = self.loupe.version;
+        let cdn = Arc::clone(&self.data.cdn);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.previews.gif_job = Some(Arc::clone(&cancelled));
+        // Never run two original GIF fetches/decoders. A superseded blocking HTTP request
+        // finishes under the CDN timeout, but never publishes or decodes stale frames.
+        let task = cx.background_spawn(async move {
+            if cancelled.load(Ordering::Relaxed) {
+                return None;
+            }
+            let bytes = cdn.fetch_selected_gif(&source, &cancelled).ok()?;
+            w2g_studio_core::gif_preview::decode_selected_gif(&bytes, &cancelled)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.previews.gif_job = None;
+                if this.loupe.version == version {
+                    if let Some(image) = result {
+                        this.loupe.gif_preview = Some(image);
+                        cx.notify();
+                    }
+                } else {
+                    this.drive_previews(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn fetch_preview(&mut self, key: PreviewKey, version: Option<u64>, cx: &mut Context<'_, Self>) {

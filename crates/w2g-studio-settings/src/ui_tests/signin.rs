@@ -11,11 +11,13 @@ use w2g_desktop::types::ConnectionStatus;
 use w2g_studio_core::theme::{init_kit, paint_scope};
 use w2g_studio_core::{notices::Notices, route::Workspace, theme};
 
+#[cfg(windows)]
 const CREDENTIALS: (&str, &str) = (
     "studio-notice-credentials",
     "dismiss-studio-notice-credentials",
 );
 
+#[cfg(windows)]
 fn assert_notice(
     cx: &mut VisualTestContext,
     id: &'static str,

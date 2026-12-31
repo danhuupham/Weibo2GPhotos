@@ -1,10 +1,10 @@
 #[gpui::test]
-fn trash_starts_directly_in_compact_vietnamese_studio(cx: &mut TestAppContext) {
+fn offscreen_trash_needs_confirmation_in_compact_vietnamese_studio(cx: &mut TestAppContext) {
     check_compact_cleanup_action(cx, Language::Vi, "Trash");
 }
 
 #[gpui::test]
-fn archive_starts_directly_in_compact_english_studio(cx: &mut TestAppContext) {
+fn offscreen_archive_needs_confirmation_in_compact_english_studio(cx: &mut TestAppContext) {
     check_compact_cleanup_action(cx, Language::En, "Archive");
 }
 
@@ -26,7 +26,7 @@ fn check_compact_cleanup_action(cx: &mut TestAppContext, language: Language, act
     cx.run_until_parked();
     let selection = pane.read_with(cx, |pane, _| pane.selection.selected.clone());
     let version = w2g_db::db_version_token(&db_path);
-    let pending = start_cleanup_action(cx, &pane, action);
+    let pending = start_cleanup_with_scope(cx, &pane, action, true);
     let button = cx.debug_bounds(locale::tr(action)).unwrap();
     assert!(button.bottom() <= px(COMPACT_VIEWPORT[1]));
     let (_retry, gate) = async_channel::bounded(1);
@@ -63,11 +63,33 @@ fn start_cleanup_action(
     pane: &Entity<PhotosPane>,
     action: &'static str,
 ) -> async_channel::Sender<()> {
+    start_cleanup_with_scope(cx, pane, action, false)
+}
+
+fn start_cleanup_with_scope(
+    cx: &mut VisualTestContext,
+    pane: &Entity<PhotosPane>,
+    action: &'static str,
+    offscreen: bool,
+) -> async_channel::Sender<()> {
     let (release, gate) = async_channel::bounded(1);
     pane.update(cx, |pane, _| pane.action_gate = Some(gate));
     let button = cx.debug_bounds(locale::tr(action)).expect(action);
     cx.simulate_click(button.center(), Modifiers::none());
     cx.run_until_parked();
+    assert_eq!(
+        cx.update(gpui_component::WindowExt::has_active_dialog),
+        offscreen
+    );
+    if offscreen {
+        assert!(pane.read_with(cx, |pane, _| !pane.busy && pane.action_gate.is_some()));
+        let confirm = cx
+            .debug_bounds("photos-cleanup-confirm")
+            .expect("explicit offscreen consent");
+        assert!(confirm.bottom() <= px(COMPACT_VIEWPORT[1]));
+        cx.simulate_click(confirm.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
     assert!(pane.read_with(cx, |pane, _| pane.busy));
     assert!(!cx.update(gpui_component::WindowExt::has_active_dialog));
     assert_eq!(

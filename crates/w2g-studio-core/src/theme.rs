@@ -10,7 +10,7 @@ use gpui::{
     prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Colorize as _, Icon, IconName, Theme, ThemeMode, ThemeRegistry,
+    ActiveTheme as _, Colorize as _, Icon, IconName, Theme, ThemeConfig, ThemeMode, ThemeRegistry,
     button::Button,
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
     h_flex,
@@ -122,6 +122,42 @@ fn numeric_font(cx: &App, data_family: SharedString, size: Pixels) -> Font {
     .unwrap_or(preferred)
 }
 
+fn default_config(mode: ThemeMode, cx: &App) -> Rc<ThemeConfig> {
+    let registry = ThemeRegistry::global(cx);
+    let (base, primary, hover, pressed, tint) = match mode {
+        ThemeMode::Light => (
+            registry.default_light_theme(),
+            "blue-700",
+            "blue-600",
+            "blue-800",
+            "blue-100",
+        ),
+        ThemeMode::Dark => (
+            registry.default_dark_theme(),
+            "blue-400",
+            "blue-300",
+            "blue-500",
+            "blue-950",
+        ),
+    };
+    // Configure a private copy so Kit resolves button tokens and mode reloads from the same roles.
+    let mut config = base.as_ref().clone();
+    let colors = &mut config.colors;
+    colors.primary = Some(primary.into());
+    colors.primary_foreground = colors.background.clone();
+    colors.primary_hover = Some(hover.into());
+    colors.primary_active = Some(pressed.into());
+    colors.ring = colors.primary.clone();
+    colors.sidebar_accent = Some(tint.into());
+    colors.sidebar_accent_foreground = colors.primary.clone();
+    // Drop Kit's explicit neutral fills so these controls inherit the primary pair.
+    colors.sidebar_primary = None;
+    colors.sidebar_primary_foreground = None;
+    colors.progress_bar = None;
+    colors.slider_bar = None;
+    Rc::new(config)
+}
+
 pub fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
     let mode = style.color_scheme.mode(appearance);
     let state = PaintState {
@@ -147,10 +183,7 @@ pub fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
     }
 
     let config = crate::appearance::config(style.light_theme, style.dark_theme, mode, cx)
-        .unwrap_or_else(|| match mode {
-            ThemeMode::Light => Rc::clone(ThemeRegistry::global(cx).default_light_theme()),
-            ThemeMode::Dark => Rc::clone(ThemeRegistry::global(cx).default_dark_theme()),
-        });
+        .unwrap_or_else(|| default_config(mode, cx));
     let previous = (cx.has_global::<PaintState>() && !cx.reduce_motion()).then(|| {
         let theme = cx.theme();
         (
@@ -170,8 +203,10 @@ pub fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
         // plus the Settings action strip or Photos pager (3rem).
         theme.notification.width = theme.font_size * 20.;
         theme.notification.margins.right = theme.font_size;
-        theme.notification.margins.top =
-            theme.font_size * (crate::input::STUDIO_HEADER_HEIGHT_REM + 1.);
+        // Allow both toolbar rows at the smallest supported viewport (5rem
+        // plus its border) and a gutter. Kit 1.2 moves top notices 96 logical
+        // pixels during entry/exit; this reserves the complete hitbox path.
+        theme.notification.margins.top = theme.font_size * 6. + px(96.);
         theme.notification.margins.bottom = theme.font_size * 5.5;
     });
     if let Some((background, rail, mode, name)) = previous
@@ -409,9 +444,7 @@ mod tests {
 
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     #[gpui::test]
-    fn default_theme_uses_unmodified_gpui_kit_default_light_and_dark(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn default_themes_keep_kit_surfaces_and_share_the_studio_accent(cx: &mut gpui::TestAppContext) {
         use crate::appearance::{DarkTheme, LightTheme};
 
         cx.update(|cx| {
@@ -435,8 +468,20 @@ mod tests {
                 assert_eq!(active_palette(cx), expected_name);
                 assert_eq!(actual.background, expected.background);
                 assert_eq!(actual.foreground, expected.foreground);
-                assert_eq!(actual.primary, expected.primary);
-                assert_eq!(actual.button_primary, expected.button_primary);
+                assert_ne!(actual.primary, expected.primary);
+                assert_eq!(actual.tokens.primary.color, actual.primary);
+                assert_eq!(actual.tokens.button_primary, actual.tokens.primary);
+                assert_eq!(actual.button_primary_foreground, actual.primary_foreground);
+                assert_eq!(
+                    actual.tokens.button_primary_hover,
+                    actual.tokens.primary_hover
+                );
+                assert_eq!(
+                    actual.tokens.button_primary_active,
+                    actual.tokens.primary_active
+                );
+                assert_eq!(actual.sidebar_accent_foreground, actual.primary);
+                assert_eq!(actual.ring, actual.primary);
                 assert_eq!(actual.group_box, expected.group_box);
                 assert_eq!(actual.border, expected.border);
                 assert!(!same_pixel(rail_surface(cx), actual.background));
@@ -465,12 +510,29 @@ mod tests {
             gpui_component::init(cx);
             let mut style = Style::default();
             style.color_scheme = Preference::Light;
-            style.light_theme = LightTheme::AuroraLight;
             style.dark_theme = DarkTheme::CatppuccinFrappe;
             style.font = Typeface::Serif;
             style.size = 18;
             update(cx, style.clone(), WindowAppearance::Light);
+            let default_light = cx.theme().tokens;
+
+            style.light_theme = LightTheme::AuroraLight;
+            let aurora = crate::appearance::config(
+                style.light_theme,
+                style.dark_theme,
+                ThemeMode::Light,
+                cx,
+            )
+            .unwrap();
+            let mut expected = Theme::default();
+            expected.apply_config(&aurora);
+            update(cx, style.clone(), WindowAppearance::Light);
             assert_eq!(active_palette(cx), "Aurora Light");
+            assert_eq!(
+                cx.theme().tokens,
+                expected.tokens,
+                "preserve community gradients"
+            );
 
             // Switching to Dark uses the independent Dark theme choice without losing Aurora Light.
             style.color_scheme = Preference::Dark;
@@ -484,14 +546,12 @@ mod tests {
             update(cx, style.clone(), WindowAppearance::Light);
             assert_eq!(active_palette(cx), "Aurora Light");
 
-            // Resetting Light theme to Default restores unmodified GPUI Kit Default Light.
+            // Resetting Light restores Studio's accent without changing the Dark choice.
             style.light_theme = LightTheme::Default;
             update(cx, style.clone(), WindowAppearance::Light);
-            let mut expected = Theme::default();
-            expected.apply_config(ThemeRegistry::global(cx).default_light_theme());
             let actual = Theme::global(cx);
             assert_eq!(active_palette(cx), "Default Light");
-            assert_eq!(actual.tokens, expected.tokens);
+            assert_eq!(actual.tokens, default_light);
             assert_eq!(actual.font_family, Typeface::Serif.family());
             assert_eq!(actual.font_size, px(18.));
 

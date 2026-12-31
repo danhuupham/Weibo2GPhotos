@@ -3,6 +3,8 @@ fn assert_photo_focus_frame(cx: &mut VisualTestContext, pending_thumbnail: bool)
     use gpui_component::ActiveTheme as _;
 
     let media = cx.debug_bounds("photos-media-0")?;
+    let caption = cx.debug_bounds("photos-caption-0")?;
+    assert_eq!(media.intersect(&caption), caption);
     let outer = cx.debug_bounds("photos-focus-ring-0")?;
     let inner = cx.debug_bounds("photos-focus-contrast-0")?;
     assert_eq!(outer.origin, media.origin + gpui::point(px(1.), px(1.)));

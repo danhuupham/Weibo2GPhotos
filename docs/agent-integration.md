@@ -151,8 +151,11 @@ These limits apply to MCP tools. They are not extra steps for a CLI workflow.
   `{"target":{"kind":"name","name":"Aster Vale"}}`. Name searches retry
   transient transport and selected server errors at most twice, not login or
   rate limits. A throttle or `Retry-After` on the first endpoint stops the
-  search before HTML fallback. If `provider_unavailable` names `weibo`, an
-  independently authorized CLI lookup can use the configured session:
+  search before HTML fallback. If a lookup fails due to explicit server
+  backoff, `provider_backoff` reports the HTTP status (`http_status`) and, when
+  provided, the delay in seconds (`retry_after_seconds`). Respect that delay
+  and do not switch sessions to retry. If `provider_unavailable` names `weibo`,
+  an independently authorized CLI lookup can use the configured session:
   `weibo2gphotos find-uid "Aster Vale" --toon` or
   `weibo2gphotos find-uid --uid 1002 --toon`. Stop if verification is required.
   Exact screen names rank first but do not prove identity. Use `--org` to

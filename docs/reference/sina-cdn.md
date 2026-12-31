@@ -36,9 +36,14 @@ https://wx1.sinaimg.cn/<size>/<pid><ext>
 | Prefix | Shape | Use |
 | :--- | :--- | :--- |
 | `thumb300` | 300 × 300 square | **Albums** cover tiles |
-| `orj360` | Proportional | **Photos** grid. The full frame lets Studio [crop around the primary face](../design/metadata-and-covers.md#photos-grid-crops). |
-| `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`) and **Photo Loupe** preview |
-| `large` | Untouched original | Download, fallback screening (`large_url`) and `pic_ids` expansion fallback |
+| `orj360` | Proportional | **Photos** gallery fallback if the sharper rendition cannot be loaded |
+| `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`), **Photos** gallery and **Photo Loupe** still preview |
+| `large` | Untouched original | Download, fallback screening (`large_url`), `pic_ids` expansion fallback and explicitly opened GIF animation |
+
+[Photos gallery previews](../design/studio-photo-wall.md) fit full portraits and
+normal landscapes, cropping ultra-wide photos only in the gallery.
+Gallery decoding limits retained pixels; GIF animation has separate limits and
+is requested only for the opened photo with motion enabled.
 
 ### Other incoming prefixes
 

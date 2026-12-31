@@ -140,6 +140,27 @@ pub struct FindUidReport {
     pub errors: Vec<FindUidErrorRecord>,
 }
 
+/// Explicit server backoff for one failed lookup. Kept separate from the
+/// human-readable error so other surfaces need not parse provider messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindUidBackoff {
+    pub http_status: Option<u16>,
+    pub retry_after: Option<Duration>,
+}
+
+impl FindUidBackoff {
+    fn from_error(error: &WeiboError) -> Option<Self> {
+        let http_status = error.status_code();
+        let retry_after = error
+            .retry_after()
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
+        (matches!(http_status, Some(418 | 429)) || retry_after.is_some()).then_some(Self {
+            http_status,
+            retry_after,
+        })
+    }
+}
+
 /// Ordered outcome entry for one direct UID lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FindUidUidEntry {
@@ -148,6 +169,7 @@ pub enum FindUidUidEntry {
         uid: String,
         error: String,
         login_required: bool,
+        backoff: Option<FindUidBackoff>,
     },
 }
 
@@ -163,6 +185,7 @@ pub enum FindUidSearchEntry {
         query: String,
         error: String,
         login_required: bool,
+        backoff: Option<FindUidBackoff>,
     },
 }
 
@@ -209,6 +232,23 @@ impl FindUidOutcome {
                 .post_search_entries
                 .iter()
                 .any(|e| matches!(e, FindUidPostSearchEntry::Error { .. }))
+    }
+
+    /// Explicit server backoff from a failed UID lookup or name search.
+    #[must_use]
+    pub fn backoff(&self) -> Option<&FindUidBackoff> {
+        self.uid_entries
+            .iter()
+            .find_map(|entry| match entry {
+                FindUidUidEntry::Error { backoff, .. } => backoff.as_ref(),
+                _ => None,
+            })
+            .or_else(|| {
+                self.search_entries.iter().find_map(|entry| match entry {
+                    FindUidSearchEntry::Error { backoff, .. } => backoff.as_ref(),
+                    _ => None,
+                })
+            })
     }
 
     /// Project this outcome into the structured [`FindUidReport`] payload.
@@ -545,6 +585,7 @@ pub fn lookup_find_uid(
                     uid: uid.clone(),
                     error: exc.to_string(),
                     login_required: true,
+                    backoff: None,
                 });
                 break;
             }
@@ -553,6 +594,7 @@ pub fn lookup_find_uid(
                     uid: uid.clone(),
                     error: exc.to_string(),
                     login_required: true,
+                    backoff: None,
                 });
             }
             Err(WeiboError::Aborted { .. }) => break,
@@ -560,6 +602,7 @@ pub fn lookup_find_uid(
                 uid: uid.clone(),
                 error: exc.to_string(),
                 login_required: false,
+                backoff: FindUidBackoff::from_error(&exc),
             }),
         }
     }
@@ -589,6 +632,7 @@ pub fn lookup_find_uid(
                         query: query.clone(),
                         error: exc.to_string(),
                         login_required: true,
+                        backoff: None,
                     });
                     break;
                 }
@@ -597,6 +641,7 @@ pub fn lookup_find_uid(
                         query: query.clone(),
                         error: exc.to_string(),
                         login_required: true,
+                        backoff: None,
                     });
                 }
                 Err(WeiboError::Aborted { .. }) => break,
@@ -607,6 +652,7 @@ pub fn lookup_find_uid(
                         None => exc.to_string(),
                     },
                     login_required: false,
+                    backoff: FindUidBackoff::from_error(&exc),
                 }),
             }
         }

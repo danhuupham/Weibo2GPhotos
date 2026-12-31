@@ -25,14 +25,12 @@ pub use destination::DestinationProbeResult;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use w2g_core::config_profiles::ScreeningConfig;
 use w2g_core::credentials::CredentialStore;
 use w2g_core::logging::shutdown_logging;
 use w2g_core::shutdown::StopEvent;
 #[cfg(all(feature = "test-support", debug_assertions))]
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_sync::maint::cover_picker::PickerState;
-use w2g_sync::ports::FaceAnalyzer;
 
 pub use google_auth::{
     GoogleAccountDecision, GoogleCredentialSnapshot, acquire_google_auth_write_locks,
@@ -42,8 +40,6 @@ pub use schedule::{build_schedule_dto, with_cleanup_scope};
 pub use update_restart::{
     UpdateRestartReservation, UpdateWorkspaceLocks, acquire_update_workspace_locks,
 };
-
-pub type PreviewFaceFilter = (Arc<dyn FaceAnalyzer>, ScreeningConfig);
 
 #[cfg(all(feature = "test-support", debug_assertions))]
 type FixtureFirstPage =

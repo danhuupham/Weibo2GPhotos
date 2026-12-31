@@ -44,7 +44,9 @@ and stop at 9 attempts, `limit_reached` or the first follow error.
 
 ## If using MCP tools instead
 
-Send one call at a time. `find_uid` is anonymous. Show the exact preview and
+Send one call at a time. `find_uid` is anonymous. On `provider_backoff`, respect
+the reported `retry_after_seconds` when present; never switch to the CLI
+to bypass the provider's throttle. Show the exact preview and
 obtain approval before applying its one-use token. MCP can save a local profile
 or bind an existing ID, not create a remote album. A missing destination is not
 proof of no match. If the profile is already saved, do not repeat `album set`.

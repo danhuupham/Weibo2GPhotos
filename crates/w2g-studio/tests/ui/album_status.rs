@@ -125,7 +125,7 @@ fn kit_status_uses_one_virtual_grid_with_full_labels_in_the_compact_studio(
 
 #[cfg(feature = "studio-demo")]
 #[gpui::test]
-fn short_status_table_leaves_empty_space_unstriped_and_elevates_the_drawer(
+fn short_status_table_leaves_empty_space_unstriped_and_separates_the_drawer(
     cx: &mut TestAppContext,
 ) {
     use w2g_db::demo::{self, Scenario};
@@ -152,12 +152,29 @@ fn short_status_table_leaves_empty_space_unstriped_and_elevates_the_drawer(
         .debug_bounds("status-destination-header")
         .expect("destination drawer");
     cx.update(|window, app| {
-        let center = header.center().scale(window.scale_factor());
-        assert!(window.painted_quads().iter().any(|quad| {
-            quad.background.as_solid() == Some(theme::card_surface(app))
-                && quad.bounds.contains(&center)
-                && quad.content_mask.bounds.contains(&center)
-        }));
+        use gpui_component::ActiveTheme as _;
+        let scale = window.scale_factor();
+        let top = header.top().scale(scale);
+        let min_y = (header.top() - window.rem_size() * 2.).scale(scale);
+        let x = header.center().x.scale(scale);
+        assert!(
+            window.painted_quads().iter().any(|quad| {
+                let strip = quad.content_mask.bounds;
+                let (y, left, right) = if quad.background.as_solid() == Some(app.theme().border)
+                    && strip.size.height == px(1.).scale(scale)
+                {
+                    (strip.top(), strip.left(), strip.right())
+                } else if quad.border_color == app.theme().border
+                    && quad.border_widths.top == px(1.).scale(scale)
+                {
+                    (quad.bounds.top(), quad.bounds.left(), quad.bounds.right())
+                } else {
+                    return false;
+                };
+                left < x && right > x && y >= min_y && y < top
+            }),
+            "expected a painted divider above the saved-destination header"
+        );
     });
 }
 

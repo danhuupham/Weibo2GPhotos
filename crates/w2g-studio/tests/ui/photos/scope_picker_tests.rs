@@ -167,7 +167,7 @@ fn filter_popups_are_compact_without_shrinking_the_toolbar(cx: &mut TestAppConte
 
     let _locale = locale::lock_component_locale_for_test();
     let (_temp, _studio, _pane, cx) = fixture(cx);
-    for (width, height, font) in [(960., 560., 18), (1440., 900., 16)] {
+    for (width, height, font) in [(640., 480., 18), (960., 560., 18), (1440., 900., 16)] {
         cx.simulate_resize(size(px(width), px(height)));
         cx.update(|window, app| {
             let mut style = Style::current(app);
@@ -186,21 +186,54 @@ fn filter_popups_are_compact_without_shrinking_the_toolbar(cx: &mut TestAppConte
         ] {
             let trigger = cx.debug_bounds(id).unwrap();
             assert_eq!(trigger.size.height, rem * 2., "{id}");
+            // Preserve room for the full default Vietnamese label at 18px;
+            // on the minimum viewport the flex row wraps rather than clipping controls.
+            let min_rems = if id == "photos-sort" { 8.25 } else { 8. };
+            assert!(trigger.size.width >= rem * min_rems, "{id}: {trigger:?}");
+            assert!(
+                trigger.left() >= px(0.) && trigger.right() <= px(width),
+                "{id}: {trigger:?}"
+            );
+            let first = cx.debug_bounds("photos-album").unwrap();
+            if width == 960. {
+                assert_eq!(trigger.top(), first.top(), "the 960px toolbar fits one row");
+            }
+            if width == 640. && id == "photos-sort" {
+                assert!(
+                    trigger.top() > first.top(),
+                    "small-screen fallback should wrap"
+                );
+            }
             cx.simulate_click(trigger.center(), Modifiers::none());
             cx.run_until_parked();
+            // Kit measures the menu on one frame and fits its scrollable items
+            // on a later frame when neither side initially has enough room.
+            for _ in 0..3 {
+                crate::advance_motion(cx, 32);
+                cx.update(|window, app| window.draw(app).clear(app));
+            }
             let row = cx.debug_bounds(option).unwrap().scale(scale);
             let trigger = trigger.scale(scale);
             let menu = cx.update(|window, app| {
-                window
-                    .painted_quads()
-                    .into_iter()
+                let surfaces: Vec<_> = window.painted_quads().into_iter()
                     .filter(|q| q.background.as_solid() == Some(app.theme().popover))
                     .map(|q| q.bounds)
-                    .find(|bounds| {
-                        bounds.top() >= trigger.bottom() && bounds.contains(&row.center())
-                    })
-                    .expect("painted popup below its trigger")
+                    .collect();
+                surfaces.iter().copied()
+                    .find(|bounds| bounds.contains(&row.center()) && bounds.size.width >= trigger.size.width && bounds.size.width <= (rem * max_width).scale(scale))
+                    .unwrap_or_else(|| panic!("{id} at {width}px: no menu containing row {row:?}, trigger {trigger:?}, surfaces {surfaces:?}"))
             });
+            let gap = if menu.top() >= trigger.bottom() {
+                menu.top() - trigger.bottom()
+            } else {
+                trigger.top() - menu.bottom()
+            };
+            assert!(
+                (gap.0 - px(6.).scale(scale).0).abs() <= px(2.).scale(scale).0
+                    && menu.left() <= trigger.center().x
+                    && menu.right() >= trigger.center().x,
+                "{id} at {width}px: menu {menu:?} must remain anchored to {trigger:?}, gap {gap:?}"
+            );
             assert!(
                 menu.size.width >= trigger.size.width
                     && menu.size.width <= (rem * max_width).scale(scale),

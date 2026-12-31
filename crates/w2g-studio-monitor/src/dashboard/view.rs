@@ -1,4 +1,4 @@
-use super::metrics::{photo_status, storage_size, summary_cards};
+use super::metrics::{photo_status, storage_size, summary_strip};
 use super::{CHART_PLOT_HEIGHT, DashboardPane};
 use crate::activity::{active_job_row, last_job_row};
 use crate::entrance::Banner;
@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_component::alert::Alert;
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_component::group_box::{GroupBox, GroupBoxVariants};
+use gpui_component::group_box::GroupBox;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::status_bar::StatusBar;
 use gpui_component::{ActiveTheme, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
@@ -21,8 +21,7 @@ use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::{self, HoverIcon, HoverIconExt as _, MotionOffset};
 use w2g_studio_core::route::{SettingsSection as Section, StudioRoute, Workspace};
 use w2g_studio_core::theme::{
-    card_hover_surface, card_surface, eyebrow, muted_on_tint, numeric_font_in, paint_scope,
-    section_title,
+    card_hover_surface, eyebrow, muted_on_tint, numeric_font_in, paint_scope, section_title,
 };
 
 impl DashboardPane {
@@ -181,8 +180,10 @@ impl Render for DashboardPane {
         let loading = overview.is_none() && self.reading_overview();
         let placeholder = cx.theme().skeleton;
         let viewport = content_viewport(window);
-        let wide = viewport.width >= px(900.);
         let rem = window.rem_size();
+        // Leave room for four grouped totals after the rail and workspace insets.
+        let columns = if viewport.width >= rem * 50. { 4 } else { 2 };
+        let wide = viewport.width >= px(900.) && columns == 4;
         let is_new = self.app.as_ref().is_some_and(|app| !app.db_exists);
         let empty_library = self
             .app
@@ -201,7 +202,7 @@ impl Render for DashboardPane {
             .id("dashboard-scroll")
             .debug_selector(|| "dashboard-workspace".into())
             .size_full()
-            .gap_4()
+            .gap_6()
             .px_5()
             .pt_4()
             .pb_5()
@@ -243,13 +244,21 @@ impl Render for DashboardPane {
         }
         body.when(!is_new, |body| {
             body.child(
-                summary_cards(self, loading.then_some(placeholder), compact, window, cx)
-                    .when(empty_library, |cards| cards.text_color(muted_on_tint(cx))),
+                summary_strip(
+                    self,
+                    loading.then_some(placeholder),
+                    columns,
+                    compact,
+                    window,
+                    cx,
+                )
+                .when(empty_library, |strip| strip.text_color(muted_on_tint(cx))),
             )
             .child(
                 div()
                     .flex()
-                    .gap_4()
+                    .gap_8()
+                    .when(compact, Styled::gap_4)
                     .items_stretch()
                     .when(!wide, Styled::flex_col)
                     .when(wide && compact && !empty_library, Styled::flex_grow_1)
@@ -312,11 +321,6 @@ fn library_setup_step(
         .min_w(gpui::rems(13.75))
         .items_start()
         .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(card_surface(cx))
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             h_flex()
                 .size_6()
@@ -383,9 +387,13 @@ fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) ->
         })
         .hover_icon(IconName::Network);
     GroupBox::new()
-        .fill()
         .id("dashboard-library-setup")
-        .content_style(gpui::StyleRefinement::default().gap_4().p_5())
+        .content_style(
+            gpui::StyleRefinement::default()
+                .gap_6()
+                .py_3()
+                .text_color(cx.theme().foreground),
+        )
         .child(
             h_flex()
                 .flex_wrap()
@@ -393,6 +401,7 @@ fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) ->
                 .gap_3()
                 .child(
                     h_flex()
+                        .min_w_0()
                         .gap_3()
                         .child(
                             h_flex()
@@ -406,6 +415,7 @@ fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) ->
                         )
                         .child(
                             v_flex()
+                                .min_w_0()
                                 .gap_0p5()
                                 .child(section_title(tr("Set up your library")))
                                 .child(
@@ -431,7 +441,7 @@ fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) ->
                 .flex()
                 .flex_wrap()
                 .items_stretch()
-                .gap_3()
+                .gap_6()
                 .child(library_setup_step(
                     "1",
                     accounts_ready,

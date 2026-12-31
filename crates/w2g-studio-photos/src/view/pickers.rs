@@ -19,7 +19,7 @@ use w2g_studio_core::input::{modal_open, number, studio_input_with_inert};
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::motion::HoverIconExt as _;
 use w2g_studio_core::preferences::Language;
-use w2g_studio_core::theme::{card_surface, language, paint_scope, shortcut_tooltip};
+use w2g_studio_core::theme::{language, paint_scope, shortcut_tooltip};
 
 // Kit measures even offscreen variable rows, in batches of 24 per frame.
 const MAX_WRAPPED_CHOICES: usize = 48;
@@ -405,7 +405,7 @@ impl PhotosPane {
             || !self.filters.note.trim().is_empty()
     }
 
-    pub(super) fn filter_card(
+    pub(super) fn filter_bar(
         &self,
         compact: bool,
         window: &mut Window,
@@ -423,17 +423,9 @@ impl PhotosPane {
             cx,
         );
         let active_filters = self.has_filters() || self.filters.order != PhotoSortOrder::Newest;
-        let items = self.page_items();
-        let (visible, _) = self.selection.page_counts(items);
-        let page_selected = !items.is_empty() && visible == items.len();
         GroupBox::new()
             .id("photos-filters")
-            .content_style(
-                gpui::StyleRefinement::default()
-                    .rounded_lg()
-                    .bg(card_surface(cx))
-                    .p_2(),
-            )
+            .content_style(gpui::StyleRefinement::default().py_2())
             .flex_none()
             .child(
                 row()
@@ -448,18 +440,10 @@ impl PhotosPane {
                     .child(self.picker_control(Picker::Account, compact, modal_inert))
                     .child(self.status_select_control(compact, modal_inert))
                     .child(self.sort_select_control(compact, modal_inert))
-                    .child(self.picker_retry_control(modal_inert, cx))
                     .when(active_filters, |bar| {
                         bar.child(self.reset_filters_button(cx))
                     })
-                    .child(
-                        div()
-                            .flex_none()
-                            .border_l_1()
-                            .border_color(cx.theme().border)
-                            .pl_2()
-                            .child(self.select_page_button(page_selected, cx)),
-                    ),
+                    .child(self.picker_retry_control(modal_inert, cx)),
             )
     }
 
@@ -471,6 +455,7 @@ impl PhotosPane {
         };
         div()
             .w(px(if compact { 128. } else { 140. }))
+            .min_w(rems(8.))
             .max_w_full()
             .flex_none()
             .debug_selector(|| "photos-status".to_owned())
@@ -490,6 +475,7 @@ impl PhotosPane {
     fn sort_select_control(&self, compact: bool, disabled: bool) -> Div {
         div()
             .w(px(if compact { 132. } else { 144. }))
+            .min_w(rems(8.25))
             .max_w_full()
             .flex_none()
             .debug_selector(|| "photos-sort".to_owned())
@@ -594,6 +580,7 @@ impl PhotosPane {
             .role(Role::Group)
             .aria_label(tr(picker.field_label()))
             .w(px(if compact { 128. } else { 148. }))
+            .min_w(rems(8.))
             .max_w_full()
             .flex_none()
             .child(

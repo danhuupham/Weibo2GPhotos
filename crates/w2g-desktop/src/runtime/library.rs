@@ -1,15 +1,12 @@
-use super::{DesktopRuntime, PreviewFaceFilter};
+use super::DesktopRuntime;
 use crate::config_service::AlbumSave;
 use crate::services::sino_vietnamese::{HanMode, han_to_sino_vietnamese, sino_vietnamese_to_han};
 use crate::types::{
     AlbumDeleteReq, AlbumUpsertReq, BackendError, ConfigViewDto, FindUidErrorDto, FindUidReq,
     FindUidRespDto, FindUidUserDto, SinoLookupReq, SinoLookupRespDto,
 };
-use std::path::Path;
 use std::sync::Arc;
-use w2g_core::config::Settings;
 use w2g_core::pacing::sleep_with_stop;
-use w2g_core::paths::YUNET_DEFAULT_REL_PATH;
 use w2g_core::shutdown::StopEvent;
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_platform::lock::{GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos_maint_lock_path};
@@ -18,7 +15,6 @@ use w2g_sync::maint::photo_actions::{
     PhotoActionKind, PhotoActionSummary, PhotoCleanupPreview, PhotoTargetSpec,
     apply_photo_action_pass_with_sleep, apply_photo_cleanup_preview,
 };
-use w2g_sync::sync_run::FaceFilterError;
 use w2g_weibo::client::WeiboClient;
 use w2g_weibo::find_uid::{FindUidRequest, lookup_find_uid};
 
@@ -44,34 +40,6 @@ impl DesktopRuntime {
             .discover_face_inference_adapters(refresh_detector, || {
                 w2g_sync::sync_run::inference_adapters().map_err(|error| error.to_string())
             })
-    }
-
-    /// Use the shared detector without loading credentials or downloading a model while browsing.
-    pub fn preview_face_filter(&self) -> Result<Option<PreviewFaceFilter>, w2g_sync::SyncError> {
-        let mut model = self.inner.app_home.clone();
-        model.extend(Path::new(YUNET_DEFAULT_REL_PATH));
-        if !model.is_file() {
-            return Ok(None);
-        }
-        let (doc, error) = self.inner.config.load_cached();
-        if error.is_some() {
-            return Ok(None);
-        }
-        let settings = Settings {
-            yunet_model_path: model,
-            screening: doc.screening,
-            runtime: doc.runtime,
-            ..Settings::default()
-        };
-        let detector = self
-            .inner
-            .jobs
-            .get_or_build_face_filter(&settings, |_, _| {
-                Err(FaceFilterError::DownloadFailed(
-                    "preview requires a local model".to_owned(),
-                ))
-            })?;
-        Ok(detector.map(|detector| (detector, settings.screening)))
     }
 
     /// Read the cached [`ConfigViewDto`] synchronously.

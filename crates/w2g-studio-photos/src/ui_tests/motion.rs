@@ -60,7 +60,8 @@ fn decoded_thumbnails_fade_once_without_new_queries_or_idle_frames(cx: &mut Test
     assert_eq!(tick(cx, 500), 0);
     cx.simulate_mouse_move(settled.center(), None, gpui::Modifiers::none());
     tick(cx, 150);
-    assert!(bounds(cx, "photos-thumb-0-visible").top() < settled.top());
+    assert_eq!(bounds(cx, "photos-thumb-0-visible"), settled);
+    assert!(cx.debug_bounds("photos-caption-0").is_some());
     assert_eq!(
         pane.read_with(cx, |pane, _| (pane.query_id, pane.page_epoch)),
         reads
@@ -79,35 +80,24 @@ fn decoded_thumbnails_fade_once_without_new_queries_or_idle_frames(cx: &mut Test
 }
 
 #[gpui::test]
-fn first_row_hover_paints_the_full_top_border_without_reflow(cx: &mut TestAppContext) {
-    use gpui_component::ActiveTheme as _;
-
+fn hovering_a_tile_reveals_its_caption_without_reflow(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let (_pane, _, cx) = mount(cx, &home);
     tick(cx, 500);
-    let card = bounds(cx, "photos-tile-last");
+    let card = bounds(cx, "photos-media-1");
     let neighbor = bounds(cx, "photos-media-0");
-    let pager = bounds(cx, "photos-pagination");
+    let footer = bounds(cx, "photos-footer");
     cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
     tick(cx, 150);
-    let lifted = bounds(cx, "photos-tile-last");
-    assert!(lifted.top() < card.top());
-    assert_eq!(lifted.size, card.size);
+    let caption = bounds(cx, "photos-caption-1");
+    assert_eq!(card.intersect(&caption), caption);
+    assert_eq!(bounds(cx, "photos-media-1"), card);
     assert_eq!(bounds(cx, "photos-media-0"), neighbor);
-    assert_eq!(bounds(cx, "photos-pagination"), pager);
-    cx.update(|window, app| {
-        let center = lifted.center().scale(window.scale_factor());
-        assert!(
-            window.painted_quads().iter().any(|quad| {
-                quad.bounds.contains(&center)
-                    && quad.border_color == app.theme().primary
-                    && quad.border_widths.top > gpui::ScaledPixels(0.)
-                    && quad.content_mask.bounds.origin == quad.bounds.origin
-                    && quad.content_mask.bounds.right() == quad.bounds.right()
-            }),
-            "the gallery must not clip the lifted card's top border"
-        );
-    });
+    assert_eq!(bounds(cx, "photos-footer"), footer);
+    cx.simulate_mouse_move(neighbor.center(), None, gpui::Modifiers::none());
+    tick(cx, 150);
+    assert!(cx.debug_bounds("photos-caption-1").is_none());
+    assert!(cx.debug_bounds("photos-caption-0").is_some());
 }
 
 #[gpui::test]
@@ -117,15 +107,11 @@ fn selection_reverses_without_reflow_and_reduced_motion_unmounts_immediately(
     let home = tempfile::tempdir().unwrap();
     let (_pane, _, cx) = mount(cx, &home);
     tick(cx, 500);
-    let geometry = |cx: &mut VisualTestContext| {
-        [
-            bounds(cx, "photos-media-0"),
-            bounds(cx, "photos-pagination"),
-        ]
-    };
+    let geometry =
+        |cx: &mut VisualTestContext| [bounds(cx, "photos-media-0"), bounds(cx, "photos-footer")];
     let original = geometry(cx);
     assert!(cx.debug_bounds("photos-selection-bar").is_none());
-    click_cleanup_control(cx, "photos-select-page").unwrap();
+    click_cleanup_control(cx, "photos-select-0").unwrap();
     let start = bounds(cx, "photos-selection-bar");
     tick(cx, 160);
     let present = bounds(cx, "photos-selection-bar");
@@ -135,7 +121,7 @@ fn selection_reverses_without_reflow_and_reduced_motion_unmounts_immediately(
     tick(cx, 70);
     let leaving = bounds(cx, "photos-selection-bar");
     assert!(leaving.left() > present.left() && leaving.left() < start.left());
-    click_cleanup_control(cx, "photos-select-page").unwrap();
+    click_cleanup_control(cx, "photos-select-0").unwrap();
     assert_eq!(bounds(cx, "photos-selection-bar"), leaving);
     tick(cx, 180);
     assert_eq!(bounds(cx, "photos-selection-bar"), present);
@@ -144,7 +130,7 @@ fn selection_reverses_without_reflow_and_reduced_motion_unmounts_immediately(
     assert!(cx.debug_bounds("photos-selection-bar").is_none());
     assert_eq!(geometry(cx), original);
     cx.update(|_, app| app.set_reduce_motion(true));
-    click_cleanup_control(cx, "photos-select-page").unwrap();
+    click_cleanup_control(cx, "photos-select-0").unwrap();
     assert_eq!(bounds(cx, "photos-selection-bar"), present);
     click_cleanup_control(cx, "photos-clear").unwrap();
     assert!(cx.debug_bounds("photos-selection-bar").is_none());

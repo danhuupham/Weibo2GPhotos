@@ -155,16 +155,20 @@ upcoming schedules.
 
 ## Browse and select photos
 
-On **Photos**, use Left and Right to change pages. Click a thumbnail to open
-its full preview. The same arrows move between photos, including across page
-boundaries. Press Escape or click outside the viewer to close it.
+Scroll the **Photos** wall or press Page Up or Page Down. Left and Right move
+by one batch. Click a thumbnail to open the full photo; in the viewer, the
+same arrows move one photo at a time. Escape or a click outside closes it.
+Use **Back to top** (↑ in the footer) or press Home outside an input to return
+to the first matching photo without changing your filters or selection.
+See [the photo wall guide](design/studio-photo-wall.md) for layout and GIF playback.
 
-Use the circle at the top right of a photo to select it. Shift-click to select
-a range. **Archive** and **Trash** immediately affect the selected uploads on
-the current page in Google Photos, not just the album you are viewing.
-Selections hidden by filters or on other pages are excluded from those two
-actions. **Unarchive** and **Restore** include eligible selections on other
-pages. Use **Clear selection** or Escape to start over.
+Use the circle on a tile to select it. Shift-click or press Shift+Space to
+select a range. **Archive**, **Trash**, **Unarchive** and **Restore** include
+eligible selected photos even after you scroll away or change filters.
+Archive and Trash affect the Google Photos library item, not just its album.
+If an eligible photo is offscreen, Studio shows the affected and offscreen
+counts before you confirm. Cancel has focus by default; Escape cancels
+without changing any photos. Use **Clear selection** to start over.
 
 ## Customize Studio
 

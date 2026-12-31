@@ -155,6 +155,150 @@ fn selected_cleanup_blocks_other_owners_and_deduplicates_reviewed_keys() {
 }
 
 #[test]
+fn reviewed_legacy_recovery_needs_only_one_unambiguous_library_identity() {
+    use w2g_sync::maint::photo_actions::{
+        PhotoActionKind, apply_photo_cleanup_preview, preview_photo_cleanup,
+    };
+
+    for (kind, status) in [
+        (PhotoActionKind::Unarchive, "uploaded"),
+        (PhotoActionKind::Restore, "trashed"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("recovery.sqlite3");
+        let db = SyncDatabase::open(&path).unwrap();
+        let a = cleanup_fixture(&db, "100", "photo-a", "Album A", Some("dk"), "mk");
+        let b = cleanup_fixture(&db, "200", "photo-b", "Album B", Some("dk"), "mk");
+        db.albums.set_album_id("Album B", "").unwrap();
+        let fixture = rusqlite::Connection::open(&path).unwrap();
+        fixture
+            .execute("UPDATE photos SET status=?1", [status])
+            .unwrap();
+        fixture
+            .execute("UPDATE photos SET media_key=NULL WHERE uid='200'", [])
+            .unwrap();
+        let backend = Arc::new(MockFeMaintenanceBackend::default());
+        let client = mock_gp_client(&backend);
+
+        // An unselected dedup alias is still blocked.
+        assert_eq!(
+            preview_photo_cleanup(&path, kind, vec![b.clone()])
+                .unwrap()
+                .actionable_count(),
+            0
+        );
+        // A selected known media alias must not conceal a third, unselected row.
+        let c = cleanup_fixture(&db, "300", "photo-c", "Album C", Some("dk-other"), "mk");
+        fixture
+            .execute("UPDATE photos SET status=?1", [status])
+            .unwrap();
+        assert_eq!(
+            preview_photo_cleanup(&path, kind, vec![a.clone(), b.clone()])
+                .unwrap()
+                .actionable_count(),
+            0
+        );
+        assert_eq!(
+            preview_photo_cleanup(&path, kind, vec![a.clone(), b.clone(), c])
+                .unwrap()
+                .actionable_count(),
+            0
+        );
+        fixture
+            .execute("UPDATE photos SET media_key='other-mk' WHERE uid='300'", [])
+            .unwrap();
+        let reviewed = preview_photo_cleanup(&path, kind, vec![a.clone(), b.clone()]).unwrap();
+        assert_eq!(reviewed.actionable_count(), 1);
+        // Binding an unbound owner during review must not approve that new binding.
+        db.albums.set_album_id("Album B", "new-binding").unwrap();
+        assert!(matches!(
+            apply_photo_cleanup_preview(&path, "", Some(&client), reviewed, None, false),
+            Err(w2g_sync::maint::MaintError::Validation(_))
+        ));
+        db.albums.set_album_id("Album B", "").unwrap();
+        fixture
+            .execute(
+                "UPDATE photos SET media_key='conflicting-mk' WHERE uid='200'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            preview_photo_cleanup(&path, kind, vec![a.clone(), b.clone()])
+                .unwrap()
+                .actionable_count(),
+            0
+        );
+        fixture
+            .execute(
+                "UPDATE photos SET media_key=NULL WHERE uid IN ('100','200')",
+                [],
+            )
+            .unwrap();
+        assert!(backend.archived.lock().unwrap().is_empty());
+        assert!(backend.restored.lock().unwrap().is_empty());
+
+        let approved = preview_photo_cleanup(&path, kind, vec![a, b]).unwrap();
+        assert_eq!(approved.actionable_count(), 1);
+        let receipt =
+            apply_photo_cleanup_preview(&path, "", Some(&client), approved, None, false).unwrap();
+        assert_eq!(
+            (receipt.applied, receipt.skipped, receipt.failed),
+            (2, 0, 0)
+        );
+        match kind {
+            PhotoActionKind::Unarchive => {
+                assert_eq!(
+                    *backend.archived.lock().unwrap(),
+                    [(vec!["dk".to_owned()], false)]
+                );
+            }
+            PhotoActionKind::Restore => assert_eq!(*backend.restored.lock().unwrap(), ["dk"]),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn recovery_rejects_changed_destination_and_eligibility_before_any_rpc() {
+    use w2g_sync::maint::photo_actions::{
+        PhotoActionKind, apply_photo_cleanup_preview, preview_photo_cleanup,
+    };
+
+    for (kind, status) in [
+        (PhotoActionKind::Unarchive, "uploaded"),
+        (PhotoActionKind::Restore, "trashed"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("recovery.sqlite3");
+        let db = SyncDatabase::open(&path).unwrap();
+        let target = cleanup_fixture(&db, "100", "photo-a", "Album A", Some("dk"), "mk");
+        let fixture = rusqlite::Connection::open(&path).unwrap();
+        let backend = Arc::new(MockFeMaintenanceBackend::default());
+        let client = mock_gp_client(&backend);
+        for change_destination in [true, false] {
+            fixture
+                .execute("UPDATE photos SET status=?1 WHERE uid='100'", [status])
+                .unwrap();
+            let approved = preview_photo_cleanup(&path, kind, vec![target.clone()]).unwrap();
+            assert_eq!(approved.actionable_count(), 1);
+            if change_destination {
+                db.albums.set_album_id("Album A", "changed").unwrap();
+            } else {
+                fixture
+                    .execute("UPDATE photos SET status='pending' WHERE uid='100'", [])
+                    .unwrap();
+            }
+            assert!(matches!(
+                apply_photo_cleanup_preview(&path, "", Some(&client), approved, None, false),
+                Err(w2g_sync::maint::MaintError::Validation(_))
+            ));
+        }
+        assert!(backend.archived.lock().unwrap().is_empty());
+        assert!(backend.restored.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn selected_cleanup_rejects_media_aliases_and_stale_preview_before_any_rpc() {
     use w2g_sync::maint::photo_actions::{
         PhotoActionKind, apply_photo_cleanup_preview, preview_photo_cleanup,

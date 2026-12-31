@@ -22,36 +22,18 @@ impl PhotosPane {
     pub fn new(runtime: DesktopRuntime, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         init_kit(cx);
         let note = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find by note…")));
-        let jump = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value("1")
-                .placeholder(tr("Page"))
-        });
-        let mut subscriptions = vec![
-            cx.subscribe_in(
-                &note,
-                window,
-                |this, field, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change => this.note_changed(field, window, cx),
-                    InputEvent::PressEnter {
-                        secondary: false,
-                        shift: false,
-                    } => this.submit_note(field, window, cx),
-                    _ => {}
-                },
-            ),
-            cx.subscribe_in(&jump, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(
-                    event,
-                    InputEvent::PressEnter {
-                        secondary: false,
-                        shift: false,
-                    }
-                ) {
-                    this.jump_to_page(window, cx);
-                }
-            }),
-        ];
+        let mut subscriptions = vec![cx.subscribe_in(
+            &note,
+            window,
+            |this, field, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => this.note_changed(field, window, cx),
+                InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                } => this.submit_note(field, window, cx),
+                _ => {}
+            },
+        )];
         let pickers = PhotoPickers::new(window, cx, &mut subscriptions);
         let data = Arc::new(DashboardState::new(
             runtime.db_path().to_path_buf(),
@@ -91,7 +73,6 @@ impl PhotosPane {
             picker_choices: PickerChoices::Loading,
             note,
             pickers,
-            jump,
             picker_choices_revision: 0,
             selection: Selection::default(),
             workspace_active: true,
@@ -106,16 +87,18 @@ impl PhotosPane {
             focus: cx.focus_handle(),
             loupe_focus: cx.focus_handle(),
             gallery_scroll: ScrollHandle::new(),
-            wide_gallery_chrome: None,
-            body_scroll: ScrollHandle::new(),
+            cleanup_dialog: None,
+            layout: Default::default(),
+            viewport_anchor: None,
+            extending: None,
+            edge_lock: None,
+            extension_failure: None,
             loupe_details_scroll,
             loupe_opener: None,
             loupe_surface: None,
             thumbnails: HashMap::new(),
             queue: VecDeque::new(),
             fetching: HashSet::new(),
-            face_attempted: HashSet::new(),
-            face_busy: false,
             stop: Arc::new(StopEvent::new()),
             _subscriptions: subscriptions,
         }
@@ -123,10 +106,20 @@ impl PhotosPane {
 
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.loading {
-            self.load(true, window, cx);
-            // A settled empty page is still a successful result for this query.
-            self.retaining_refresh = self.page.is_some();
+            self.reload_current(window, cx);
         }
+    }
+
+    pub(super) fn reload_current(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // Receipts must invalidate even an in-flight read, but never capture old
+        // rows as the anchor for a new filter, page jump, or Loupe navigation.
+        let retain = self.page.is_some()
+            && (!self.results_loading(cx) || self.retaining_refresh_results(cx));
+        if retain {
+            self.remember_viewport();
+        }
+        self.load(true, window, cx);
+        self.retaining_refresh = retain;
     }
 
     pub fn show_album(&mut self, name: String, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -151,12 +144,48 @@ impl PhotosPane {
         self.search_id = self.search_id.wrapping_add(1);
         self.selection.clear();
         self.reset_scroll();
+        self.dismiss_cleanup(window, cx);
         self.dismiss_loupe(window, cx);
     }
 
-    fn reset_scroll(&self) {
+    fn reset_scroll(&mut self) {
+        self.viewport_anchor = None;
         self.gallery_scroll.set_offset(gpui::Point::default());
-        self.body_scroll.set_offset(gpui::Point::default());
+    }
+
+    pub(super) fn show_back_to_top(&self) -> bool {
+        self.page.as_ref().is_some_and(|page| {
+            page.page > 1
+                || -self.gallery_scroll.offset().y
+                    >= (self.gallery_scroll.bounds().size.height * 0.5).max(gpui::px(48.))
+        })
+    }
+
+    pub(super) fn back_to_top(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(page) = &self.page else { return };
+        if !self.workspace_active
+            || self.busy
+            || self.results_loading(cx)
+            || self.dialog_is_open()
+            || w2g_studio_core::input::modal_open(window, cx)
+            || page.items.is_empty()
+        {
+            return;
+        }
+        let evicted = page.page > 1;
+        self.filters.page = 1;
+        self.filters.resize_anchor = 0;
+        self.reset_scroll();
+        self.focus.focus(window, cx);
+        if evicted {
+            // One bounded read of the current query, not a series of prepends.
+            // load advances query_id, so an older neighbor cannot replace this jump.
+            self.page = None;
+            self.layout = Default::default();
+            self.load(false, window, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn note_pending(&self, cx: &Context<'_, Self>) -> bool {
@@ -233,17 +262,22 @@ impl PhotosPane {
         if refresh_choices {
             self.picker_choices = PickerChoices::Loading;
         }
+        self.extending = None;
+        self.edge_lock = None;
+        self.extension_failure = None;
         self.previews.next_row.clear();
         self.query_id = self.query_id.wrapping_add(1);
         let query_id = self.query_id;
+        let refresh_generation = self.workspace_active.then_some(self.workspace_generation);
         self.loading = true;
         self.retaining_refresh = false;
         self.error = None;
-        self.jump.update(cx, |input, cx| {
-            input.set_value(self.filters.page.to_string(), window, cx);
-        });
         let data = Arc::clone(&self.data);
-        let filters = self.filters.clone();
+        let mut filters = self.filters.clone();
+        let range = self.viewport_anchor.as_ref().map(|anchor| {
+            filters.page = anchor.page(filters.per_page);
+            anchor.range(filters.per_page)
+        });
         #[cfg(test)]
         let gate = self.page_gate.take();
         let task = cx.background_spawn(async move {
@@ -253,9 +287,7 @@ impl PhotosPane {
             {
                 return (Err("Fixture page read failed".to_owned()), None);
             }
-            let result = data
-                .photos_blocking(&filters.query())
-                .map_err(|err| err.to_string());
+            let result = crate::feed::read_window(&data, &filters, range);
             let choices = refresh_choices.then(|| {
                 (
                     data.albums_blocking(false).ok().map(|v| v.as_ref().clone()),
@@ -266,7 +298,7 @@ impl PhotosPane {
         });
         cx.spawn_in(window, async move |this, cx| {
             let (result, choices) = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_in(cx, |this, _, cx| {
                 if this.query_id != query_id {
                     return;
                 }
@@ -280,6 +312,15 @@ impl PhotosPane {
                         PickerChoices::Unavailable
                     };
                 }
+                if this.retaining_refresh
+                    && this.workspace_active
+                    && refresh_generation == Some(this.workspace_generation)
+                {
+                    // The user may have scrolled since this refresh started. Its
+                    // bounded read covers those retained rows, so the latest view wins.
+                    this.viewport_anchor = None;
+                    this.remember_viewport();
+                }
                 this.loading = false;
                 this.retaining_refresh = false;
                 let loupe_offset = this.loupe.pending_offset.take();
@@ -287,17 +328,30 @@ impl PhotosPane {
                     Ok(page) => {
                         let page_start = (page.page - 1).saturating_mul(page.per_page);
                         this.filters.page = page.page;
+                        // A keyboard jump opens this batch, not the preceding one. Wheel or
+                        // Page Up at the upper edge explicitly releases this guard.
+                        this.edge_lock = Some((page.page - 1, gpui::px(0.)));
                         // A refresh of the same query must not replay the gallery entrance.
                         if this.loaded_filters.as_ref() != Some(&this.filters) {
                             this.loaded_filters = Some(this.filters.clone());
-                            if !page.items.is_empty() {
+                            if !page.items.is_empty() && this.viewport_anchor.is_none() {
                                 this.page_epoch = this.page_epoch.wrapping_add(1);
                             }
                             this.hovered_photo = None;
                         }
-                        this.jump.update(cx, |input, cx| {
-                            input.set_value(page.page.to_string(), window, cx);
-                        });
+                        // Reuse masonry columns when an unchanged refresh re-reads the
+                        // retained window, including its history-dependent prepend layout.
+                        if this.page.as_ref().is_none_or(|old| {
+                            old.items.len() != page.items.len()
+                                || !old.items.iter().zip(&page.items).all(|(a, b)| {
+                                    a.uid == b.uid
+                                        && a.pid == b.pid
+                                        && a.width == b.width
+                                        && a.height == b.height
+                                })
+                        }) {
+                            this.layout = Default::default();
+                        }
                         this.selection.update_statuses(&page.items);
                         this.page = Some(page);
                         this.prepare_thumbnails(cx);
@@ -309,6 +363,8 @@ impl PhotosPane {
                         }
                     }
                     Err(error) => {
+                        this.viewport_anchor = None;
+                        this.layout = Default::default();
                         this.page = None;
                         this.loaded_filters = None;
                         this.hovered_photo = None;
@@ -367,7 +423,7 @@ impl PhotosPane {
     pub(super) fn set_page(&mut self, page: i64, window: &mut Window, cx: &mut Context<'_, Self>) {
         let pages = self.page.as_ref().map_or(1, |data| data.pages.max(1));
         let chosen = page.clamp(1, pages);
-        if chosen != self.filters.page {
+        if chosen != self.filters.page || self.viewport_page() != chosen {
             self.filters.page = chosen;
             self.reset_scroll();
             self.load(false, window, cx);
@@ -384,7 +440,6 @@ impl PhotosPane {
         if !self.workspace_active {
             self.workspace_active = true;
             self.load_next_thumbnails(cx);
-            self.backfill_faces(cx);
             self.prefetch_first_row(cx);
         }
     }
@@ -412,9 +467,13 @@ impl PhotosPane {
     pub fn leave_workspace(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         // Pointer dispatch can still use the previous frame after navigation.
         // Re-entering before a paint must not revive one of those listeners.
+        if !self.loading {
+            self.remember_viewport();
+        }
         self.workspace_active = false;
         self.hovered_photo = None;
         self.invalidate_workspace_actions(cx);
+        self.dismiss_cleanup(window, cx);
         self.dismiss_loupe(window, cx);
     }
 }

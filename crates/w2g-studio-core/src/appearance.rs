@@ -230,6 +230,47 @@ mod tests {
         assert_eq!(names.len(), registry.themes().len());
     }
 
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[gpui::test]
+    fn default_blue_controls_and_sidebar_stay_readable_in_both_modes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{preferences::Style, theme};
+        use gpui::WindowAppearance;
+
+        let _locale = crate::locale::lock_component_locale_for_test();
+        cx.update(|cx| {
+            theme::init_kit(cx);
+            let mut style = Style::default();
+            style.color_scheme = theme::Preference::System;
+            for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+                theme::update(cx, style.clone(), appearance);
+                let theme = Theme::global(cx);
+                let name = theme.theme_name();
+                let rgb = theme.primary.to_rgb();
+                assert!(
+                    rgb.b > rgb.g && rgb.g > rgb.r,
+                    "{name}: expected a blue primary"
+                );
+                for (state, fill) in [
+                    ("primary", theme.button_primary),
+                    ("hover", theme.button_primary_hover),
+                    ("pressed", theme.button_primary_active),
+                ] {
+                    assert_contrast(name, state, theme.button_primary_foreground, fill, 4.5);
+                }
+                assert_contrast(
+                    name,
+                    "selected row",
+                    theme.sidebar_accent_foreground,
+                    theme.sidebar_accent,
+                    4.5,
+                );
+                assert_contrast(name, "focus", theme.ring, theme.background, 3.0);
+            }
+        });
+    }
+
     #[test]
     fn additional_palettes_keep_text_status_and_keyboard_focus_readable() {
         let registry = load_registry().unwrap();

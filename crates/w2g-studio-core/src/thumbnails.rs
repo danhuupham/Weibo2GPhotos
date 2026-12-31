@@ -44,22 +44,83 @@ pub fn load_thumbnail(
     ext: Option<&str>,
     size: ThumbSize,
 ) -> Result<Arc<RenderImage>, String> {
+    fetch_thumbnail(dashboard, pid, ext, Rendition::Standard(size))
+}
+
+// 128 retained gallery thumbnails at this limit occupy at most 128 MiB of BGRA pixels.
+const GALLERY_MAX_PIXELS: u32 = 512 * 512;
+
+pub fn load_gallery_thumbnail(
+    dashboard: &DashboardState,
+    pid: &str,
+    ext: Option<&str>,
+) -> Result<Arc<RenderImage>, String> {
+    // No original downloads: the smaller rendition may still be usable when the preview
+    // is missing, undecodable, or over the existing 2 MiB response limit.
+    fetch_thumbnail(dashboard, pid, ext, Rendition::Gallery)
+        .or_else(|_| load_thumbnail(dashboard, pid, ext, ThumbSize::Grid))
+}
+
+#[derive(Clone, Copy)]
+enum Rendition {
+    Gallery,
+    Standard(ThumbSize),
+}
+
+impl Rendition {
+    fn source(self) -> ThumbSize {
+        match self {
+            Self::Gallery => ThumbSize::Preview,
+            Self::Standard(size) => size,
+        }
+    }
+
+    fn resize(self, image: DynamicImage) -> DynamicImage {
+        if let Self::Standard(size) = self {
+            let edge = match size {
+                ThumbSize::Small => 300,
+                ThumbSize::Grid => 360,
+                ThumbSize::Preview => 1280,
+            };
+            return if image.width() > edge || image.height() > edge {
+                image.resize(edge, edge, FilterType::Triangle)
+            } else {
+                image
+            };
+        }
+        let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+        let scale = (1024. / w.max(h)).min((f64::from(GALLERY_MAX_PIXELS) / (w * h)).sqrt());
+        if scale < 1. {
+            // Round down: a long portrait can retain more detail than a square with the
+            // same memory budget, without upscaling or distorting it to fill the tile.
+            image.resize_exact(
+                ((w * scale) as u32).max(1),
+                ((h * scale) as u32).max(1),
+                FilterType::CatmullRom,
+            )
+        } else {
+            image
+        }
+    }
+}
+
+fn fetch_thumbnail(
+    dashboard: &DashboardState,
+    pid: &str,
+    ext: Option<&str>,
+    rendition: Rendition,
+) -> Result<Arc<RenderImage>, String> {
     let (url, _) = dashboard
-        .resolve_thumb_url_with_ext_blocking(pid, ext, size)?
+        .resolve_thumb_url_with_ext_blocking(pid, ext, rendition.source())?
         .ok_or_else(|| "unknown pid".to_owned())?;
     let bytes = dashboard
         .cdn
         .fetch_bytes(&url)
         .map_err(|err| err.to_string())?;
-    decode_thumbnail(&bytes, size)
+    decode_thumbnail(&bytes, rendition)
 }
 
-fn decode_thumbnail(bytes: &[u8], size: ThumbSize) -> Result<Arc<RenderImage>, String> {
-    let max_edge = match size {
-        ThumbSize::Small => 300,
-        ThumbSize::Grid => 360,
-        ThumbSize::Preview => 1280,
-    };
+fn decode_thumbnail(bytes: &[u8], rendition: Rendition) -> Result<Arc<RenderImage>, String> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|err| format!("decode failed: {err}"))?;
@@ -75,7 +136,7 @@ fn decode_thumbnail(bytes: &[u8], size: ThumbSize) -> Result<Arc<RenderImage>, S
         .reserve(decoder.total_bytes())
         .map_err(decode_error)?;
     decoder.set_limits(limits).map_err(decode_error)?;
-    let orientation = if matches!(size, ThumbSize::Grid | ThumbSize::Preview) {
+    let orientation = if matches!(rendition.source(), ThumbSize::Grid | ThumbSize::Preview) {
         decoder.orientation().ok()
     } else {
         None
@@ -84,10 +145,7 @@ fn decode_thumbnail(bytes: &[u8], size: ThumbSize) -> Result<Arc<RenderImage>, S
     if let Some(orientation) = orientation {
         image.apply_orientation(orientation);
     }
-    if image.width() > max_edge || image.height() > max_edge {
-        image = image.resize(max_edge, max_edge, FilterType::Triangle);
-    }
-    let mut bgra = image.into_rgba8();
+    let mut bgra = rendition.resize(image).into_rgba8();
     for pixel in bgra.pixels_mut() {
         pixel.0.swap(0, 2);
     }
@@ -96,23 +154,107 @@ fn decode_thumbnail(bytes: &[u8], size: ThumbSize) -> Result<Arc<RenderImage>, S
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::sync::Mutex;
 
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
-    use w2g_core::net::sina_cdn::ThumbSize;
 
-    use super::decode_thumbnail;
+    use super::*;
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let image = DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+            width,
+            height,
+            Rgba([11, 22, 33, 255]),
+        ));
+        let mut png = Cursor::new(Vec::new());
+        image.write_to(&mut png, ImageFormat::Png).unwrap();
+        png.into_inner()
+    }
 
     #[test]
     fn invalid_images_fail_and_valid_pixels_use_gpunative_order() {
-        assert!(decode_thumbnail(b"not an image", ThumbSize::Small).is_err());
-        let image = DynamicImage::ImageRgba8(RgbaImage::from_pixel(1, 1, Rgba([11, 22, 33, 255])));
-        let mut png = Cursor::new(Vec::new());
-        image
-            .write_to(&mut png, ImageFormat::Png)
-            .expect("encode the synthetic PNG");
-        let render =
-            decode_thumbnail(png.get_ref(), ThumbSize::Small).expect("decode the synthetic PNG");
+        let small = Rendition::Standard(ThumbSize::Small);
+        assert!(decode_thumbnail(b"not an image", small).is_err());
+        let render = decode_thumbnail(&png(1, 1), small).expect("decode the synthetic PNG");
         assert_eq!(render.as_bytes(0), Some([33, 22, 11, 255].as_slice()));
+    }
+
+    struct MockRenditions {
+        large: Option<Vec<u8>>,
+        small: Vec<u8>,
+        requests: Mutex<Vec<String>>,
+    }
+
+    impl CdnFetcher for MockRenditions {
+        fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError> {
+            let dir = url.split('/').nth(3).unwrap();
+            self.requests.lock().unwrap().push(dir.to_owned());
+            match dir {
+                "mw1024" => self
+                    .large
+                    .clone()
+                    .ok_or_else(|| CdnError::Oversized("fixture".into())),
+                "orj360" => Ok(self.small.clone()),
+                other => panic!("unexpected rendition: {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn gallery_uses_more_source_pixels_but_never_originals_or_oversized_static_frames() {
+        let home = tempfile::tempdir().unwrap();
+        for (source, expected) in [
+            ((160, 2560), (64, 1024)),
+            ((2560, 160), (1024, 64)),
+            ((900, 900), (512, 512)),
+            ((600, 900), (418, 627)),
+            ((40, 20), (40, 20)),
+        ] {
+            let cdn = Arc::new(MockRenditions {
+                large: Some(png(source.0, source.1)),
+                small: Vec::new(),
+                requests: Mutex::default(),
+            });
+            let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
+            let render = load_gallery_thumbnail(&dashboard, "poster", Some("png")).unwrap();
+            let size = render.size(0);
+            assert_eq!((size.width.0, size.height.0), expected);
+            assert_eq!(
+                render.as_bytes(0).unwrap().len(),
+                (expected.0 * expected.1 * 4) as usize
+            );
+            assert_eq!(*cdn.requests.lock().unwrap(), ["mw1024"]);
+        }
+    }
+
+    #[test]
+    fn scrolling_the_gallery_only_decodes_the_first_frame_of_a_gif() {
+        let mut bytes = Vec::new();
+        {
+            let mut gif = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for color in [[255, 0, 0, 255], [0, 255, 0, 255]] {
+                gif.encode_frame(Frame::new(RgbaImage::from_pixel(3, 5, Rgba(color))))
+                    .unwrap();
+            }
+        }
+        let render = decode_thumbnail(&bytes, Rendition::Gallery).unwrap();
+        assert_eq!(render.frame_count(), 1);
+        assert_eq!(&render.as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn gallery_retries_small_rendition_for_unavailable_or_broken_previews() {
+        let home = tempfile::tempdir().unwrap();
+        for large in [None, Some(b"not an image".to_vec())] {
+            let cdn = Arc::new(MockRenditions {
+                large,
+                small: png(20, 30),
+                requests: Mutex::default(),
+            });
+            let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
+            let render = load_gallery_thumbnail(&dashboard, "poster", Some("png")).unwrap();
+            assert_eq!(render.as_bytes(0).unwrap().len(), 20 * 30 * 4);
+            assert_eq!(*cdn.requests.lock().unwrap(), ["mw1024", "orj360"]);
+        }
     }
 }

@@ -242,9 +242,8 @@ impl StatusTable {
         cx: &mut App,
     ) {
         let minimum: f32 = COLUMNS.iter().map(|column| column.spec().2).sum();
-        // Leave one pixel for each outer border. Kit scrolls below the minimum width.
         let text_scale = (f32::from(cx.theme().font_size) / 16.).max(1.);
-        let scale = ((f32::from(width) - 2.) / minimum).max(text_scale);
+        let scale = (f32::from(width) / minimum).max(text_scale);
         if (table.read(cx).delegate().scale - scale).abs() > f32::EPSILON {
             let table = table.clone();
             cx.defer(move |cx| {
@@ -312,10 +311,6 @@ impl TableDelegate for StatusTable {
                 row.opacity(sample.opacity)
             })
             .when(row_ix < self.rows.len(), |row| {
-                // DataTable's own striping also fills the space below the last album.
-                let row = row.when(!row_ix.is_multiple_of(2), |row| {
-                    row.bg(cx.theme().tokens.table_even)
-                });
                 // Preserve single-click inspection. Kit owns row selection and
                 // its keyboard events; moving selection alone must not load details.
                 row.on_click(move |_, _, cx| {

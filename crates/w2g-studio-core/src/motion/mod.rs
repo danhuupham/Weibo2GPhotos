@@ -3,7 +3,6 @@
 
 mod icon;
 mod offset;
-mod rail;
 mod theme_transition;
 
 #[cfg(all(test, feature = "gpui-ui-test"))]
@@ -24,7 +23,6 @@ use w2g_desktop::types::{AppStateDto, LiveWatchState};
 
 pub use icon::{HoverIcon, HoverIconExt};
 pub use offset::{MotionOffset, offset};
-pub use rail::{RailIndicator, RailSlots};
 pub use theme_transition::{ThemeTransitionState, theme_crossfade_veil};
 
 pub const STAGGER_CAP_LIST: usize = 16;
@@ -62,10 +60,6 @@ pub fn move_transition(cx: &App) -> Transition {
 
 pub fn spring_tactile(cx: &App) -> Spring {
     cx.theme().motion_tokens().spring_control.with_damping(0.86)
-}
-
-pub fn spring_rail(cx: &App) -> Spring {
-    cx.theme().motion_tokens().spring_move
 }
 
 /// Presentation for one frame, independent of the child's layout and semantics.

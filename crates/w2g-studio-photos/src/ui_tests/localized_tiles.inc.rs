@@ -1,8 +1,7 @@
-fn photo_text_values(
+fn photo_accessibility(
     cx: &mut gpui::VisualTestContext,
     language: w2g_studio_core::preferences::Language,
-    preview_heading: Option<&str>,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     use w2g_studio_core::{preferences::Style, theme};
 
     let text = cx
@@ -15,15 +14,21 @@ fn photo_text_values(
             window.debug_a11y_tree_json()
         })
         .ok_or("render Photos accessibility tree")?;
-    let tree: serde_json::Value =
-        serde_json::from_str(&text).map_err(|err| format!("parse accessibility tree: {err}"))?;
+    Ok(serde_json::from_str(&text).map_err(|err| format!("parse accessibility tree: {err}"))?)
+}
+
+fn photo_text_values(
+    cx: &mut gpui::VisualTestContext,
+    language: w2g_studio_core::preferences::Language,
+    preview_heading: &str,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let tree = photo_accessibility(cx, language)?;
     let nodes = tree["nodes"].as_object().ok_or("accessibility node map")?;
-    if let Some(heading) = preview_heading
-        && !nodes
-            .values()
-            .any(|node| node["aria"]["role"] == "Heading" && node["aria"]["label"] == heading)
+    if !nodes
+        .values()
+        .any(|node| node["aria"]["role"] == "Heading" && node["aria"]["label"] == preview_heading)
     {
-        return Err(format!("missing accessible preview heading: {heading}").into());
+        return Err(format!("missing accessible preview heading: {preview_heading}").into());
     }
     Ok(nodes
         .values()
@@ -43,23 +48,6 @@ fn localized_photo_detail(
     "applied".clone_into(&mut detail.item.caption_status);
     detail.caption_attempts = 1;
     Ok(detail)
-}
-
-fn assert_localized_tile_text(values: &[String], known: &str) {
-    assert!(
-        values.iter().any(|value| value == "Album Alpha"),
-        "{values:?}"
-    );
-    assert!(
-        values.iter().any(|value| value == "Album Beta"),
-        "{values:?}"
-    );
-    assert!(values.iter().any(|value| value == known), "{values:?}");
-    assert!(
-        values.iter().any(|value| value == "future status"),
-        "{values:?}"
-    );
-    assert!(!values.iter().any(|value| value == "no face"), "{values:?}");
 }
 
 #[gpui::test]
@@ -122,8 +110,45 @@ fn photos_tiles_and_loupe_localize_status_without_changing_photo_keys(cx: &mut T
         (Language::Vi, "Không thấy khuôn mặt"),
     ];
     for (language, known) in languages {
-        let values = photo_text_values(cx, language, None).expect("read rendered Photos tile text");
-        assert_localized_tile_text(&values, known);
+        for (tile, caption, album, status) in [
+            ("photos-media-0", "photos-caption-0", "Album Alpha", known),
+            (
+                "photos-media-1",
+                "photos-caption-1",
+                "Album Beta",
+                "future status",
+            ),
+        ] {
+            let target = cx.debug_bounds(tile).unwrap();
+            cx.simulate_mouse_move(target.center(), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            let tree = photo_accessibility(cx, language).expect("read hovered tile accessibility");
+            let nodes = tree["nodes"].as_object().unwrap();
+            assert!(cx.debug_bounds(caption).is_some());
+            // Inspect is now a single semantic button. Its accessible label and
+            // description expose album/title and status even without hover; GPUI
+            // does not expose separate text nodes for the caption inside it.
+            let inspect = if language == Language::Vi {
+                "Xem"
+            } else {
+                "Inspect"
+            };
+            let label = format!("{inspect} synthetic-preview.jpg {album}");
+            assert!(
+                nodes.values().any(|node| {
+                    let aria = &node["aria"];
+                    aria["role"] == "Button"
+                        && aria["label"] == label
+                        && aria["description"] == status
+                }),
+                "missing {label}: {status}"
+            );
+            assert!(
+                !nodes
+                    .values()
+                    .any(|node| node["aria"]["description"] == "no face")
+            );
+        }
     }
 
     // Render the loaded Loupe without starting a network preview.
@@ -142,7 +167,7 @@ fn photos_tiles_and_loupe_localize_status_without_changing_photo_keys(cx: &mut T
     });
     for (language, known) in languages {
         let values =
-            photo_text_values(cx, language, Some("Album Alpha")).expect("read rendered Loupe text");
+            photo_text_values(cx, language, "Album Alpha").expect("read rendered Loupe text");
         let expected = format!("{known} · Album Alpha · 100");
         assert!(values.contains(&expected), "{values:?}");
         let (cover, label, caption) = if language == Language::Vi {
