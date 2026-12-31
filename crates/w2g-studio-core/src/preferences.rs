@@ -3,7 +3,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use gpui::{App, Global, SharedString};
+use gpui::{App, Global, Pixels, SharedString, Size, px};
 use serde::{Deserialize, Serialize};
 use w2g_core::lock_mutex;
 use w2g_core::paths::write_json_atomic;
@@ -172,22 +172,88 @@ impl FontCatalog {
 
 /// User-selected client size in logical pixels, independent of DPI and text size.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum WindowSizePreset {
-    Compact,
-    #[default]
+    #[serde(alias = "compact")]
     Standard,
+    #[default]
     Large,
+    ExtraLarge,
 }
 
 impl WindowSizePreset {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::Large, Self::ExtraLarge];
+
     #[must_use]
     pub const fn dimensions(self) -> (u16, u16) {
         match self {
-            Self::Compact => (960, 560),
             Self::Standard => (1280, 720),
             Self::Large => (1600, 900),
+            Self::ExtraLarge => (1920, 1080),
         }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard (1280 × 720)",
+            Self::Large => "Large (1600 × 900)",
+            Self::ExtraLarge => "Extra Large (1920 × 1080)",
+        }
+    }
+}
+
+/// Screen-local availability, not a saved choice. The shell publishes this
+/// from its actual client budget (work area minus native frame, at active DPI).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowSizeAvailability {
+    #[default]
+    Unknown,
+    BelowStandard,
+    Fits(WindowSizePreset),
+}
+
+impl Global for WindowSizeAvailability {}
+
+impl WindowSizeAvailability {
+    #[must_use]
+    pub fn from_client_budget(budget: Option<Size<Pixels>>) -> Self {
+        let Some(budget) = budget else {
+            return Self::Unknown;
+        };
+        WindowSizePreset::ALL
+            .into_iter()
+            .rev()
+            .find(|preset| {
+                let (width, height) = preset.dimensions();
+                px(f32::from(width)) <= budget.width && px(f32::from(height)) <= budget.height
+            })
+            .map_or(Self::BelowStandard, Self::Fits)
+    }
+
+    #[must_use]
+    pub fn current(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn fits(self, preset: WindowSizePreset) -> bool {
+        let Self::Fits(largest) = self else {
+            return false;
+        };
+        let (width, height) = preset.dimensions();
+        let (maximum_width, maximum_height) = largest.dimensions();
+        width <= maximum_width && height <= maximum_height
+    }
+
+    /// On an unmeasured display, keep the ordinary Standard/Large choices as
+    /// preferences, not fit claims. Extra Large requires a verified budget.
+    /// Standard remains selectable even on a display too small for any preset.
+    #[must_use]
+    pub fn offers(self, preset: WindowSizePreset) -> bool {
+        preset == WindowSizePreset::Standard
+            || (self == Self::Unknown && preset == WindowSizePreset::Large)
+            || self.fits(preset)
     }
 }
 
@@ -412,6 +478,96 @@ mod tests {
     }
 
     #[test]
+    fn large_is_the_default_for_a_fresh_style_or_missing_size_key() {
+        let expected = Style::default();
+        assert_eq!(expected.window_size, WindowSizePreset::Large);
+        let mut without_size = serde_json::to_value(&expected).unwrap();
+        without_size.as_object_mut().unwrap().remove("window_size");
+        assert_eq!(
+            Style::parse(&serde_json::to_vec(&without_size).unwrap()),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn measured_client_budget_offers_only_sizes_that_fit_both_axes() {
+        use WindowSizePreset::{ExtraLarge, Large, Standard};
+        use gpui::size;
+
+        for (budget, expected) in [
+            (None, WindowSizeAvailability::Unknown),
+            (
+                Some(size(px(960.), px(560.))),
+                WindowSizeAvailability::BelowStandard,
+            ),
+            (
+                Some(size(px(1280.), px(720.))),
+                WindowSizeAvailability::Fits(Standard),
+            ),
+            (
+                Some(size(px(1904.), px(992.))),
+                WindowSizeAvailability::Fits(Large),
+            ),
+            (
+                Some(size(px(1919.), px(1080.))),
+                WindowSizeAvailability::Fits(Large),
+            ),
+            (
+                Some(size(px(1920.), px(1079.))),
+                WindowSizeAvailability::Fits(Large),
+            ),
+            (
+                Some(size(px(1920.), px(1080.))),
+                WindowSizeAvailability::Fits(ExtraLarge),
+            ),
+            (
+                Some(size(px(2544.), px(1352.))),
+                WindowSizeAvailability::Fits(ExtraLarge),
+            ),
+        ] {
+            let availability = WindowSizeAvailability::from_client_budget(budget);
+            assert_eq!(availability, expected);
+            assert!(availability.offers(Standard));
+            assert_eq!(
+                availability.offers(Large),
+                matches!(
+                    expected,
+                    WindowSizeAvailability::Unknown
+                        | WindowSizeAvailability::Fits(Large | ExtraLarge)
+                )
+            );
+            assert_eq!(
+                availability.offers(ExtraLarge),
+                expected == WindowSizeAvailability::Fits(ExtraLarge)
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_compact_preference_reads_as_standard_without_rewriting_the_file() {
+        let expected = Style {
+            language: Language::Vi,
+            size: 18,
+            reduce_motion: true,
+            window_size: WindowSizePreset::Standard,
+            ..Style::default()
+        };
+        let mut previous = serde_json::to_value(&expected).unwrap();
+        previous["window_size"] = serde_json::json!("compact");
+        let bytes = serde_json::to_vec(&previous).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("preferences.json");
+        std::fs::write(&path, &bytes).unwrap();
+        let parsed = Style::read(&path).unwrap();
+        assert_eq!(parsed, expected);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(
+            serde_json::to_value(parsed).unwrap()["window_size"],
+            "standard"
+        );
+    }
+
+    #[test]
     fn version_seven_keeps_settings_and_only_a_named_preset_round_trips() {
         let current = br#"{"version":7,"color_scheme":"dark","light_theme":"default","dark_theme":"solarized-dark","language":"vi","font":"serif","size":18,"reduce_motion":true,"window_size":"standard"}"#;
         let style = Style::parse(current).expect("current v7 style");
@@ -421,11 +577,7 @@ mod tests {
         assert_eq!(style.font, Typeface::Serif);
         assert_eq!(style.size, 18);
         assert!(style.reduce_motion);
-        for preset in [
-            WindowSizePreset::Compact,
-            WindowSizePreset::Standard,
-            WindowSizePreset::Large,
-        ] {
+        for preset in WindowSizePreset::ALL {
             let mut changed = style.clone();
             changed.window_size = preset;
             let value = serde_json::to_value(&changed).unwrap();

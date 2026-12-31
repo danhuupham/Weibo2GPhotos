@@ -23,9 +23,9 @@ and [GPUI Kit coding skill](../../.agents/skills/gpui-kit/SKILL.md).
 ### Shell layout and shortcuts
 
 Select a [Studio window](../../crates/w2g-studio/src/shell/window.rs) size
-in **Settings → Appearance & accessibility → Window size**. Small (960 × 560), Standard (1280 × 720,
-the default), and Large (1600 × 900) are **client** sizes in logical pixels;
-the native frame is additional. A preset changes the window, not text size
+in **Settings → Appearance & accessibility → Window size**. Standard
+(1280 × 720), Large (1600 × 900, the default), and Extra Large (1920 × 1080)
+are 16:9 **client** sizes in logical pixels; the native frame is additional. A preset changes the window, not text size
 or display scaling. On Windows the native frame cannot be freely resized or
 maximized; the window can still be moved, minimized or reopened from the tray.
 On Linux the current GPUI X11/Wayland backends leave manual resizing and
@@ -34,10 +34,18 @@ preset on launch and when the user changes or cancels a size preview. It
 does not attempt to override the compositor's configured size when the
 window is tiled, moved between outputs, or remapped at the same preference.
 
-Studio uses a smaller preset when the preferred one would not fit the
-monitor's work area. If none fits it requests a temporarily smaller window
-rather than insisting on 960 × 560. A temporary fallback does not change the
-preference: the preferred size can be used again on a larger display.
+Studio offers Extra Large only when the actual normal client can fit in the
+active display's measured work area, accounting for frame and DPI. With a
+known budget, the picker omits larger sizes that do not fit. If measurement
+is unavailable (including current Linux display backends), Standard and
+Large remain preferred-size choices without a fit claim; Extra Large is
+omitted. If a preferred size does not fit, its label stays visible and Studio
+requests the next smaller fitting size. If Standard cannot fit, Studio automatically
+requests up to 960 × 560 (or less when necessary); this is not a selectable
+preset. A previously saved
+`compact` preference reads as Standard without rewriting the file. A
+temporary fallback does not change the preference: the preferred size can
+be used again on a larger display.
 Wayland may require a different size selection or reopening Studio to request a new fitted client size. The
 preset is stored alongside appearance in the local Studio preferences, not
 derived from the last window bounds. The obsolete `studio-window-size.json`
@@ -96,15 +104,16 @@ then sends a title-bar double-click only to the verified Studio window and
 confirms it stays at the preset with the same navigation. It also invokes
 Minimize and Close via UI Automation, checks for a minimized or tray-hidden
 window respectively, and restores the same window after each action. On a
-monitor fitting Standard the smoke
-also uses the real Settings selector to preview Small, measures both
-clients at the same DPI and HWND with 18px text, confirms all six visible
-navigation rows in the compact Settings preview, cancels the preview, and
-confirms Standard and Dashboard navigation return. A disposable hosted Windows runner may
-temporarily use an enumerated supported mode selected against DPI, work area
-and an estimated frame, restored on exit. The actual HWND verifies the fit
-with its measured frame and DPI. If the available monitor still cannot fit
-Standard, the transition is reported as unsupported, not as a native transition pass. This does not test global Snap
+monitor fitting Standard the smoke also checks the Settings picker offers
+only fitting larger sizes, previews the largest available size when possible,
+confirms all six visible navigation rows at 18px, cancels the preview, and
+confirms Standard and Dashboard navigation return. A disposable
+hosted Windows runner may temporarily use an enumerated supported mode
+selected against DPI, work area and an estimated frame, restored on exit.
+The actual HWND verifies the fit with its measured frame and DPI. If only
+Standard fits, the smoke verifies unavailable choices are absent without
+claiming a native resize pass. If Standard cannot fit, the transition is
+reported as unsupported. This does not test global Snap
 shortcuts or desktop drag gestures.
 The X11 smoke compares a Large client on a 1920 × 1080 display with its
 fallback to Standard on a 1600 × 900 display. It checks that obsolete
@@ -506,7 +515,7 @@ when reduced or once idle. The preference remains a boolean in version 7.
   "language": "system",
   "font": "system",
   "size": 16,
-  "window_size": "standard",
+  "window_size": "large",
   "reduce_motion": false
 }
 ```
@@ -519,10 +528,10 @@ a named family object (`{"family": "..."}`). Saved `serif` selections now use
 Crimson Pro. An explicitly named font still works if installed; otherwise
 Studio renders with System without clearing the preference. Only the selected value is saved,
 never the installed font list. All bundled themes work offline and each picker
-only offers themes that match its mode. `window_size` accepts `compact`,
-`standard` or `large`. Studio accepts version 7 preferences. Unreadable or
-unsupported preferences fall back to defaults without rewriting the file on
-startup.
+only offers themes that match its mode. `window_size` accepts `standard`,
+`large` (the default), or `extra_large`; the previous `compact` value reads
+as Standard. Studio accepts version 7 preferences. Unreadable or unsupported
+preferences fall back to defaults without rewriting the file on startup.
 
 Studio uses [`rust-i18n`](../../crates/w2g-studio-core/src/lib.rs) following GPUI
 Kit's i18n architecture (`rust_i18n::i18n!("locales", fallback = "en")`,

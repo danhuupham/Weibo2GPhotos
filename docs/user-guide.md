@@ -201,10 +201,13 @@ off these gestures and limits other transitions. Studio also respects your
 operating system's reduced-motion preference.
 
 **Window size** previews the size of the app without changing text size:
-Small (960 × 560), Standard (1280 × 720, the default), or Large (1600 × 900)
-in logical pixels, excluding the frame. Studio requests a smaller window when
-your choice does not fit, without overwriting it. Windows allows moving and
-minimizing, but not free resizing or maximizing. On Linux, the window manager
+Standard (1280 × 720), Large (1600 × 900, the default), or Extra Large
+(1920 × 1080). All are 16:9 client sizes in logical pixels. Extra Large is
+offered only when the display's usable area is verified to fit it, including
+the window frame and display scaling. If fit cannot be verified, Standard and
+Large are still available as preferences. Studio requests a smaller window
+on a smaller display without overwriting your preference. Windows allows moving and minimizing,
+but not free resizing or maximizing. On Linux, the window manager
 can still resize or tile Studio.
 
 **Apply appearance and language** saves all pending appearance and language

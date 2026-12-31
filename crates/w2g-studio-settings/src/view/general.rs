@@ -3,7 +3,7 @@ use crate::state::Toggle;
 use crate::view::{button, feedback, note, title, warning};
 use crate::{DEFAULT_FONT_LABEL, RESET_STYLE_LABEL, SettingsPane};
 use gpui::prelude::*;
-use gpui::{Context, Div, Entity, Window, div};
+use gpui::{Context, Div, Entity, Role, Window, div};
 use gpui_component::button::ButtonVariants;
 use gpui_component::select::{Select, SelectState};
 use gpui_component::setting::{SettingField, SettingGroup, SettingItem};
@@ -11,7 +11,7 @@ use gpui_component::{ActiveTheme, h_flex, v_flex};
 use w2g_studio_core::input::modal_open;
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::motion::{self, MotionOffset};
-use w2g_studio_core::preferences::Style;
+use w2g_studio_core::preferences::{Style, WindowSizeAvailability};
 use w2g_studio_core::route::SettingsSection as Section;
 use w2g_studio_core::theme::paint_scope;
 
@@ -197,6 +197,17 @@ impl SettingsPane {
         let pane = cx.entity();
         let reset = pane.clone();
         let offset = self.section_slide.offset;
+        let preferred = Style::current(cx).window_size;
+        let availability = WindowSizeAvailability::current(cx);
+        let fit_description = if availability == WindowSizeAvailability::Unknown {
+            tr(
+                "Display fit could not be verified. Standard and Large remain preferred-size choices.",
+            )
+        } else if !availability.fits(preferred) {
+            tr("This preferred size does not fit the measured work area.")
+        } else {
+            tr("Studio uses a smaller size when this one does not fit.")
+        };
         let items = [
             picker(
                 offset,
@@ -240,14 +251,16 @@ impl SettingsPane {
                 &self.pickers.text_size,
                 Some(tr("Search options")),
             ),
-            picker(
+            picker_with_placeholder(
                 offset,
                 "Window size",
                 "style-window-size-picker",
                 &self.pickers.window_size,
                 Some(tr("Search options")),
+                Some(tr(preferred.label())),
+                Some(fit_description),
             )
-            .description(tr("Studio uses a smaller size when this one does not fit.")),
+            .description(fit_description),
             SettingItem::new(
                 tr("Reduce motion"),
                 SettingField::switch(
@@ -297,14 +310,33 @@ fn picker<D: gpui_component::select::SelectDelegate + 'static>(
     state: &Entity<SelectState<D>>,
     search: Option<&'static str>,
 ) -> SettingItem {
+    picker_with_placeholder(offset, label, id, state, search, None, None)
+}
+
+fn picker_with_placeholder<D: gpui_component::select::SelectDelegate + 'static>(
+    offset: gpui::Point<gpui::Pixels>,
+    label: &'static str,
+    id: &'static str,
+    state: &Entity<SelectState<D>>,
+    search: Option<&'static str>,
+    value_placeholder: Option<&'static str>,
+    description: Option<&'static str>,
+) -> SettingItem {
     let state = state.clone();
     let title = tr(label);
     SettingItem::new(
         title,
         SettingField::render(move |_, window, cx| {
             let field = div()
+                .id((gpui::ElementId::from("settings-picker-host"), id))
                 .w(gpui::rems(15.))
                 .max_w_full()
+                .when_some(description, |field, description| {
+                    field
+                        .role(Role::Group)
+                        .aria_label(title)
+                        .aria_description(description)
+                })
                 .debug_selector(move || id.to_owned())
                 .child(
                     Select::new(&state)
@@ -312,6 +344,9 @@ fn picker<D: gpui_component::select::SelectDelegate + 'static>(
                         .w_full()
                         .disabled(modal_open(window, cx))
                         .accessibility_label(title)
+                        .when_some(value_placeholder, |select, placeholder| {
+                            select.placeholder(placeholder)
+                        })
                         .when_some(search, |select, placeholder| {
                             select
                                 .search_placeholder(placeholder)

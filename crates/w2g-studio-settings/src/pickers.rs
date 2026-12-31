@@ -6,15 +6,12 @@ use w2g_desktop::types::{CleanupScheduleSnapshot, ScheduleDto, ScheduledCleanup}
 use w2g_platform::desktop_config::CleanupModeSettings;
 use w2g_studio_core::appearance::{DarkTheme, LightTheme, ThemeVariant};
 use w2g_studio_core::notices::NoticeSource;
-use w2g_studio_core::preferences::{FontCatalog, Language, Style, Typeface, WindowSizePreset};
+use w2g_studio_core::preferences::{
+    FontCatalog, Language, Style, Typeface, WindowSizeAvailability, WindowSizePreset,
+};
 use w2g_studio_core::theme::Preference;
 
 const TEXT_SIZES: [(u8, &str); 3] = [(14, "14 px"), (16, "16 px (default)"), (18, "18 px")];
-const WINDOW_SIZES: [(WindowSizePreset, &str); 3] = [
-    (WindowSizePreset::Compact, "Small (960 × 560)"),
-    (WindowSizePreset::Standard, "Standard (1280 × 720)"),
-    (WindowSizePreset::Large, "Large (1600 × 900)"),
-];
 
 #[derive(Clone)]
 pub(super) struct PickerItem<T> {
@@ -142,6 +139,7 @@ pub(super) struct AppearancePickers {
     pub(super) interface_language: Entity<SelectState<AppearanceList<Language>>>,
     pub(super) text_size: Entity<SelectState<AppearanceList<u8>>>,
     pub(super) window_size: Entity<SelectState<AppearanceList<WindowSizePreset>>>,
+    window_availability: WindowSizeAvailability,
     pub(super) font: FontPicker,
     pub(super) language: Language,
 }
@@ -263,6 +261,61 @@ fn appearance_items<T: Copy + PartialEq>(
     )
 }
 
+fn window_size_items(
+    availability: WindowSizeAvailability,
+    language: Language,
+) -> AppearanceList<WindowSizePreset> {
+    SearchableVec::new(
+        WindowSizePreset::ALL
+            .into_iter()
+            .filter(|&value| availability.offers(value))
+            .map(|value| PickerItem {
+                value,
+                label: language.translate(value.label()),
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn new_window_size_picker(
+    style: &Style,
+    window: &mut Window,
+    cx: &mut Context<'_, SettingsPane>,
+    subscriptions: &mut Vec<Subscription>,
+) -> Entity<SelectState<AppearanceList<WindowSizePreset>>> {
+    let availability = WindowSizeAvailability::current(cx);
+    let picker = cx.new(|cx| {
+        let mut state = SelectState::new(
+            window_size_items(availability, style.language.resolved()),
+            None,
+            window,
+            cx,
+        )
+        .searchable(true);
+        state.set_selected_value(&style.window_size, window, cx);
+        state
+    });
+    subscriptions.push(cx.subscribe(
+        &picker,
+        |pane, _, event: &SelectEvent<AppearanceList<WindowSizePreset>>, cx| {
+            if let SelectEvent::Confirm(Some(next)) = event {
+                // A monitor change can invalidate a previously rendered row
+                // between pointer press and release. Never accept it then.
+                if !WindowSizeAvailability::current(cx).offers(*next) {
+                    cx.notify();
+                    return;
+                }
+                let mut style = Style::current(cx);
+                if style.window_size != *next {
+                    style.window_size = *next;
+                    pane.preview(style, cx);
+                }
+            }
+        },
+    ));
+    picker
+}
+
 fn new_appearance_picker<T: Copy + PartialEq + 'static>(
     items: AppearanceList<T>,
     selected: T,
@@ -356,14 +409,8 @@ impl AppearancePickers {
             cx,
             subscriptions,
         );
-        let window_size = new_appearance_picker(
-            appearance_items(&WINDOW_SIZES, language),
-            style.window_size,
-            |style| &mut style.window_size,
-            window,
-            cx,
-            subscriptions,
-        );
+        let window_size = new_window_size_picker(&style, window, cx, subscriptions);
+        let window_availability = WindowSizeAvailability::current(cx);
         let font = FontPicker::new(&style, window, cx);
         subscriptions.push(cx.subscribe(
             &scheme,
@@ -396,6 +443,7 @@ impl AppearancePickers {
             interface_language,
             text_size,
             window_size,
+            window_availability,
             font,
             language,
         }
@@ -451,13 +499,22 @@ impl AppearancePickers {
             window,
             cx,
         );
-        sync_appearance_picker(
-            &self.window_size,
-            style.window_size,
-            language_changed.then(|| appearance_items(&WINDOW_SIZES, language)),
-            window,
-            cx,
-        );
+        let availability = WindowSizeAvailability::current(cx);
+        let choices_changed = language_changed || self.window_availability != availability;
+        self.window_availability = availability;
+        let wanted = availability
+            .offers(style.window_size)
+            .then_some(&style.window_size);
+        if choices_changed || self.window_size.read(cx).selected_value() != wanted {
+            self.window_size.update(cx, |state, cx| {
+                if choices_changed {
+                    state.set_items(window_size_items(availability, language), window, cx);
+                }
+                // A real choices change clears an obsolete search. An unavailable
+                // preference has no selected list item, but its value stays in Style.
+                state.set_selected_value(&style.window_size, window, cx);
+            });
+        }
         self.font.sync(style, language_changed, window, cx);
     }
 }

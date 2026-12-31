@@ -70,13 +70,14 @@ fn workspace_motion_keeps_chrome_stable_across_presets_and_languages(cx: &mut Te
     cx.simulate_accessibility_activation();
     assert_eq!(cue_alpha(cx), 0., "no pulse on initial mount");
 
+    // Keep testing the compact icon rail at the automatic small-screen
+    // fallback, in addition to the three user-selectable sizes.
     for (width, height) in [
-        WindowSizePreset::Compact,
-        WindowSizePreset::Standard,
-        WindowSizePreset::Large,
-    ]
-    .map(WindowSizePreset::dimensions)
-    {
+        (960, 560),
+        WindowSizePreset::Standard.dimensions(),
+        WindowSizePreset::Large.dimensions(),
+        WindowSizePreset::ExtraLarge.dimensions(),
+    ] {
         cx.simulate_resize(size(px(f32::from(width)), px(f32::from(height))));
         for language in [Language::En, Language::Vi] {
             for scheme in [theme::Preference::Light, theme::Preference::Dark] {

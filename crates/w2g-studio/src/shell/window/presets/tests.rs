@@ -1,5 +1,5 @@
 use super::*;
-use WindowSizePreset::{Compact, Large, Standard};
+use WindowSizePreset::{ExtraLarge, Large, Standard};
 
 fn bounds(width: f32, height: f32) -> Bounds<Pixels> {
     // Includes a negative monitor origin and a taskbar at the top.
@@ -7,25 +7,38 @@ fn bounds(width: f32, height: f32) -> Bounds<Pixels> {
 }
 
 #[test]
-fn three_named_sizes_use_the_same_logical_geometry_as_the_studio_layout_suites() {
-    assert_eq!(logical(Compact), size(px(960.), px(560.)));
+fn three_named_sizes_and_internal_fallback_use_expected_logical_geometry() {
+    assert_eq!(SCREEN_FALLBACK, size(px(960.), px(560.)));
     assert_eq!(logical(Standard), size(px(1280.), px(720.)));
     assert_eq!(logical(Large), size(px(1600.), px(900.)));
-    assert_eq!(WindowSizePreset::default(), Standard);
+    assert_eq!(logical(ExtraLarge), size(px(1920.), px(1080.)));
+    assert_eq!(WindowSizePreset::default(), Large);
+    for preset in WindowSizePreset::ALL {
+        let (width, height) = preset.dimensions();
+        assert_eq!(u32::from(width) * 9, u32::from(height) * 16);
+    }
 }
 
 #[test]
 fn chooses_the_preferred_or_next_smaller_complete_preset_and_centers_it() {
     for (requested, work, expected) in [
-        (Large, bounds(1920., 1040.), Large),
-        (Standard, bounds(1920., 1040.), Standard),
-        (Compact, bounds(1920., 1040.), Compact),
-        (Large, bounds(1920. / 1.25, 1040. / 1.25), Standard),
-        (Large, bounds(1920. / 1.5, 1040. / 1.5), Compact),
-        (Standard, bounds(1366., 728.), Compact),
+        (Large, bounds(1920., 1040.), logical(Large)),
+        (Standard, bounds(1920., 1040.), logical(Standard)),
+        (Large, bounds(1920. / 1.25, 1040. / 1.25), logical(Standard)),
+        (Large, bounds(1920. / 1.5, 1040. / 1.5), SCREEN_FALLBACK),
+        (Standard, bounds(1366., 728.), SCREEN_FALLBACK),
+        (Standard, bounds(1024., 768.), SCREEN_FALLBACK),
+        (ExtraLarge, bounds(1920., 1040.), logical(Large)),
+        (ExtraLarge, bounds(2560., 1400.), logical(ExtraLarge)),
+        (ExtraLarge, bounds(3840. / 2., 2160. / 2.), logical(Large)),
+        (
+            ExtraLarge,
+            bounds(3840. / 1.5, 2160. / 1.5),
+            logical(ExtraLarge),
+        ),
     ] {
         let b = startup_bounds(Some(work), requested).get_bounds();
-        assert_eq!(b.size, logical(expected));
+        assert_eq!(b.size, expected);
         assert_eq!(b.center(), work.center());
     }
     // Exactly fitting the budget is valid; a one-pixel height deficit
@@ -37,7 +50,7 @@ fn chooses_the_preferred_or_next_smaller_complete_preset_and_centers_it() {
     );
     assert_eq!(
         fitted(Large, Some(size(px(1279.), px(1000.)))),
-        logical(Compact)
+        SCREEN_FALLBACK
     );
 }
 
@@ -47,6 +60,17 @@ fn actual_frame_is_subtracted_in_physical_pixels_before_fractional_dpi_rounding(
         let physical = 960 * dpi as i32 / 96;
         assert_eq!(from_physical(physical + frame, frame, dpi), px(960.));
         assert_eq!(from_physical(physical + frame - 1, frame, dpi), px(959.));
+        let width = 1920 * dpi as i32 / 96;
+        let height = 1080 * dpi as i32 / 96;
+        let budget = |dx, dy| {
+            Some(size(
+                from_physical(width + frame + dx, frame, dpi),
+                from_physical(height + frame + dy, frame, dpi),
+            ))
+        };
+        assert!(WindowSizeAvailability::from_client_budget(budget(0, 0)).fits(ExtraLarge));
+        assert!(!WindowSizeAvailability::from_client_budget(budget(-1, 0)).offers(ExtraLarge));
+        assert!(!WindowSizeAvailability::from_client_budget(budget(0, -1)).offers(ExtraLarge));
     }
 }
 
@@ -55,8 +79,8 @@ fn tiny_or_unknown_monitor_cannot_force_the_window_to_be_larger_than_the_screen(
     let small = bounds(1366. / 1.5, 728. / 1.5);
     let actual = startup_bounds(Some(small), Standard).get_bounds().size;
     assert_eq!(actual, size(px(894.), px(437.)));
-    for preference in [Compact, Standard, Large] {
-        assert_eq!(fitted(preference, None), logical(Compact));
+    for preference in WindowSizePreset::ALL {
+        assert_eq!(fitted(preference, None), SCREEN_FALLBACK);
         assert_eq!(
             fitted(
                 preference,
@@ -64,7 +88,7 @@ fn tiny_or_unknown_monitor_cannot_force_the_window_to_be_larger_than_the_screen(
             ),
             size(px(1.), px(1.))
         );
-        // A short screen need not stretch Compact horizontally to arbitrary widths.
+        // A short screen need not stretch the fallback horizontally to arbitrary widths.
         assert_eq!(
             fitted(preference, Some(size(px(1400.), px(450.)))),
             size(px(960.), px(450.))
@@ -98,7 +122,13 @@ fn active_previews_and_tray_restore_reapply_the_preference_without_claiming_free
         Arc::new(|| {}),
         Arc::new(|| {}),
     );
-    cx.update(StudioRoot::init_kit);
+    cx.update(|app| {
+        StudioRoot::init_kit(app);
+        let mut style = Style::current(app);
+        style.window_size = Standard;
+        app.set_global(style);
+        app.set_global(TestWorkArea(bounds(2560., 1440.)));
+    });
     let (_, visual) = cx.add_window_view(|window, cx| {
         observe_presets(window, cx, true);
         StudioRoot::in_kit(runtime, true, window, cx)
@@ -107,42 +137,78 @@ fn active_previews_and_tray_restore_reapply_the_preference_without_claiming_free
     assert_eq!(actual(visual), logical(Standard));
     visual.update(|_, app| {
         let mut style = Style::current(app);
-        style.window_size = Compact;
+        style.window_size = Large;
         app.set_global(style);
     });
     visual.run_until_parked();
-    assert_eq!(actual(visual), logical(Compact));
+    assert_eq!(actual(visual), logical(Large));
     visual.simulate_visibility_change(WindowVisibility::Hidden);
+    visual.update(|_, app| {
+        let mut style = Style::current(app);
+        style.window_size = Standard;
+        app.set_global(style);
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        actual(visual),
+        logical(Large),
+        "hidden window is not resized/shown"
+    );
+    visual.simulate_visibility_change(WindowVisibility::Visible);
+    visual.run_until_parked();
+    assert_eq!(actual(visual), logical(Standard));
     visual.update(|_, app| {
         let mut style = Style::current(app);
         style.window_size = Large;
         app.set_global(style);
     });
     visual.run_until_parked();
-    assert_eq!(
-        actual(visual),
-        logical(Compact),
-        "hidden window is not resized/shown"
-    );
-    visual.simulate_visibility_change(WindowVisibility::Visible);
-    visual.run_until_parked();
     assert_eq!(actual(visual), logical(Large));
     // Change only the usable area on the same GPUI window at the same DPI:
     // without a bounds/display event the taskbar broadcast must still refit.
     let before = visual.update(|window, _| (window.window_handle(), window.scale_factor()));
-    for (work, expected) in [
-        (bounds(1920., 930.), Standard),
-        (bounds(1920., 1040.), Large),
+    visual.update(|_, app| {
+        let mut style = Style::current(app);
+        style.window_size = ExtraLarge;
+        app.set_global(style);
+    });
+    visual.run_until_parked();
+    assert_eq!(actual(visual), logical(ExtraLarge));
+    for (work, expected, available) in [
+        (
+            bounds(1920., 1040.),
+            logical(Large),
+            WindowSizeAvailability::Fits(Large),
+        ),
+        (
+            bounds(1600., 900.),
+            logical(Standard),
+            WindowSizeAvailability::Fits(Standard),
+        ),
+        (
+            bounds(1024., 768.),
+            SCREEN_FALLBACK,
+            WindowSizeAvailability::BelowStandard,
+        ),
+        (
+            bounds(2560., 1440.),
+            logical(ExtraLarge),
+            WindowSizeAvailability::Fits(ExtraLarge),
+        ),
     ] {
         visual.update(|_, app| {
             app.set_global(TestWorkArea(work));
             notify_work_area_changed(app);
         });
         visual.run_until_parked();
-        assert_eq!(actual(visual), logical(expected));
+        assert_eq!(actual(visual), expected);
         assert_eq!(
             visual.update(|_, app| Style::current(app).window_size),
-            Large
+            ExtraLarge
+        );
+        assert_eq!(
+            visual.update(|_, app| WindowSizeAvailability::current(app)),
+            available
         );
     }
     assert_eq!(
@@ -153,7 +219,22 @@ fn active_previews_and_tray_restore_reapply_the_preference_without_claiming_free
     visual.run_until_parked();
     assert_eq!(
         visual.update(|_, app| Style::current(app).window_size),
-        Large
+        ExtraLarge
+    );
+    // Losing the measured work area must not advertise fit from an estimated
+    // GPUI display. The user's preferred size is still unchanged.
+    visual.update(|_, app| {
+        app.remove_global::<TestWorkArea>();
+        notify_work_area_changed(app);
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        visual.update(|_, app| WindowSizeAvailability::current(app)),
+        WindowSizeAvailability::Unknown
+    );
+    assert_eq!(
+        visual.update(|_, app| Style::current(app).window_size),
+        ExtraLarge
     );
     assert!(!home.path().join("studio-window-size.json").exists());
     assert!(
@@ -182,7 +263,12 @@ fn compositor_geometry_is_authoritative_until_the_user_changes_the_preset(
         Arc::new(|| {}),
         Arc::new(|| {}),
     );
-    cx.update(StudioRoot::init_kit);
+    cx.update(|app| {
+        StudioRoot::init_kit(app);
+        let mut style = Style::current(app);
+        style.window_size = Standard;
+        app.set_global(style);
+    });
     let (_, visual) = cx.add_window_view(|window, cx| {
         observe_with_reflow(window, cx, true, Reflow::CompositorManaged);
         StudioRoot::in_kit(runtime, true, window, cx)
@@ -197,7 +283,7 @@ fn compositor_geometry_is_authoritative_until_the_user_changes_the_preset(
     // The same preference must not override a compositor's geometry when the
     // usable display area changes, focus remaps, or another style is previewed.
     visual.update(|_, app| {
-        app.set_global(TestWorkArea(bounds(1920., 1040.)));
+        app.set_global(TestWorkArea(bounds(2560., 1440.)));
         notify_work_area_changed(app);
         let mut style = Style::current(app);
         style.size = 18;
@@ -212,7 +298,11 @@ fn compositor_geometry_is_authoritative_until_the_user_changes_the_preset(
         Standard
     );
 
-    for preference in [Compact, Standard] {
+    assert_eq!(
+        visual.update(|_, app| WindowSizeAvailability::current(app)),
+        WindowSizeAvailability::Fits(ExtraLarge)
+    );
+    for preference in [ExtraLarge, Large, Standard] {
         visual.update(|_, app| {
             let mut style = Style::current(app);
             style.window_size = preference;
