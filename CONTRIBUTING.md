@@ -122,10 +122,9 @@ The
 `ci-report` for matching open pull requests. Check its commit before relying
 on the results.
 
-[Scorecard](.github/workflows/scorecard.yml) runs on pushes to `main` and
-weekly. [Coverage](.github/workflows/coverage.yml) runs weekly or by manual
-dispatch on `main` and publishes headless Linux test coverage to Codecov.
-Neither is a PR merge gate.
+[Coverage](.github/workflows/coverage.yml) runs weekly or by manual dispatch
+on `main` and publishes headless Linux test coverage to Codecov. It is not a
+PR merge gate.
 
 **Existing repositories migrating to these checks:** leave branch review and
 strict/up-to-date requirements enabled. After the migration PR's real Fast CI

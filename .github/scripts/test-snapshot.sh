@@ -66,6 +66,52 @@ reject bash "$guard" source  # checked-out commit differs from the event
 GITHUB_SHA=$(git rev-parse HEAD)
 reject bash "$guard" source  # not an ancestor of main
 
+# Run the actual promotion steps against the same graph, stubbing Python only to
+# observe whether a tagged script would start. No GitHub API or token is used.
+release_run() {
+  awk -v job="$1:" '
+    /^  [a-z]+:$/ {active=($1 == job); body=0}
+    active && /^        run: \|$/ {body=1; next}
+    body && sub(/^          /, "") {print; next}
+    {body=0}
+  ' "$here/../workflows/release.yml"
+}
+(
+  publisher=$(sed -n '/^  release:$/,$p' "$here/../workflows/release.yml")
+  reject grep -Eq '^[[:space:]]+ref:' <<<"$publisher"  # only the event checkout
+  provenance=$(release_run provenance)
+  publish=$(release_run release)
+  export GITHUB_OUTPUT="$repo/outputs" CALLS="$repo/calls"
+  mkdir "$repo/mock-bin"
+  cat > "$repo/mock-bin/python3" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CALLS"
+STUB
+  chmod +x "$repo/mock-bin/python3"
+  export PATH="$repo/mock-bin:$PATH"
+
+  git tag v2.0.0 HEAD  # synthetic off-main commit
+  reject env GITHUB_REF=refs/tags/v2.0.0 bash -c "$provenance"
+  reject bash -c "$provenance"  # checked-out HEAD does not match the tag
+  [[ ! -e $CALLS && ! -e $GITHUB_OUTPUT ]]
+
+  git checkout -q --detach "$GITHUB_REF"
+  export SOURCE_COMMIT
+  SOURCE_COMMIT=$(git rev-parse HEAD)
+  reject bash -c "$provenance"  # stale event SHA, even though HEAD is on main
+  reject env SOURCE_COMMIT="$GITHUB_SHA" bash -c "$publish"
+  [[ ! -e $CALLS && ! -e $GITHUB_OUTPUT ]]
+
+  GITHUB_SHA=$(git rev-parse "$GITHUB_REF")  # annotated event object peels to HEAD
+  bash -c "$provenance"
+  grep -Fxq "commit=$SOURCE_COMMIT" "$GITHUB_OUTPUT"
+  grep -Fxq "snapshot=" "$GITHUB_OUTPUT"
+  grep -Fxq -- "-I -B .github/scripts/publish-distributions.py --validate-notes" "$CALLS"
+  grep -Fxq -- "-I -B .github/scripts/publish-distributions.py --find-snapshot $SOURCE_COMMIT" "$CALLS"
+  bash -c "$publish"
+  grep -Fxq -- "-I -B .github/scripts/publish-distributions.py" "$CALLS"
+)
+
 lanes=(source ci tests release linux-cli linux-release linux-gpui wayland windows minimized codeql)
 RESULTS=$(printf '%s\n' "${lanes[@]}" | jq -Rn '[inputs | {key: ., value: {result:"success"}}] | from_entries')
 export RESULTS
