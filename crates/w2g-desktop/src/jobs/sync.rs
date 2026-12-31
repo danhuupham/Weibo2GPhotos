@@ -206,6 +206,17 @@ impl Drop for BridgeSlotGuard<'_> {
 }
 
 impl JobRunner {
+    pub(crate) fn cached_inference_device(&self) -> Option<String> {
+        // Do not transfer detector ownership onto the UI thread: a concurrent
+        // cache invalidation could otherwise make this read drop the last ORT session.
+        self.cached_face_filter
+            .try_lock()
+            .ok()?
+            .as_ref()?
+            .filter
+            .session_device()
+    }
+
     pub(crate) fn get_or_build_face_filter(
         &self,
         settings: &Settings,

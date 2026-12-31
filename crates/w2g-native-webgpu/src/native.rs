@@ -78,20 +78,29 @@ fn entries(s: &ffi::Snapshot) -> Vec<Entry> {
                 return None;
             }
             let key = device_key(info.vendor, info.model, &info.slot);
-            // A short stable suffix distinguishes identical models in distinct slots.
-            let name = key.as_ref().map_or_else(
-                || name.to_owned(),
-                |k| {
-                    let digest = k
-                        .rsplit('-')
-                        .next()
-                        .expect("generated key contains location digest");
-                    format!("{name} [{}]", &digest[..12])
-                },
-            );
-            Some(Entry { index, key, name })
+            Some(Entry {
+                index,
+                key,
+                name: name.to_owned(),
+            })
         })
         .collect()
+}
+
+// Only labels which would otherwise be ambiguous need a stable location hint.
+fn display_name(entries: &[Entry], selected: &Entry) -> String {
+    if let Some(digest) = selected
+        .key
+        .as_deref()
+        .and_then(|key| key.rsplit('-').next())
+        && entries
+            .iter()
+            .any(|other| other.index != selected.index && other.name == selected.name)
+        && let Some(suffix) = digest.get(..12)
+    {
+        return format!("{} [{suffix}]", selected.name);
+    }
+    selected.name.clone()
 }
 
 fn unique(entries: &[Entry], key: &str) -> bool {
@@ -116,7 +125,7 @@ pub fn adapters() -> Result<Vec<(String, String)>, &'static str> {
         .filter_map(|e| {
             let key = e.key.as_ref()?;
             (unique(&entries, key) && snapshot.open(e.index).is_some())
-                .then(|| (key.clone(), e.name.clone()))
+                .then(|| (key.clone(), display_name(&entries, e)))
         })
         .collect())
 }
@@ -158,7 +167,7 @@ pub fn open(key: Option<&str>) -> Result<NativeDevice, &'static str> {
         device,
         actual_key,
         id,
-        name: e.name.clone(),
+        name: display_name(&entries, e),
     })
 }
 
@@ -182,6 +191,11 @@ mod tests {
             entry(1, "linux:0000:01:00.0"),
             entry(2, ""),
         ];
+        assert_eq!(display_name(&cards[..1], &cards[0]), "same name");
+        assert_ne!(
+            display_name(&cards, &cards[0]),
+            display_name(&cards, &cards[1])
+        );
         assert!(unique(&cards, &left));
         assert!(unique(&cards, &right));
         assert!(!unique(&cards[..1], &left)); // unplugged/moved; do not pick other same-model card

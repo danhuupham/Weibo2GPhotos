@@ -356,6 +356,8 @@ impl SettingsPane {
             cx.notify();
         }));
         let pickers = AppearancePickers::new(window, cx, &mut subscriptions);
+        let library_pickers =
+            crate::library::selectors::LibraryPickers::new(window, cx, &mut subscriptions);
         let (cleanup_mode_select, cleanup_mode_language) =
             Self::new_cleanup_mode_picker(window, cx, &mut subscriptions);
         let credentials = (cfg!(windows) && !runtime.is_demo()).then(|| {
@@ -402,6 +404,7 @@ impl SettingsPane {
             updates: Default::default(),
             library: Vec::new(),
             devices: Default::default(),
+            library_pickers,
             settings,
             pickers,
             visible_page: Rc::default(),

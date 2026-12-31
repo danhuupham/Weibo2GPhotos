@@ -1,6 +1,6 @@
+use crate::AlbumsPane;
 use crate::state::{Confirmation, Destination, Field, Stage};
-use crate::view::{button, segments};
-use crate::{AlbumDraft, AlbumsPane, TriBool};
+use crate::view::{OverridePickers, button};
 use gpui::prelude::*;
 use gpui::{Context, Div, Window, div, rems};
 use gpui_component::accordion::Accordion;
@@ -12,7 +12,17 @@ use w2g_studio_core::motion::HoverIconExt as _;
 use w2g_studio_core::theme::{empty_state, section_title};
 
 impl AlbumsPane {
-    pub(crate) fn render_profile(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
+    pub(crate) fn render_profile(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        if self.screening_open {
+            self.profile_pickers
+                .get_or_insert_with(|| OverridePickers::new(window, cx));
+        } else {
+            self.profile_pickers = None;
+        }
         let fields = |items: &[Field], window: &mut Window, cx: &mut Context<'_, Self>| {
             div()
                 .flex()
@@ -80,9 +90,9 @@ impl AlbumsPane {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(screening_title),
                     );
-                if !screening_open {
+                let Some(pickers) = self.profile_pickers.as_ref() else {
                     return item;
-                }
+                };
                 let screening = fields(&[Field::Face, Field::Ratio, Field::Multi], window, cx);
                 let favorites = fields(&[Field::Favorite, Field::Aspects], window, cx);
                 item.content_style(
@@ -94,26 +104,7 @@ impl AlbumsPane {
                         .px_1()
                         .pb_3(),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_3()
-                        .child(self.render_choice(
-                            "solo",
-                            tr("Solo portraits only"),
-                            self.draft.solo_only,
-                            |draft, value| draft.solo_only = value,
-                            cx,
-                        ))
-                        .child(self.render_choice(
-                            "favorite",
-                            tr("Favorite best photos"),
-                            self.draft.favorite_best_photos,
-                            |draft, value| draft.favorite_best_photos = value,
-                            cx,
-                        )),
-                )
+                .child(pickers.render(&self.draft, self.writing, window, cx))
                 .child(screening)
                 .child(favorites)
             })
@@ -200,47 +191,6 @@ impl AlbumsPane {
             .text_sm()
             .child(tr(kind.label()))
             .child(input)
-    }
-
-    fn render_choice(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        current: TriBool,
-        update: fn(&mut AlbumDraft, TriBool),
-        cx: &mut Context<'_, Self>,
-    ) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(rems(14.))
-            .max_w_full()
-            .items_start()
-            .gap_1()
-            .text_sm()
-            .child(label)
-            .child(
-                segments(id, cx).children(
-                    [TriBool::Inherit, TriBool::True, TriBool::False]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(idx, value)| {
-                            button(
-                                (id, idx),
-                                value.label(),
-                                !self.writing,
-                                current == value,
-                                cx,
-                                move |pane, _, cx| {
-                                    update(&mut pane.draft, value);
-                                    cx.notify();
-                                },
-                            )
-                            .debug_selector(move || format!("profile-{id}-{idx}"))
-                        }),
-                ),
-            )
     }
 
     pub(crate) fn can_remove_profile(&self) -> bool {

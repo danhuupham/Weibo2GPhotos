@@ -134,17 +134,24 @@ fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui
     });
     assert_eq!(load_config_doc(&path).unwrap(), saved);
     open(ConfigGroup::Photos, cx);
+    click(cx, "metadata-mode");
     let labels = tree(cx);
     assert!(labels.contains("Original metadata"));
     assert!(labels.contains("Weibo metadata"));
-    click(cx, "preserve");
+    click(cx, "library-option-Original metadata");
     assert_eq!(
         load_config_doc(&path).unwrap().metadata.mode,
         MetadataMode::Weibo
     );
+    click(cx, "screening-mode");
+    click(cx, "library-option-All photos");
     click(cx, "solo_only");
     pane.update_in(cx, |pane, window, cx| pane.save(window, cx));
     draw(cx);
+    assert_eq!(
+        load_config_doc(&path).unwrap().screening.mode,
+        w2g_core::config_profiles::ScreeningMode::AllPhotos
+    );
     assert_ne!(
         load_config_doc(&path).unwrap().screening.solo_only,
         saved.screening.solo_only
@@ -154,7 +161,8 @@ fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui
         MetadataMode::Original
     );
 
-    click(cx, "curate");
+    click(cx, "metadata-mode");
+    click(cx, "library-option-Weibo metadata");
     pane.update_in(cx, |pane, window, cx| pane.save(window, cx));
     draw(cx);
     assert_eq!(

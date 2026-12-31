@@ -51,6 +51,10 @@ and screening tries CPU. Replacing a card with the same model in the same slot
 can look unchanged: this is a location preference, not a hardware serial.
 A GPU without a unique reported location can still be used by Auto, but is
 not offered individually. Menu order and driver names are never device IDs.
+The single-choice Settings fields use dropdowns; device names need a location
+suffix only when models have the same display name. The detector session line
+reports the cached session when available, including a recovery to CPU; it
+does not imply a job is running or predict which GPU Automatic will use.
 After reconnecting hardware or repairing its driver, use **Refresh GPU list**.
 A successful rescan lets the next job retry the saved Auto/GPU device without
 changing the current settings or interrupting work already running.

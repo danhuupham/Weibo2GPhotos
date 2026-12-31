@@ -257,6 +257,7 @@ impl AlbumsPane {
             baseline: AlbumDraft::default(),
             draft: AlbumDraft::default(),
             screening_open: false,
+            profile_pickers: None,
             covers,
             _subscriptions: subscriptions,
         };
@@ -321,6 +322,7 @@ impl AlbumsPane {
 
     pub fn leave_workspace(&mut self, cx: &mut Context<'_, Self>) {
         self.workspace_active = false;
+        self.profile_pickers = None;
         self.hovered_cover = None;
         self.cover_pick_pulse = None;
         self.invalidate_workspace_actions(cx);
@@ -333,6 +335,7 @@ impl AlbumsPane {
     }
 
     pub fn revert(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.profile_pickers = None;
         self.draft = self.baseline.clone();
         self.screening_open = self.draft.has_screening_overrides();
         self.sync_fields(window, cx);
@@ -429,6 +432,7 @@ impl AlbumsPane {
             };
             self.hovered_cover = None;
             self.cover_pick_pulse = None;
+            self.profile_pickers = None;
             self.stage = stage;
         }
     }
