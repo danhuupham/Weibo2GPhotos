@@ -1,0 +1,45 @@
+name: Release CodeQL
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  analyze:
+    # snapshot.yml validates the ref and its main ancestry before calling us.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, cpp, rust]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the workspace Rust toolchain and standard library sources
+        if: matrix.language == 'rust'
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rust-src
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+      - name: Analyze and upload results for this exact ref
+        id: scan
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
+          wait-for-processing: true
+      - name: Block promotion on high or critical security findings
+        env:
+          SARIF_DIR: ${{ steps.scan.outputs.sarif-output }}
+          LANGUAGE: ${{ matrix.language }}
+        run: python3 -I -B .github/scripts/check-codeql-sarif.py "$SARIF_DIR" "$LANGUAGE"

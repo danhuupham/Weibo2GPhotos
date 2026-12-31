@@ -99,6 +99,27 @@ class PromotionTest(unittest.TestCase):
         with patch.object(promote, "gh", self.gh):
             promote.publish(self.root, TAG, COMMIT, RUN, source=self.source)
 
+    def test_tag_builds_only_without_a_matching_snapshot(self):
+        run = {"id": 17, "head_repository": {"full_name": REPO}, "path": ".github/workflows/snapshot.yml",
+               "head_sha": COMMIT, "head_branch": "main", "event": "workflow_dispatch",
+               "status": "completed", "conclusion": "success"}
+        with patch.object(promote, "gh") as api:
+            api.return_value = json.dumps({"workflow_runs": []})
+            self.assertEqual(promote.find_snapshot(COMMIT), "")
+            api.assert_called_once_with(
+                "api", "--method", "GET", f"repos/{REPO}/actions/workflows/snapshot.yml/runs",
+                "-f", "branch=main", "-f", "event=workflow_dispatch", "-f", f"head_sha={COMMIT}", "-F", "per_page=1",
+            )
+            api.return_value = json.dumps({"workflow_runs": [run]})
+            self.assertEqual(promote.find_snapshot(COMMIT), "17")
+            for field, wrong in (("path", ".github/workflows/ci.yml"), ("head_repository", {"full_name": "fork/r"}),
+                                 ("head_branch", "feature"), ("event", "pull_request"), ("head_sha", "b" * 40),
+                                 ("id", False), ("status", "in_progress"), ("conclusion", "failure"),
+                                 ("conclusion", "skipped"), ("conclusion", "cancelled")):
+                api.return_value = json.dumps({"workflow_runs": [run | {field: wrong}]})
+                with self.subTest(field=field, wrong=wrong), self.assertRaises(ValueError):
+                    promote.find_snapshot(COMMIT)
+
     def test_stable_tag_publishes_all_eight_verified_assets(self):
         self.promote()
         self.assertEqual(len(self.remote), 8)

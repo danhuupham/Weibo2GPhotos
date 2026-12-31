@@ -2,7 +2,6 @@
 """Stand-ins only: reject fractional typography or dialog evidence without native scale and ownership."""
 
 from contextlib import redirect_stdout
-from fnmatch import fnmatchcase
 import importlib.util
 import io
 import json
@@ -50,54 +49,6 @@ class FractionalTests(unittest.TestCase):
                     driver.fractional_capabilities([dict(expected, **changes)], GLOBALS, percent)
             with self.assertRaises(driver.FixtureError):
                 driver.fractional_capabilities([expected, dict(expected, active=False)], GLOBALS, percent)
-
-    def test_workflow_path_filter_includes_typography_and_dialog_dependencies(self):
-        workflow = Path(__file__).resolve().parents[1] / "workflows/native-wayland-experimental.yml"
-        lines = workflow.read_text(encoding="utf-8").splitlines()
-        start = lines.index("    paths:") + 1
-        end = lines.index("  workflow_dispatch:")
-        patterns = []
-        for line in lines[start:end]:
-            self.assertRegex(line, r"^      - '[A-Za-z0-9._/-]+(?:/\*\*)?'$")
-            patterns.append(line.split("'")[1])
-        for path in (
-                ".github/scripts/test-wayland-fractional-typography.py",
-                ".github/scripts/smoke-linux-studio-wayland.py",
-                "crates/weibo2gphotos/examples/studio-demo.rs",
-                "crates/w2g-studio/src/demo.rs",
-                "crates/w2g-studio/src/native_typography.rs",
-                "crates/w2g-studio/src/root.rs",
-                "crates/w2g-studio/src/root/chrome.rs",
-                "crates/w2g-studio/src/shell/window.rs",
-                "crates/w2g-studio/src/shell/window/presets.rs",
-                "crates/w2g-studio/src/shell/window/presets/tests.rs",
-                "crates/w2g-studio/Cargo.toml",
-                "crates/w2g-studio-core/Cargo.toml",
-                "crates/w2g-studio-core/src/theme.rs",
-                "crates/w2g-studio-core/src/preferences.rs",
-                "crates/w2g-studio-core/src/input.rs",
-                "crates/w2g-studio-core/src/locale.rs",
-                "crates/w2g-studio-core/src/assets.rs",
-                "crates/w2g-studio-core/locales/vi.yml",
-                "crates/w2g-studio-core/locales/ui.yml",
-                "crates/w2g-studio-core/assets/fonts/SpaceMono-Regular.ttf",
-                "crates/w2g-studio-settings/Cargo.toml",
-                "crates/w2g-studio-settings/src/lib.rs",
-                "crates/w2g-studio-settings/src/view/general.rs",
-                "crates/w2g-desktop/Cargo.toml",
-                "crates/w2g-desktop/src/config_service.rs",
-                "crates/w2g-desktop/src/runtime.rs",
-                "crates/w2g-desktop/src/runtime/schedule.rs",
-                "crates/w2g-desktop/src/types.rs",
-                "crates/w2g-desktop/src/types/settings.rs",
-                "crates/w2g-platform/Cargo.toml",
-                "crates/w2g-platform/src/desktop_config.rs",
-                "crates/weibo2gphotos/Cargo.toml",
-                "Cargo.toml",
-                "Cargo.lock"):
-            with self.subTest(path=path):
-                self.assertTrue(any(fnmatchcase(path, pattern) for pattern in patterns))
-        self.assertFalse(any(fnmatchcase("crates/w2g-db/src/schema.rs", pattern) for pattern in patterns))
 
     def test_missing_fractional_protocol_cannot_pass(self):
         for missing in GLOBALS:

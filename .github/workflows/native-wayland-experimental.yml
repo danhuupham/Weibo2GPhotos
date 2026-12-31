@@ -1,43 +1,6 @@
 name: Experimental native Wayland Studio smoke
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/native-wayland-experimental.yml'
-      - '.github/scripts/smoke-linux-studio-wayland.py'
-      - '.github/scripts/test-wayland-fractional-typography.py'
-      - '.github/scripts/ensure-linux-ort-cache.sh'
-      - '.github/scripts/test-linux-ort-cache.py'
-      - 'crates/weibo2gphotos/examples/studio-demo.rs'
-      - 'crates/w2g-studio/src/demo.rs'
-      - 'crates/w2g-studio/src/native_typography.rs'
-      - 'crates/w2g-studio/src/root.rs'
-      - 'crates/w2g-studio/src/root/**'
-      - 'crates/w2g-studio/src/shell/window.rs'
-      - 'crates/w2g-studio/src/shell/window/**'
-      - 'crates/w2g-studio/Cargo.toml'
-      - 'crates/w2g-studio-core/Cargo.toml'
-      - 'crates/w2g-studio-core/src/theme.rs'
-      - 'crates/w2g-studio-core/src/preferences.rs'
-      - 'crates/w2g-studio-core/src/input.rs'
-      - 'crates/w2g-studio-core/src/locale.rs'
-      - 'crates/w2g-studio-core/src/assets.rs'
-      - 'crates/w2g-studio-core/locales/vi.yml'
-      - 'crates/w2g-studio-core/locales/ui.yml'
-      - 'crates/w2g-studio-core/assets/fonts/**'
-      - 'crates/w2g-studio-settings/Cargo.toml'
-      - 'crates/w2g-studio-settings/src/**'
-      - 'crates/w2g-desktop/Cargo.toml'
-      - 'crates/w2g-desktop/src/config_service.rs'
-      - 'crates/w2g-desktop/src/runtime.rs'
-      - 'crates/w2g-desktop/src/runtime/**'
-      - 'crates/w2g-desktop/src/types.rs'
-      - 'crates/w2g-desktop/src/types/**'
-      - 'crates/w2g-platform/Cargo.toml'
-      - 'crates/w2g-platform/src/desktop_config.rs'
-      - 'crates/weibo2gphotos/Cargo.toml'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
   workflow_dispatch:
   workflow_call:
 
@@ -45,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-wayland-experimental-${{ github.event.pull_request.number || github.run_id }}
+  group: native-wayland-experimental-${{ github.run_id }}
   cancel-in-progress: true
 
 jobs:
