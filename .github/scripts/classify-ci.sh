@@ -2,14 +2,6 @@
 # Skip script checks only for verified Markdown and Rust changes.
 set -euo pipefail
 
-same_readme_commands() {
-  # Keep the README/Clap parity test active if its input changes or is missing.
-  local marker='runs all subcommands directly (' before after
-  before=$(git grep -a -h -F --no-color -e "$marker" "$1" -- README.md) || return 1
-  after=$(git grep -a -h -F --no-color -e "$marker" "$2" -- README.md) || return 1
-  [[ $before == "$after" ]]
-}
-
 classify() (
   local event=$1 base=$2 head=$3 changes meta path old_mode new_mode status scope=docs
   [[ $base =~ ^[0-9a-f]{40}$ && $head =~ ^[0-9a-f]{40}$ ]] || return 1
@@ -45,8 +37,27 @@ classify() (
         # Only project-authored, docs-gate-validated guides; not vendor skills or scripts.
         [[ $path =~ ^\.agents/skills/((auth-and-verify|dev|library-ops|sync-ops)/SKILL\.md|dev/references/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.md)$ ]] || return 1
         ;;
-      README.md) same_readme_commands "$base" "$head" || return 1 ;;
-      crates/*.rs|crates/*/Cargo.toml|Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|clippy.toml) scope=rust ;;
+      README.md)
+        # The clap parity test checks this link, not the README's prose.
+        if ! git grep -q -F '](docs/cli-and-automation.md)' "$head" -- README.md; then
+          [[ $scope != docs ]] || scope=cli
+        fi ;;
+      docs/cli-and-automation.md|docs/reference/gphotos-rpc.md|docs/agent-integration.md|\
+      crates/weibo2gphotos/src/cli/agent_skills.rs|crates/weibo2gphotos/src/cli/agent_albums*.rs|\
+      crates/weibo2gphotos/src/cli/weibo.rs|crates/weibo2gphotos/src/cli/mcp.rs|\
+      crates/weibo2gphotos/src/cli/mcp/*.rs|crates/weibo2gphotos/tests/it/cli_weibo.rs|\
+      crates/weibo2gphotos/tests/it/maintenance_cli.rs|crates/weibo2gphotos/tests/it/sync_plan_cli.rs)
+        # CLI-only source, embedded operating guide or Rust-tested documentation.
+        [[ $scope != docs ]] || scope=cli ;;
+      crates/*/build.rs|crates/weibo2gphotos/src/bin/*|crates/w2g-native-webgpu/*|\
+      crates/w2g-platform/src/lib.rs|crates/w2g-platform/src/system_directml.rs|crates/w2g-media/src/yunet.rs|\
+      crates/w2g-media/src/yunet/*|crates/w2g-media/tests/it/main.rs|\
+      crates/weibo2gphotos/tests/windows_system_directml.rs)
+        return 1 ;;
+      crates/w2g-platform/src/win32.rs|crates/w2g-platform/src/session.rs|\
+      crates/weibo2gphotos/src/main.rs|crates/weibo2gphotos/src/lib.rs)
+        return 1 ;;
+      crates/*.rs) scope=rust ;;
       *) [[ $path =~ ^docs/([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.md$ ]] || return 1 ;;
     esac
   done <"$changes"

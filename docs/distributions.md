@@ -88,6 +88,9 @@ program's `--version` there before starting.
 
 Sign in to GitHub and open a successful
 [CI run on main](https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml?query=branch%3Amain).
+For a fresh fully tested snapshot, maintainers can run
+[Distribution snapshot](../.github/workflows/snapshot.yml) on `main`.
+Wait for **Accept main distribution snapshot** before downloading its artifacts.
 For modern Windows, download the **Actions artifact**
 `weibo2gphotos-windows-x86_64`. Unzip the **outer Actions download** to a new
 empty folder, then open PowerShell **in that folder**. Unlike the stable

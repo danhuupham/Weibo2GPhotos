@@ -1,0 +1,35 @@
+name: Distribution snapshot
+
+# Explicit snapshots also exercise real native journeys; no duplicate jobs on PRs.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+  wayland:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/native-wayland-experimental.yml
+  windows:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/windows-desktop-preflight.yml
+  minimized:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/windows-studio-minimized.yml
+
+  acceptance:
+    name: Accept main distribution snapshot
+    needs: [ci, wayland, windows, minimized]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every snapshot lane on main
+        env:
+          RESULTS: ${{ format('{0}/{1}/{2}/{3}', needs.ci.result, needs.wayland.result, needs.windows.result, needs.minimized.result) }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$RESULTS" = success/success/success/success

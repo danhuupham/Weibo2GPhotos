@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
   workflow_dispatch:
     inputs:
       studio_perf_base:
@@ -15,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -25,11 +26,12 @@ env:
 
 jobs:
   classify:
-    name: Classify changes
+    name: Betterleaks (git history)
     runs-on: ubuntu-24.04
     outputs:
       studio_perf_base: ${{ steps.benchmark.outputs.base }}
       distributions: ${{ steps.diff.outputs.distributions }}
+      native: ${{ steps.diff.outputs.native }}
       docs_only: ${{ steps.diff.outputs.scope == 'docs' && 'true' || 'false' }}
     steps:
       - name: Checkout Git history for the diff
@@ -37,6 +39,29 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Scan git history for secrets
+        # --redact keeps matched secret values out of CI logs.
+        run: |
+          set -euo pipefail
+          # Betterleaks also consults source-root ignore files even with -i.
+          # Neither is used here; reject entries before they can be opened.
+          for ignore in .betterleaksignore .gitleaksignore; do
+            if [[ -L "$GITHUB_WORKSPACE/$ignore" || -e "$GITHUB_WORKSPACE/$ignore" ]]; then
+              echo 'Checkout-root secret-scan ignore entries are not permitted.' >&2
+              exit 1
+            fi
+          done
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          cd "$scratch"
+          curl --fail --location --silent --show-error --retry 2 -o betterleaks.tar.gz \
+            https://github.com/betterleaks/betterleaks/releases/download/v1.10.1/betterleaks_1.10.1_linux_x64.tar.gz
+          echo 'c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e  betterleaks.tar.gz' | sha256sum --check
+          tar -xOf betterleaks.tar.gz betterleaks > betterleaks-bin
+          chmod 700 betterleaks-bin
+          # Preserve the container's isolated environment and external ignore directory.
+          env -i PATH=/usr/bin:/bin HOME="$scratch" TMPDIR="$scratch" LC_ALL=C \
+            ./betterleaks-bin git "$GITHUB_WORKSPACE" --redact --ignore-gitleaks-allow -i "$scratch"
       - name: Select the requested native benchmark baseline
         id: benchmark
         if: >-
@@ -56,27 +81,21 @@ jobs:
       - name: Choose CI path
         id: diff
         env:
+          BENCHMARK_BASE: ${{ steps.benchmark.outputs.base }}
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           bash .github/scripts/test-classify-ci.sh
           scope=$(bash .github/scripts/classify-ci.sh "$EVENT_NAME" "$BASE_SHA" "$HEAD_SHA")
-          [[ $scope == docs || $scope == rust ]] || scope=full
+          case "$scope" in docs|cli|rust|full) ;; *) exit 1 ;; esac
           echo "scope=$scope" >> "$GITHUB_OUTPUT"
-          # Every main push has snapshot packages. PRs only pay for native release
-          # linking when they touch packaging, the application manifest, or release metadata.
+          native=true
+          if [[ $scope == docs || $scope == cli ]]; then native=false; fi
+          if [[ -n $BENCHMARK_BASE ]]; then native=true; fi
+          echo "native=$native" >> "$GITHUB_OUTPUT"
           distributions=true
-          if [[ "$EVENT_NAME" == pull_request ]] && git diff --quiet "$BASE_SHA...$HEAD_SHA" -- \
-            Cargo.toml Cargo.lock crates/weibo2gphotos/Cargo.toml crates/w2g-desktop/Cargo.toml \
-            crates/weibo2gphotos/build.rs crates/weibo2gphotos/assets crates/weibo2gphotos/src/bin \
-            crates/w2g-platform/src/system_directml.rs crates/w2g-platform/Cargo.toml crates/w2g-media/Cargo.toml \
-            crates/w2g-native-webgpu crates/w2g-media/build.rs crates/w2g-media/src/yunet crates/w2g-media/src/yunet.rs \
-            crates/w2g-media/tests/it/main.rs crates/weibo2gphotos/tests/windows_system_directml.rs \
-            .github/workflows/{ci,release}.yml '.github/scripts/*distribution*' '.github/scripts/*release*' \
-            '.github/requirements/*'; then
-            distributions=false
-          fi
+          if [[ $EVENT_NAME == pull_request && $scope != full ]]; then distributions=false; fi
           echo "distributions=$distributions" >> "$GITHUB_OUTPUT"
       - name: Set up the supported JavaScript runtime
         if: steps.diff.outputs.scope == 'full'
@@ -91,11 +110,18 @@ jobs:
           bash .github/scripts/test-publish-pr-ci.sh
           bash .github/scripts/check-modern-syntax.sh bootstrap
 
-  docs:
-    name: Markdown and fixture checks (Linux)
+      - name: Install Rust for documentation checks
+        if: steps.diff.outputs.scope == 'docs'
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Check Markdown and fixture data
+        if: steps.diff.outputs.scope == 'docs'
+        run: cargo run --quiet --locked -p xtask -- gate --docs-only
+
+  tests:
+    name: Tests (Windows MSVC)
     needs: classify
-    if: needs.classify.result == 'success' && needs.classify.outputs.docs_only == 'true'
-    runs-on: ubuntu-24.04
+    if: github.event_name != 'push' && needs.classify.outputs.docs_only == 'false'
+    runs-on: windows-2025-vs2026
     steps:
       - &checkout
         name: Checkout
@@ -107,21 +133,6 @@ jobs:
         name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - name: Check Markdown and fixture data
-        run: cargo run --quiet --locked -p xtask -- gate --docs-only
-
-  checks:
-    name: Workspace lints and dependency checks (Windows MSVC)
-    needs: classify
-    if: >-
-      ${{ !cancelled() && github.event_name != 'push' &&
-      (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
-    runs-on: windows-2025-vs2026
-    steps:
-      - *checkout
-      - *rust
-
-      # rust-cache includes the job ID in the key, so parallel jobs save separate targets.
       - &cargo-cache
         name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -129,29 +140,12 @@ jobs:
           cache-bin: false
           cache-on-failure: true
 
-      - name: Install dependency check tools
+      - name: Install check and test tools
         uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
-          tool: cargo-machete, cargo-deny
-
-      - name: Workspace checks
+          tool: cargo-deny, cargo-machete, nextest
+      - name: Workspace lints, documentation and dependencies
         run: cargo gate --checks-only
-
-  tests:
-    name: Tests (Windows MSVC)
-    needs: classify
-    if: >-
-      ${{ !cancelled() && github.event_name != 'push' &&
-      (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
-    runs-on: windows-2025-vs2026
-    steps:
-      - *checkout
-      - *rust
-      - *cargo-cache
-      - name: Install nextest
-        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
-        with:
-          tool: nextest
 
       - name: Cache YuNet ONNX model
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -174,23 +168,25 @@ jobs:
           cargo test --locked -p weibo2gphotos --features system-directml --test windows_system_directml test_yunet_ort_synthetic_face_offline -- --nocapture
 
       - name: Exercise w2g-desktop demo tests
+        if: needs.classify.outputs.native == 'true'
         run: cargo test --locked -p w2g-desktop --features demo --lib
 
       - name: Lint w2g-desktop feature targets
+        if: needs.classify.outputs.native == 'true'
         run: cargo clippy --locked -p w2g-desktop --all-targets --features demo,test-support -- -D warnings
 
       - name: Lint GPUI workspaces and tests
+        if: needs.classify.outputs.native == 'true'
         run: cargo clippy --locked -p w2g-studio-core -p w2g-studio-albums -p w2g-studio-photos -p w2g-studio-settings -p w2g-studio-monitor -p w2g-studio -p weibo2gphotos --all-targets --features gpui-ui-test,studio-demo -- -D warnings
 
       - name: Exercise GPUI workspaces with synthetic fixtures
+        if: needs.classify.outputs.native == 'true'
         run: python -B .github/scripts/dev-check.py studio --all
 
   release:
     name: Release (Windows MSVC)
     needs: classify
-    if: >-
-      ${{ !cancelled() && (github.event_name == 'push' ||
-      needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
+    if: github.event_name == 'push' || needs.classify.outputs.docs_only == 'false'
     runs-on: windows-2025-vs2026
     steps:
       - *checkout
@@ -238,9 +234,7 @@ jobs:
   linux-cli:
     name: Headless CLI (Linux x86_64)
     needs: classify
-    if: >-
-      ${{ !cancelled() && (github.event_name == 'push' ||
-      needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
+    if: github.event_name == 'push' || needs.classify.outputs.docs_only == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -261,6 +255,14 @@ jobs:
       - &recover-ort-cache
         name: Recover missing ONNX Runtime build artifacts
         run: bash .github/scripts/ensure-linux-ort-cache.sh
+      - name: Check ONNX Runtime cache recovery
+        run: python3 -I -B .github/scripts/test-linux-ort-cache.py
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Check Linux Studio dependency advisories and licenses
+        run: cargo deny --manifest-path crates/weibo2gphotos/Cargo.toml --target x86_64-unknown-linux-gnu --features gpui-studio --locked check advisories licenses
       - name: Install native dependencies
         run: bash .github/scripts/ensure-linux-cli-dependencies.sh
       - name: Fetch and verify pinned YuNet model
@@ -273,10 +275,12 @@ jobs:
           cargo test --locked --workspace
           cargo check-docs
       - name: Build, package, and smoke-test release CLI
+        if: needs.classify.outputs.distributions == 'true'
         run: |
           cargo build --locked --release -p weibo2gphotos --features native-webgpu --bin weibo2gphotos
           python3 -I -B .github/scripts/package-distribution.py linux-cli target/release dist --hardware-gate
       - name: Upload Linux CLI archive and checksum
+        if: needs.classify.outputs.distributions == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: weibo2gphotos-linux-x86_64
@@ -329,9 +333,7 @@ jobs:
   linux-gpui:
     name: Native Studio smoke (Linux x86_64, X11)
     needs: classify
-    if: >-
-      ${{ !cancelled() &&
-      (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
+    if: needs.classify.outputs.native == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ needs.classify.outputs.studio_perf_base && 180 || 40 }}
     env:
@@ -342,14 +344,6 @@ jobs:
       - *configure-ort-cache
       - *linux-cargo-cache
       - *recover-ort-cache
-      - name: Check ONNX Runtime cache recovery
-        run: python3 -I -B .github/scripts/test-linux-ort-cache.py
-      - name: Install cargo-deny
-        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
-        with:
-          tool: cargo-deny@0.22.3
-      - name: Check Linux Studio dependency advisories and licenses
-        run: cargo deny --manifest-path crates/weibo2gphotos/Cargo.toml --target x86_64-unknown-linux-gnu --features gpui-studio --locked check advisories licenses
       - name: Install GPUI build and X11 smoke dependencies
         run: |
           sudo apt-get update
@@ -436,10 +430,11 @@ jobs:
   required-lints:
     # Keep the exact context required by the main ruleset. Linux failures now block a full PR.
     name: Lints, docs and dependencies (Windows MSVC)
-    needs: [classify, docs, checks, linux-cli, linux-gpui, linux-release, release]
+    needs: [classify, tests, linux-cli, linux-gpui, linux-release, release]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
+      - *checkout
       - name: Require the checks for the selected CI path
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -448,59 +443,8 @@ jobs:
           DISTRIBUTIONS: ${{ needs.classify.outputs.distributions }}
           WINDOWS_DIST_RESULT: ${{ needs.release.result }}
           LINUX_DIST_RESULT: ${{ needs.linux-release.result }}
-          DOCS_RESULT: ${{ needs.docs.result }}
-          WINDOWS_RESULT: ${{ needs.checks.result }}
+          NATIVE: ${{ needs.classify.outputs.native }}
+          WINDOWS_RESULT: ${{ needs.tests.result }}
           LINUX_RESULT: ${{ needs.linux-cli.result }}
           STUDIO_RESULT: ${{ needs.linux-gpui.result }}
-        run: |
-          echo "CI results: classifier=$CLASSIFIER_RESULT, docs=$DOCS_RESULT, Windows=$WINDOWS_RESULT, Linux CLI=$LINUX_RESULT, Linux Studio=$STUDIO_RESULT"
-          test "$CLASSIFIER_RESULT" = success
-          if [[ "$DISTRIBUTIONS" == true ]]; then
-            test "$WINDOWS_DIST_RESULT" = success
-            test "$LINUX_DIST_RESULT" = success
-          fi
-          if [[ "$DOCS_ONLY" == true ]]; then
-            test "$DOCS_RESULT" = success
-          elif [[ "$EVENT_NAME" != push ]]; then
-            test "$WINDOWS_RESULT" = success
-          fi
-          if [[ "$DOCS_ONLY" != true || "$EVENT_NAME" == push ]]; then
-            test "$LINUX_RESULT" = success
-          fi
-          if [[ "$DOCS_ONLY" != true ]]; then
-            test "$STUDIO_RESULT" = success
-          fi
-
-  secret-scan:
-    name: Betterleaks (git history)
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout (full history)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Scan git history for secrets
-        # --redact keeps matched secret values out of CI logs.
-        run: |
-          set -euo pipefail
-          # Betterleaks also consults source-root ignore files even with -i.
-          # Neither is used here; reject entries before they can be opened.
-          for ignore in .betterleaksignore .gitleaksignore; do
-            if [[ -L "$GITHUB_WORKSPACE/$ignore" || -e "$GITHUB_WORKSPACE/$ignore" ]]; then
-              echo 'Checkout-root secret-scan ignore entries are not permitted.' >&2
-              exit 1
-            fi
-          done
-          scratch=$(mktemp -d)
-          trap 'rm -rf -- "$scratch"' EXIT
-          cd "$scratch"
-          curl --fail --location --silent --show-error --retry 2 -o betterleaks.tar.gz \
-            https://github.com/betterleaks/betterleaks/releases/download/v1.10.1/betterleaks_1.10.1_linux_x64.tar.gz
-          echo 'c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e  betterleaks.tar.gz' | sha256sum --check
-          tar -xOf betterleaks.tar.gz betterleaks > betterleaks-bin
-          chmod 700 betterleaks-bin
-          # Preserve the container's isolated environment and external ignore directory.
-          env -i PATH=/usr/bin:/bin HOME="$scratch" TMPDIR="$scratch" LC_ALL=C \
-            ./betterleaks-bin git "$GITHUB_WORKSPACE" --redact --ignore-gitleaks-allow -i "$scratch"
+        run: bash .github/scripts/require-ci-results.sh

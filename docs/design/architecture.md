@@ -230,9 +230,9 @@ formatting, documentation and synthetic fixtures.
 [CI](../../.github/workflows/ci.yml) scans Git history with Betterleaks,
 including squash commits. The
 [docs classifier](../../.github/scripts/classify-ci.sh) allows verified
-docs-only changes to skip binary builds on pull requests. Substantive changes
-run the required Windows and Linux checks, including the Studio feature
-matrix and native Linux smoke tests. Pushes to `main` build release binaries
+docs-only changes to skip binary builds on pull requests. Windows and Linux check CLI-only changes
+without rebuilding the native galleries. Studio or shared changes also run the
+Studio feature matrix and X11 smoke tests. Pushes to `main` build release binaries
 and package the Linux CLI. Keep required GitHub check names aligned with CI.
 
 A green launch is not evidence that a sync or maintenance operation works:
