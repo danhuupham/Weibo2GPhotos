@@ -1,26 +1,6 @@
 name: Windows native minimized Studio
 
 on:
-  pull_request:
-    paths:
-      - 'crates/w2g-native-webgpu/**'
-      - 'crates/w2g-media/build.rs'
-      - '.github/workflows/windows-studio-minimized.yml'
-      - '.github/scripts/smoke-windows-studio-minimized.py'
-      - '.github/scripts/check-windows-distribution.py'
-      - '.github/scripts/windows-studio-presets.py'
-      - 'crates/weibo2gphotos/build.rs'
-      - 'crates/weibo2gphotos/assets/windows-host.manifest'
-      - 'crates/w2g-platform/src/win32.rs'
-      - 'crates/w2g-platform/src/session.rs'
-      - 'crates/w2g-platform/src/system_directml.rs'
-      - 'crates/w2g-studio/src/root.rs'
-      - 'crates/w2g-studio/src/root/**'
-      - 'crates/w2g-studio/src/shell/window.rs'
-      - 'crates/w2g-studio/src/shell/window/**'
-      - 'crates/w2g-studio-core/src/preferences.rs'
-      - 'crates/w2g-studio-settings/src/view/general.rs'
-      - 'crates/w2g-studio-settings/src/pickers.rs'
   workflow_dispatch:
   workflow_call:
 
@@ -28,16 +8,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-studio-minimized-${{ github.event.pull_request.number || github.run_id }}
+  group: windows-studio-minimized-${{ github.run_id }}
   cancel-in-progress: true
 
 jobs:
   hosted-minimized-studio:
     # Optional actual native journey, only on a fresh first-party hosted VM.
     if: >-
-      ${{ github.repository == 'danhuupham/Weibo2GPhotos' &&
-      (github.event_name == 'workflow_dispatch' ||
-      github.event.pull_request.head.repo.full_name == github.repository) }}
+      github.repository == 'danhuupham/Weibo2GPhotos' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted))
     runs-on: windows-2025-vs2026
     timeout-minutes: 45
     env:

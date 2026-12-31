@@ -99,13 +99,25 @@ feature set stable. Keep test data and paths relative to the active checkout.
 
 ### Hosted checks
 
-PRs first scan full Git history. Prose runs the documentation and fixture gate;
-CLI-only changes run Windows and Linux checks without the native Studio journeys.
-Studio and shared Rust changes add the UI checks. Packaging, toolchain and
-unclassified changes use the full path. The
-[manual distribution snapshot](.github/workflows/snapshot.yml) on `main`
-builds all four packages and requires X11, Wayland and both native Windows
-checks before acceptance. The
+PRs and ordinary pushes to `main` run **Betterleaks (git history)** and
+**Fast CI**: workspace formatting, docs/fixtures, core/tooling Clippy and tests,
+dependency audit, and automation checks. These checks do not build packages or
+claim native coverage. Independent code review still applies.
+
+The [release candidate](.github/workflows/snapshot.yml) runs the full workspace
+gate, platform suites, X11/Wayland/Windows journeys, four package builds and
+[Extended CodeQL](.github/workflows/codeql.yml) for Rust, C/C++ and Actions.
+Push a stable tag on main history to run it automatically, or dispatch it on
+`main` first for a reusable preflight. See the
+[release procedure](docs/distributions.md#publish-a-stable-version-maintainers).
+
+For an optional paired X11 benchmark, dispatch **Distribution snapshot** on
+`main` and set `studio_perf_base` to the full SHA of an ancestor; leave it
+empty otherwise. This is the current trigger, superseding the old CI dispatch
+and PR-description marker in the [Studio design](docs/design/desktop-studio-ui.md#paired-native-performance-measurements).
+Ordinary PRs cannot start that build.
+
+The
 [PR Artifacts publisher](.github/workflows/pr-artifacts.yml) provides
 `ci-report` for matching open pull requests. Check its commit before relying
 on the results.
@@ -114,6 +126,18 @@ on the results.
 weekly. [Coverage](.github/workflows/coverage.yml) runs weekly or by manual
 dispatch on `main` and publishes headless Linux test coverage to Codecov.
 Neither is a PR merge gate.
+
+**Existing repositories migrating to these checks:** leave branch review and
+strict/up-to-date requirements enabled. After the migration PR's real Fast CI
+and Betterleaks checks pass, require both (GitHub Actions) before retiring the
+three replaced Windows PR contexts. Merge normally with Default setup's CodeQL
+checks still enforced. Then switch from Default to Advanced CodeQL setup;
+GitHub rejects Advanced uploads while Default setup is active. Run a main
+snapshot and verify that all three uploaded analyses, the severity gate and
+snapshot acceptance succeed. Only then retire the obsolete PR-only
+`Analyze (rust)` and `Analyze (actions)` requirements. Keep releases blocked
+if scanning or any other required lane fails. Do not waive checks, simulate
+an approval or deactivate the ruleset.
 
 ### Windows update and restart acceptance
 

@@ -227,13 +227,12 @@ checks. The exact steps are defined in
 [`xtask`](../../crates/xtask/src/main.rs). Pre-commit checks staged paths,
 formatting, documentation and synthetic fixtures.
 
-[CI](../../.github/workflows/ci.yml) scans Git history with Betterleaks,
-including squash commits. The
-[docs classifier](../../.github/scripts/classify-ci.sh) allows verified
-docs-only changes to skip binary builds on pull requests. Windows and Linux check CLI-only changes
-without rebuilding the native galleries. Studio or shared changes also run the
-Studio feature matrix and X11 smoke tests. Pushes to `main` build release binaries
-and package the Linux CLI. Keep required GitHub check names aligned with CI.
+[Fast CI](../../.github/workflows/ci.yml) runs on PRs and ordinary main
+pushes, including a full-history Betterleaks scan. The
+[release candidate](../../.github/workflows/snapshot.yml) owns the full
+workspace/platform gates, native journeys, Extended CodeQL and packages.
+See [hosted checks](../../CONTRIBUTING.md#hosted-checks) for the required
+checks and migration order.
 
 A green launch is not evidence that a sync or maintenance operation works:
 

@@ -155,6 +155,31 @@ def gh(*args):
     return subprocess.check_output(["gh", *args], text=True).strip()
 
 
+def find_snapshot(commit):
+    """Reuse only the latest explicit main preflight for this exact source, never PR artifacts."""
+    if not re.fullmatch("[0-9a-f]{40}", commit):
+        raise ValueError("Invalid snapshot commit")
+    repo = os.environ["GITHUB_REPOSITORY"]
+    response = json.loads(gh(
+        "api", "--method", "GET", f"repos/{repo}/actions/workflows/snapshot.yml/runs",
+        "-f", "branch=main", "-f", "event=workflow_dispatch", "-f", f"head_sha={commit}", "-F", "per_page=1",
+    ))
+    runs = response["workflow_runs"]
+    if not isinstance(runs, list):
+        raise ValueError("Invalid snapshot response")
+    if not runs:
+        return ""  # Normal tag-only path: run the full candidate once inside this release.
+    [run] = runs
+    rid = run["id"]
+    if (run["path"] != ".github/workflows/snapshot.yml" or run["event"] != "workflow_dispatch"
+            or run["head_repository"]["full_name"] != repo or run["head_branch"] != "main"
+            or run["head_sha"] != commit or type(rid) is not int or rid <= 0):
+        raise ValueError("Refusing snapshot with unverified provenance")
+    if run["status"] != "completed" or run["conclusion"] != "success":
+        raise ValueError(f"Snapshot {rid} is unfinished or failed. Resolve it, then rerun the tag workflow.")
+    return str(rid)
+
+
 def publish(directory, tag, commit, run, *, source=ROOT):
     changelog, notes = release_metadata(source, tag)
     repo = os.environ["GITHUB_REPOSITORY"]
@@ -200,8 +225,10 @@ def publish(directory, tag, commit, run, *, source=ROOT):
 if __name__ == "__main__":
     if sys.argv[1:] == ["--validate-notes"]:
         release_metadata(ROOT, os.environ["GITHUB_REF_NAME"])
+    elif len(sys.argv) == 3 and sys.argv[1] == "--find-snapshot":
+        print(find_snapshot(sys.argv[2]))
     elif not sys.argv[1:]:
         with tempfile.TemporaryDirectory() as temporary:
             publish(Path(temporary), os.environ["GITHUB_REF_NAME"], os.environ["SOURCE_COMMIT"], os.environ["SOURCE_RUN"])
     else:
-        raise SystemExit("Usage: publish-distributions.py [--validate-notes]")
+        raise SystemExit("Usage: publish-distributions.py [--validate-notes | --find-snapshot COMMIT]")

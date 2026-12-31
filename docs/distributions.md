@@ -86,10 +86,10 @@ program's `--version` there before starting.
 
 ### Use a CI snapshot
 
-Sign in to GitHub and open a successful
-[CI run on main](https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml?query=branch%3Amain).
-For a fresh fully tested snapshot, maintainers can run
-[Distribution snapshot](../.github/workflows/snapshot.yml) on `main`.
+Regular PR and main checks do not build downloads. For a pre-release build,
+maintainers can dispatch [Distribution snapshot](../.github/workflows/snapshot.yml)
+on `main`. Sign in to GitHub and open a successful
+[snapshot run on main](https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/snapshot.yml?query=branch%3Amain).
 Wait for **Accept main distribution snapshot** before downloading its artifacts.
 For modern Windows, download the **Actions artifact**
 `weibo2gphotos-windows-x86_64`. Unzip the **outer Actions download** to a new
@@ -182,16 +182,24 @@ using the Conventional Commits history as a guide. Before a stable release, move
 those notes into one nonempty `## [MAJOR.MINOR.PATCH]` section (an optional
 ` - YYYY-MM-DD` date is allowed), leaving `[Unreleased]` for future changes.
 Do not include internal-only commit noise or claim a publish date in advance.
-Bump `workspace.package.version` and refresh the lockfile, then merge normally
-and wait for the **main push** CI on that exact commit to finish building all four
-packages. Tag that commit `vMAJOR.MINOR.PATCH` matching the workspace version.
-The tag workflow verifies the workspace and lockfile versions, unique changelog
-section, main ancestry, CI provenance, embedded version/commit, included
-changelog and checksums. It promotes the exact packages to a GitHub Release. For modern Windows it
+Bump `workspace.package.version`, refresh the lockfile and merge normally.
+Push a stable `vMAJOR.MINOR.PATCH` tag at the intended commit on `main`.
+That is sufficient: the tag workflow checks the version, changelog and main
+ancestry, then runs the full Windows/Linux test, native smoke, package and
+Extended CodeQL checks **before** publishing. CodeQL scans Rust, C/C++ and
+GitHub Actions, on the actual release tag (or `main` during a manual snapshot).
+A failed scan or High/Critical security finding blocks publication. A green scan
+is not proof that CodeQL modeled all source files or found every vulnerability.
+
+If the latest manual main snapshot for the **same commit** is already green,
+the tag workflow reuses that run; it never rebuilds approved artifacts or
+substitutes an ordinary CI/PR run. An in-progress or failed matching preflight
+blocks publication rather than launching a duplicate. All four distributions'
+embedded versions, commit, changelog and checksums are verified. For modern Windows it
 publishes only the verified archive's EXE and that EXE's SHA-256 checksum,
 not the carrier ZIP. The matching changelog section becomes the release notes;
 there is no rebuild or publication of PR artifacts. A rerun never overwrites a release or draft with different notes or
 assets.
-If tagged before CI completes, rerun the release workflow after CI succeeds.
-Do not tag a commit with expired artifacts. Repository owners should restrict
+If a matching manual snapshot is still running, rerun the tag workflow after
+the snapshot succeeds. Do not rely on a preflight with expired artifacts. Repository owners should restrict
 creation and updates of release tags to their release maintainers.

@@ -20,13 +20,13 @@ jobs:
       actions: read
     outputs:
       commit: ${{ steps.source.outputs.commit }}
-      run: ${{ steps.source.outputs.run }}
+      snapshot: ${{ steps.source.outputs.snapshot }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Match stable version, tagged commit and successful main CI
+      - name: Validate stable version, main ancestry and available preflight
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
@@ -36,20 +36,25 @@ jobs:
           commit=$(git rev-parse "$GITHUB_REF^{commit}")
           [[ "$commit" == "$(git rev-parse HEAD)" ]]
           git merge-base --is-ancestor "$commit" origin/main
-          run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-            -f branch=main -f event=push -f status=success -f head_sha="$commit" |
-            jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$commit" '
-              [.workflow_runs[] | select(.head_repository.full_name == $repo and .head_sha == $sha
-                and .path == ".github/workflows/ci.yml" and .head_branch == "main"
-                and .event == "push" and .conclusion == "success")] | first | .id // empty')
-          if [[ ! "$run" =~ ^[0-9]+$ ]]; then
-            echo "::error::No successful main push CI for $commit. Rerun after that CI finishes."
-            exit 1
-          fi
-          printf 'commit=%s\nrun=%s\n' "$commit" "$run" >> "$GITHUB_OUTPUT"
+          snapshot=$(python3 -I -B .github/scripts/publish-distributions.py --find-snapshot "$commit")
+          printf 'commit=%s\nsnapshot=%s\n' "$commit" "$snapshot" >> "$GITHUB_OUTPUT"
+
+  candidate:
+    needs: provenance
+    if: needs.provenance.outputs.snapshot == ''
+    uses: ./.github/workflows/snapshot.yml
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
 
   release:
-    needs: provenance
+    needs: [provenance, candidate]
+    # A skipped candidate is valid ONLY if provenance found an accepted snapshot.
+    if: >-
+      ${{ !cancelled() && needs.provenance.result == 'success' &&
+          ((needs.provenance.outputs.snapshot != '' && needs.candidate.result == 'skipped') ||
+           (needs.provenance.outputs.snapshot == '' && needs.candidate.result == 'success')) }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -65,5 +70,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_COMMIT: ${{ needs.provenance.outputs.commit }}
-          SOURCE_RUN: ${{ needs.provenance.outputs.run }}
+          SOURCE_RUN: ${{ needs.provenance.outputs.snapshot || github.run_id }}
         run: python3 -I -B .github/scripts/publish-distributions.py

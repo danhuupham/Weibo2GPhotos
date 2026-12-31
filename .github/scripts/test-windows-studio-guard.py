@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Stand-ins for Studio's external HWND/semantic focus guard; never send native input."""
 
-from fnmatch import fnmatchcase
 import importlib.util
 from itertools import cycle
 from pathlib import Path
@@ -255,111 +254,6 @@ class GuardTests(unittest.TestCase):
                     self.assertLessEqual(now[0], 135.1)
                     child.kill.assert_called_once_with()
                     child.wait.assert_called_once_with(timeout=10)
-
-    def test_preflight_path_filter_covers_studio_ui_changes(self):
-        workflow = Path(__file__).resolve().parents[1] / "workflows/windows-desktop-preflight.yml"
-        lines = workflow.read_text(encoding="utf-8").splitlines()
-        def positive_paths(source):
-            start = source.index("  pull_request:") + 1
-            self.assertEqual(source[start], "    paths:")
-            patterns = []
-            for line in source[start + 1:]:
-                if not line.startswith("      - "):
-                    break
-                # The workflow uses only literal positive paths or a terminal /**.
-                # For this subset fnmatchcase has GitHub's exact/recursive semantics.
-                self.assertRegex(line, r"^      - '[A-Za-z0-9._/-]+(?:/\*\*)?'$")
-                patterns.append(line.split("'")[1])
-            self.assertTrue(patterns)
-            # Reject unsupported YAML rather than silently ignoring more path rules.
-            self.assertEqual(source[start + 1 + len(patterns)], "  workflow_dispatch:")
-            return patterns
-
-        patterns = positive_paths(lines)
-        boundary = lines.index("  workflow_dispatch:")
-        hidden_exclusion = lines[:boundary] + [
-            "      # still part of the YAML path list",
-            "      - '!crates/w2g-studio/src/**'",
-        ] + lines[boundary:]
-        with self.assertRaises(AssertionError):
-            positive_paths(hidden_exclusion)
-        for path, expected in (
-                ("crates/w2g-studio/src/lib.rs", True),
-                ("crates/w2g-studio-core/src/assets.rs", True),
-                ("crates/w2g-platform/src/lock.rs", True),
-                ("crates/w2g-desktop/src/types.rs", True),
-                ("crates/w2g-desktop/src/config_service.rs", True),
-                ("crates/w2g-studio/src/root.rs", True),
-                ("crates/w2g-studio-core/src/theme.rs", True),
-                ("crates/w2g-studio-albums/src/lib.rs", True),
-                ("crates/w2g-studio-settings/src/lib.rs", True),
-                ("crates/w2g-studio-photos/src/future/nested/component.rs", True),
-                (".github/workflows/windows-desktop-preflight.yml", True),
-                (".github/scripts/smoke-windows-studio.py", True),
-                (".github/scripts/test-windows-discard-visual-guard.py", True),
-                ("crates/w2g-db/src/core.rs", True),
-                ("crates/w2g-db/src/schema.rs", True),
-                ("crates/w2g-db/src/queries/photos.rs", True),
-                ("crates/w2g-db/src/albums.rs", True),
-                ("crates/w2g-db/src/runs.rs", True),
-                ("crates/w2g-gphotos/src/collections.rs", True),
-                ("crates/w2g-gphotos/src/rpc/client.rs", True),
-                ("crates/w2g-weibo/src/models.rs", True),
-                ("crates/w2g-core/src/config_profiles.rs", True),
-                ("crates/w2g-core/src/pacing.rs", True),
-                ("crates/w2g-core/src/shutdown.rs", True),
-                ("crates/w2g-core/src/sina_cdn.rs", True),
-                ("crates/w2g-core/src/net.rs", True),
-                ("crates/w2g-gphotos/src/error.rs", True),
-                ("crates/w2g-weibo/src/lib.rs", True),
-                ("crates/w2g-media/Cargo.toml", True),
-                ("crates/w2g-motion-photo/Cargo.toml", True),
-                ("crates/w2g-native-time/Cargo.toml", True),
-                ("crates/w2g-platform/Cargo.toml", True),
-                ("crates/w2g-sync/Cargo.toml", True),
-                ("crates/w2g-desktop/Cargo.toml", True),
-                ("crates/weibo2gphotos/examples/studio-demo.rs", True),
-                ("crates/weibo2gphotos/src/lib.rs", True),
-                ("crates/w2g-desktop/src/app_ops.rs", True),
-                ("crates/weibo2gphotos/src/error.rs", True),
-                ("crates/w2g-desktop/src/formatting.rs", True),
-                ("crates/weibo2gphotos/build.rs", True),
-                ("rust-toolchain.toml", True),
-                (".cargo/config.toml", True),
-                ("crates/weibo2gphotos/Cargo.toml", True),
-                ("crates/xtask/src/main.rs", False),
-                ("crates/weibo2gphotos/src/cli.rs", False),
-                ("docs/design/desktop-studio-ui.md", False),
-                ("Cargo.lock", True),
-                ("Cargo.toml", True),
-                ("crates/weibo2gphotos/src/desktop_extra.rs", False),
-                ("crates/w2g-core/src_extra/future.rs", False),
-                ("crates/w2g-sync/tests/it/maintenance.rs", False),
-                ("crates/w2g-motion-photo/README.md", False),
-                ("", False)):
-            with self.subTest(path=path):
-                self.assertEqual(any(fnmatchcase(path, pattern) for pattern in patterns), expected)
-
-        # Exercise actual runtime sources and future nested modules. Manually
-        # listing imports missed newly reached provider and teardown paths.
-        repo = workflow.parents[2]
-        for source_dir in (
-                "crates/w2g-core/src", "crates/w2g-db/src", "crates/w2g-desktop/src",
-                "crates/w2g-gphotos/src", "crates/w2g-media/src", "crates/w2g-motion-photo/src",
-                "crates/w2g-native-time/src", "crates/w2g-platform/src",
-                "crates/w2g-sync/src", "crates/w2g-weibo/src",
-                "crates/w2g-studio-core/src", "crates/w2g-studio-core/assets",
-                "crates/w2g-studio-core/locales", "crates/w2g-studio-albums/src",
-                "crates/w2g-studio-photos/src", "crates/w2g-studio-settings/src",
-                "crates/w2g-studio-monitor/src", "crates/w2g-studio/src",
-                "crates/w2g-studio/tests/ui",
-                "crates/weibo2gphotos/assets"):
-            files = [path.relative_to(repo).as_posix() for path in (repo / source_dir).rglob("*")
-                     if path.is_file()]
-            self.assertTrue(files, source_dir)
-            for path in (*files, f"{source_dir}/future/nested/module.rs"):
-                with self.subTest(path=path):
-                    self.assertTrue(any(fnmatchcase(path, pattern) for pattern in patterns))
 
     def test_partial_sequences_only_release_pressed_keys_and_fail(self):
         alt, digit = 0x12, smoke.KEYS["alt-3"]
