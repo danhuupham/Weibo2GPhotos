@@ -619,6 +619,23 @@ fn selection_floats_without_displacing_query_tools_or_photos(cx: &mut TestAppCon
             assert_eq!(body.intersect(&back), back);
             assert_eq!(body.intersect(&strip), strip);
             assert!(strip.right() + px(4.) <= back.left() || strip.bottom() + px(4.) <= back.top());
+            pane.update(cx, |_, cx| {
+                cx.emit(NoticeEvent::Show(
+                    NoticeSource::Photos,
+                    NoticeLevel::Warning,
+                    "Ảnh kiểm thử cần được xem xét trước khi cập nhật. "
+                        .repeat(24)
+                        .into(),
+                ));
+            });
+            settle_gallery_layout(cx);
+            let notice = cx.debug_bounds("studio-notice-photos").unwrap();
+            assert!(!notice.intersects(&back) && !notice.intersects(&strip));
+            assert!(notice.top() >= cx.debug_bounds("studio-toolbar").unwrap().bottom());
+            assert_eq!(cx.debug_bounds("photos-back-to-top"), Some(back));
+            assert_eq!(cx.debug_bounds("photos-selection-bar"), Some(strip));
+            click_cleanup_control(cx, "dismiss-studio-notice-photos").unwrap();
+            settle_gallery_layout(cx);
         }
         click_cleanup_control(cx, "photos-clear").unwrap();
         settle_gallery_layout(cx);
@@ -839,7 +856,7 @@ fn check_mixed_notice_scrolling(
 
     // The compact scroll check leaves its photo notice showing at 960×560.
     // Emit an older Sync result, then replace the photo result with a
-    // longer one so the scrollable receipt and an older dismissal coexist.
+    // longer warning so it takes priority over the retained Sync receipt.
     let (dashboard, notices) = studio.read_with(cx, |studio, _| {
         (studio.dashboard.clone(), studio.notices.clone())
     });
@@ -896,11 +913,17 @@ fn check_mixed_notice_scrolling(
         "Photos did not take the wheel"
     );
 
-    let dismiss = cx.debug_bounds("dismiss-studio-notice-sync")?.center();
+    assert!(cx.debug_bounds("studio-notice-sync").is_none());
+    assert!(cx.debug_bounds("studio-notice-waiting").is_some());
+    let dismiss = cx.debug_bounds("dismiss-studio-notice-photos")?.center();
     assert!(cx.update(|window, _| window.fully_visible_bounds().contains(&dismiss)));
     cx.simulate_click(dismiss, gpui::Modifiers::none());
     settle_gallery_layout(cx);
+    assert!(cx.debug_bounds("studio-notice-photos").is_none());
+    let dismiss = cx.debug_bounds("dismiss-studio-notice-sync")?.center();
+    assert_eq!(body.offset(), old_body_offset);
+    cx.simulate_click(dismiss, gpui::Modifiers::none());
+    settle_gallery_layout(cx);
     assert!(cx.debug_bounds("studio-notice-sync").is_none());
-    assert!(cx.debug_bounds("studio-notice-photos").is_some());
     Some(())
 }
