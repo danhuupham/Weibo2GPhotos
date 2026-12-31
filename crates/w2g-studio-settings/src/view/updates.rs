@@ -11,7 +11,7 @@ use w2g_studio_core::{
     locale::{message, tr},
 };
 
-mod restart;
+pub(super) mod restart;
 use restart::RestartState;
 
 #[derive(Default)]
@@ -38,8 +38,27 @@ impl UpdateState {
             Self::Checking
                 | Self::Choosing
                 | Self::Downloading
-                | Self::Restart(RestartState::Preparing | RestartState::HandingOff)
+                | Self::Restart(RestartState::Preparing(_) | RestartState::HandingOff)
         )
+    }
+
+    fn restart_offer(&self) -> Option<&Package> {
+        match self {
+            Self::Available(p) if p.supports_restart() => Some(p),
+            _ => None,
+        }
+    }
+
+    fn show_start(&self) -> bool {
+        matches!(
+            self,
+            Self::Idle
+                | Self::NoRelease
+                | Self::Current
+                | Self::Saved(_)
+                | Self::Failed(_)
+                | Self::Restart(RestartState::Cancelled)
+        ) || self.restart_offer().is_some()
     }
 
     fn package(&self) -> Option<&Package> {
@@ -58,7 +77,7 @@ impl UpdateState {
             Self::Checking => tr("Checking for a Studio update…").into(),
             Self::NoRelease => tr("No stable release has been published yet.").into(),
             Self::Current => tr("No newer stable version is available.").into(),
-            Self::Available(p) if p.supports_restart() => message("Version {} is available. Prepare the update to restart here, or download a copy.", &[&p.tag()]),
+            Self::Available(p) if p.supports_restart() => message("Version {} is available.", &[&p.tag()]),
             Self::Available(p) => message("Version {} is available. This installation supports manual updates only.", &[&p.tag()]),
             Self::Choosing => tr("Choose a folder for the update.").into(),
             Self::Downloading => tr("Downloading and verifying the package…").into(),
@@ -112,6 +131,7 @@ impl SettingsPane {
     pub(super) fn studio_updates(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let demo = self.runtime.is_demo();
         let disabled = demo || modal_open(window, cx) || self.updates.busy();
+        let restart = self.one_click_updates && self.updates.show_start();
         v_flex()
             .pt_2()
             .gap_2()
@@ -135,20 +155,27 @@ impl SettingsPane {
                 h_flex()
                     .gap_2()
                     .flex_wrap()
-                    .child(
-                        Button::new("studio-update-check")
-                            .label(tr("Check for updates"))
-                            .disabled(disabled)
-                            .on_click(
-                                cx.listener(|pane, _, window, cx| pane.check_update(window, cx)),
-                            ),
-                    )
-                    .when_some(self.restart_button(disabled, cx), |row, action| {
-                        row.child(action)
+                    .when(restart, |row| row.child(self.restart_button(disabled, cx)))
+                    .when(!restart && !self.updates.busy(), |row| {
+                        row.child(
+                            Button::new("studio-update-check")
+                                .debug_selector(|| "studio-update-check".into())
+                                .label(tr("Check for updates"))
+                                .disabled(disabled)
+                                .on_click(
+                                    cx.listener(|pane, _, window, cx| {
+                                        pane.check_update(window, cx)
+                                    }),
+                                ),
+                        )
                     })
-                    .when(self.updates.package().is_some(), |row| {
+                    .when_some(self.cancel_button(window, cx), |row, cancel| {
+                        row.child(cancel)
+                    })
+                    .when(!restart && self.updates.package().is_some(), |row| {
                         row.child(
                             Button::new("studio-update-download")
+                                .debug_selector(|| "studio-update-download".into())
                                 .label(tr("Download update"))
                                 .disabled(disabled)
                                 .on_click(cx.listener(|pane, _, window, cx| {
@@ -181,13 +208,24 @@ impl SettingsPane {
     }
 
     fn check_update(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.update_controls_active(window, cx) || self.updates.busy() {
+        if !self.update_controls_active(window, cx)
+            || self.updates.busy()
+            || (self.one_click_updates && self.updates.show_start())
+        {
             return;
         }
         self.updates = UpdateState::Checking;
         cx.notify();
         let runtime = self.runtime.clone();
-        let task = cx.background_spawn(async move { runtime.check_studio_update() });
+        #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+        let fixture = self.manual_check_fixture.clone();
+        let task = cx.background_spawn(async move {
+            #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+            if let Some(replies) = fixture {
+                return replies.recv().await.unwrap_or(Err(UpdateError::Network));
+            }
+            runtime.check_studio_update()
+        });
         cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
             let _ = view.update_in(cx, |pane, _, cx| {
@@ -211,7 +249,7 @@ impl SettingsPane {
             return;
         };
         let package = package.clone();
-        self.updates = UpdateState::Choosing;
+        let previous = std::mem::replace(&mut self.updates, UpdateState::Choosing);
         cx.notify();
         let selection = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -233,7 +271,7 @@ impl SettingsPane {
                             cx,
                         );
                     }
-                    Ok(Ok(_)) => pane.updates = UpdateState::Available(package),
+                    Ok(Ok(_)) => pane.updates = previous,
                     _ => {
                         pane.updates = UpdateState::RetryDownload(package, UpdateError::Destination)
                     }

@@ -100,6 +100,35 @@ pub fn sina_url(pid: &str, ext: &str, size: &str) -> String {
     }
 }
 
+fn is_legacy_photo_id(pid: &str) -> bool {
+    let bytes = pid.as_bytes();
+    // The old extensionless format is distinct from modern wx/ww identifiers.
+    // Limit recovery to the observed short ID family, not arbitrary safe tokens.
+    bytes.len() == 21
+        && bytes[..8].iter().all(u8::is_ascii_hexdigit)
+        && bytes.iter().all(u8::is_ascii_alphanumeric)
+        && !matches!(bytes[9].to_ascii_lowercase(), b'w' | b'y')
+}
+
+/// One bounded proportional preview route for old, extensionless Sina JPEG IDs.
+/// Use only after the canonical rendition is confirmed missing. The legacy host
+/// and width suffix do not change the photo ID or stored file extension.
+#[must_use]
+pub fn legacy_sina_preview_url(pid: &str, ext: &str) -> Option<String> {
+    let ext = ext.strip_prefix('.').unwrap_or(ext);
+    (is_legacy_photo_id(pid)
+        && (ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg")))
+    .then(|| format!("https://ss1.sinaimg.cn/bmiddle/{pid}&690"))
+}
+
+/// Recognize only the exact legacy preview request generated above.
+#[must_use]
+pub fn is_legacy_sina_preview_url(url: &str) -> bool {
+    url.strip_prefix("https://ss1.sinaimg.cn/bmiddle/")
+        .and_then(|tail| tail.strip_suffix("&690"))
+        .is_some_and(is_legacy_photo_id)
+}
+
 fn rewrite_sina_shard(url: &str, choose_shard: impl FnOnce(usize) -> usize) -> String {
     let Some(caps) = SINA_HOST_RE.captures(url) else {
         return url.to_owned();
@@ -356,6 +385,42 @@ mod tests {
         assert!(!is_safe_path_segment(""));
         assert!(!is_safe_path_segment("../bad"));
         assert!(!is_safe_path_segment("a.jpg"));
+    }
+
+    #[test]
+    fn legacy_preview_recovery_keeps_identity_and_rejects_unproven_routes() {
+        let pid = "0123abcdg7Synthetic01";
+        let expected = "https://ss1.sinaimg.cn/bmiddle/0123abcdg7Synthetic01&690";
+        for ext in [".jpg", "jpeg", ".JPG"] {
+            assert_eq!(legacy_sina_preview_url(pid, ext).as_deref(), Some(expected));
+        }
+        assert_eq!(photo_id(expected), pid);
+        assert!(is_weibo_media_url(expected));
+        assert!(is_legacy_sina_preview_url(expected));
+        for ext in [".gif", ".png", ".webp", "", "..jpg"] {
+            assert!(legacy_sina_preview_url(pid, ext).is_none());
+        }
+        for other in [
+            "0123abcdgwSynthetic01",
+            "0123abcdgySynthetic01",
+            "001SyntheticPidExamplj31sb2d9q00",
+            "0123abcdg7Synthetic0",
+            "nothex00g7Synthetic01",
+            "0123abcdg7/Synthetic1",
+            "0123abcdg7Synthetic01&690",
+            "0123abcdg7Synthetic01.jpg",
+        ] {
+            assert!(legacy_sina_preview_url(other, ".jpg").is_none(), "{other}");
+        }
+        for other in [
+            "https://ss1.sinaimg.cn.evil.example/bmiddle/0123abcdg7Synthetic01&690",
+            "https://ss1.sinaimg.cn@evil.example/bmiddle/0123abcdg7Synthetic01&690",
+            "https://ss1.sinaimg.cn/large/0123abcdg7Synthetic01&690",
+            "https://ss1.sinaimg.cn/bmiddle/0123abcdg7Synthetic01&690?x=1",
+            "https://ss1.sinaimg.cn/bmiddle/0123abcdg7Synthetic01&691",
+        ] {
+            assert!(!is_legacy_sina_preview_url(other), "{other}");
+        }
     }
 
     #[test]

@@ -31,7 +31,7 @@ impl AlbumsPane {
         let (page, total_pages, visible) =
             current.map_or((0, 1, &[][..]), |album| self.covers.page_slice(album));
         let current_cover =
-            current.and_then(|album| self.render_current_cover_pill(album, compact, window, cx));
+            current.and_then(|album| self.render_current_cover_strip(album, compact, window, cx));
         let prior = self.covers.grid;
         let stage = self.stage_scroll.clone();
         let gap = f32::from(window.rem_size()) * if compact { 0.5 } else { 0.75 };
@@ -188,7 +188,7 @@ impl AlbumsPane {
         )
     }
 
-    fn render_current_cover_pill(
+    fn render_current_cover_strip(
         &self,
         album: &PickerAlbum,
         compact: bool,
@@ -220,7 +220,7 @@ impl AlbumsPane {
         let thumbnail = self.covers.thumbnail(saved);
         let opacity = thumbnail_opacity(&id, thumbnail, window, cx);
         let unavailable = matches!(thumbnail, Some(None));
-        let (pill_label, caption) = current_cover_pill_labels(saved, jump_page, unavailable);
+        let (strip_label, caption) = current_cover_labels(saved, jump_page, unavailable);
         let tooltip_image = thumbnail.and_then(|entry| entry.as_ref().map(Arc::clone));
         let content = div()
             .flex()
@@ -249,27 +249,26 @@ impl AlbumsPane {
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(cx.theme().foreground)
                         .whitespace_nowrap()
-                        .child(pill_label),
+                        .child(strip_label),
                 )
             });
         let tint = cx
             .theme()
             .background
             .blend(cx.theme().primary.opacity(0.14));
-        let pill = if let Some(target_page) = jump_page {
+        let strip = if let Some(target_page) = jump_page {
             let enabled = !self.cover_review_open();
             Button::new("cover-jump-saved")
                 .ghost()
                 .compact()
                 .h_7()
-                .rounded(cx.theme().radius_full())
                 .bg(tint)
                 .disabled(!enabled)
-                .when(!enabled, |pill| pill.role(Role::Label).tab_stop(false))
+                .when(!enabled, |button| button.role(Role::Label).tab_stop(false))
                 .accessibility_label(caption)
                 .debug_selector(|| "cover-jump-saved".to_owned())
-                .when(enabled, |pill| {
-                    pill.on_click(cx.listener(move |pane, _, _, cx| {
+                .when(enabled, |button| {
+                    button.on_click(cx.listener(move |pane, _, _, cx| {
                         pane.set_cover_page(target_page, cx);
                     }))
                 })
@@ -285,7 +284,7 @@ impl AlbumsPane {
                 .items_center()
                 .h_7()
                 .px_2()
-                .rounded(cx.theme().radius_full())
+                .rounded(cx.theme().radius)
                 .bg(tint)
                 .child(content)
                 .into_any_element()
@@ -302,7 +301,7 @@ impl AlbumsPane {
                         current_cover_tooltip(Arc::clone(&image), window, cx)
                     })
                 })
-                .child(pill),
+                .child(strip),
             enter.offset,
         ))
     }
@@ -816,12 +815,12 @@ impl CoverGrid {
 
 pub(crate) const COVER_PREVIEW_IMAGE_SELECTOR: &str = "cover-preview-image";
 
-fn current_cover_pill_labels(
+fn current_cover_labels(
     saved: &PickerCell,
     page: Option<usize>,
     unavailable: bool,
 ) -> (String, String) {
-    let (pill_label, mut caption) = match page {
+    let (strip_label, mut caption) = match page {
         Some(page) => (
             message("Selected cover · Page {}", &[&(page + 1)]),
             message(
@@ -837,7 +836,7 @@ fn current_cover_pill_labels(
     if unavailable {
         caption.push_str(tr(" · preview unavailable"));
     }
-    (pill_label, caption)
+    (strip_label, caption)
 }
 
 fn current_cover_thumbnail(

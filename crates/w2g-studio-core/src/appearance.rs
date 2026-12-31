@@ -267,6 +267,8 @@ mod tests {
                     4.5,
                 );
                 assert_contrast(name, "focus", theme.ring, theme.background, 3.0);
+                assert_photo_status_palette(theme);
+                assert_photo_caption_contrast(theme);
             }
         });
     }
@@ -361,6 +363,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn photo_status_palette_keeps_nine_separated_colors_on_every_canvas() {
+        let registry = load_registry().unwrap();
+        for config in registry.themes().values() {
+            let mut theme = Theme::default();
+            theme.apply_config(config);
+            assert_photo_status_palette(&theme);
+        }
+    }
+
+    #[test]
+    fn translucent_photo_captions_remain_readable_over_dark_and_bright_images() {
+        let registry = load_registry().unwrap();
+        for config in registry.themes().values() {
+            let mut theme = Theme::default();
+            theme.apply_config(config);
+            assert_photo_caption_contrast(&theme);
+        }
+    }
+
+    fn assert_photo_caption_contrast(theme: &Theme) {
+        let (surface, ink) = crate::theme::photo_caption_colors(theme);
+        for pixel in [0x000000, 0xffffff] {
+            let base: gpui::Hsla = gpui::rgb(pixel).into();
+            assert_contrast(
+                theme.theme_name(),
+                "photo caption",
+                ink,
+                base.blend(surface),
+                4.5,
+            );
+        }
+    }
+
+    fn assert_photo_status_palette(theme: &Theme) {
+        use crate::{route::PHOTO_STATUSES, theme::photo_status_color};
+
+        let name = theme.theme_name();
+        let colors = PHOTO_STATUSES[1..]
+            .iter()
+            .map(|(status, _)| (*status, photo_status_color(status, theme)))
+            .collect::<Vec<_>>();
+        assert_eq!(colors.len(), 9);
+        for (i, (status, ink)) in colors.iter().enumerate() {
+            assert_contrast(name, status, *ink, theme.background, 3.0);
+            let a = ink.to_rgb();
+            for (other, color) in &colors[..i] {
+                let b = color.to_rgb();
+                // A small channel change must not pass as a different swatch.
+                let distance_squared =
+                    (a.r - b.r).powi(2) + (a.g - b.g).powi(2) + (a.b - b.b).powi(2);
+                assert!(
+                    distance_squared > 0.04,
+                    "{name}: {status} and {other} are too close"
+                );
+            }
+        }
+        assert_eq!(photo_status_color("unknown", theme), theme.muted_foreground);
     }
 
     fn assert_contrast(name: &str, role: &str, ink: gpui::Hsla, surface: gpui::Hsla, minimum: f32) {

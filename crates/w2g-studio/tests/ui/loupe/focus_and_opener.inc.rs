@@ -128,13 +128,8 @@ fn photo_keyboard_focus_paints_distinct_frame_without_tile_reflow(cx: &mut TestA
     });
 
     let layout = |cx: &mut VisualTestContext| {
-        [
-            "photos-media-0",
-            "photos-media-1",
-            "photos-select-0",
-            "photos-gallery",
-        ]
-        .map(|selector| cx.debug_bounds(selector).expect("compact tile layout"))
+        ["photos-media-0", "photos-media-1", "photos-gallery"]
+            .map(|selector| cx.debug_bounds(selector).expect("compact tile layout"))
     };
     for (light_theme, dark_theme, scheme, name, selected, pending_thumbnail) in [
         (
@@ -199,11 +194,25 @@ fn photo_keyboard_focus_paints_distinct_frame_without_tile_reflow(cx: &mut TestA
         });
         cx.run_until_parked();
         let before = layout(cx);
-        let opener = open_first_tile(cx).expect("pointer opens the exact Inspect tile");
+        let selection_target = photo_control_bounds(cx, "photos-select-0").unwrap();
+        let opener = open_first_tile(cx).expect("pointer focuses the exact Inspect tile");
+        if selected {
+            assert!(!pane.read_with(cx, |pane, _| pane.loupe_is_open()));
+            // The pointer toggles selection, then the focused tile can still
+            // be inspected with Enter. Restore the selected fixture state so
+            // the remaining focus-frame checks cover its contrasting outline.
+            pane.update(cx, |pane, cx| {
+                pane.selection.selected.clone_from(&selection);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            activate_focused_control(cx).unwrap();
+        }
         assert_photo(&pane, cx, "100");
         cx.simulate_keystrokes("escape");
         assert_eq!(focused(cx).as_ref(), Some(&opener));
         assert_photo_focus_frame(cx, pending_thumbnail).expect("keyboard focus frame");
+        assert_eq!(cx.debug_bounds("photos-select-0"), Some(selection_target));
         assert_eq!(
             layout(cx),
             before,
@@ -213,6 +222,7 @@ fn photo_keyboard_focus_paints_distinct_frame_without_tile_reflow(cx: &mut TestA
         cx.simulate_keystrokes("tab");
         assert_ne!(focused(cx).as_ref(), Some(&opener));
         assert!(cx.debug_bounds("photos-focus-ring-0").is_none());
+        assert_eq!(cx.debug_bounds("photos-select-0"), Some(selection_target));
         cx.simulate_keystrokes("shift-tab");
         assert_eq!(focused(cx).as_ref(), Some(&opener));
         assert_photo_focus_frame(cx, pending_thumbnail).expect("keyboard focus frame");
@@ -393,8 +403,16 @@ fn loupe_does_not_activate_a_replacement_tile_on_stale_pointer_release(cx: &mut 
     });
 
     cx.simulate_click(position, modifiers);
+    pane.read_with(cx, |pane, _| {
+        assert!(!pane.loupe_is_open());
+        assert!(
+            pane.selection.selected.is_empty(),
+            "fresh click toggles the replacement"
+        );
+    });
+    activate_focused_control(cx).unwrap();
     assert_photo(&pane, cx, "200");
-    pane.read_with(cx, |pane, _| assert_eq!(pane.selection.selected, selection));
+    pane.read_with(cx, |pane, _| assert!(pane.selection.selected.is_empty()));
 }
 
 #[gpui::test]

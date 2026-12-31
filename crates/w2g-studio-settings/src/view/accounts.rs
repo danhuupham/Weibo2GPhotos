@@ -3,6 +3,7 @@ use crate::view::{FORM_WIDTH, button, feedback, note, pending_line, title, warni
 use crate::{READ_ONLY, SettingsPane};
 use gpui::prelude::*;
 use gpui::{Context, Div, Window, div};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::form::{Field, Form};
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 use w2g_desktop::types::{ConnectionStatus, CredentialSource};
@@ -221,9 +222,8 @@ impl SettingsPane {
                     }),
                 )
                 .debug_selector(move || format!("clear-credential-{i}"))
-                .when(has_keyring_entry && !form.saving, |button| {
-                    button.text_color(cx.theme().danger)
-                }),
+                .danger()
+                .outline(),
             )
     }
 }

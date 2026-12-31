@@ -125,13 +125,19 @@ fn render_fixture(cx: &mut HeadlessAppContext, painted: &SubmittedImages) {
         let sprites = painted.0.borrow();
         let portrait = sprites
             .iter()
-            .find(|s| (s.tile.bounds.size.width.0, s.tile.bounds.size.height.0) == (64, 1024))
-            .expect("the tall image retains the full decoded atlas texture");
+            .find(|s| {
+                let tile = s.tile.bounds;
+                tile.size.width.0 == 64
+                    && (tile.size.height.0 - 128).abs() <= 1
+                    && (2 * tile.origin.y.0 + tile.size.height.0 - 1024).abs() <= 2
+                    && tile.origin.x.0 == 0
+            })
+            .expect("the 1:2 portrait tile samples the center of the tall texture");
         assert_eq!(
             portrait.bounds.intersect(&portrait.content_mask.bounds),
             portrait.bounds
         );
-        assert!((portrait.bounds.size.width.0 - portrait.bounds.size.height.0 / 16.).abs() <= 2.);
+        assert!((portrait.bounds.size.width.0 - portrait.bounds.size.height.0 / 2.).abs() <= 2.);
         // Known panoramas have a 2:1 tile, missing dimensions produce a square.
         // GPUI Cover paints a centered subregion of the full 1024×64 atlas texture.
         for expected_width in [128_i32, 64] {
@@ -154,26 +160,30 @@ fn render_fixture(cx: &mut HeadlessAppContext, painted: &SubmittedImages) {
         }
     }
 
-    // Open the same wide photo in the real Studio inspector. The higher-resolution
-    // still preview must fit both ends, independently of the gallery crop.
-    cx.update_window(window.into(), |_, win, app| {
-        let pane = studio.read(app).photos.clone().unwrap();
-        pane.update(app, |pane, cx| {
-            pane.open_photo("100".into(), "stage-panorama".into(), win, cx);
-        });
-    })
-    .unwrap();
-    settle(cx, window.into());
-    let sprites = painted.0.borrow();
-    let panorama = sprites
-        .iter()
-        .find(|s| (s.tile.bounds.size.width.0, s.tile.bounds.size.height.0) == (1280, 80))
-        .expect("the loupe submits the entire panorama preview");
-    assert_eq!(
-        panorama.bounds.intersect(&panorama.content_mask.bounds),
-        panorama.bounds
-    );
-    assert!((panorama.bounds.size.width.0 - panorama.bounds.size.height.0 * 16.).abs() <= 17.);
+    // The inspector must show both ends of each original, not the cropped tile.
+    for (pid, full_size) in [("stage-scroll", (80, 1280)), ("stage-panorama", (1280, 80))] {
+        cx.update_window(window.into(), |_, win, app| {
+            let pane = studio.read(app).photos.clone().unwrap();
+            pane.update(app, |pane, cx| {
+                pane.open_photo("100".into(), pid.into(), win, cx);
+            });
+        })
+        .unwrap();
+        settle(cx, window.into());
+        let sprites = painted.0.borrow();
+        let photo = sprites
+            .iter()
+            .find(|s| (s.tile.bounds.size.width.0, s.tile.bounds.size.height.0) == full_size)
+            .expect("the loupe submits the entire full-size preview");
+        assert_eq!(
+            photo.bounds.intersect(&photo.content_mask.bounds),
+            photo.bounds
+        );
+        let aspect = full_size.0 as f32 / full_size.1 as f32;
+        assert!(
+            (photo.bounds.size.width.0 - photo.bounds.size.height.0 * aspect).abs() <= 1. + aspect
+        );
+    }
 }
 
 fn settle(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle) {
@@ -191,7 +201,7 @@ fn settle(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle) {
 }
 
 #[test]
-fn photos_paints_full_portraits_centered_panorama_crops_and_full_loupe_previews() {
+fn photos_paints_centered_extreme_aspect_crops_and_full_loupe_previews() {
     let painted = SubmittedImages::default();
     let mut cx = HeadlessAppContext::with_platform(
         Arc::new(gpui::NoopTextSystem),

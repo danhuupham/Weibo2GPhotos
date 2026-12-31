@@ -231,6 +231,11 @@ impl PhotosPane {
     }
 
     pub(super) fn open_loupe_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // An Inspect action can open and close before an in-flight pointer
+        // releases. Never let that old gesture commit through the dialog.
+        if self.marquee.cancel() {
+            cx.notify();
+        }
         if self.loupe_surface.is_none() {
             self.loupe_details_scroll.handle = ScrollHandle::new();
             let pane = cx.weak_entity();

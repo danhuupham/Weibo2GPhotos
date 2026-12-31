@@ -532,8 +532,7 @@ fn open_activity(
 }
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) -> FixtureResult {
-    let bounds = cx
-        .debug_bounds(selector)
+    let bounds = w2g_studio_photos::test_support::photo_control_bounds(cx, selector)
         .ok_or_else(|| format!("missing {selector}"))?;
     cx.simulate_click(bounds.center(), Modifiers::default());
     cx.run_until_parked();

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 #[cfg(any(windows, test))]
 use std::time::Duration;
 
-// Bound the interval between a successful explicit download and an install decision.
+// Bound the interval between a verified download and the handoff.
 // The helper independently rechecks the candidate on disk at the commit boundary.
 #[cfg(any(windows, test))]
 const MAX_STAGE_AGE: Duration = Duration::from_secs(15 * 60);
@@ -90,17 +90,23 @@ fn stage_candidate<R: Read>(
     Ok(stage)
 }
 
-// A normal source/debug build or a snapshot sharing the stable version must never be replaced.
-// Only a byte-exact official stable EXE, in the supported layout, qualifies.
+/// Local layout hint for choosing the initial control; it does not authorize a replacement.
+#[must_use]
+pub fn offers_in_place_updates() -> bool {
+    #[cfg(windows)]
+    {
+        super::platform_asset() == Ok(WINDOWS) && candidate_install_path().is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 #[cfg(windows)]
-pub(super) fn verified_install(
-    http: &reqwest::blocking::Client,
-    candidate: &Package,
-) -> Result<(PathBuf, std::fs::File), UpdateError> {
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+fn candidate_install_path() -> Result<PathBuf, UpdateError> {
     let path = std::env::current_exe().map_err(|_| UpdateError::ManualOnly)?;
     if cfg!(debug_assertions)
-        || candidate.name != WINDOWS
         || w2g_platform::update_native::running_elevated().unwrap_or(true)
         || !path
             .file_name()
@@ -109,6 +115,21 @@ pub(super) fn verified_install(
     {
         return Err(UpdateError::ManualOnly);
     }
+    Ok(path)
+}
+
+// A normal source/debug build or a snapshot sharing the stable version must never be replaced.
+// Only a byte-exact official stable EXE, in the supported layout, qualifies.
+#[cfg(windows)]
+pub(super) fn verified_install(
+    http: &reqwest::blocking::Client,
+    candidate: &Package,
+) -> Result<(PathBuf, std::fs::File), UpdateError> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    if candidate.name != WINDOWS {
+        return Err(UpdateError::ManualOnly);
+    }
+    let path = candidate_install_path()?;
     // Inspect the actual open object rather than following a mutable final symlink.
     // FILE_SHARE_READ denies writes/deletes; FILE_FLAG_OPEN_REPARSE_POINT opens the link itself.
     let file = std::fs::OpenOptions::new()
@@ -213,8 +234,8 @@ impl DesktopRuntime {
         #[cfg(windows)]
         {
             require_fresh_stage(prepared.created.elapsed())?;
-            // A maintainer may withdraw or supersede an offer while the confirmation
-            // is displayed. Fail before requesting quit, not after replacing the EXE.
+            // A maintainer may withdraw or supersede an offer during the download.
+            // Fail before requesting quit, not after replacing the EXE.
             let http = super::client()?;
             let response = super::get_metadata(&http, super::LATEST)?;
             require_same_offer(

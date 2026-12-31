@@ -6,6 +6,17 @@ copying the full commit log.
 
 ## [Unreleased]
 
+### Changed
+
+- On supported portable Windows installations, **Update & restart** checks
+  for a new release, verifies it, and restarts in one click. Other builds
+  still offer a verified manual download.
+- In Photos, drag across thumbnails to select a group. Actions appear only
+  when needed, and the result count stays with the filters. The gallery crops
+  extreme aspect ratios to fill their tiles; open a photo for its full frame.
+  The information panel no longer slides when moving between photos.
+- The Dashboard photo status chart uses distinct colors for each status.
+
 ## [0.3.1]
 
 ### Changed

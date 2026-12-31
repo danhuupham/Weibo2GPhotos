@@ -266,10 +266,10 @@ fn dashboard_motion_status_ring_sweeps_clockwise() {
             window.refresh();
             window.draw(app).clear(app);
             window.render_to_image().unwrap();
-            let blue = app.theme().blue;
+            let uploaded = w2g_studio_core::theme::photo_status_color("uploaded", app.theme());
             paths.0.borrow().iter().find_map(|paint| {
                 let color = paint.color.as_solid()?;
-                (color.h == blue.h && color.s == blue.s && color.l == blue.l)
+                (color.h == uploaded.h && color.s == uploaded.s && color.l == uploaded.l)
                     .then_some(paint.bounds)
             })
         })

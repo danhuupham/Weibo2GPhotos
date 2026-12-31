@@ -379,7 +379,7 @@ fn compact_note_search_keeps_no_results_pending_until_the_latest_edit_settles(
         note_search_status(cx).expect("read Photos Status labels")
     };
     let settled = (
-        ["No photos match these filters", "Total photos: 0"].map(str::to_owned),
+        ["No photos match these filters", "Results: 0"].map(str::to_owned),
         true,
     );
     let pending = (

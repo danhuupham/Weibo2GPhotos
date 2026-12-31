@@ -8,6 +8,22 @@ fn force_stop_dialog_requires_unmodified_activation_of_the_explicit_choice(
     let requests = setup_force_stop(&dashboard, cx);
     let before = force_stop_bounds(cx);
     assert!(before.iter().all(Option::is_some));
+    let trigger = cx
+        .debug_bounds("force-stop-trigger")
+        .expect("Force Stop trigger");
+    cx.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, gpui::Modifiers::none());
+    cx.update(|window, app| {
+        window.draw(app).clear(app);
+        let bounds = trigger.scale(window.scale_factor());
+        let caution = app.theme().tokens.danger.background.opacity(0.1);
+        assert!(
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| { quad.bounds == bounds && quad.background == caution }),
+            "the destructive review opener must use Kit's danger outline"
+        );
+    });
     let opener = open_force_stop_from_toolbar(&dashboard, cx)
         .expect("open dialog from rendered Force Stop trigger");
     let expired = dashboard.read_with(cx, |pane, _| {

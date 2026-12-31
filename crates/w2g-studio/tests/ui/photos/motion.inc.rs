@@ -120,7 +120,7 @@ fn selection_bar_motion_reverses_on_reselection_without_moving_the_grid(cx: &mut
     let (_home, pane, _cdn, cx) = motion_gallery(cx, 2);
     crate::advance_motion(cx, 600);
     let layout = |cx: &mut VisualTestContext| {
-        ["photos-media-0", "photos-footer"].map(|id| cx.debug_bounds(id).expect(id))
+        ["photos-media-0", "photos-query-tools"].map(|id| cx.debug_bounds(id).expect(id))
     };
     let bar = |cx: &mut VisualTestContext| cx.debug_bounds("photos-selection-bar");
     let original = layout(cx);

@@ -55,6 +55,18 @@ impl PhotosPane {
             if self.dialog_is_open() || self.pickers.contains_popup_focus(window, cx) {
                 return;
             }
+            // A held Escape may first cancel a marquee; later repeats must
+            // not turn the canceled gesture into Clear selection.
+            if event.is_held {
+                cx.stop_propagation();
+                return;
+            }
+            if self.marquee.cancel() {
+                self.focus.focus(window, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             if self.busy || self.selection.selected.is_empty() {
                 return;
             }
@@ -120,6 +132,9 @@ impl Render for PhotosPane {
         let gap = window.pixel_snap(window.rem_size() * 0.25);
         let tile_width = ((px(available) + gap) / columns as f32 - gap).floor();
         let page_size_changed = cols * rows != self.filters.per_page;
+        if page_size_changed || self.layout.geometry_changed(columns, tile_width, gap) {
+            self.marquee.cancel();
+        }
         let at_origin = self.page.as_ref().is_some_and(|page| page.page == 1)
             && self.gallery_scroll.offset().y >= px(0.);
         // A wider column or a different gap can reflow every retained tile even
@@ -182,8 +197,22 @@ impl Render for PhotosPane {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.filter_bar(compact, window, cx))
-            .child(self.gallery(columns, tile, window, cx))
-            .child(self.footer(compact, window, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.gallery(columns, tile, window, cx))
+                    .when_some(
+                        self.selection_bar(available / rem_size, window, cx),
+                        |body, bar| {
+                            body.child(div().absolute().left(px(12.)).bottom(px(12.)).child(bar))
+                        },
+                    ),
+            )
     }
 }
 

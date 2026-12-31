@@ -55,7 +55,7 @@ fn assert_bounds_near(actual: gpui::Bounds<gpui::Pixels>, expected: gpui::Bounds
 }
 
 #[test]
-fn only_ultra_wide_gallery_images_crop_and_the_loupe_always_fits_the_full_image() {
+fn only_extreme_gallery_images_crop_and_the_loupe_always_fits_the_full_image() {
     use gpui::{Bounds, DevicePixels, point, size};
 
     let square = Bounds::new(point(px(0.), px(0.)), size(px(240.), px(240.)));
@@ -75,6 +75,9 @@ fn only_ultra_wide_gallery_images_crop_and_the_loupe_always_fits_the_full_image(
             let wide = Bounds::new(point(px(-1800.), px(0.)), size(px(3840.), px(240.)));
             assert_bounds_near(grid, wide);
             assert_bounds_near(grid.intersect(&square), square);
+        } else if height > 2 * width {
+            assert_bounds_near(grid.intersect(&square), square);
+            assert_px_near(grid.center().y, square.center().y);
         } else {
             assert_bounds_near(grid, loupe);
         }

@@ -125,9 +125,7 @@ fn note_search_status(
 }
 
 fn click_cleanup_control(cx: &mut VisualTestContext, selector: &'static str) -> Result<(), String> {
-    let bounds = cx
-        .debug_bounds(selector)
-        .ok_or_else(|| format!("missing {selector}"))?;
+    let bounds = photo_control_bounds(cx, selector).ok_or_else(|| format!("missing {selector}"))?;
     cx.simulate_click(bounds.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     Ok(())

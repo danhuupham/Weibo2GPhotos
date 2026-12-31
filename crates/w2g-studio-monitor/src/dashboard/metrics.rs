@@ -17,7 +17,8 @@ use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::{self, HoverIcon, MotionOffset};
 use w2g_studio_core::route::{PHOTO_STATUSES, StudioRoute, Workspace};
 use w2g_studio_core::theme::{
-    card_hover_surface, muted_on_tint, numeric_font_in, section_title, segmented_track_surface,
+    card_hover_surface, muted_on_tint, numeric_font_in, photo_status_color, section_title,
+    segmented_track_surface,
 };
 
 mod status_ring;
@@ -49,7 +50,7 @@ impl DashboardPane {
             .flex_none()
             .p_0p5()
             .gap_0p5()
-            .rounded_full()
+            .rounded(cx.theme().radius)
             .bg(segmented_track_surface(cx))
             .children(RANGES.into_iter().map(|range @ (label, days, hours)| {
                 let selected = range == self.range;
@@ -62,7 +63,6 @@ impl DashboardPane {
                     .w_10()
                     .h_7()
                     .px_1()
-                    .rounded_full()
                     .label(label)
                     .tooltip(hint)
                     .selected(selected)
@@ -524,20 +524,6 @@ pub(super) fn count(summary: &OverviewSummary, key: &str) -> i64 {
     summary.photos_by_status.get(key).copied().unwrap_or(0)
 }
 
-fn status_color(key: &str, cx: &App) -> gpui::Hsla {
-    match key {
-        "uploaded" => cx.theme().primary,
-        "pending" => cx.theme().warning,
-        "failed" => cx.theme().danger,
-        "no_face" => cx.theme().chart_2,
-        "duplicate" => cx.theme().magenta,
-        "multi_face" => cx.theme().cyan,
-        "invalid_ratio" => cx.theme().yellow,
-        "gif" => cx.theme().green,
-        _ => cx.theme().muted_foreground,
-    }
-}
-
 fn status_label(key: &str) -> &str {
     PHOTO_STATUSES
         .iter()
@@ -600,7 +586,7 @@ pub(super) fn photo_status(
         .filter(|key| count(summary, key) > 0);
     // Kit skips zero values but keeps each original index for linked legend hover.
     let slices = rows.iter().map(|(key, n)| {
-        let color = status_color(key, cx);
+        let color = photo_status_color(key, cx.theme());
         StatusSlice {
             count: *n,
             name: SharedString::from(status_label(key).to_owned()),
@@ -689,7 +675,7 @@ pub(super) fn photo_status(
                             .flex_none()
                             .size_2()
                             .rounded_full()
-                            .bg(status_color(key, cx))
+                            .bg(photo_status_color(key, cx.theme()))
                             .when(count == 0, |dot| dot.opacity(0.35)),
                     )
                     .child(

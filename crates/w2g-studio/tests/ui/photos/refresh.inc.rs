@@ -160,22 +160,22 @@ fn studio_refresh_keeps_settled_empty_and_populated_photos_visible(cx: &mut Test
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
         let settled = note_search_status(cx).expect("render the settled empty Photos view");
-        assert_eq!(settled.0, ["No photos yet", "Total photos: 0"]);
+        assert_eq!(settled.0, ["No photos yet", "Results: 0"]);
         let gallery = cx.debug_bounds("photos-gallery").unwrap();
-        let footer = cx.debug_bounds("photos-footer").unwrap();
+        let footer = cx.debug_bounds("photos-query-tools").unwrap();
         check_photos_refresh_interval(&pane, cx, &clock, &refresh_key, |cx, pending| {
             let labels = note_search_status(cx).expect("keep the settled empty Photos view");
             assert_eq!(labels.0[0], "No photos yet");
             assert_eq!(
                 labels.0[1],
                 if pending {
-                    "Total photos: 0 · Loading photos…"
+                    "Results: 0 · Loading photos…"
                 } else {
-                    "Total photos: 0"
+                    "Results: 0"
                 }
             );
             assert_eq!(cx.debug_bounds("photos-gallery"), Some(gallery));
-            assert_eq!(cx.debug_bounds("photos-footer"), Some(footer));
+            assert_eq!(cx.debug_bounds("photos-query-tools"), Some(footer));
         });
     }
 
@@ -192,14 +192,11 @@ fn studio_refresh_keeps_settled_empty_and_populated_photos_visible(cx: &mut Test
         if pending {
             let labels = note_search_status(cx)
                 .expect("the previous empty page remains until the new DB read settles");
-            assert_eq!(
-                labels.0,
-                ["No photos yet", "Total photos: 0 · Loading photos…"]
-            );
+            assert_eq!(labels.0, ["No photos yet", "Results: 0 · Loading photos…"]);
         } else {
             assert_eq!(
                 photos_refresh_summary(cx).expect("retain the rendered page summary"),
-                "Total photos: 1"
+                "Results: 1"
             );
             assert!(cx.debug_bounds("photos-media-0").is_some());
         }
@@ -211,21 +208,21 @@ fn studio_refresh_keeps_settled_empty_and_populated_photos_visible(cx: &mut Test
         cx.run_until_parked();
         assert_eq!(
             photos_refresh_summary(cx).expect("retain the rendered page summary"),
-            "Total photos: 1"
+            "Results: 1"
         );
         let media = cx.debug_bounds("photos-media-0").unwrap();
-        let footer = cx.debug_bounds("photos-footer").unwrap();
+        let footer = cx.debug_bounds("photos-query-tools").unwrap();
         check_photos_refresh_interval(&pane, cx, &clock, &refresh_key, |cx, pending| {
             assert_eq!(
                 photos_refresh_summary(cx).expect("retain the rendered page summary"),
                 if pending {
-                    "Total photos: 1 · Loading photos…"
+                    "Results: 1 · Loading photos…"
                 } else {
-                    "Total photos: 1"
+                    "Results: 1"
                 }
             );
             assert_eq!(cx.debug_bounds("photos-media-0"), Some(media));
-            assert_eq!(cx.debug_bounds("photos-footer"), Some(footer));
+            assert_eq!(cx.debug_bounds("photos-query-tools"), Some(footer));
             pane.read_with(cx, |pane, _| {
                 assert_eq!(pane.page_items().first().map(photo_key), Some(key.clone()));
                 assert!(pane.selection.selected.contains_key(&key));

@@ -58,7 +58,11 @@ fn checked_preview(
 
 impl PhotosPane {
     pub(super) fn selection_action_ready(&self, cx: &Context<'_, Self>) -> bool {
-        self.page.is_some() && self.error.is_none() && !self.busy && !self.results_loading(cx)
+        self.page.is_some()
+            && self.error.is_none()
+            && !self.busy
+            && !self.marquee.tracking()
+            && !self.results_loading(cx)
     }
 
     pub(super) fn request_action(
@@ -220,7 +224,7 @@ impl PhotosPane {
                                 .when_else(
                                     kind == PhotoActionKind::Trash,
                                     |button| button.danger().label(tr("Move to Trash")),
-                                    |button| button.label(tr(kind.display_label())),
+                                    |button| button.primary().label(tr(kind.display_label())),
                                 )
                                 .on_click(move |_, window, cx| confirm(&true, window, cx)),
                         )),

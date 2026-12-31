@@ -77,6 +77,15 @@ pub struct SettingsPane {
     original: Option<Style>,
     runtime: DesktopRuntime,
     updates: view::UpdateState,
+    one_click_updates: bool,
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    update_fixture: Option<view::UpdateFixture>,
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    manual_check_fixture: Option<
+        async_channel::Receiver<
+            Result<w2g_desktop::updates::UpdateCheck, w2g_desktop::updates::UpdateError>,
+        >,
+    >,
     library: Vec<library::Draft>,
     devices: library::device::Devices,
     library_pickers: library::selectors::LibraryPickers,

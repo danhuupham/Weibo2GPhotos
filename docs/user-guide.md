@@ -156,14 +156,21 @@ upcoming schedules.
 ## Browse and select photos
 
 Scroll the **Photos** wall or press Page Up or Page Down. Left and Right move
-by one batch. Click a thumbnail to open the full photo; in the viewer, the
-same arrows move one photo at a time. Escape or a click outside closes it.
-Use **Back to top** (↑ in the footer) or press Home outside an input to return
-to the first matching photo without changing your filters or selection.
+by one batch. Click a thumbnail when nothing is selected, or press Enter on
+a focused thumbnail at any time, to inspect it. In the viewer, the same
+arrows move one photo at a time. Escape or a click outside closes it.
+Use **Back to top** (↑ at the lower right) or press Home outside an input
+to return to the first matching photo without changing your filters or selection.
 See [the photo wall guide](design/studio-photo-wall.md) for layout and GIF playback.
 
-Use the circle on a tile to select it. Shift-click or press Shift+Space to
-select a range. **Archive**, **Trash**, **Unarchive** and **Restore** include
+Hover over or keyboard-focus a tile to reveal its lower-right circle and
+caption. Use the circle to select it; selected photos keep their circles
+visible. Ctrl/Cmd-click a photo to toggle it without reaching its circle.
+Once a selection exists, click any thumbnail to select or deselect it. Drag
+across the gallery to select a rectangle of photos, hold Ctrl to toggle or
+Shift to add, and press Escape
+to cancel an unfinished drag. Shift-click or press Shift+Space to select a
+range. **Archive**, **Trash**, **Unarchive** and **Restore** include
 eligible selected photos even after you scroll away or change filters.
 Archive and Trash affect the Google Photos library item, not just its album.
 If an eligible photo is offscreen, Studio shows the affected and offscreen

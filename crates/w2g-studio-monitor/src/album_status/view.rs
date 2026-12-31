@@ -36,7 +36,12 @@ fn loading_roster(cx: &App) -> Div {
                 .px_3()
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .child(Skeleton::new().w_32().h_3().rounded_full()),
+                .child(
+                    Skeleton::new()
+                        .w_32()
+                        .h_3()
+                        .rounded(cx.theme().radius_tokens().sm),
+                ),
         )
         .children((0..3).map(|_| {
             div()
@@ -47,9 +52,13 @@ fn loading_roster(cx: &App) -> Div {
                 .px_3()
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .children(
-                    [164., 64., 40.].map(|width| div().w(px(width)).h_2().rounded_full().bg(color)),
-                )
+                .children([164., 64., 40.].map(|width| {
+                    div()
+                        .w(px(width))
+                        .h_2()
+                        .rounded(cx.theme().radius_tokens().sm)
+                        .bg(color)
+                }))
         }))
 }
 
@@ -183,7 +192,7 @@ impl AlbumStatusPane {
                         .debug_selector(|| "status-destination-loading".to_owned())
                         .w_40()
                         .max_w_full()
-                        .child(Skeleton::new().h_2().rounded_full()),
+                        .child(Skeleton::new().h_2().rounded(cx.theme().radius_tokens().sm)),
                 )
             })
             .when_some(detail_text, |body, text| {

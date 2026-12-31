@@ -2,7 +2,7 @@ use super::events::refresh_in;
 use super::{CloseReview, ReturnFocus, StudioRoot};
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, FocusHandle, Role, Window, px};
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::dialog::{DialogEntrance, DialogId};
 use gpui_component::{Selectable as _, WindowExt, h_flex, v_flex};
 use std::cell::OnceCell;
@@ -327,6 +327,7 @@ fn discard_button(
     let focused = focus.is_focused(window);
     Button::new(id)
         .label(label)
+        .when(id == "discard", ButtonVariants::danger)
         .track_focus(focus)
         // A window Close or pointer navigation also hands Keep editing
         // initial focus, so show it regardless of the last input device.

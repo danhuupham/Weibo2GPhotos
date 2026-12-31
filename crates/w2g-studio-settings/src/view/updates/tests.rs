@@ -69,13 +69,17 @@ fn storage_shows_localized_update_control_and_distinguishes_saved_from_installed
 }
 
 #[gpui::test]
-fn verified_download_requires_explicit_restart_and_preserves_unsaved_settings(
-    cx: &mut gpui::TestAppContext,
-) {
-    use super::restart::{RestartState, VerifiedUpdate};
+fn one_click_from_idle_checks_verifies_and_hands_off_once(cx: &mut gpui::TestAppContext) {
+    use super::restart::{Outcome, VerifiedUpdate};
     use gpui::{Modifiers, VisualTestContext};
     use gpui_component::{Root, WindowExt as _};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn click(id: &'static str, cx: &mut VisualTestContext) {
+        let button = cx.debug_bounds(id).expect("visible update control");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
 
     fn draw(cx: &mut VisualTestContext) -> String {
         cx.run_until_parked();
@@ -107,22 +111,25 @@ fn verified_download_requires_explicit_restart_and_preserves_unsaved_settings(
     cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(1400.)));
     cx.simulate_accessibility_activation();
     let _ = draw(cx);
-    let attempts = Arc::new(AtomicUsize::new(0));
-    let observed = Arc::clone(&attempts);
-    pane.update_in(cx, |pane, window, cx| {
-        pane.open_section(Section::Storage, window, cx);
-        // In-process handoff stub. No official release, executable, real
-        // process, system restart, or provider is involved in this test.
-        pane.updates = UpdateState::Restart(RestartState::Ready(
-            "v9.8.7".into(),
-            VerifiedUpdate::Fixture(Box::new(move || {
-                observed.fetch_add(1, Ordering::SeqCst);
-                Err(UpdateError::Busy)
-            })),
-        ));
-        pane.schedule_dirty = true;
+    let (deliver, gate) = async_channel::bounded(1);
+    pane.update_in(cx, |p, window, cx| {
+        p.open_section(Section::Storage, window, cx);
+        // Only the release check/preparation and native process handoff are stubbed.
+        p.one_click_updates = true;
+        p.update_fixture = Some(gate);
+        p.schedule_dirty = true;
         cx.notify();
     });
+    let handoffs = Arc::new(AtomicUsize::new(0));
+    let verified = |result: Result<(), UpdateError>| {
+        let count = handoffs.clone();
+        Ok(Outcome::Verified(VerifiedUpdate::Fixture(Box::new(
+            move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                result
+            },
+        ))))
+    };
     for lang in [Language::En, Language::Vi] {
         cx.update(|window, app| {
             let mut style = Style::current(app);
@@ -132,74 +139,166 @@ fn verified_download_requires_explicit_restart_and_preserves_unsaved_settings(
         });
         let tree = draw(cx);
         assert!(tree.contains(lang.translate("Update & restart")));
+        assert!(!tree.contains(lang.translate("Check for updates")));
+        assert!(!tree.contains(lang.translate("Download update")));
         assert!(tree.contains(
             lang.translate("Save or discard your unsaved changes before restarting Studio.")
         ));
-        let button = cx.debug_bounds("studio-update-restart").unwrap();
-        cx.simulate_click(button.center(), Modifiers::none());
-        let _ = draw(cx);
-        assert_eq!(attempts.load(Ordering::SeqCst), 0);
-        assert!(pane.read_with(cx, |pane, _| pane.is_dirty()));
+        click("studio-update-restart", cx);
+        assert!(pane.read_with(cx, |p, _| p.is_dirty()
+            && matches!(p.updates, UpdateState::Idle)));
     }
-    pane.update(cx, |pane, cx| {
-        pane.schedule_dirty = false;
-        cx.notify();
-    });
-    let tree = draw(cx);
-    assert!(tree.contains("v9.8.7"));
-    assert!(tree.contains("update-result.txt"));
-    assert_eq!(
-        attempts.load(Ordering::SeqCst),
-        0,
-        "a prepared update must not restart on its own"
-    );
-    pane.update_in(cx, |pane, window, cx| {
-        // A queued activation from a page the user has since left cannot quit
-        // from a new workspace (which could now contain unsaved album edits).
-        pane.leave_workspace();
-        pane.restart_studio("v9.8.7", window, cx);
-        assert!(!pane.update_handoff_pending());
-        assert_eq!(attempts.load(Ordering::SeqCst), 0);
+    pane.update(cx, |p, cx| {
+        p.schedule_dirty = false;
         cx.notify();
     });
     let _ = draw(cx);
-    let button = cx.debug_bounds("studio-update-restart").unwrap();
-    cx.simulate_click(button.center(), Modifiers::none());
-    let tree = draw(cx);
-    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    deliver.try_send(Ok(Outcome::Current)).unwrap();
+    let _ = draw(cx);
+    assert_eq!(
+        deliver.len(),
+        1,
+        "viewing Settings is not consent to check or install"
+    );
+    click("studio-update-restart", cx);
+    assert!(pane.read_with(cx, |p, _| matches!(p.updates, UpdateState::Current)));
+    for result in [
+        Ok(Outcome::NoRelease),
+        Err(UpdateError::Verification),
+        Err(UpdateError::ReleaseChanged),
+    ] {
+        deliver.try_send(result).unwrap();
+        click("studio-update-restart", cx);
+        assert!(pane.read_with(cx, |p, _| matches!(
+            p.updates,
+            UpdateState::NoRelease
+                | UpdateState::Failed(UpdateError::Verification | UpdateError::ReleaseChanged)
+        )));
+    }
+    for condition in ["cancel", "navigate", "draft", "busy"] {
+        click("studio-update-restart", cx);
+        assert!(
+            cx.debug_bounds("studio-update-restart").is_none(),
+            "no duplicate activation"
+        );
+        if condition == "cancel" {
+            click("studio-update-cancel", cx);
+        }
+        pane.update_in(cx, |p, window, cx| {
+            match condition {
+                "navigate" => {
+                    p.leave_workspace();
+                    p.open_section(Section::Storage, window, cx);
+                }
+                "draft" => p.schedule_dirty = true,
+                "busy" => p.checking = true,
+                _ => {}
+            }
+            cx.notify();
+        });
+        let _ = draw(cx);
+        deliver.try_send(verified(Ok(()))).unwrap();
+        let _ = draw(cx);
+        assert_eq!(handoffs.load(Ordering::SeqCst), 0, "{condition}");
+        assert!(!pane.read_with(cx, |p, _| p.update_handoff_pending()));
+        pane.update(cx, |p, cx| {
+            p.schedule_dirty = false;
+            p.checking = false;
+            cx.notify();
+        });
+        let _ = draw(cx);
+    }
+    deliver.try_send(verified(Err(UpdateError::Busy))).unwrap();
+    click("studio-update-restart", cx);
+    assert_eq!(handoffs.load(Ordering::SeqCst), 1);
     assert!(
-        tree.contains(
+        draw(cx).contains(
             Language::Vi
                 .translate("Studio or a CLI job is busy. Wait for it to finish, then try again.")
         )
     );
-    assert!(cx.debug_bounds("studio-update-restart").is_none());
-    assert!(!cx.update(|window, app| window.has_active_dialog(app)));
-
-    // An accepted test handoff doesn't quit the test process. Until the real
-    // helper commits (or returns an error), keyboard/backdrop cannot dismiss
-    // the modal to edit the workspace or submit the command again.
-    pane.update(cx, |pane, cx| {
-        pane.updates = UpdateState::Restart(RestartState::Ready(
-            "v9.8.7".into(),
-            VerifiedUpdate::Fixture(Box::new(|| Ok(()))),
-        ));
-        cx.notify();
-    });
-    let _ = draw(cx);
-    let button = cx.debug_bounds("studio-update-restart").unwrap();
-    cx.simulate_click(button.center(), Modifiers::none());
-    let _ = draw(cx);
-    assert!(pane.read_with(cx, |pane, _| pane.update_handoff_pending()));
-    let dialog = cx.update(|window, app| window.active_dialog(app)).unwrap();
+    assert!(!cx.update(|w, app| w.has_active_dialog(app)));
+    deliver.try_send(verified(Ok(()))).unwrap();
+    click("studio-update-restart", cx);
+    assert_eq!(handoffs.load(Ordering::SeqCst), 2);
+    assert!(pane.read_with(cx, |p, _| p.update_handoff_pending()));
+    let dialog = cx.update(|w, app| w.active_dialog(app)).unwrap();
     cx.simulate_keystrokes("escape");
     cx.simulate_click(
         gpui::point(gpui::px(8.), gpui::px(1360.)),
         Modifiers::none(),
     );
     let _ = draw(cx);
-    assert_eq!(
-        cx.update(|window, app| window.active_dialog(app)),
-        Some(dialog)
+    assert_eq!(cx.update(|w, app| w.active_dialog(app)), Some(dialog));
+    assert_eq!(handoffs.load(Ordering::SeqCst), 2);
+}
+
+#[gpui::test]
+fn manual_download_can_recheck_after_cancel_or_failure(cx: &mut gpui::TestAppContext) {
+    use gpui::Modifiers;
+    use w2g_desktop::updates::Package;
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    let tmp = tempfile::tempdir().unwrap();
+    let runtime = DesktopRuntime::with_credential_store(
+        tmp.path().into(),
+        tmp.path().join("config.toml"),
+        tmp.path().join("fixture.sqlite3"),
+        Arc::new(MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
     );
+    cx.update(w2g_studio_core::theme::init_kit);
+    let (pane, cx) = cx.add_window_view(|window, cx| SettingsPane::new(runtime, window, cx));
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(1400.)));
+    cx.simulate_accessibility_activation();
+    let (send, replies) = async_channel::bounded(1);
+    let old = Package::manual_test_fixture("v9.7.0");
+    let new = Package::manual_test_fixture("v9.8.0");
+    pane.update_in(cx, |p, w, cx| {
+        p.open_section(Section::Storage, w, cx);
+        p.manual_check_fixture = Some(replies);
+        p.updates = UpdateState::Available(old.clone());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let download = cx.debug_bounds("studio-update-download").unwrap();
+    cx.simulate_click(download.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, _| matches!(p.updates, UpdateState::Choosing)));
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert!(pane.read_with(
+        cx,
+        |p, _| matches!(&p.updates,UpdateState::Available(pkg) if pkg==&old)
+    ));
+    for state in [
+        None,
+        Some(UpdateState::RetryDownload(
+            old.clone(),
+            UpdateError::Verification,
+        )),
+        Some(UpdateState::ManualFallback(old)),
+    ] {
+        pane.update(cx, |p, cx| {
+            if let Some(state) = state {
+                p.one_click_updates = true;
+                p.updates = state;
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("studio-update-download").is_some());
+        let check = cx
+            .debug_bounds("studio-update-check")
+            .expect("a stale manual offer must be refreshable");
+        send.try_send(Ok(UpdateCheck::Available(new.clone())))
+            .unwrap();
+        cx.simulate_click(check.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(pane.read_with(
+            cx,
+            |p, _| matches!(&p.updates,UpdateState::Available(pkg) if pkg==&new)
+        ));
+        assert!(cx.debug_bounds("studio-update-restart").is_none());
+    }
 }

@@ -87,6 +87,7 @@ pub enum ThumbSize {
     #[default]
     Small,
     Grid,
+    Medium,
     Preview,
 }
 
@@ -97,6 +98,7 @@ impl ThumbSize {
         match self {
             Self::Small => "thumb300",
             Self::Grid => "orj360",
+            Self::Medium => "mw690",
             Self::Preview => "mw1024",
         }
     }
@@ -105,6 +107,12 @@ impl ThumbSize {
 /// Errors produced when fetching thumbnail bytes from Sina CDN.
 #[derive(Debug, thiserror::Error)]
 pub enum CdnError {
+    #[error("HTTP {0}")]
+    Http(u16),
+    #[error("{0}")]
+    InvalidImage(&'static str),
+    #[error("{0}")]
+    UnexpectedContent(String),
     #[error("{0}")]
     Oversized(String),
     #[error("{0}")]
@@ -115,6 +123,17 @@ pub enum CdnError {
         #[source]
         source: reqwest::Error,
     },
+}
+
+impl CdnError {
+    /// A missing or unusable rendition can fall back; connection, service and permission failures cannot.
+    #[must_use]
+    pub fn permits_smaller_rendition(&self) -> bool {
+        matches!(
+            self,
+            Self::Oversized(_) | Self::InvalidImage(_) | Self::Http(404 | 410)
+        )
+    }
 }
 
 fn default_cdn_headers() -> HeaderMap {
@@ -131,7 +150,17 @@ fn validate_response_head(
     limit: usize,
 ) -> Result<String, CdnError> {
     if status != reqwest::StatusCode::OK {
-        return Err(CdnError::Fetch(format!("HTTP {}", status.as_u16())));
+        return Err(CdnError::Http(status.as_u16()));
+    }
+    let content_type = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    if !content_type.to_ascii_lowercase().starts_with("image/") {
+        return Err(CdnError::UnexpectedContent(format!(
+            "non-image content-type {content_type:?}"
+        )));
     }
     if let Some(declared) = content_length
         && declared > limit as u64
@@ -140,11 +169,6 @@ fn validate_response_head(
             "CDN response declares {declared} bytes, exceeds {limit}-byte cap"
         )));
     }
-    let content_type = headers
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
     Ok(content_type)
 }
 
@@ -154,17 +178,30 @@ fn validate_image_body(buf: &[u8], content_type: &str, limit: usize) -> Result<(
             "CDN response exceeds {limit}-byte cap"
         )));
     }
-    if buf.is_empty() {
-        return Err(CdnError::Fetch("empty CDN image body".to_owned()));
-    }
     if !content_type.to_ascii_lowercase().starts_with("image/") {
-        return Err(CdnError::Fetch(format!(
+        return Err(CdnError::UnexpectedContent(format!(
             "non-image content-type {content_type:?}"
         )));
     }
+    if buf.is_empty() {
+        return Err(CdnError::InvalidImage("empty CDN image body"));
+    }
     if !crate::media_magic::is_image_bytes(buf) {
-        return Err(CdnError::Fetch(
-            "CDN response body failed image magic-byte check".to_owned(),
+        let start = buf.trim_ascii_start();
+        // Some blocked requests return a text document with status 200 and an image MIME.
+        if std::str::from_utf8(buf).is_ok()
+            || start.starts_with(b"\xef\xbb\xbf")
+            || start.starts_with(b"\xff\xfe")
+            || start.starts_with(b"\xfe\xff")
+            || start.starts_with(b"\x00\x00\xfe\xff")
+            || matches!(start.first(), Some(b'<' | b'{' | b'['))
+        {
+            return Err(CdnError::UnexpectedContent(
+                "CDN returned text instead of an image".into(),
+            ));
+        }
+        return Err(CdnError::InvalidImage(
+            "CDN response body failed image magic-byte check",
         ));
     }
     Ok(())
@@ -204,9 +241,7 @@ impl CdnClient {
     /// capping response size at [`CDN_MAX_BYTES`] and rotating across `wx1..wx4`.
     ///
     /// # Errors
-    /// Returns [`CdnError::Fetch`] for disallowed non-Weibo hosts, non-200 HTTP statuses, or
-    /// invalid image payloads, [`CdnError::Oversized`] if the payload exceeds [`CDN_MAX_BYTES`],
-    /// or [`CdnError::Transport`] on network transport failures.
+    /// Reports disallowed URLs, oversized or invalid payloads, HTTP and transport errors.
     pub fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError> {
         self.fetch_bounded(url, CDN_MAX_BYTES, None)
     }
@@ -226,25 +261,7 @@ impl CdnClient {
         limit: usize,
         cancelled: Option<&AtomicBool>,
     ) -> Result<Vec<u8>, CdnError> {
-        if !crate::sina_cdn::is_weibo_media_url(url) {
-            return Err(CdnError::Fetch(format!(
-                "disallowed non-Weibo media URL: {url}"
-            )));
-        }
-        let base = next_sina_url(url);
-        let mut last_error: Option<CdnError> = None;
-        for attempt in 0..CDN_ATTEMPTS {
-            if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-                return Err(CdnError::Fetch("preview dismissed".to_owned()));
-            }
-            let current = rotate_sina_host(&base, attempt);
-            match self.fetch_once(&current, limit) {
-                Ok(bytes) => return Ok(bytes),
-                Err(err @ CdnError::Oversized(_)) => return Err(err),
-                Err(err) => last_error = Some(err),
-            }
-        }
-        Err(last_error.unwrap_or_else(|| CdnError::Fetch("CDN fetch failed".to_owned())))
+        fetch_from_shards(url, cancelled, |url| self.fetch_once(url, limit))
     }
 
     fn fetch_once(&self, url: &str, limit: usize) -> Result<Vec<u8>, CdnError> {
@@ -277,9 +294,89 @@ impl CdnClient {
     }
 }
 
+fn fetch_from_shards(
+    url: &str,
+    cancelled: Option<&AtomicBool>,
+    mut fetch_once: impl FnMut(&str) -> Result<Vec<u8>, CdnError>,
+) -> Result<Vec<u8>, CdnError> {
+    if !crate::sina_cdn::is_weibo_media_url(url) {
+        return Err(CdnError::Fetch(format!(
+            "disallowed non-Weibo media URL: {url}"
+        )));
+    }
+    let base = next_sina_url(url);
+    let attempts = if crate::sina_cdn::is_legacy_sina_preview_url(url) {
+        // The explicit bounded legacy route has no known interchangeable shards.
+        1
+    } else {
+        CDN_ATTEMPTS
+    };
+    let mut last_error: Option<CdnError> = None;
+    for attempt in 0..attempts {
+        if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(CdnError::Fetch("preview dismissed".to_owned()));
+        }
+        let current = rotate_sina_host(&base, attempt);
+        match fetch_once(&current) {
+            Ok(bytes) => return Ok(bytes),
+            Err(
+                err @ (CdnError::Oversized(_)
+                | CdnError::InvalidImage(_)
+                | CdnError::UnexpectedContent(_)
+                | CdnError::Http(401 | 403 | 418 | 429)),
+            ) => return Err(err),
+            // A missing last shard cannot erase a transport/server failure on an earlier one.
+            Err(CdnError::Http(404 | 410))
+                if !matches!(last_error, None | Some(CdnError::Http(404 | 410))) => {}
+            Err(err) => last_error = Some(err),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| CdnError::Fetch("CDN fetch failed".to_owned())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_preview_is_one_request_even_when_missing_or_unavailable() {
+        let url =
+            crate::sina_cdn::legacy_sina_preview_url("0123abcdg7Synthetic01", ".jpg").unwrap();
+        for code in [401, 403, 404, 410, 418, 429, 503] {
+            let mut requests = Vec::new();
+            let result = fetch_from_shards(&url, None, |target| {
+                requests.push(target.to_owned());
+                Err(CdnError::Http(code))
+            });
+            assert!(matches!(result, Err(CdnError::Http(actual)) if actual == code));
+            assert_eq!(requests.as_slice(), std::slice::from_ref(&url));
+        }
+    }
+
+    #[test]
+    fn missing_canonical_shards_do_not_hide_a_transport_failure() {
+        let mut count = 0;
+        let result = fetch_from_shards(
+            "https://wx1.sinaimg.cn/mw1024/0123abcdg7Synthetic01.jpg",
+            None,
+            |_| {
+                count += 1;
+                if count == 1 {
+                    let source = reqwest::blocking::Client::new()
+                        .get("not a URL")
+                        .build()
+                        .unwrap_err();
+                    return Err(CdnError::Transport {
+                        context: "synthetic response transport",
+                        source,
+                    });
+                }
+                Err(CdnError::Http(404))
+            },
+        );
+        assert_eq!(count, CDN_ATTEMPTS);
+        assert!(matches!(result, Err(CdnError::Transport { .. })));
+    }
 
     #[test]
     fn originals_are_confined_to_opened_gif_identities_and_have_separate_transport_limits() {
@@ -306,7 +403,11 @@ mod tests {
         ] {
             assert!(SelectedGifSource::from_record(pid, ext, status).is_none());
         }
-        let headers = HeaderMap::new();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            reqwest::header::CONTENT_TYPE,
+            HeaderValue::from_static("image/gif"),
+        );
         let status = reqwest::StatusCode::OK;
         assert!(
             validate_response_head(
@@ -346,10 +447,80 @@ mod tests {
         let valid_jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF";
         assert!(validate_image_body(valid_jpeg, "image/jpeg", CDN_MAX_BYTES).is_ok());
 
-        let html_disguised_as_jpeg = b"<html><body>blocked</body></html>";
-        let err = validate_image_body(html_disguised_as_jpeg, "image/jpeg", CDN_MAX_BYTES)
-            .expect_err("non-image magic bytes must be rejected");
-        assert!(matches!(err, CdnError::Fetch(msg) if msg.contains("magic-byte")));
+        let url = "https://wx1.sinaimg.cn/mw1024/fixture.jpg";
+        for (mime, body, smaller) in [
+            ("image/jpeg", &b"<html>blocked</html>"[..], false),
+            ("image/jpeg", b"\xef\xbb\xbf<html>blocked</html>", false),
+            ("image/jpeg", br#" {"error":"rate limit"}"#, false),
+            ("image/jpeg", b"service unavailable", false),
+            ("image/jpeg", b"\xff\xfe<\0h\0", false),
+            ("text/html", b"", false),
+            ("image/jpeg", b"", true),
+            ("image/jpeg", b"\xf4\x01\x05\x80", true),
+        ] {
+            let mut attempts = 0;
+            let error = fetch_from_shards(url, None, |_| {
+                attempts += 1;
+                validate_image_body(body, mime, CDN_MAX_BYTES)?;
+                Ok(body.to_vec())
+            })
+            .unwrap_err();
+            assert_eq!(attempts, 1);
+            assert_eq!(error.permits_smaller_rendition(), smaller, "{error}");
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            reqwest::header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html"),
+        );
+        assert!(
+            !validate_response_head(
+                reqwest::StatusCode::OK,
+                &headers,
+                Some(u64::MAX),
+                CDN_MAX_BYTES
+            )
+            .unwrap_err()
+            .permits_smaller_rendition()
+        );
+    }
+
+    #[test]
+    fn bounded_shard_failover_stops_on_denial_and_throttling() {
+        let url = "https://wx1.sinaimg.cn/mw1024/fixture.jpg";
+        for (code, count) in [
+            (401, 1),
+            (403, 1),
+            (418, 1),
+            (429, 1),
+            (404, CDN_ATTEMPTS),
+            (410, CDN_ATTEMPTS),
+            (503, CDN_ATTEMPTS),
+        ] {
+            let mut attempts = 0;
+            let err = fetch_from_shards(url, None, |_| {
+                attempts += 1;
+                validate_response_head(
+                    reqwest::StatusCode::from_u16(code).unwrap(),
+                    &HeaderMap::new(),
+                    None,
+                    CDN_MAX_BYTES,
+                )?;
+                unreachable!()
+            })
+            .unwrap_err();
+            assert!(matches!(err,CdnError::Http(actual) if actual==code));
+            assert_eq!(attempts, count);
+        }
+        let mut attempts = 0;
+        let err = fetch_from_shards(url, None, |_| {
+            attempts += 1;
+            Err(CdnError::Http(if attempts == 1 { 503 } else { 404 }))
+        })
+        .unwrap_err();
+        assert_eq!(attempts, CDN_ATTEMPTS);
+        assert!(matches!(err, CdnError::Http(503)));
+        assert!(!err.permits_smaller_rendition());
     }
 
     #[test]

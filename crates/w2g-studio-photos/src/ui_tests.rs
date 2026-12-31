@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::loupe::CoverPickResult;
+use crate::test_support::photo_control_bounds;
 use crate::thumbnails::{MAX_THUMB_CACHE, THUMB_WORKERS};
 use gpui::{AppContext as _, Context, TestAppContext, Window};
 use std::time::Duration;

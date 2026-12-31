@@ -2,7 +2,7 @@ use crate::PhotosPane;
 use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, Role, Window, div, point, px};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{Disableable as _, IconName, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::{self, HoverIcon, HoverIconExt as _, MotionOffset};
 use w2g_sync::maint::photo_actions::PhotoActionKind;
@@ -85,28 +85,43 @@ impl PhotosPane {
     ) -> Div {
         let generation = self.workspace_generation;
         let count = counts.count;
-        let can_clear = !self.busy && !self.selection.selected.is_empty();
+        let can_clear =
+            !self.busy && !self.marquee.tracking() && !self.selection.selected.is_empty();
         let selected_label = message("{} selected", &[&count]);
         let clear = Button::new("photos-clear")
             .small()
             .ghost()
             .accessibility_label(tr("Clear selection"))
-            .icon_tooltip(tr("Clear selection"))
+            .label(if available_rem < 40. {
+                tr("Clear")
+            } else {
+                tr("Clear selection")
+            })
             .debug_selector(|| "photos-clear".to_owned())
             .disabled(!can_clear)
             .when(can_clear, |el| {
                 el.on_click(cx.listener(move |this, _, window, cx| {
-                    if !this.accepts_rendered_action(generation, window, cx) || this.busy {
+                    if !this.accepts_rendered_action(generation, window, cx)
+                        || this.busy
+                        || this.marquee.tracking()
+                    {
                         return;
                     }
                     this.selection.clear();
                     this.focus.focus(window, cx);
                     cx.notify();
                 }))
-            })
-            .hover_icon(IconName::Close);
+            });
         h_flex()
             .debug_selector(|| "photos-selection-bar".to_owned())
+            .occlude()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .shadow_sm()
+            .px_2()
+            .py_1()
             .flex_none()
             .gap_1()
             .child(clear)

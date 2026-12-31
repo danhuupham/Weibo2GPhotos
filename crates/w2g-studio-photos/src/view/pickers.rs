@@ -405,6 +405,12 @@ impl PhotosPane {
             || !self.filters.note.trim().is_empty()
     }
 
+    fn can_reset_filters(&self, cx: &App) -> bool {
+        self.has_filters()
+            || self.filters.order != PhotoSortOrder::Newest
+            || !self.note.read(cx).value().trim().is_empty()
+    }
+
     pub(super) fn filter_bar(
         &self,
         compact: bool,
@@ -422,7 +428,6 @@ impl PhotosPane {
             window,
             cx,
         );
-        let active_filters = self.has_filters() || self.filters.order != PhotoSortOrder::Newest;
         GroupBox::new()
             .id("photos-filters")
             .content_style(gpui::StyleRefinement::default().py_2())
@@ -432,6 +437,7 @@ impl PhotosPane {
                     .when(compact, Styled::gap_1p5)
                     .child(
                         div()
+                            .debug_selector(|| "photos-note-search".to_owned())
                             .flex_1()
                             .min_w(px(if compact { 128. } else { 140. }))
                             .child(note_input),
@@ -440,10 +446,9 @@ impl PhotosPane {
                     .child(self.picker_control(Picker::Account, compact, modal_inert))
                     .child(self.status_select_control(compact, modal_inert))
                     .child(self.sort_select_control(compact, modal_inert))
-                    .when(active_filters, |bar| {
-                        bar.child(self.reset_filters_button(cx))
-                    })
-                    .child(self.picker_retry_control(modal_inert, cx)),
+                    .child(self.reset_filters_button(modal_inert, cx))
+                    .child(self.picker_retry_control(modal_inert, cx))
+                    .child(self.query_tools(cx)),
             )
     }
 
@@ -535,17 +540,24 @@ impl PhotosPane {
         true
     }
 
-    fn reset_filters_button(&self, cx: &Context<'_, Self>) -> Button {
+    fn reset_filters_button(&self, inert: bool, cx: &Context<'_, Self>) -> Button {
         let generation = self.workspace_generation;
         Button::new("photos-reset")
             .label(tr("Reset filters"))
+            .icon(IconName::RefreshCw)
+            .h_8()
+            .flex_none()
+            .disabled(inert || !self.can_reset_filters(cx))
             .debug_selector(|| "photos-reset-filters".to_owned())
             .on_click(cx.listener(move |this, _, window, cx| {
-                if !this.accepts_rendered_action(generation, window, cx) {
+                if !this.accepts_rendered_action(generation, window, cx)
+                    || this.dialog_is_open()
+                    || !this.can_reset_filters(cx)
+                {
                     return;
                 }
                 this.reset(window, cx);
-                // Reset unmounts this button; keep keyboard shortcuts attached to Photos.
+                // Reset disables this button; keep keyboard shortcuts attached to Photos.
                 this.focus.focus(window, cx);
                 // This changes the query even when a filtered page is still loading.
                 this.load(true, window, cx);

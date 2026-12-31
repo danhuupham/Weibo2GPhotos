@@ -703,5 +703,30 @@ fn kit_dashboard_chart_controls_keep_exact_range(cx: &mut gpui::TestAppContext) 
     assert_eq!(pane.read_with(cx, |pane, _| pane.range), ("12D", 12, None),);
     assert!(!selected(cx, "dashboard-chart-6D"));
     assert!(selected(cx, "dashboard-chart-12D"));
+    // The outer end of the grouped control retains Kit's standard radius,
+    // while the inner connecting edge remains square.
+    toggle(cx, "dashboard-chart-12H");
+    assert_eq!(
+        pane.read_with(cx, |pane, _| pane.range),
+        ("12H", 1, Some(12))
+    );
+    let first = cx.debug_bounds("dashboard-chart-12H").unwrap();
+    cx.update(|window, app| {
+        window.draw(app).clear(app);
+        let scale = window.scale_factor();
+        let bounds = first.scale(scale);
+        let radius = app.theme().radius.scale(scale).0;
+        assert!(
+            window.painted_quads().iter().any(|quad| {
+                quad.bounds == bounds
+                    && quad.background.as_solid() == Some(app.theme().primary)
+                    && (quad.corner_radii.top_left.0 - radius).abs() < 0.5
+                    && (quad.corner_radii.bottom_left.0 - radius).abs() < 0.5
+                    && quad.corner_radii.top_right.0 == 0.
+                    && quad.corner_radii.bottom_right.0 == 0.
+            }),
+            "range group must use Kit's standard end-corner radius"
+        );
+    });
     assert!(!home.path().join("config.toml").exists());
 }

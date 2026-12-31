@@ -282,6 +282,150 @@ fn clicking_reset_replaces_an_in_flight_photo_filter_query(cx: &mut TestAppConte
     assert_eq!(w2g_db::db_version_token(&db_path), version);
 }
 
+#[gpui::test]
+fn filter_toolbar_keeps_reset_and_result_geometry_during_real_queries(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, px, size};
+    use w2g_db::queries::PhotoSortOrder;
+    use w2g_studio_core::{
+        locale,
+        preferences::{Language, Style},
+        theme,
+    };
+
+    let _locale = locale::lock_component_locale_for_test();
+    let home = tempfile::tempdir().unwrap();
+    let keys = seed_cleanup_pages(&home.path().join("state.sqlite3"), 2).unwrap();
+    let total = i64::try_from(keys.len()).unwrap();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(gpui_component::init);
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    let geometry = |cx: &mut gpui::VisualTestContext| {
+        [
+            "photos-reset-filters",
+            "photos-note-search",
+            "photos-album",
+            "photos-account",
+            "photos-status",
+            "photos-sort",
+            "photos-query-tools",
+            "photos-summary",
+        ]
+        .map(|selector| {
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing {selector}"))
+        })
+    };
+    for (width, height) in [(960., 560.), (1440., 900.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        for language in [Language::En, Language::Vi] {
+            cx.update(|window, app| {
+                let mut style = Style::current(app);
+                style.language = language;
+                style.size = 18;
+                style.reduce_motion = true;
+                theme::update(app, style, window.appearance());
+                window.refresh();
+            });
+            cx.run_until_parked();
+            let original = geometry(cx);
+            let query = pane.update(cx, |pane, cx| {
+                assert!(!pane.loading);
+                assert_eq!(pane.page.as_ref().unwrap().total, total);
+                pane.selection
+                    .selected
+                    .insert(keys[0].clone(), "uploaded".to_owned());
+                cx.notify();
+                pane.query_id
+            });
+            cx.run_until_parked();
+            // An idle reset is visible but inert: it must not clear a selection or
+            // start a read. The formerly conditional button is the red control.
+            cx.simulate_click(original[0].center(), Modifiers::none());
+            cx.run_until_parked();
+            pane.read_with(cx, |pane, _| {
+                assert_eq!(pane.query_id, query);
+                assert!(pane.selection.selected.contains_key(&keys[0]));
+            });
+            assert_eq!(geometry(cx), original);
+
+            // Reset also works before a visible note reaches the debounce
+            // deadline. The old scheduled search must not come back afterward.
+            pane.update_in(cx, |pane, window, cx| pane.focus_search(window, cx));
+            cx.simulate_input("pending note");
+            cx.run_until_parked();
+            pane.read_with(cx, |pane, app| {
+                assert_eq!(pane.note.read(app).value(), "pending note");
+                assert!(pane.filters.note.is_empty());
+                assert_eq!(pane.query_id, query);
+            });
+            assert_eq!(geometry(cx), original);
+            cx.simulate_click(original[0].center(), Modifiers::none());
+            cx.run_until_parked();
+            let reset_query = pane.read_with(cx, |pane, app| {
+                assert!(pane.note.read(app).value().is_empty());
+                assert!(pane.filters.note.is_empty());
+                assert_ne!(pane.query_id, query);
+                pane.query_id
+            });
+            cx.background_executor
+                .advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            pane.read_with(cx, |pane, _| {
+                assert_eq!(pane.query_id, reset_query);
+                assert!(pane.filters.note.is_empty() && !pane.loading);
+            });
+            assert_eq!(geometry(cx), original);
+
+            // Hold a real database read for a changed sort (the only active
+            // filter). Its loading and settled frames use exactly the same row.
+            let (release, gate) = async_channel::bounded(1);
+            pane.update_in(cx, |pane, window, cx| {
+                pane.page_gate = Some(gate);
+                pane.filters.order = PhotoSortOrder::Oldest;
+                pane.change_filter(window, cx);
+            });
+            cx.run_until_parked();
+            assert!(pane.read_with(cx, |pane, _| pane.loading && pane.query_id != reset_query));
+            assert_eq!(geometry(cx), original);
+            release.try_send(()).unwrap();
+            cx.run_until_parked();
+            assert!(pane.read_with(cx, |pane, _| {
+                !pane.loading && pane.filters.order == PhotoSortOrder::Oldest
+            }));
+            assert_eq!(geometry(cx), original);
+
+            // Sort alone enables reset. Supplying an absent note then exercises
+            // the result count transition from a real nonempty set to zero.
+            cx.simulate_click(original[0].center(), Modifiers::none());
+            cx.run_until_parked();
+            assert!(pane.read_with(cx, |pane, _| {
+                !pane.loading && pane.filters.order == PhotoSortOrder::Newest
+            }));
+            assert_eq!(geometry(cx), original);
+            pane.update_in(cx, |pane, window, cx| {
+                pane.filters.note = "nothing in this synthetic fixture".to_owned();
+                pane.note.update(cx, |input, cx| {
+                    input.set_value("nothing in this synthetic fixture", window, cx);
+                });
+                pane.change_filter(window, cx);
+            });
+            cx.run_until_parked();
+            assert!(pane.read_with(cx, |pane, _| {
+                !pane.loading && pane.page.as_ref().is_some_and(|page| page.total == 0)
+            }));
+            assert_eq!(geometry(cx), original);
+            cx.simulate_click(original[0].center(), Modifiers::none());
+            cx.run_until_parked();
+            assert!(pane.read_with(cx, |pane, _| {
+                !pane.loading
+                    && pane.filters.note.is_empty()
+                    && pane.page.as_ref().unwrap().total == total
+            }));
+            assert_eq!(geometry(cx), original);
+        }
+    }
+}
+
 #[cfg(debug_assertions)]
 pub(crate) fn seed_cleanup_pages(
     path: &std::path::Path,
@@ -331,9 +475,7 @@ fn click_cleanup_control(
     cx: &mut gpui::VisualTestContext,
     selector: &'static str,
 ) -> Result<(), String> {
-    let bounds = cx
-        .debug_bounds(selector)
-        .ok_or_else(|| format!("missing {selector}"))?;
+    let bounds = photo_control_bounds(cx, selector).ok_or_else(|| format!("missing {selector}"))?;
     cx.simulate_click(bounds.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     Ok(())

@@ -545,6 +545,7 @@
 "Thumbnail unavailable": "Không có ảnh thu nhỏ"
 "Times (HH:MM)": "Giờ (HH:MM)"
 "To inspect or bind, run weibo2gphotos album bind --name <exact saved title> --json.": "Để kiểm tra hoặc liên kết, chạy weibo2gphotos album bind --name <tên đã lưu> --json."
+"Results": "Kết quả"
 "Total photos": "Tổng số ảnh"
 "Traditional": "Phồn thể"
 "Trash": "Thùng rác"

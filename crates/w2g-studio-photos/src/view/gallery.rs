@@ -16,13 +16,12 @@ use gpui_component::{
 };
 use std::sync::Arc;
 use w2g_db::queries::{PhotoItem, PhotoSortOrder};
-use w2g_studio_core::input::{
-    COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport, number,
-};
+use w2g_studio_core::input::{COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, number};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::{self, HoverIconExt as _, MotionOffset};
 use w2g_studio_core::theme::{
-    empty_state, media_selection_mark, numeric_font_in, recessed_well_surface,
+    empty_state, media_selection_mark, numeric_font_in, photo_caption_colors, photo_status_color,
+    recessed_well_surface,
 };
 
 // Match the Studio toolbar's px_5 (1.25 rem), at every base text size.
@@ -30,7 +29,8 @@ pub(super) const PHOTO_GUTTER_REM: f32 = 1.25;
 pub(super) const PHOTO_BOTTOM_INSET: f32 = 12.;
 pub(super) fn gallery_image_fit(source: gpui::Size<gpui::DevicePixels>) -> ObjectFit {
     // Use the decoded, oriented aspect instead of potentially absent or stale database metadata.
-    if source.width.0 as f32 > source.height.0 as f32 * crate::masonry::MAX_TILE_ASPECT {
+    let (w, h) = (source.width.0 as f32, source.height.0 as f32);
+    if w.max(h) > w.min(h) * crate::masonry::MAX_TILE_ASPECT {
         ObjectFit::Cover
     } else {
         ObjectFit::Contain
@@ -141,6 +141,8 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
+        let generation = self.workspace_generation;
+        let query = self.query_id;
         let scroll = div()
             .id("photos-gallery")
             .debug_selector(|| "photos-gallery".to_owned())
@@ -151,7 +153,18 @@ impl PhotosPane {
             .on_scroll(cx.listener(|pane, event: &gpui::ScrollEvent, window, cx| {
                 pane.scroll_intent(event.delta.pixel_delta(window.rem_size()).y, cx);
             }))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |pane, event, window, cx| {
+                    if pane.query_id == query
+                        && pane.accepts_rendered_action(generation, window, cx)
+                    {
+                        pane.begin_marquee(event, window, cx);
+                    }
+                }),
+            )
             .track_scroll(&self.gallery_scroll);
+        let overlay = self.marquee_overlay(cx);
         let wrap = |content: Stateful<Div>| {
             div()
                 .debug_selector(|| "photos-body".to_owned())
@@ -160,6 +173,7 @@ impl PhotosPane {
                 .w_full()
                 .min_h_0()
                 .child(content)
+                .child(overlay)
                 .vertical_scrollbar(&self.gallery_scroll)
         };
         if self.results_loading(cx)
@@ -205,6 +219,7 @@ impl PhotosPane {
         let handle = self.gallery_scroll.clone();
         let may_extend = !self.loading
             && self.extension_failure.is_none()
+            && !self.marquee.tracking()
             && self.extending.is_none()
             && !self.dialog_is_open()
             && self.workspace_active
@@ -245,7 +260,35 @@ impl PhotosPane {
                         ))
                 },
             ));
-        wrap(scroll.child(grid))
+        let generation = self.workspace_generation;
+        let query = self.query_id;
+        wrap(scroll.child(grid)).when(
+            self.show_back_to_top() && !self.results_loading(cx) && !self.busy,
+            |body| {
+                let label = tr("Back to top");
+                body.child(
+                    div().absolute().right(px(16.)).bottom(px(12.)).child(
+                        Button::new("photos-back-to-top")
+                            .debug_selector(|| "photos-back-to-top".to_owned())
+                            .large()
+                            .rounded_full()
+                            .size(px(44.))
+                            .p_0()
+                            .occlude()
+                            .accessibility_label(label)
+                            .icon_tooltip(format!("{label} (Home)"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.query_id == query
+                                    && this.accepts_rendered_action(generation, window, cx)
+                                {
+                                    this.back_to_top(window, cx);
+                                }
+                            }))
+                            .hover_icon(IconName::ArrowUp),
+                    ),
+                )
+            },
+        )
     }
 
     fn tile(
@@ -257,8 +300,12 @@ impl PhotosPane {
         cx: &mut Context<'_, Self>,
     ) -> MotionOffset {
         let key = photo_key(photo);
-        let selected = self.selection.selected.contains_key(&key);
+        let selected = self.marquee.selected(
+            self.layout.tiles[index],
+            self.selection.selected.contains_key(&key),
+        );
         let enabled = !self.results_loading(cx) && !self.busy;
+        let can_select = enabled && !self.marquee.tracking();
         let generation = self.workspace_generation;
         let query = self.query_id;
         let account = ElementId::from((ElementId::from("photo-tile"), key.0.clone()));
@@ -266,7 +313,9 @@ impl PhotosPane {
         let tile_id = ElementId::from((account, key.1.clone()));
         let card_id = ElementId::from((tile_id.clone(), "card"));
         let hover_key = key.clone();
-        let hovered = enabled && self.hovered_photo.as_ref() == Some(&key);
+        let hovered = enabled
+            && (self.hovered_photo.as_ref() == Some(&key)
+                || self.hovered_select.as_ref() == Some(&key));
         let enter = if self.page_epoch == 0 || index >= motion::STAGGER_CAP_GRID {
             motion::SlideFadeSample::default()
         } else {
@@ -280,6 +329,13 @@ impl PhotosPane {
                 window,
                 cx,
             )
+        };
+        // Align the painted tiles with their Masonry hit-test bounds during
+        // a gesture, without dropping the retained entrance animation state.
+        let enter = if self.marquee.active() {
+            motion::SlideFadeSample::default()
+        } else {
+            enter
         };
         let selection_target = if selected { 1_f32 } else { 0. };
         let selection = if cx.reduce_motion() {
@@ -300,8 +356,18 @@ impl PhotosPane {
             .clone()
             .tab_stop(enabled);
         let opener = focus.downgrade();
+        let select_id = ElementId::from((tile_id.clone(), "select"));
+        let select_focus = window
+            .use_keyed_state((select_id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone()
+            .tab_stop(can_select);
         let keyboard_focused =
             enabled && focus.is_focused(window) && window.last_input_was_keyboard();
+        let selection_focused = can_select && select_focus.is_focused(window);
+        let caption_visible =
+            hovered || keyboard_focused || (selection_focused && window.last_input_was_keyboard());
+        let select_visible = selected || caption_visible || selection_focused;
         let (preview, description) = match self.thumbnails.get(&key) {
             Some(Ok(render)) => {
                 let opacity =
@@ -346,14 +412,17 @@ impl PhotosPane {
             tr("Select")
         };
         let select_key = key.clone();
-        let select_button = Button::new(ElementId::from((tile_id.clone(), "select")))
+        let hover_select_key = key.clone();
+        let (caption_surface, caption_ink) = photo_caption_colors(cx.theme());
+        let select_hover_id = ElementId::from((select_id.clone(), "hover"));
+        let select_button = Button::new(select_id)
+            .track_focus(&select_focus)
             .ghost()
             .rounded_full()
             .size_8()
             .p_0()
-            .occlude()
             .toggled(selected)
-            .disabled(!enabled)
+            .disabled(!can_select)
             .accessibility_label(format!("{select_label} {identify}"))
             .tooltip(select_label)
             .debug_selector(|| format!("photos-select-{index}"))
@@ -371,9 +440,10 @@ impl PhotosPane {
                             .opacity(selection),
                     )
             })
-            .when(enabled, |el| {
+            .when(can_select, |el| {
                 el.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if this.query_id == query
+                        && !this.marquee.suppresses_click(event)
                         && this.accepts_rendered_action(generation, window, cx)
                     {
                         this.select_tile(&select_key, event.modifiers().shift, cx);
@@ -428,33 +498,51 @@ impl PhotosPane {
                         .child(gpui::text!(id = "tile-score", value)),
                 )
             })
-            .when(hovered || keyboard_focused, |tile| {
+            .when(caption_visible, |tile| {
                 tile.child(
-                    div()
+                    h_flex()
                         .debug_selector(move || format!("photos-caption-{index}"))
                         .absolute()
                         .left_0()
                         .right_0()
                         .when_else(
                             self.filters.order == PhotoSortOrder::Score,
-                            Styled::bottom_7,
+                            Styled::bottom_8,
                             Styled::bottom_0,
                         )
-                        .bg(cx.theme().background.opacity(0.95))
-                        .text_color(cx.theme().foreground)
-                        .flex()
-                        .flex_col()
+                        .h_8()
+                        .gap_1()
+                        .overflow_hidden()
+                        .bg(caption_surface)
+                        .text_color(caption_ink)
                         .px_2()
-                        .py_1()
-                        .line_height(gpui::relative(1.25))
+                        // The selection button is its own hit target; text never runs underneath it.
+                        .pr_8()
                         .child(
                             div()
+                                .debug_selector(move || format!("photos-caption-title-{index}"))
+                                .flex_1()
+                                .min_w_0()
                                 .truncate()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(title.to_owned()),
                         )
-                        .child(div().truncate().text_xs().child(status)),
+                        .child(
+                            h_flex()
+                                .debug_selector(move || format!("photos-caption-status-{index}"))
+                                .max_w(gpui::relative(0.45))
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .size(px(6.))
+                                        .flex_none()
+                                        .rounded_full()
+                                        .bg(photo_status_color(&photo.status, cx.theme())),
+                                )
+                                .child(div().min_w_0().truncate().text_xs().child(status)),
+                        ),
                 )
             })
             .when(selected, |tile| {
@@ -504,6 +592,7 @@ impl PhotosPane {
                 .on_click(cx.listener(
                     move |this, event: &ClickEvent, window, cx| {
                         if this.query_id != query
+                            || this.marquee.suppresses_click(event)
                             || !this.accepts_rendered_action(generation, window, cx)
                             || this.results_loading(cx)
                             || !this
@@ -517,6 +606,10 @@ impl PhotosPane {
                         if modifiers.shift || modifiers.control || modifiers.platform {
                             this.select_tile(&key, modifiers.shift, cx);
                             this.focus.focus(window, cx);
+                        } else if !this.selection.selected.is_empty()
+                            && !matches!(event, ClickEvent::Keyboard(_))
+                        {
+                            this.select_tile(&key, false, cx);
                         } else {
                             this.open_photo_from_tile(key.clone(), opener.clone(), window, cx);
                         }
@@ -544,12 +637,34 @@ impl PhotosPane {
             .h(px(size.1))
             .flex_none()
             .child(open)
-            .child(div().absolute().top_0().right_0().child(select_button));
+            // Hidden controls must not leave invisible click targets over the image.
+            .when(select_visible, |card| {
+                card.child(
+                    div()
+                        .id(select_hover_id)
+                        .absolute()
+                        .bottom_0()
+                        .right_0()
+                        // Occlude the Inspect tile, not the Kit Button itself. The
+                        // wrapper tracks the pointer as it leaves the card hitbox.
+                        .occlude()
+                        .on_hover(cx.listener(move |pane, inside: &bool, _, cx| {
+                            if !pane.workspace_active || pane.workspace_generation != generation {
+                                return;
+                            }
+                            if *inside || pane.hovered_select.as_ref() == Some(&hover_select_key) {
+                                pane.hovered_select = inside.then(|| hover_select_key.clone());
+                                cx.notify();
+                            }
+                        }))
+                        .child(select_button),
+                )
+            });
         MotionOffset::new(card.opacity(enter.opacity), enter.offset)
     }
 
     fn select_tile(&mut self, key: &PhotoKey, range: bool, cx: &mut Context<'_, Self>) {
-        if self.results_loading(cx) || self.busy {
+        if self.results_loading(cx) || self.busy || self.marquee.tracking() {
             return;
         }
         if let Some(page) = &self.page {
@@ -566,21 +681,8 @@ impl PhotosPane {
         cx.notify();
     }
 
-    pub(super) fn footer(
-        &self,
-        compact: bool,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Div {
+    pub(super) fn query_tools(&self, cx: &mut Context<'_, Self>) -> Div {
         let total = self.page.as_ref().map_or(0, |page| page.total);
-        let available = gallery_width(
-            f32::from(content_viewport(window).width),
-            f32::from(window.rem_size()),
-        );
-        let available_rem = available / f32::from(window.rem_size());
-        let selection_bar = self.selection_bar(available_rem, window, cx);
-        let selecting = selection_bar.is_some();
-        let compact = compact || (selecting && available_rem < 96.);
         let load_failed = self.page_items().iter().any(|photo| {
             self.thumbnails
                 .get(&photo_key(photo))
@@ -588,7 +690,7 @@ impl PhotosPane {
         });
         let pending = self.results_loading(cx);
         let retaining = self.retaining_refresh_results(cx) || self.extending.is_some();
-        let summary: SharedString = format!("{}: {}", tr("Total photos"), number(total)).into();
+        let summary: SharedString = format!("{}: {}", tr("Results"), number(total)).into();
         let announcement = if retaining {
             format!("{summary} · {}", tr("Loading photos…")).into()
         } else if pending {
@@ -597,123 +699,84 @@ impl PhotosPane {
             summary.clone()
         };
         let placeholder = pending && !retaining;
-        let generation = self.workspace_generation;
-        let query = self.query_id;
         h_flex()
-            .debug_selector(|| "photos-footer".to_owned())
-            .gap_2()
-            .flex_none()
-            .min_w_0()
+            .debug_selector(|| "photos-query-tools".to_owned())
+            .w(gpui::rems(12.))
+            .max_w_full()
             .h_8()
-            .children(selection_bar)
+            .flex_none()
+            .gap_1()
             .child(
-                h_flex()
+                div()
                     .flex_1()
+                    .id("photos-summary")
+                    .debug_selector(|| "photos-summary".to_owned())
                     .min_w_0()
-                    .gap_2()
+                    .role(Role::Status)
+                    .aria_label(announcement)
+                    .when(!placeholder, |el| {
+                        let summary = summary.clone();
+                        el.tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(summary.clone()).build(window, cx)
+                        })
+                    })
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    // Reserve the settled count's width and a small progress slot.
+                    .child(
+                        hint(summary, cx)
+                            .min_w_0()
+                            .truncate()
+                            .when(placeholder, |label| label.opacity(0.)),
+                    )
                     .child(
                         div()
-                            .id("photos-summary")
-                            .debug_selector(|| "photos-summary".to_owned())
-                            .min_w_0()
-                            .role(Role::Status)
-                            .aria_label(announcement)
-                            .when(!placeholder && (compact || selecting), |el| {
-                                let summary = summary.clone();
-                                el.tooltip(move |window, cx| {
-                                    gpui_component::tooltip::Tooltip::new(summary.clone())
-                                        .build(window, cx)
-                                })
-                            })
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            // Reserve the settled count's width and a small progress slot.
-                            .child(
-                                hint(summary, cx)
-                                    .min_w_0()
-                                    .truncate()
-                                    .when(placeholder, |label| label.opacity(0.)),
-                            )
-                            .child(
-                                div()
-                                    .id("photos-refresh-indicator")
-                                    .size_3()
-                                    .flex_none()
-                                    .when(retaining, |slot| {
-                                        slot.debug_selector(|| "photos-refresh-loading".to_owned())
-                                            .child(
-                                                Spinner::new()
-                                                    .xsmall()
-                                                    .color(cx.theme().muted_foreground),
-                                            )
-                                    }),
-                            )
-                            .when(placeholder, |summary| {
-                                summary.child(
-                                    div().absolute().inset_0().flex().items_center().child(
-                                        div()
-                                            .debug_selector(|| "photos-pending-summary".to_owned())
-                                            .w_full()
-                                            .h_2()
-                                            .rounded_full()
-                                            .bg(cx.theme().skeleton),
-                                    ),
-                                )
+                            .id("photos-refresh-indicator")
+                            .size_3()
+                            .flex_none()
+                            .when(retaining, |slot| {
+                                slot.debug_selector(|| "photos-refresh-loading".to_owned())
+                                    .child(
+                                        Spinner::new().xsmall().color(cx.theme().muted_foreground),
+                                    )
                             }),
                     )
-                    .when(self.extension_failure.is_some(), |el| {
-                        el.child(
-                            Button::new("photos-retry-feed")
-                                .debug_selector(|| "photos-retry-feed".to_owned())
-                                .small()
-                                .label(tr("Retry loading"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.retry_feed(window, cx);
-                                })),
-                        )
-                    })
-                    .when(load_failed, |el| {
-                        el.child(
-                            Button::new("photos-retry")
-                                .debug_selector(|| "photos-retry".to_owned())
-                                .accessibility_label(tr("Retry thumbnails"))
-                                .on_click(cx.listener(|this, _, _, cx| this.retry_thumbnails(cx)))
-                                .map(|button| {
-                                    if compact || selecting {
-                                        button
-                                            .icon_tooltip(tr("Retry thumbnails"))
-                                            .hover_icon(IconName::RefreshCw)
-                                    } else {
-                                        button.label(tr("Retry thumbnails")).into_any_element()
-                                    }
-                                }),
+                    .when(placeholder, |summary| {
+                        summary.child(
+                            div().absolute().inset_0().flex().items_center().child(
+                                div()
+                                    .debug_selector(|| "photos-pending-summary".to_owned())
+                                    .w_full()
+                                    .h_2()
+                                    .rounded(cx.theme().radius_tokens().sm)
+                                    .bg(cx.theme().skeleton),
+                            ),
                         )
                     }),
             )
-            .when(
-                self.show_back_to_top() && !pending && !self.busy,
-                |footer| {
-                    let label = tr("Back to top");
-                    footer.child(
-                        Button::new("photos-back-to-top")
-                            .debug_selector(|| "photos-back-to-top".to_owned())
-                            .small()
-                            .ghost()
-                            .accessibility_label(label)
-                            .icon_tooltip(format!("{label} (Home)"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.query_id == query
-                                    && this.accepts_rendered_action(generation, window, cx)
-                                {
-                                    this.back_to_top(window, cx);
-                                }
-                            }))
-                            .hover_icon(IconName::ArrowUp),
-                    )
-                },
-            )
+            .when(self.extension_failure.is_some(), |el| {
+                el.child(
+                    Button::new("photos-retry-feed")
+                        .debug_selector(|| "photos-retry-feed".to_owned())
+                        .small()
+                        .label(tr("Retry loading"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.retry_feed(window, cx);
+                        })),
+                )
+            })
+            .when(load_failed, |el| {
+                el.child(
+                    Button::new("photos-retry")
+                        .debug_selector(|| "photos-retry".to_owned())
+                        .accessibility_label(tr("Retry thumbnails"))
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_thumbnails(cx)))
+                        .icon_tooltip(tr("Retry thumbnails"))
+                        .hover_icon(IconName::RefreshCw),
+                )
+            })
     }
 }
 
@@ -741,7 +804,7 @@ fn thumbnail(
     index: usize,
 ) -> AnyElement {
     // Layout uses stored dimensions; the actual oriented image may be quite different.
-    // Keep the full portrait; only ultra-wide panoramas use a centered gallery crop.
+    // Center-crop extreme aspect ratios in the gallery; the Loupe shows the full image.
     img(Arc::clone(render))
         .opacity(opacity)
         .debug_selector(|| {

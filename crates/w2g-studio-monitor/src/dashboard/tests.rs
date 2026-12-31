@@ -24,6 +24,118 @@ fn fixture_overview(home: &std::path::Path) -> OverviewPayload {
 
 #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
 #[gpui::test]
+fn photo_status_legend_matches_every_ring_tooltip_in_both_modes(cx: &mut gpui::TestAppContext) {
+    use crate::ui_tests::{runtime, tick};
+    use gpui::{Modifiers, VisualTestContext, point, size};
+    use gpui_component::ActiveTheme as _;
+    use w2g_studio_core::{
+        locale,
+        preferences::{Language, Style},
+        route::PHOTO_STATUSES,
+        theme,
+    };
+
+    let _locale = locale::lock_component_locale_for_test();
+    let home = tempfile::tempdir().unwrap();
+    let mut overview = fixture_overview(home.path());
+    // Equal counts retain the BTreeMap's alphabetical order. The test API
+    // takes a static selector; keep the existing route buttons as the targets.
+    let statuses = [
+        ("duplicate", "photo-status-duplicate"),
+        ("failed", "photo-status-failed"),
+        ("gif", "photo-status-gif"),
+        ("invalid_ratio", "photo-status-invalid_ratio"),
+        ("multi_face", "photo-status-multi_face"),
+        ("no_face", "photo-status-no_face"),
+        ("pending", "photo-status-pending"),
+        ("trashed", "photo-status-trashed"),
+        ("uploaded", "photo-status-uploaded"),
+    ];
+    assert_eq!(statuses.len(), PHOTO_STATUSES.len() - 1);
+    assert!(
+        PHOTO_STATUSES[1..]
+            .iter()
+            .all(|(key, _)| statuses.iter().any(|(status, _)| status == key))
+    );
+    overview.summary.photos_by_status =
+        statuses.iter().map(|(key, _)| ((*key).into(), 1)).collect();
+    overview.summary.photos_total = 9;
+    cx.update(theme::init_kit);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let mut style = Style::current(cx);
+        style.language = Language::En;
+        style.reduce_motion = true;
+        theme::update(cx, style, window.appearance());
+        let mut pane = DashboardPane::new(runtime(home.path()), cx);
+        pane.hydrate(Arc::new(overview));
+        pane
+    });
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    cx.simulate_accessibility_activation();
+
+    for scheme in [theme::Preference::Light, theme::Preference::Dark] {
+        cx.update(|window, app| {
+            let mut style = Style::current(app);
+            style.color_scheme = scheme;
+            theme::update(app, style, window.appearance());
+        });
+        cx.run_until_parked();
+        let ring = cx.debug_bounds("photo-status-ring").unwrap();
+        let side = ring.size.width.min(ring.size.height);
+        let radius = side * 0.344; // midpoint of Kit's 0.4 × 0.72..1 donut band
+        for (i, &(status, selector)) in statuses.iter().enumerate() {
+            let row = cx.debug_bounds(selector).unwrap();
+            let matching_chips = |cx: &mut VisualTestContext| {
+                cx.update(|window, app| {
+                    window.draw(app).clear(app);
+                    let bounds = row.scale(window.scale_factor());
+                    let ink = theme::photo_status_color(status, app.theme());
+                    let quads = window.painted_quads();
+                    let swatch = quads
+                        .iter()
+                        .find(|q| {
+                            bounds.contains(&q.bounds.center())
+                                && q.background.as_solid() == Some(ink)
+                        })
+                        .unwrap_or_else(|| panic!("legend {scheme:?}: {status}"));
+                    let mut chips = Vec::new();
+                    for q in quads.iter().filter(|q| {
+                        q.bounds.size == swatch.bounds.size && q.background.as_solid() == Some(ink)
+                    }) {
+                        if !chips.contains(&q.bounds) {
+                            chips.push(q.bounds);
+                        }
+                    }
+                    chips
+                })
+            };
+            cx.simulate_mouse_move(ring.center(), None, Modifiers::none());
+            cx.run_until_parked();
+            let before = matching_chips(cx);
+            // Kit starts its clockwise sweep at twelve o'clock. A tooltip
+            // swatch uses the exact same slice_color as the painted arc.
+            let angle = std::f32::consts::TAU * (i as f32 + 0.5) / 9.;
+            cx.simulate_mouse_move(
+                ring.center() + point(radius * angle.sin(), -radius * angle.cos()),
+                None,
+                Modifiers::none(),
+            );
+            cx.run_until_parked();
+            tick(cx, 1000);
+            assert_eq!(
+                matching_chips(cx)
+                    .iter()
+                    .filter(|chip| !before.contains(chip))
+                    .count(),
+                1,
+                "ring tooltip {scheme:?}: {status}"
+            );
+        }
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+#[gpui::test]
 fn dashboard_hydrates_once_and_replays_only_bars_for_a_new_range(cx: &mut gpui::TestAppContext) {
     use crate::ui_tests::{runtime, tick};
     use gpui::VisualTestContext;

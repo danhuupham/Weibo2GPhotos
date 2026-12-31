@@ -340,18 +340,17 @@ impl PhotosPane {
                             }),
                     ),
             )
-            .child(MotionOffset::new(
+            // Only the image moves while stepping. Keep metadata and its controls still.
+            .child(
                 div()
                     .relative()
                     .w(gpui::rems(20.))
                     .max_w(gpui::relative(0.58))
                     .h_full()
                     .flex_none()
-                    .opacity(0.25 + 0.75 * step.opacity)
                     .child(self.loupe_details(photo, scroll, active, cx))
                     .when(active, |panel| panel.vertical_scrollbar(scroll)),
-                step.offset * (motion::SUBTAB_SLIDE_REM / motion::LOUPE_SLIDE_REM),
-            ))
+            )
     }
 
     fn loupe_details(

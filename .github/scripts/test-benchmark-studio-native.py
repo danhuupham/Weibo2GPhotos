@@ -138,6 +138,9 @@ class PaginationTest(unittest.TestCase):
 
     def test_masonry_total_is_not_a_page_number(self):
         self.assertEqual(bench.page_summary(["Total photos: 20,000"]), (20000, None, None))
+        self.assertEqual(bench.page_summary(["Results: 20,000"]), (20000, None, None))
+        self.assertIsNone(bench.page_summary(["Results: 20,000 · Loading photos…"]))
+        self.assertIsNone(bench.page_summary(["Total photos: 12", "Results: 24"]))
         self.assertIsNone(bench.page_summary(["Total photos: 20,000 · Loading photos…"]))
         self.assertIsNone(bench.page_summary(["Total photos: 12", "Total photos: 24"]))
 

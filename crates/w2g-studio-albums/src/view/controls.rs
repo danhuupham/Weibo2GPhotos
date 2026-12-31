@@ -158,6 +158,7 @@ impl AlbumsPane {
                     cx,
                     |pane, _, cx| pane.start_selected_sync(cx),
                 )
+                .primary()
                 .when(sync_enabled, |button| {
                     button.track_focus(&self.save_focus.sync_album)
                 })
