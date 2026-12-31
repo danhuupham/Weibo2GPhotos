@@ -40,7 +40,7 @@ KEYS = {"settings": 0x36, "tab": 9, "down": 0x28, "enter": 13, "end": 0x23,
         "backspace": 8, "one": 0x31, "escape": 27}
 CAPTURE = "w2g-discard-dialog-proof.png"
 DISCARD_SIZE = (960, 560)
-README_SIZE = (1280, 720)
+README_SIZE = stage.README_SIZE
 README_PREFIX = "w2g-dashboard-visual-"
 STATUS_ROWS = tuple((50000, f"{label}: {count} ({count / 5:.1f}%)") for label, count in (
     ("Uploaded", 366), ("Pending", 26), ("Duplicate", 20), ("GIF", 15),
@@ -473,6 +473,10 @@ def run_dashboard(binary):
                                    readme_theme=theme) for theme in ("light", "dark")}
     require(images["light"][16:24] == images["dark"][16:24] and images["light"] != images["dark"],
             "Dashboard images must be distinct and share the same dimensions")
+    # Logical client geometry may be DPI-scaled. Only the requested physical
+    # PNG dimensions are suitable for the README; never resize the captures.
+    require(images["light"][16:24] == struct.pack(">II", *README_SIZE),
+            f"Dashboard images require exact {README_SIZE[0]}x{README_SIZE[1]} PNG pixels")
     output = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True) / "w2g-readme-dashboard"
     output.mkdir()
     for theme, png in images.items():

@@ -248,6 +248,38 @@ class VisualGuardTests(unittest.TestCase):
                     visual.bounded_capture(home, {}, 123, 456, CLIENT, time.monotonic() - 1)
                 worker.assert_not_called()
 
+    def test_readme_launch_requests_1600_by_900_without_changing_discard(self):
+        binary = Path("synthetic-studio-demo.exe")
+        for theme, size in (("light", "1600x900"), ("dark", "1600x900"), (None, "960x560")):
+            with self.subTest(theme=theme), patch.object(visual.stage.probe, "active_session"), \
+                    patch.object(visual.stage.uia, "fixture_environment", return_value={}), \
+                    patch.object(visual.stage.subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                    patch.object(visual.stage.subprocess, "Popen", side_effect=RuntimeError("launch stand-in")) as launch:
+                with self.assertRaisesRegex(RuntimeError, "launch stand-in"):
+                    visual.stage.run_demo(binary, guard.Desktop(), None, "w2g-test-", readme_theme=theme)
+                args = [str(binary), "normal", "--size", size]
+                if theme is not None:
+                    args += ["--readme-theme", theme]
+                self.assertEqual(launch.call_args.args[0], args)
+
+    def test_readme_client_requires_1600_by_900_at_native_dpi(self):
+        geometry = SimpleNamespace(IsWindowVisible=lambda _: True, IsIconic=lambda _: False,
+                                   GetDpiForWindow=lambda _: 96)
+        api = SimpleNamespace(geometry=geometry)
+        for dpi, box in ((96, (0, 0, 1600, 900)), (120, (0, 0, 2000, 1125))):
+            geometry.GetDpiForWindow = lambda _, dpi=dpi: dpi
+            with self.subTest(dpi=dpi), patch.object(visual.uia, "client_box", return_value=box):
+                self.assertEqual(visual.client_box(api, 123, visual.README_SIZE), box)
+        for dpi, box in ((96, (0, 0, 1280, 720)), (96, (0, 0, 1440, 900)),
+                         (120, (0, 0, 1800, 1125)), (96, (0, 0, 1600, 897)), (144, (0, 0, 2400, 1350))):
+            geometry.GetDpiForWindow = lambda _, dpi=dpi: dpi
+            with self.subTest(dpi=dpi, box=box), patch.object(visual.uia, "client_box", return_value=box):
+                with self.assertRaisesRegex(RuntimeError, "unexpected native demo client size"):
+                    visual.client_box(api, 123, visual.README_SIZE)
+        geometry.GetDpiForWindow = lambda _: 96
+        with patch.object(visual.uia, "client_box", return_value=CLIENT):
+            self.assertEqual(visual.client_box(api, 123), CLIENT)
+
     def test_readme_dashboard_requires_exact_sample_status_and_theme(self):
         for theme in ("light", "dark"):
             targets = visual.dashboard_targets(theme)
@@ -325,24 +357,30 @@ class VisualGuardTests(unittest.TestCase):
             self.assertEqual([call.kwargs["readme_theme"] for call in journey.call_args_list], ["light", "dark"])
             self.assertFalse((Path(directory) / "w2g-readme-dashboard").exists())
 
-    def test_readme_pair_requires_distinct_equal_size_images(self):
+    def test_readme_pair_requires_distinct_exact_size_images(self):
         def image(width, height, red):
-            pixels = bytes(component for i in range(width * height) for component in (i % 256, 0, red, 255))
-            return visual.png_bytes(width, height, pixels)
+            row = bytes(component for i in range(width) for component in (i % 256, 0, red, 255))
+            return visual.png_bytes(width, height, row * height)
 
-        light, dark = image(64, 64, 255), image(64, 64, 0)
-        for pair in ((light, light), (light, image(72, 64, 0)), (light, dark)):
-            with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"RUNNER_TEMP": directory}), \
+        light, dark = image(1600, 900, 255), image(1600, 900, 0)
+        scaled_light, scaled_dark = image(2000, 1125, 255), image(2000, 1125, 0)
+        for pair, error in (
+                ((light, light), "distinct and share the same dimensions"),
+                ((light, scaled_dark), "distinct and share the same dimensions"),
+                ((scaled_light, scaled_dark), "exact 1600x900 PNG pixels"),
+                ((light, dark), None)):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as directory, \
+                    patch.dict(os.environ, {"RUNNER_TEMP": directory}), \
                     patch.object(visual, "hosted_readme", return_value=True), \
                     patch.object(visual.uia, "uia_preflight"), patch.object(visual, "native_api"), \
                     patch.object(visual.stage, "run_demo", side_effect=pair):
                 output = Path(directory) / "w2g-readme-dashboard"
-                if pair == (light, dark):
+                if error is None:
                     visual.run_dashboard(Path("synthetic-studio-demo.exe"))
                     self.assertEqual((output / "studio-light.png").read_bytes(), light)
                     self.assertEqual((output / "studio-dark.png").read_bytes(), dark)
                 else:
-                    with self.assertRaisesRegex(RuntimeError, "distinct and share the same dimensions"):
+                    with self.assertRaisesRegex(RuntimeError, error):
                         visual.run_dashboard(Path("synthetic-studio-demo.exe"))
                     self.assertFalse(output.exists())
 

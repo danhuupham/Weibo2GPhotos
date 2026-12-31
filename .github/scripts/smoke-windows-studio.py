@@ -27,6 +27,7 @@ uia = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(uia)
 
 TITLE = "Weibo2GPhotos Studio · Offline demo · Normal"
+README_SIZE = (1600, 900)
 ALBUM = "Aster Vale"
 DASHBOARD = (50024, "Dashboard")  # UIA_TreeItemControlTypeId
 PROFILE = (50019, "Profile")  # UIA_TabItemControlTypeId
@@ -470,7 +471,7 @@ def run_demo(binary, api, journey_type, prefix, *, readme_theme=None):
     require(readme_theme in (None, "light", "dark"), "unknown demo appearance")
     args = [str(binary), "normal", "--size", "960x560"]
     if readme_theme is not None:
-        args = [str(binary), "normal", "--size", "1280x720", "--readme-theme", readme_theme]
+        args = [str(binary), "normal", "--size", f"{README_SIZE[0]}x{README_SIZE[1]}", "--readme-theme", readme_theme]
     probe.active_session(api, os.getpid())
     with tempfile.TemporaryDirectory(prefix=prefix) as path:
         home = Path(path).resolve()
