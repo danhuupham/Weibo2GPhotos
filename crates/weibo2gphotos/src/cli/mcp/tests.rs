@@ -101,6 +101,59 @@ fn concurrent_call_is_retryable_only_when_rejected_before_execution() {
     assert!(!state.db.exists());
 }
 
+// Accepted streams can inherit nonblocking mode. All request/response I/O
+// below uses synchronous buffered reads and writes with bounded timeouts.
+fn configure_mock_stream(stream: &std::net::TcpStream) {
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+}
+
+#[test]
+fn mock_connection_waits_for_http_bytes_even_when_accept_inherits_nonblocking() {
+    use std::{
+        io::{ErrorKind, Read, Write},
+        net::{TcpListener, TcpStream},
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut stream, _) = listener.accept().unwrap();
+    // Simulate Winsock inheritance even on platforms where accept() yields
+    // a blocking socket. No bytes are sent until after the idle read.
+    stream.set_nonblocking(true).unwrap();
+    let mut byte = [0; 1];
+    assert_eq!(
+        stream.read(&mut byte).unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+
+    configure_mock_stream(&stream);
+    let started = Instant::now();
+    let error = stream.read(&mut byte).unwrap_err();
+    // Linux may also report WouldBlock for a *blocking* socket's elapsed
+    // read timeout; the existing one-second timeout must actually be honored.
+    assert!(matches!(
+        error.kind(),
+        ErrorKind::TimedOut | ErrorKind::WouldBlock
+    ));
+    assert!(
+        started.elapsed() >= Duration::from_millis(500),
+        "idle read returned immediately: {error}"
+    );
+
+    client
+        .set_write_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    client.write_all(b"G").unwrap();
+    stream.read_exact(&mut byte).unwrap();
+    assert_eq!(&byte, b"G");
+}
+
 #[test]
 fn anonymous_lookup_preserves_backoff_without_cli_retry_handoff() {
     use std::{
@@ -173,6 +226,9 @@ fn anonymous_lookup_preserves_backoff_without_cli_retry_handoff() {
         let requests = Mutex::new(Vec::new());
         let outcome = thread::scope(|scope| {
             let worker = scope.spawn(|| {
+                // Own the listener so a worker failure closes the socket
+                // rather than leaving the MCP client waiting on a dead server.
+                let listener = listener;
                 let deadline = Instant::now() + Duration::from_secs(15);
                 while !done.load(Ordering::Relaxed) && Instant::now() < deadline {
                     let mut stream = match listener.accept() {
@@ -183,8 +239,7 @@ fn anonymous_lookup_preserves_backoff_without_cli_retry_handoff() {
                         }
                         Err(err) => panic!("accept: {err}"),
                     };
-                    stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-                    stream.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
+                    configure_mock_stream(&stream);
                     let mut request = BufReader::new(&stream);
                     let mut line = String::new();
                     request.read_line(&mut line).unwrap();
