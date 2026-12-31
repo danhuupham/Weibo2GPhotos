@@ -135,6 +135,8 @@ pub(super) struct JobState {
     pub(super) next_job_id: u64,
     pub(super) spawning_jobs: usize,
     pub(super) shutting_down: bool,
+    pub(super) update_reserved: bool,
+    pub(super) inline_work: usize,
     pub(super) run_at_login: bool,
 }
 
@@ -174,6 +176,12 @@ impl JobRunner {
 
     pub(crate) fn scheduler_slots(&self) -> ActiveSlots {
         let state = w2g_core::lock_mutex(&self.state);
+        if state.update_reserved {
+            return ActiveSlots {
+                sync: LaneOccupancy::BlockedOther,
+                trash: LaneOccupancy::BlockedOther,
+            };
+        }
         let sync_active = state.sync_job.is_some();
         let in_app_sync_blocked = state.maint_jobs.contains_key(&MaintLane::ExclusiveDb);
         let trash_running = state

@@ -16,6 +16,7 @@ impl DesktopRuntime {
         req: &CredentialsUpdateReq,
     ) -> Result<CredentialsUpdateResp, BackendError> {
         self.inner.config.require_live()?;
+        let _work = self.inner.jobs.begin_inline_work()?;
         let gp_plan = match req.gp_auth_data.as_deref() {
             Some(raw) => Some(normalize_gp_auth_data(raw).map_err(BackendError::bad_request)?),
             None => None,
@@ -110,6 +111,7 @@ impl DesktopRuntime {
         stop_event: Option<&StopEvent>,
     ) -> Result<CredentialsUpdateResp, BackendError> {
         self.inner.config.require_live()?;
+        let _work = self.inner.jobs.begin_inline_work()?;
         if stop_event.is_some_and(StopEvent::is_set) {
             return Err(BackendError::unavailable("Weibo QR sign-in canceled."));
         }

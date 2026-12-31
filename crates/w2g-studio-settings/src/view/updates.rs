@@ -11,6 +11,9 @@ use w2g_studio_core::{
     locale::{message, tr},
 };
 
+mod restart;
+use restart::RestartState;
+
 #[derive(Default)]
 pub(crate) enum UpdateState {
     #[default]
@@ -24,16 +27,24 @@ pub(crate) enum UpdateState {
     Saved(PathBuf),
     Failed(UpdateError),
     RetryDownload(Package, UpdateError),
+    ManualFallback(Package),
+    Restart(RestartState),
 }
 
 impl UpdateState {
     fn busy(&self) -> bool {
-        matches!(self, Self::Checking | Self::Choosing | Self::Downloading)
+        matches!(
+            self,
+            Self::Checking
+                | Self::Choosing
+                | Self::Downloading
+                | Self::Restart(RestartState::Preparing | RestartState::HandingOff)
+        )
     }
 
     fn package(&self) -> Option<&Package> {
         match self {
-            Self::Available(p) | Self::RetryDownload(p, _) => Some(p),
+            Self::Available(p) | Self::RetryDownload(p, _) | Self::ManualFallback(p) => Some(p),
             _ => None,
         }
     }
@@ -47,12 +58,15 @@ impl UpdateState {
             Self::Checking => tr("Checking for a Studio update…").into(),
             Self::NoRelease => tr("No stable release has been published yet.").into(),
             Self::Current => tr("No newer stable version is available.").into(),
-            Self::Available(p) => message("Version {} is available. Choose where to save the verified package.", &[&p.tag()]),
+            Self::Available(p) if p.supports_restart() => message("Version {} is available. Prepare the update to restart here, or download a copy.", &[&p.tag()]),
+            Self::Available(p) => message("Version {} is available. This installation supports manual updates only.", &[&p.tag()]),
             Self::Choosing => tr("Choose a folder for the update.").into(),
             Self::Downloading => tr("Downloading and verifying the package…").into(),
             Self::Saved(path) if path.extension().is_some_and(|ext| ext == "exe") => tr("Executable verified, not installed. Quit Studio and stop CLI jobs, then back up and replace the old executable, keeping its name and location. Leave your settings and library untouched.").into(),
             Self::Saved(_) => tr("Package verified, not installed. Quit Studio and extract into a temporary folder. Back up the old program files, then replace them in the install folder. Leave your settings and library untouched.").into(),
             Self::Failed(error) | Self::RetryDownload(_, error) => error_label(*error).into(),
+            Self::ManualFallback(_) => tr("Studio could not prepare an in-place update here. Choose Download update to save a verified copy instead.").into(),
+            Self::Restart(state) => state.description(),
         }
     }
 }
@@ -81,6 +95,16 @@ fn error_label(error: UpdateError) -> &'static str {
         UpdateError::AlreadyExists => tr(
             "A file with this name already exists. Choose another folder; nothing was overwritten.",
         ),
+        UpdateError::ManualOnly => tr(
+            "This installation cannot update in place. Check for updates again and choose Download update.",
+        ),
+        UpdateError::ReleaseChanged => tr("The release changed. Check for updates again."),
+        UpdateError::Busy => {
+            tr("Studio or a CLI job is busy. Wait for it to finish, then try again.")
+        }
+        UpdateError::Handoff => tr(
+            "Studio could not start the update. Check for updates again or download the package manually.",
+        ),
     }
 }
 
@@ -100,7 +124,7 @@ impl SettingsPane {
             ))
             .child(
                 note(
-                    gpui::text!(id = "studio-update-status", self.updates.description(demo)),
+                    gpui::text!(id = "studio-update-status", self.update_status(demo)),
                     cx,
                 )
                 .id("studio-update-announcement")
@@ -118,6 +142,9 @@ impl SettingsPane {
                                 cx.listener(|pane, _, window, cx| pane.check_update(window, cx)),
                             ),
                     )
+                    .when_some(self.restart_button(disabled, cx), |row, action| {
+                        row.child(action)
+                    })
                     .when(self.updates.package().is_some(), |row| {
                         row.child(
                             Button::new("studio-update-download")

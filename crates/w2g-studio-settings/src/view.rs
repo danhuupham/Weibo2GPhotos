@@ -27,6 +27,12 @@ use widgets::{SETTINGS_ID, settings_resizable_state, settings_sidebar_width};
 pub(crate) const FORM_WIDTH: gpui::Rems = gpui::rems(48.);
 
 impl SettingsPane {
+    /// Retained controls from a previously displayed Settings page must not
+    /// authorize any action while a different workspace is active.
+    pub fn leave_workspace(&self) {
+        self.visible_page.set(None);
+    }
+
     pub fn open_section(
         &mut self,
         section: Section,

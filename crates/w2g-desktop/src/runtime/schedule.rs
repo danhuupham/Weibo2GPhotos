@@ -20,11 +20,21 @@ impl DesktopRuntime {
             .config
             .require_live()
             .map_err(|err| DesktopJobError::Settings(err.message))?;
+        let _work = self
+            .inner
+            .jobs
+            .begin_inline_work()
+            .map_err(|err| DesktopJobError::Settings(err.message))?;
         self.with_startup_edit(|| self.inner.jobs.toggle_run_at_login())
     }
 
     /// Toggle `[desktop].live_watch_enabled` from the tray menu and notify the live watcher.
     pub fn toggle_live_watch(&self) -> Result<bool, DesktopJobError> {
+        let _work = self
+            .inner
+            .jobs
+            .begin_inline_work()
+            .map_err(|err| DesktopJobError::Settings(err.message))?;
         let (mut doc, _) = self.inner.config.load_cached();
         doc.desktop.live_watch_enabled = !doc.desktop.live_watch_enabled;
         let next = doc.desktop.live_watch_enabled;
@@ -42,6 +52,7 @@ impl DesktopRuntime {
     /// Trigger an immediate Live Feed Watch check on the background watcher thread.
     pub fn trigger_watch_check_sync(&self) -> Result<ActionRespDto, BackendError> {
         self.inner.config.require_live()?;
+        let _work = self.inner.jobs.begin_inline_work()?;
         self.inner.watcher.trigger_check_now(&self.inner.config)
     }
 
@@ -99,6 +110,7 @@ impl DesktopRuntime {
         &self,
         req: &ScheduleUpdateReq,
     ) -> Result<ScheduleDto, BackendError> {
+        let _work = self.inner.jobs.begin_inline_work()?;
         self.with_startup_edit(|| {
             self.update_schedule_with_startup(req, is_run_at_login_enabled(), |enabled| {
                 let exe = std::env::current_exe()?;
@@ -147,6 +159,7 @@ impl DesktopRuntime {
         &self,
         req: GeneralUpdateReq,
     ) -> Result<GeneralSettings, BackendError> {
+        let _work = self.inner.jobs.begin_inline_work()?;
         self.with_startup_edit(|| {
             self.update_general_with_startup(req, is_run_at_login_enabled(), |enabled| {
                 let exe = std::env::current_exe()?;

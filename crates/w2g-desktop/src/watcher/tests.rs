@@ -468,3 +468,72 @@ fn watcher_rebuilds_client_after_external_keyring_write_on_needs_cookie_and_auth
     );
     assert_eq!(watcher.snapshot().state, LiveWatchState::WaitingForLibrary);
 }
+
+#[test]
+fn update_and_live_watch_poll_are_mutually_exclusive_even_without_a_sync_job() {
+    use crate::types::BackendErrorKind;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = TempDir::new().unwrap();
+    let home = dir.path();
+    let db = home.join("never-created.sqlite3");
+    // An empty in-memory store deterministically reaches NeedsCookie before any HTTP/DB.
+    let creds: Arc<dyn CredentialStore> =
+        Arc::new(w2g_core::credentials::MemoryCredentialStore::default());
+    let auth = Arc::new(AuthProbe::with_credential_store(
+        home.to_owned(),
+        Arc::clone(&creds),
+    ));
+    let config = Arc::new(ConfigService::with_credential_store(
+        home.to_owned(),
+        home.join("config.toml"),
+        db.clone(),
+        creds,
+    ));
+    let jobs = JobRunner::new(
+        home.to_owned(),
+        db.clone(),
+        config,
+        Arc::clone(&auth),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    let observed = Arc::new(AtomicBool::new(false));
+    let checked = Arc::clone(&observed);
+    let during = Arc::clone(&jobs);
+    let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        assert!(during.snapshot_for_app_state().active_jobs.is_empty());
+        assert_eq!(
+            during.reserve_update_restart().unwrap_err().kind,
+            BackendErrorKind::Conflict
+        );
+        checked.store(true, Ordering::Release);
+    });
+    let deps = WatcherDeps {
+        app_home: home,
+        db_path: &db,
+        auth: &auth,
+        jobs: &jobs,
+        notify_ui: &notify,
+    };
+    let watcher = LiveWatchLoop::new(home.to_owned(), db.clone());
+    let mut session = WatcherSession::default();
+    let cfg = FeedDiscoveryConfig::default();
+
+    // Update wins: Watch must not even access the credential store or publish a new status.
+    let before = watcher.snapshot();
+    jobs.reserve_update_restart().unwrap();
+    assert_eq!(
+        watcher.execute_watch_cycle(&deps, &mut session, &cfg, 0.0, 10, true),
+        timing::DEFERRED_RETRY_DELAY
+    );
+    assert_eq!(watcher.snapshot(), before);
+    assert!(!observed.load(Ordering::Acquire));
+    // Watch wins: a real tick notifies its terminal state while its reservation is held.
+    jobs.cancel_update_restart();
+    watcher.execute_watch_cycle(&deps, &mut session, &cfg, 0.0, 10, true);
+    assert_eq!(watcher.snapshot().state, LiveWatchState::NeedsCookie);
+    assert!(observed.load(Ordering::Acquire));
+    jobs.reserve_update_restart().unwrap();
+    assert!(!db.exists());
+}

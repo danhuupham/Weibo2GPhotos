@@ -177,7 +177,12 @@ impl StudioRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.discard_dialog.is_some() {
+        if self.discard_dialog.is_some()
+            || self
+                .settings
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).update_handoff_pending())
+        {
             return;
         }
         // Album-to-album navigation replaces an edit draft even within the same pane.
@@ -204,6 +209,12 @@ impl StudioRoot {
         cx: &mut Context<'_, Self>,
     ) {
         let destination = route.workspace();
+        if self.page == Workspace::Settings
+            && destination != Workspace::Settings
+            && let Some(pane) = &self.settings
+        {
+            pane.read(cx).leave_workspace();
+        }
         if self.page == Workspace::Photos && destination != Workspace::Photos {
             refresh_in(
                 self.photos.as_ref(),

@@ -38,7 +38,12 @@ impl StudioRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        if self.close_review.is_some() {
+        if self.close_review.is_some()
+            || self
+                .settings
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).update_handoff_pending())
+        {
             return false;
         }
         if self.albums.as_ref().is_some_and(|albums| {
