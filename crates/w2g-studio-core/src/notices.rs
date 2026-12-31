@@ -17,7 +17,7 @@ use crate::{
     input::modal_open,
     locale::{message, tr},
     motion::HoverIconExt as _,
-    route::Workspace,
+    route::{ToggleLauncher, Workspace},
     theme::language,
 };
 
@@ -469,7 +469,13 @@ impl Notices {
                     window.refresh();
                 }
             } else {
-                notice.mount(owner.clone(), waiting, window, cx);
+                notice.mount(
+                    owner.clone(),
+                    self.workspace_focus.clone(),
+                    waiting,
+                    window,
+                    cx,
+                );
             }
         }
     }
@@ -488,6 +494,7 @@ impl Notice {
     fn mount(
         &mut self,
         owner: gpui::WeakEntity<Notices>,
+        workspace_focus: Option<FocusHandle>,
         waiting: usize,
         window: &mut Window,
         cx: &mut Context<'_, Notices>,
@@ -562,6 +569,19 @@ impl Notice {
                 h_flex()
                     .id(gpui::SharedString::from(format!("studio-notice-{key}")))
                     .debug_selector(move || format!("studio-notice-{key}"))
+                    .when_some(workspace_focus.clone(), |row, workspace| {
+                        let shortcut_visible = Rc::clone(&content_visible);
+                        // Kit mounts receipts outside Studio's key context.
+                        // Route the typed launcher action to the shell without
+                        // changing focus, so it can restore this receipt on Esc.
+                        row.key_context("StudioNotice").on_action(
+                            move |_: &ToggleLauncher, window, cx| {
+                                if shortcut_visible.get() && !modal_open(window, cx) {
+                                    workspace.dispatch_action(&ToggleLauncher, window, cx);
+                                }
+                            },
+                        )
+                    })
                     .w_full()
                     .min_w_0()
                     .px_3()

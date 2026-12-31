@@ -18,6 +18,10 @@ jobs:
     name: Betterleaks (git history)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      headless: ${{ steps.scope.outputs.headless }}
+      studio: ${{ steps.scope.outputs.studio }}
+      windows: ${{ steps.scope.outputs.windows }}
     steps:
       - name: Checkout Git history for the diff
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,15 +52,23 @@ jobs:
           env -i PATH=/usr/bin:/bin HOME="$scratch" TMPDIR="$scratch" LC_ALL=C \
             ./betterleaks-bin git "$GITHUB_WORKSPACE" --redact --ignore-gitleaks-allow -i "$scratch"
 
-  fast:
-    name: Fast CI
+      - name: Select tests for the exact PR merge tree
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 -I -B .github/scripts/pr-checks.py select >> "$GITHUB_OUTPUT"
+
+  portable:
+    name: Portable checks
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - &toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -86,3 +98,121 @@ jobs:
           bash .github/scripts/test-publish-pr-ci.sh
           bash .github/scripts/test-snapshot.sh
           bash .github/scripts/check-modern-syntax.sh bootstrap
+
+  headless:
+    name: Linux workspace tests
+    needs: secrets
+    if: needs.secrets.outputs.headless == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      RUSTFLAGS: "-C target-cpu=x86-64-v2"
+    steps:
+      - *checkout
+      - *toolchain
+      - &ort-dir
+        name: Set ONNX Runtime cache directory
+        run: echo "ORT_CACHE_DIR=$RUNNER_TEMP/w2g-ort-cache" >> "$GITHUB_ENV"
+      - name: Cache headless Cargo targets and ONNX Runtime
+        uses: &rust-cache Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v1-rust-ort
+          shared-key: linux-cli
+          cache-bin: false
+          cache-directories: ${{ runner.temp }}/w2g-ort-cache
+      - &ort-repair
+        name: Recover missing ONNX Runtime build artifacts
+        run: bash .github/scripts/ensure-linux-ort-cache.sh
+      - name: Install workspace test dependencies
+        run: bash .github/scripts/ensure-linux-cli-dependencies.sh
+      - &model
+        name: Fetch and verify pinned synthetic inference model
+        shell: bash
+        run: bash .github/scripts/ensure-yunet.sh
+      - name: Lint and test the workspace without release packaging
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+
+  studio:
+    name: Linux Studio feature tests
+    needs: secrets
+    if: needs.secrets.outputs.studio == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      RUSTFLAGS: "-C target-cpu=x86-64-v2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - *checkout
+      - *toolchain
+      - *ort-dir
+      - name: Cache Studio targets and ONNX Runtime
+        uses: *rust-cache
+        with:
+          prefix-key: v1-rust-ort
+          shared-key: linux-gpui
+          cache-bin: false
+          cache-directories: ${{ runner.temp }}/w2g-ort-cache
+      - *ort-repair
+      - name: Install Studio build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev libfontconfig1-dev libwayland-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers
+      - *model
+      - name: Lint Studio features and exercise the synthetic GPUI suite
+        run: |
+          cargo clippy --locked -p w2g-studio-core -p w2g-studio-albums -p w2g-studio-photos -p w2g-studio-settings -p w2g-studio-monitor -p w2g-studio -p weibo2gphotos --all-targets --features gpui-ui-test,studio-demo -- -D warnings
+          python3 -I -B .github/scripts/dev-check.py studio --all
+      - name: Exercise CLI integration with Studio enabled
+        run: cargo test --locked -p weibo2gphotos --features gpui-studio,gpui-ui-test,studio-demo --test it
+
+  windows:
+    name: Windows native checks
+    needs: secrets
+    if: needs.secrets.outputs.windows == 'true'
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 65
+    env:
+      RUSTFLAGS: "-C target-cpu=x86-64"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - *checkout
+      - *toolchain
+      - uses: *rust-cache
+        with:
+          shared-key: hosted-studio-demo
+          cache-bin: false
+      - *model
+      - name: Run workspace tests on Windows, including native backend and demo tests
+        run: cargo test --locked --workspace --features w2g-desktop/demo,w2g-desktop/test-support
+      - name: Test native system DirectML detection
+        run: cargo test --locked -p w2g-platform --features system-directml --lib system_directml::tests
+      - name: Run the system DirectML synthetic portrait integration test
+        run: cargo test --locked -p weibo2gphotos --features system-directml --test windows_system_directml test_yunet_ort_synthetic_face_offline -- --nocapture
+      - name: Exercise Windows-only GPUI cases with the Studio feature suite
+        if: needs.secrets.outputs.studio == 'true'
+        run: python -I -B .github/scripts/dev-check.py studio --all
+      - name: Compile and link the Windows host with its shipping features
+        run: cargo build --locked -p weibo2gphotos --features gpui-studio,native-webgpu --bins
+      - name: Test hosted updater case selection
+        run: cargo test --locked -p w2g-desktop --example windows-update-fixture
+      - name: Build synthetic Windows updater fixture and control
+        run: cargo build --locked -p w2g-desktop --example windows-update-fixture --example windows-update-local-shell-control
+      - name: Exercise native handoff safety against disposable installations
+        timeout-minutes: 15
+        run: .\target\debug\examples\windows-update-fixture.exe --hosted-safety-controls
+
+  fast:
+    name: Fast CI
+    needs: [secrets, portable, headless, studio, windows]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - *checkout
+      - name: Require all selected PR checks
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: python3 -I -B .github/scripts/pr-checks.py accept

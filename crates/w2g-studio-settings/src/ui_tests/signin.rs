@@ -24,8 +24,12 @@ fn assert_notice(
     label: &str,
     visible: bool,
 ) -> Option<()> {
-    assert_eq!(tree(cx)?.contains(label), visible);
-    assert_eq!(cx.debug_bounds(id).is_some(), visible);
+    assert_eq!(tree(cx)?.contains(label), visible, "{id}: receipt text");
+    assert_eq!(
+        cx.debug_bounds(id).is_some(),
+        visible,
+        "{id}: receipt bounds"
+    );
     Some(())
 }
 
@@ -381,6 +385,21 @@ fn verify_qr_dialog_cancel(
     const SAVED: &str = "Schedule saved.";
     const RECEIPT: &str = "studio-notice-schedule";
     pane.update(cx, |_, cx| show_notice(NoticeSource::Schedule, SAVED, cx));
+    // A new same-priority receipt waits while the successful sign-in receipt
+    // is displayed. Dismiss the actual card so the Schedule confirmation
+    // becomes the displayed receipt before testing modal suspension.
+    const SIGNED_IN: &str = "Signed in to Weibo via QR.";
+    assert_notice(cx, CREDENTIALS.0, SIGNED_IN, true)?;
+    assert_notice(cx, RECEIPT, SAVED, false)?;
+    assert!(tree(cx)?.contains("1 more notification"));
+    click(cx, CREDENTIALS.1)?;
+    assert_notice(cx, CREDENTIALS.0, SIGNED_IN, false)?;
+    // Deliver Kit's exit transition before interacting with another control.
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(400));
+    redraw(cx);
+    cx.update(Window::simulate_next_frame);
+    redraw(cx);
     assert_notice(cx, RECEIPT, SAVED, true)?;
     click(cx, "weibo-qr-signin")?;
     assert!(cx.debug_bounds("weibo-qr-image-frame").is_some());

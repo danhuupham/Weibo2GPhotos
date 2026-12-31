@@ -89,6 +89,49 @@ fn check_routes(cx: &mut TestAppContext) -> Option<()> {
 }
 
 #[gpui::test]
+fn quick_launcher_from_focused_receipt_restores_receipt_focus(cx: &mut TestAppContext) {
+    let (studio, cx, _temp) = compact_settings(cx, Language::En).unwrap();
+    let pane = studio
+        .read_with(cx, |studio, _| studio.settings.clone())
+        .unwrap();
+    pane.update(cx, |_, cx| {
+        show_notice(NoticeSource::Schedule, "Schedule saved.", cx)
+    });
+    assert_notice(cx, SCHEDULE.0, "Schedule saved.", true).unwrap();
+
+    let notices = studio.read_with(cx, |studio, _| studio.notices.clone());
+    let focus = notices
+        .read_with(cx, |notices, _| {
+            notices.test_message_focus(NoticeSource::Schedule)
+        })
+        .unwrap();
+    focus_search(cx);
+    focus_by_tab(cx, &focus);
+    assert!(cx.update(|window, _| focus.is_focused(window)));
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    });
+    redraw(cx);
+    assert!(studio.read_with(cx, |studio, _| studio.launcher_open()));
+    assert_notice(cx, SCHEDULE.0, "Schedule saved.", false).unwrap();
+    cx.simulate_input("khoi dong");
+    assert!(tree(cx).unwrap().contains("Settings · General"));
+    cx.simulate_keystrokes("escape");
+    redraw(cx);
+    assert!(!studio.read_with(cx, |studio, _| studio.launcher_open()));
+    assert_notice(cx, SCHEDULE.0, "Schedule saved.", true).unwrap();
+    let restored = notices
+        .read_with(cx, |notices, _| {
+            notices.test_message_focus(NoticeSource::Schedule)
+        })
+        .unwrap();
+    assert_ne!(focus, restored, "the original projection was redacted");
+    assert!(cx.update(|window, _| restored.is_focused(window)));
+}
+
+#[gpui::test]
 fn settings_notice_aligns_at_top_right_and_expires(cx: &mut TestAppContext) {
     let (studio, cx, _temp) = scaled_compact_settings(cx, Language::En, 1.25).unwrap();
     select_page(cx, Section::Schedule);
