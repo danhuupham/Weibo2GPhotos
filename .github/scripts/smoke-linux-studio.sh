@@ -100,6 +100,8 @@ test "$(cat "$home/insecure/.weibo2gphotos.app.lock")" = 'synthetic unused lock'
 phase='seeding a local album'
 printf '[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = false\n' >"$home/config.toml"
 if [[ $mode == dirty-window-close ]]; then
+  # Exercise legacy Small preferences on a constrained display. Standard is
+  # restored from the old spelling, and the shell chooses its internal fallback.
   printf 'auto_sync_times = ["08:30"]\n' >>"$home/config.toml"
   printf '{"version":7,"color_scheme":"dark","light_theme":"default","dark_theme":"default","language":"%s","font":"sans","size":18,"reduce_motion":true,"window_size":"compact"}\n' \
     "$language" >"$home/studio-preferences.json"
@@ -225,7 +227,7 @@ if [[ $mode != ipc ]]; then
     exit 0
   fi
   if [[ $mode == dirty-window-close ]]; then
-    phase="checking the $language fixture opened at its compact preset"
+    phase="checking the $language fixture opened at its automatic small-screen fallback"
     deadline=$((SECONDS + 10))
     until geometry=$(timeout 2 xdotool getwindowgeometry --shell "$window") &&
       grep -Fxq 'WIDTH=960' <<<"$geometry" && grep -Fxq 'HEIGHT=560' <<<"$geometry"; do

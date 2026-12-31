@@ -212,7 +212,7 @@ def navigation_ready(nodes, client, workspace="Dashboard"):
                 or matches[0].get("selected") is not (name == workspace)):
             return False
         rows.append(matches[0]["rect"])
-    # The Compact Settings preview must keep all six rows, while the
+    # The Settings preview must keep all six rows, while the
     # Dashboard requires its independent chart control as well.
     if workspace != "Dashboard":
         return all(a[1] + a[3] <= b[1] for a, b in zip(rows, rows[1:]))
@@ -255,8 +255,45 @@ def pack_screen_point(x, y):
     return ((y & 0xffff) << 16) | (x & 0xffff)
 
 
+
+def preset_preview_self_test(presets):
+    for fits_large, fits_extra_large in ((True, True), (True, False), (False, False)):
+        client = [0, 0, 1280, 720]
+        steps = []
+        api = Mock()
+        api.GetDpiForWindow.return_value = 96
+        api.IsZoomed.return_value = False
+        smoke = Mock()
+        smoke.client_box.side_effect = lambda *_: tuple(client)
+        smoke.uia_client.return_value = Mock(returncode=0, stdout=b"")
+        smoke.navigation_ready.return_value = True
+
+        def action(step, *_):
+            steps.append(step)
+            if step == "extra-large":
+                client[2:] = [1920, 1080] if fits_extra_large else [1600, 900] if fits_large else [1280, 720]
+            elif step == "cancel":
+                client[2:] = [1280, 720]
+
+        with patch.object(presets, "client_can_fit", side_effect=[True, fits_large, fits_extra_large]), \
+                patch.object(presets, "perform_action", side_effect=action), patch("builtins.print"):
+            changed = presets.verify(api, 123, Mock(), smoke, None, {}, tuple(client))
+        expected = ["settings", "appearance", "expand", "check-standard-option", "check-large-option",
+                    "check-extra-large-option", "check-no-small", "extra-large", "check-extra-large",
+                    "cancel", "check-standard", "dashboard"]
+        require(changed is True and client[2:] == [1280, 720] and steps == expected and
+                smoke.verify_fixed_native_frame.call_count == 2,
+                "preview/cancel did not preserve all size choices, automatic fallback and actual geometry")
+
+    with patch.object(presets, "client_can_fit", return_value=False), \
+            patch.object(presets, "perform_action") as action, patch("builtins.print"):
+        require(presets.verify(Mock(), 123, Mock(), Mock(), None, {}, (0, 0, 960, 560)) is None
+                and not action.called, "unavailable Standard should not attempt a native preset journey")
+
+
 def self_test():
     presets = load_preset_journey()
+    preset_preview_self_test(presets)
     def display_mode(width, height, bits=32, frequency=60):
         mode = presets.DisplayMode()
         mode.width, mode.height, mode.bits, mode.frequency = width, height, bits, frequency
@@ -274,6 +311,16 @@ def self_test():
             "display selection failed to reserve frame, DPI and work area")
     fits, candidates = presets.display_mode_candidates(modes, display_mode(1600, 900), (1600, 860), 96)
     require(fits and not candidates, "current fitting display must remain unchanged")
+    fits, candidates = presets.display_mode_candidates(modes, original, (1024, 728), 96, (1600, 900))
+    require(not fits and [(mode.width, mode.height) for mode in candidates] == [(1920, 1080)],
+            "Large display selection must reserve frame and work area")
+    fits, candidates = presets.display_mode_candidates(modes, display_mode(1600, 900), (1600, 860), 96, (1600, 900))
+    require(not fits and [(mode.width, mode.height) for mode in candidates] == [(1920, 1080)],
+            "the desktop's nominal pixel size alone cannot prove Large fits")
+    fits, candidates = presets.display_mode_candidates(
+        [*modes, display_mode(2560, 1440)], display_mode(1920, 1080), (1920, 1040), 96, (1920, 1080))
+    require(not fits and [(mode.width, mode.height) for mode in candidates] == [(2560, 1440)],
+            "Full HD work area cannot fit an Extra Large client")
     require(presets.fits_client((1536, 832), (16, 48), 96, (1280, 720))
             and not presets.fits_client((1280, 693), (16, 48), 96, (1280, 720))
             and not presets.fits_client((1536, 832), (16, 48), 120, (1280, 720))
@@ -707,7 +754,7 @@ def run(binary, presets, launcher=None):
                             expected = ((1280, 720) if presets.client_can_fit(api, hwnd, sys.modules[__name__], dpi)
                                         else (960, 560))
                             require(presets.matches_client(client, dpi, expected),
-                                    "hosted window did not restore the expected Standard or Compact fallback")
+                                    "hosted window did not restore the expected Standard or automatic small-screen fallback")
                             verify_fixed_native_frame(api, hwnd)
                             print(f"Restored hosted Studio client {client[2]}x{client[3]}, DPI={dpi}", flush=True)
                             break
@@ -733,7 +780,7 @@ def run(binary, presets, launcher=None):
             # shortcuts/desktop drag gestures; never inject global input here.
             print("Phase: verify runtime preset selection and cancellation", flush=True)
             changed = presets.verify(api, hwnd, assert_owned_normal, sys.modules[__name__], home, uia_env, client)
-            if changed:
+            if changed is not None:
                 stage_path.unlink(missing_ok=True)
                 after = uia_client(home, uia_env, READ_UIA, 20.)
                 assert_owned_normal()
@@ -741,8 +788,8 @@ def run(binary, presets, launcher=None):
                 require(after.returncode == 0 and navigation_ready(parse_uia_rows(after.stdout), final_client)
                         and not api.IsZoomed(hwnd) and presets.matches_client(final_client, dpi, (1280, 720)),
                         "native preset cancellation did not restore Standard and Dashboard navigation")
-                print("Native Settings preset transition PASS: Standard → Compact → Cancel → Standard, "
-                      "same HWND/DPI, all six navigation rows preserved at 18px.", flush=True)
+                print("Native Settings preset transition PASS: Standard → Extra Large preference (fitted client) → "
+                      "Cancel → Standard, same HWND/DPI, all six navigation rows preserved at 18px.", flush=True)
             print("Phase: invoke caption buttons through Windows UI Automation", flush=True)
 
             def wait_for_window(visible, iconic):

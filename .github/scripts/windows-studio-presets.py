@@ -9,7 +9,10 @@ import time
 
 # All commands have fixed names, roles and values. No action or arbitrary data
 # from an accessibility provider is interpreted as a command.
-ACTIONS = ("settings", "appearance", "expand", "small", "cancel", "check-standard", "dashboard", "minimize", "close")
+ACTIONS = ("settings", "appearance", "expand", "check-standard-option",
+           "check-large-option", "check-extra-large-option", "check-no-small",
+           "extra-large", "check-extra-large", "cancel", "check-standard",
+           "dashboard", "minimize", "close")
 UIA_ACTION = r"""
 Mark-Stage 'from_handle'
 $hwnd = [IntPtr]([long]$env:W2G_UIA_HWND)
@@ -51,6 +54,14 @@ function Find-Target([string]$name, $role) {
     } while ([DateTime]::UtcNow -lt $deadline)
     throw 'No unique visible, enabled preset target'
 }
+function Assert-Option-Absent([string]$name) {
+    $match = [System.Windows.Automation.AndCondition]::new(
+        $P::new($A::NameProperty, $name),
+        $P::new($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem))
+    if ((Owned-Root).FindAll($scope, $match).Count -ne 0) {
+        throw 'Removed Small preset is still offered'
+    }
+}
 function Pattern($node, $kind) {
     $result = $null
     if (-not $node.TryGetCurrentPattern($kind, [ref]$result)) { throw 'Expected UIA pattern unavailable' }
@@ -76,6 +87,8 @@ function Check-Value($target, [string]$expected) {
 }
 $CT = [System.Windows.Automation.ControlType]
 $small = 'Small (960 ' + [char]0x00D7 + ' 560)'
+$large = 'Large (1600 ' + [char]0x00D7 + ' 900)'
+$extraLarge = 'Extra Large (1920 ' + [char]0x00D7 + ' 1080)'
 $standard = 'Standard (1280 ' + [char]0x00D7 + ' 720)'
 switch ($env:W2G_UIA_PRESET_STEP) {
     'settings' { Select-Target 'Settings' $CT::TreeItem }
@@ -90,7 +103,12 @@ switch ($env:W2G_UIA_PRESET_STEP) {
         $null = Owned-Root
         $pattern.Expand()
     }
-    'small' { Select-Target $small $CT::ListItem }
+    'check-standard-option' { $null = Find-Target $standard $CT::ListItem }
+    'check-large-option' { $null = Find-Target $large $CT::ListItem }
+    'check-extra-large-option' { $null = Find-Target $extraLarge $CT::ListItem }
+    'check-no-small' { Assert-Option-Absent $small }
+    'extra-large' { Select-Target $extraLarge $CT::ListItem }
+    'check-extra-large' { Check-Value (Find-Target 'Window size' $CT::ComboBox) $extraLarge }
     'check-standard' { Check-Value (Find-Target 'Window size' $CT::ComboBox) $standard }
     'cancel' { Invoke-Button 'Cancel preview' }
     'minimize' { Invoke-Button 'Minimize' }
@@ -118,7 +136,7 @@ def matches_client(client, dpi, logical_size):
                            for actual, logical in zip(client[2:], logical_size, strict=True))
 
 
-def client_can_fit(api, hwnd, smoke, dpi):
+def client_can_fit(api, hwnd, smoke, dpi, logical_size=(1280, 720)):
     client = smoke.client_box(api, hwnd)
     outer = w.RECT()
     require(api.GetWindowRect(hwnd, c.byref(outer)), "native preset frame unavailable")
@@ -129,7 +147,7 @@ def client_can_fit(api, hwnd, smoke, dpi):
     work = monitor.work
     frame = (outer.right - outer.left - client[2], outer.bottom - outer.top - client[3])
     require(min(frame) >= 0, "native preset frame invalid")
-    return fits_client((work.right - work.left, work.bottom - work.top), frame, dpi, (1280, 720))
+    return fits_client((work.right - work.left, work.bottom - work.top), frame, dpi, logical_size)
 
 
 def perform_action(step, smoke, home, env, client):
@@ -145,8 +163,11 @@ def verify(api, hwnd, assert_owned, smoke, home, env, client):
     dpi = api.GetDpiForWindow(hwnd)
     if not client_can_fit(api, hwnd, smoke, dpi):
         print("UNSUPPORTED native preset transition: hosted monitor work area cannot fit Standard at observed DPI.", flush=True)
-        return False
+        return None
     require(matches_client(client, dpi, (1280, 720)), "expected Standard before preset transition")
+    fits_large = client_can_fit(api, hwnd, smoke, dpi, (1600, 900))
+    fits_extra_large = client_can_fit(api, hwnd, smoke, dpi, (1920, 1080))
+    require(not fits_extra_large or fits_large, "inconsistent native preset fit")
 
     def action(step):
         assert_owned()
@@ -166,21 +187,25 @@ def verify(api, hwnd, assert_owned, smoke, home, env, client):
             require(time.monotonic() < deadline, "native client did not change to the selected preset")
             time.sleep(0.1)
 
-    # Start at Standard so all Appearance controls can fit before opening the
-    # picker. The Compact preview keeps the Cancel action visible in its footer.
-    for step in ("settings", "appearance", "expand", "small"):
+    # All three preferences are offered regardless of monitor geometry. The
+    # largest preference must still request its best-fitting effective size.
+    for step in ("settings", "appearance", "expand", "check-standard-option",
+                 "check-large-option", "check-extra-large-option", "check-no-small", "extra-large"):
         action(step)
-    wait_size((960, 560))
-    compact = smoke.client_box(api, hwnd)
+    logical_size = (1920, 1080) if fits_extra_large else (1600, 900) if fits_large else (1280, 720)
+    wait_size(logical_size)
+    action("check-extra-large")
+    preview = smoke.client_box(api, hwnd)
     result = smoke.uia_client(home, env, smoke.READ_UIA, 20.)
     assert_owned()
     require(result.returncode == 0 and smoke.navigation_ready(
-        smoke.parse_uia_rows(result.stdout), compact, "Settings") and smoke.client_box(api, hwnd) == compact,
-        "native Compact preview did not retain six visible enabled Settings navigation rows")
+        smoke.parse_uia_rows(result.stdout), preview, "Settings") and smoke.client_box(api, hwnd) == preview,
+        "native Extra Large preview did not retain six visible enabled Settings navigation rows")
     action("cancel")
     wait_size((1280, 720))
     action("check-standard")
     action("dashboard")
+    print(f"Verified Extra Large preference with actual {logical_size[0]}x{logical_size[1]} logical client size.", flush=True)
     return True
 
 
@@ -200,14 +225,14 @@ class DisplayMode(c.Structure):
     )
 
 
-def display_mode_candidates(modes, original, work_extent, dpi):
+def display_mode_candidates(modes, original, work_extent, dpi, logical_size=(1280, 720)):
     # Select only driver-enumerated modes with room for the desired client,
     # the observed work-area reduction, and a conservative frame allowance.
     # The actual HWND still supplies authoritative frame and DPI after launch.
     reserve = (max(0, original.width - work_extent[0]),
                max(0, original.height - work_extent[1]))
     required = tuple((logical * dpi + 95) // 96 + margin for logical, margin
-                     in zip((1280 + 16, 720 + 48), reserve, strict=True))
+                     in zip((logical_size[0] + 16, logical_size[1] + 48), reserve, strict=True))
     def fitting(mode):
         return mode.bits >= 32 and mode.width >= required[0] and mode.height >= required[1]
 
@@ -267,7 +292,11 @@ def roomy_hosted_desktop():
                 enumerated += 1
                 if candidate is not None:
                     modes.append(candidate)
-            current_fits, candidates = display_mode_candidates(modes, original, extent, dpi)
+            current_fits, candidates = display_mode_candidates(modes, original, extent, dpi, (1920, 1080))
+            if not current_fits:
+                for logical_size in ((1600, 900), (1280, 720)):
+                    _, smaller_candidates = display_mode_candidates(modes, original, extent, dpi, logical_size)
+                    candidates.extend(mode for mode in smaller_candidates if mode not in candidates)
             print(f"Hosted display modes enumerated={enumerated}, usable={len(modes)}, fitting-alternatives={len(candidates)}.", flush=True)
             if not current_fits:
                 for candidate in candidates:

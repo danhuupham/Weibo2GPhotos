@@ -279,7 +279,10 @@ jobs:
           icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
           test -r "${icd[0]}"
           for mode in ipc window-close dirty-window-close; do
-            VK_DRIVER_FILES="${icd[0]}" xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' \
+            # A constrained display exercises the automatic small-screen fallback.
+            dimensions=1600x900x24
+            if [[ $mode == dirty-window-close ]]; then dimensions=1024x768x24; fi
+            VK_DRIVER_FILES="${icd[0]}" xvfb-run -a -s "-screen 0 $dimensions -nolisten tcp" \
               bash .github/scripts/smoke-linux-studio.sh target/debug/weibo2gphotos "$mode"
           done
       - name: Verify Studio window preset and monitor fallback

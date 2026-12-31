@@ -172,21 +172,33 @@ impl FontCatalog {
 
 /// User-selected client size in logical pixels, independent of DPI and text size.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum WindowSizePreset {
-    Compact,
-    #[default]
+    #[serde(alias = "compact")]
     Standard,
+    #[default]
     Large,
+    ExtraLarge,
 }
 
 impl WindowSizePreset {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::Large, Self::ExtraLarge];
+
     #[must_use]
     pub const fn dimensions(self) -> (u16, u16) {
         match self {
-            Self::Compact => (960, 560),
             Self::Standard => (1280, 720),
             Self::Large => (1600, 900),
+            Self::ExtraLarge => (1920, 1080),
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard (1280 × 720)",
+            Self::Large => "Large (1600 × 900)",
+            Self::ExtraLarge => "Extra Large (1920 × 1080)",
         }
     }
 }
@@ -412,6 +424,42 @@ mod tests {
     }
 
     #[test]
+    fn large_is_the_default_for_a_fresh_style_or_missing_size_key() {
+        let expected = Style::default();
+        assert_eq!(expected.window_size, WindowSizePreset::Large);
+        let mut without_size = serde_json::to_value(&expected).unwrap();
+        without_size.as_object_mut().unwrap().remove("window_size");
+        assert_eq!(
+            Style::parse(&serde_json::to_vec(&without_size).unwrap()),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn legacy_compact_preference_reads_as_standard_without_rewriting_the_file() {
+        let expected = Style {
+            language: Language::Vi,
+            size: 18,
+            reduce_motion: true,
+            window_size: WindowSizePreset::Standard,
+            ..Style::default()
+        };
+        let mut previous = serde_json::to_value(&expected).unwrap();
+        previous["window_size"] = serde_json::json!("compact");
+        let bytes = serde_json::to_vec(&previous).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("preferences.json");
+        std::fs::write(&path, &bytes).unwrap();
+        let parsed = Style::read(&path).unwrap();
+        assert_eq!(parsed, expected);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(
+            serde_json::to_value(parsed).unwrap()["window_size"],
+            "standard"
+        );
+    }
+
+    #[test]
     fn version_seven_keeps_settings_and_only_a_named_preset_round_trips() {
         let current = br#"{"version":7,"color_scheme":"dark","light_theme":"default","dark_theme":"solarized-dark","language":"vi","font":"serif","size":18,"reduce_motion":true,"window_size":"standard"}"#;
         let style = Style::parse(current).expect("current v7 style");
@@ -421,11 +469,7 @@ mod tests {
         assert_eq!(style.font, Typeface::Serif);
         assert_eq!(style.size, 18);
         assert!(style.reduce_motion);
-        for preset in [
-            WindowSizePreset::Compact,
-            WindowSizePreset::Standard,
-            WindowSizePreset::Large,
-        ] {
+        for preset in WindowSizePreset::ALL {
             let mut changed = style.clone();
             changed.window_size = preset;
             let value = serde_json::to_value(&changed).unwrap();
