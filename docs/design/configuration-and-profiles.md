@@ -39,8 +39,8 @@ album renames O(1).
 - `save_config_doc` validates and re-parses the rendered TOML before writing
   `config.toml` atomically with `w2g_core::paths::write_bytes_atomic`.
 
-**Settings → Performance** exposes portrait inference device, workers, memory,
-page delay and feed discovery (`[runtime]` and `[discovery]`). Portrait inference
+**Settings → Performance** exposes face inference device, workers, memory,
+page delay and feed discovery (`[runtime]` and `[discovery]`). Face inference
 is global. An existing configuration without `runtime.inference_device` means
 `"auto"`;
 `"cpu"` forces CPU. Studio writes the opaque `"gpu:<adapter-key>"` for a
@@ -58,7 +58,7 @@ does not imply a job is running or predict which GPU Automatic will use.
 After reconnecting hardware or repairing its driver, use **Refresh GPU list**.
 A successful rescan lets the next job retry the saved Auto/GPU device without
 changing the current settings or interrupting work already running.
-This changes portrait inference, not Studio rendering, the number of CPU
+This changes face inference, not Studio rendering, the number of CPU
 workers, or which photos pass the configured filters.
 
 #### Album records
@@ -84,9 +84,9 @@ Find each section's keys and recommended setup in
 
 | Section | Purpose |
 | :--- | :--- |
-| `[runtime]` | Portrait inference device, auto-balancer ceilings, CPU screening cap, and in-memory `ReadyPool` byte cap (`0` = auto/default resolution) |
+| `[runtime]` | Face inference device, auto-balancer ceilings, CPU screening cap, and in-memory `ReadyPool` byte cap (`0` = auto/default resolution) |
 | `[discovery]` | Wall crawl pacing and fast-feed trigger discovery |
-| `[screening]` | Choose `all_photos` or `portrait` mode and tune the portrait filters |
+| `[screening]` | Choose All photos (`all_photos`) or Faces only (`portrait`) and tune the face filters |
 | `[phash]` | Perceptual deduplication distances and UID overrides |
 | `[favorites]` | Aesthetic scoring and favorite threshold |
 | `[metadata]` | Original metadata (camera time) or Weibo metadata (post time, eligible captions and favorites) |
@@ -96,12 +96,13 @@ Find each section's keys and recommended setup in
 
 ### Screening mode
 
-`[screening].mode` is run-wide. When omitted, it defaults to `portrait`, so
-existing configurations keep the same behavior. The example configuration
+`[screening].mode` is run-wide. When omitted, it defaults to Faces only
+(`portrait`), so existing configurations keep the same behavior. The example
+configuration
 selects `all_photos` for a fresh setup. In `all_photos`, the face, aspect
 ratio and automatic favorite rules do not run; media validation, pHash
-deduplication and the other upload policies still apply. Portrait overrides
-remain saved and take effect again when the mode returns to `portrait`.
+deduplication and the other upload policies still apply. Face filter overrides
+remain saved and take effect again when the mode returns to Faces only.
 
 ### Override allowlist
 
@@ -199,7 +200,7 @@ change the include list in **Trash rules**.
   bundle.
 - [`sync_run.rs`](../../crates/w2g-sync/src/sync_run.rs) — builds
   `AlbumProfileFilters` for each run and loads the one per-run `YuNet` detector
-  in portrait mode (`build_face_filter`); the Desktop Studio cache in
+  in Faces only mode (`build_face_filter`); the Desktop Studio cache in
   [`jobs/sync.rs`](../../crates/w2g-desktop/src/jobs/sync.rs) likewise holds one detector per model path.
 
 ## Search-based trash

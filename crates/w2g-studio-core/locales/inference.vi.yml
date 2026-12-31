@@ -6,7 +6,7 @@
 "The saved GPU cannot be identified. Your choice is kept; screening will try CPU.": "Không xác định được GPU đã lưu. Lựa chọn của bạn được giữ nguyên; bộ lọc sẽ thử dùng CPU."
 "No GPU can be selected individually. Automatic and CPU are still available.": "Không có GPU nào có thể chọn riêng. Bạn vẫn có thể chọn Tự động hoặc CPU."
 "Refresh GPU list": "Làm mới danh sách GPU"
-"Portrait screening device": "Thiết bị lọc ảnh chân dung"
+"Face screening device": "Thiết bị nhận diện khuôn mặt"
 "Automatic prefers a compatible GPU. Screening tries CPU if the GPU cannot be used.": "Chế độ tự động ưu tiên GPU tương thích. Nếu không dùng được GPU, bộ lọc sẽ thử dùng CPU."
 "Detector session: {}": "Thiết bị của phiên lọc ảnh: {}"
 "Detector session: not reported": "Chưa có thông tin về thiết bị của phiên lọc ảnh"

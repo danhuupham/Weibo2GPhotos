@@ -109,7 +109,7 @@ impl SettingsPane {
         v_flex()
             .gap_2()
             .w_full()
-            .child(title(tr("Portrait screening device")))
+            .child(title(tr("Face screening device")))
             .child(note(gpui::text!(tr(
                 "Automatic prefers a compatible GPU. Screening tries CPU if the GPU cannot be used."
             )), cx))
@@ -165,6 +165,86 @@ mod tests {
     }
 
     #[gpui::test]
+    fn faces_only_picker_preserves_the_legacy_mode_and_localizes_both_choices(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        let original = "[screening]\nmode = 'portrait'\nsolo_only = false\n";
+        std::fs::write(&path, original).unwrap();
+        let runtime = DesktopRuntime::with_credential_store(
+            tmp.path().into(),
+            path.clone(),
+            tmp.path().join("fixture.sqlite3"),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(w2g_studio_core::theme::init_kit);
+        let (pane, cx) = cx.add_window_view(|window, cx| SettingsPane::new(runtime, window, cx));
+        cx.simulate_resize(size(px(1160.), px(1600.)));
+        cx.simulate_accessibility_activation();
+        pane.update_in(cx, |pane, window, cx| {
+            pane.open_section(Section::Library(ConfigGroup::Photos), window, cx);
+        });
+        draw(cx);
+        for (language, faces, all) in [
+            (Language::En, "Faces only", "All photos"),
+            (
+                Language::Vi,
+                "Có khuôn mặt",
+                Language::Vi.translate("All photos"),
+            ),
+        ] {
+            cx.update(|window, app| {
+                let mut style = Style::current(app);
+                style.language = language;
+                style.reduce_motion = true;
+                w2g_studio_core::theme::update(app, style, window.appearance());
+            });
+            draw(cx);
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            assert!(
+                tree.contains(faces),
+                "{language:?}: missing selected Faces only"
+            );
+            click("screening-mode", cx);
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            assert!(tree.contains(faces) && tree.contains(all), "{language:?}");
+            assert!(!tree.contains("Portraits") && !tree.contains("Ảnh chân dung"));
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
+
+        // Change modes through the actual translated picker. Unsaved choices do
+        // not change disk; saving the Faces choice retains the established wire value.
+        click("screening-mode", cx);
+        click("library-option-Tất cả ảnh", cx);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        pane.update_in(cx, |pane, window, cx| pane.save(window, cx));
+        draw(cx);
+        assert!(
+            !load_config_doc(&path)
+                .unwrap()
+                .screening
+                .uses_face_screening()
+        );
+        click("screening-mode", cx);
+        click("library-option-Có khuôn mặt", cx);
+        pane.update_in(cx, |pane, window, cx| pane.save(window, cx));
+        draw(cx);
+        let saved = load_config_doc(&path).unwrap();
+        assert!(saved.screening.uses_face_screening());
+        assert!(!saved.screening.solo_only);
+        assert_eq!(
+            serde_json::to_value(&saved.screening).unwrap()["mode"],
+            "portrait"
+        );
+    }
+
+    #[gpui::test]
     fn missing_gpu_is_retained_until_another_choice_is_saved(cx: &mut gpui::TestAppContext) {
         let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
         let home = tempfile::tempdir().unwrap();
@@ -209,7 +289,7 @@ mod tests {
             draw(cx);
             let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
             for label in [
-                "Portrait screening device",
+                "Face screening device",
                 "Saved GPU",
                 "The saved GPU cannot be identified. Your choice is kept; screening will try CPU.",
             ] {

@@ -1,4 +1,4 @@
-use super::gallery::{gallery_image_fit, gallery_metrics, gallery_width};
+use super::gallery::{gallery_image_fit, gallery_metrics, gallery_metrics_for, gallery_width};
 use super::loupe::LOUPE_IMAGE_FIT;
 use super::*;
 
@@ -19,7 +19,7 @@ fn gallery_fits_fixed_width_tracks_at_every_supported_zoom() {
             } else {
                 STUDIO_RAIL_WIDTH
             };
-            let available = gallery_width(width, rem);
+            let available = gallery_width(width, rem, false);
             assert_eq!(available, width - rail - rem * 2.5);
             let (columns, rows, tile, _) = gallery_metrics(width, height, rem);
             assert!((2..=5).contains(&columns));
@@ -32,6 +32,20 @@ fn gallery_fits_fixed_width_tracks_at_every_supported_zoom() {
             assert!((2..=6).contains(&rows));
             let span = columns as f32 * tile + (columns - 1) as f32 * rem * 0.25;
             assert!((0. ..columns as f32).contains(&(available - span)));
+        }
+    }
+}
+
+#[test]
+fn fullscreen_gallery_uses_the_entire_window_at_all_supported_text_sizes() {
+    for rem in [14., 16., 18.] {
+        for width in [960., 1600., 1920.] {
+            let normal = gallery_metrics(width, 900., rem);
+            let fullscreen = gallery_metrics_for(width, 900., rem, true);
+            assert_eq!(gallery_width(width, rem, true), width - rem * 2.5);
+            assert_eq!(fullscreen.0, normal.0);
+            assert!(fullscreen.2 > normal.2);
+            assert!((2..=6).contains(&fullscreen.1));
         }
     }
 }

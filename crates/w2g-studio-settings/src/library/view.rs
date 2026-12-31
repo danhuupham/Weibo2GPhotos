@@ -306,7 +306,7 @@ impl Draft {
                 .child(title(tr("Screening")))
                 .child(pickers.screening(disabled))
                 .child(note(
-                    gpui::text!(tr("Face and aspect ratio filters apply to portraits.")),
+                    gpui::text!(tr("Faces only applies the face filters and optional aspect ratio filter.")),
                     cx,
                 ))
                 .child(toggle!(screening.solo_only, tr("Only one person")))

@@ -158,6 +158,7 @@ fn photos_tiles_and_loupe_localize_status_without_changing_photo_keys(cx: &mut T
             pane.loupe.detail = Some(detail);
             pane.open_loupe_dialog(window, cx);
             // One completed asynchronous result, painted in both locales.
+            pane.loupe.technical_expanded = true;
             pane.loupe.cover_result = Some(CoverPickResult::ApplyFailed {
                 album: ALBUM_CANARY.to_owned(),
                 detail: PROVIDER_CANARY.to_owned(),
@@ -168,7 +169,7 @@ fn photos_tiles_and_loupe_localize_status_without_changing_photo_keys(cx: &mut T
     for (language, known) in languages {
         let values =
             photo_text_values(cx, language, "Album Alpha").expect("read rendered Loupe text");
-        let expected = format!("{known} · Album Alpha · 100");
+        let expected = format!("{known} · Album Alpha");
         assert!(values.contains(&expected), "{values:?}");
         let (cover, label, caption) = if language == Language::Vi {
             (

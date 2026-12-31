@@ -101,6 +101,10 @@ impl PhotosPane {
         let query = (self.query_id, self.visible_columns, next);
         if !self.workspace_active
             || self.loading
+            || matches!(
+                self.extension_failure,
+                Some(crate::feed::FeedFailure::Refresh)
+            )
             || self.visible_columns == 0
             || self.prefetched_query == Some(query)
             || !self.queue.is_empty()

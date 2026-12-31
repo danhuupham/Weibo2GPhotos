@@ -18,13 +18,13 @@ The modern Windows **release** is one EXE. It needs no extraction or adjacent DL
 Run `weibo2gphotos.exe --licenses` to read its notices offline. **v0.1.0**
 uses system DirectML. In builds with the newer device picker, the single EXE
 contains the pinned Dawn WebGPU runtime and shader compiler; selecting CPU does
-not extract them. GPU discovery or automatic portrait inference stages their
+not extract them. GPU discovery or automatic face inference stages their
 verified bytes under `%LOCALAPPDATA%/Weibo2GPhotos-WebGPU`. No GPU runtime
 download, admin access or Developer Mode is needed. A missing adapter, an invalid
 cache or an unsupported driver falls back to CPU. If the cache has been altered,
 quit all copies and remove only this GPU cache directory to regenerate it from
 the EXE. It contains no library data. The older-Windows compatibility ZIP keeps
-its DirectML runtime. Portrait mode still obtains the verified YuNet model
+its DirectML runtime. Faces only still obtains the verified YuNet model
 separately on first use; the model, library and settings are not bundled.
 
 The modern EXE uses Microsoft's
@@ -40,7 +40,7 @@ Linux packages are built on **Ubuntu 24.04** for x86-64-v2 processors. A Linux
 Studio session needs X11 or Wayland, Fontconfig, xkbcommon/XCB, a Vulkan loader and
 a working graphics driver; it is not a statically linked AppImage. Keep the full
 extracted directory: device-picker builds include `lib/libwebgpu_dawn.so`. See the
-[Linux setup guide](linux.md) for the different v0.1.0 portrait runtime. Older glibc,
+[Linux setup guide](linux.md) for the different v0.1.0 face inference runtime. Older glibc,
 ARM and other distributions are not verified by these builds. Windows builds target
 x64-v2 and may require the Microsoft Visual C++ x64 runtime.
 

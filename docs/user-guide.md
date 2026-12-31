@@ -30,8 +30,9 @@ To use the settings recommended in the [example](../config.example.toml), open
 **Settings** → **Photo defaults**, choose **All photos** and **Original
 metadata**, then press **Ctrl+S**. In v0.1.0, that metadata choice is called
 **Preserve original metadata**. Studio saves the choices to `config.toml` in
-your app home. Without explicit settings, the app uses `portrait` and
-`curate`; moving displaced duplicates to Trash is off by default.
+your app home. Without explicit settings, the app uses **Faces only**
+(`portrait`) and **Weibo metadata** (`curate`); moving displaced duplicates to
+Trash is off by default.
 
 ### Connect and sync one album
 
@@ -161,6 +162,12 @@ a focused thumbnail at any time, to inspect it. In the viewer, the same
 arrows move one photo at a time. Escape or a click outside closes it.
 Use **Back to top** (↑ at the lower right) or press Home outside an input
 to return to the first matching photo without changing your filters or selection.
+Select **Fullscreen** or press F11 for an expanded Photos gallery without the
+Studio rail, title bar or status bar. Use F11 or **Exit fullscreen** to return
+without changing filters, search or selection. Escape first dismisses dialogs,
+cancels a drag or clears selection; an idle Escape also exits fullscreen.
+Navigating to another workspace restores the normal window.
+
 See [the photo wall guide](design/studio-photo-wall.md) for layout and GIF playback.
 
 Hover over or keyboard-focus a tile to reveal its lower-right circle and
@@ -232,12 +239,12 @@ Use the save button on the current page or **Ctrl+S** to apply its changes.
 | **Duplicates** | Distance limits, UID overrides and whether to move replaced duplicates to Trash | `[phash]` and `[safety]` |
 | **Trash rules** | Collections, keyword rules, album filters and permissions for scheduled cleanup | `[search_trash]` |
 | **Performance** | Workers, memory, page delay, feed discovery and (newer builds) inference device | `[runtime]` and `[discovery]` |
-| **Albums** → **Profile** → **Screening and favorites** | Portrait filters and favorite rules for the selected album | Album overrides in `state.sqlite3` |
+| **Albums** → **Profile** → **Screening and favorites** | Face filters and favorite rules for the selected album | Album overrides in `state.sqlite3` |
 
 In builds with the new device picker (added after v0.1.0), use **Performance**
-→ **Portrait screening device** to select Automatic, CPU or an available GPU.
+→ **Face screening device** to select Automatic, CPU or an available GPU.
 Save the choice. Automatic and unavailable-GPU fallbacks can use CPU; a saved
-unavailable GPU is retained. This affects only portrait screening. Check the
+unavailable GPU is retained. This affects only face screening. Check the
 actual effective backend with the
 [CLI diagnostics](cli-and-automation.md#edit-global-settings), not the selected
 preference alone.
@@ -368,7 +375,7 @@ screen, queue, or estimate uploads.
 ### A live sync skipped photos
 
 In Studio, open **Photos** and filter by album and status. Check
-[portrait filters](design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection)
+[face filters](design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection)
 and
 [duplicates](design/screening-and-deduplication.md#visual-deduplication-via-phash)
 for excluded photos. For failed or retrying photos, open **Issues** in Studio or

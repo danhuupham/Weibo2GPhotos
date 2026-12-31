@@ -1,5 +1,6 @@
 use crate::loupe::{Loupe, LoupeDetailsScroll};
-use crate::{Filters, PhotoPickers, PhotosPane, PickerChoices, Selection, gallery_metrics};
+use crate::view::gallery_metrics_for;
+use crate::{Filters, PhotoPickers, PhotosPane, PickerChoices, Selection};
 use gpui::{AppContext as _, Context, Entity, Focusable as _, ScrollHandle, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::input::{InputEvent, InputState};
@@ -40,7 +41,8 @@ impl PhotosPane {
                 cx.notify();
             }
         }));
-        subscriptions.push(cx.observe_window_bounds(window, |pane, _, cx| {
+        subscriptions.push(cx.observe_window_bounds(window, |pane, window, cx| {
+            pane.settle_gallery_fullscreen(window, cx);
             if pane.marquee.cancel() {
                 cx.notify();
             }
@@ -54,15 +56,18 @@ impl PhotosPane {
         // The route owns the initial query. Seed its page size before either a
         // scoped route or the first frame can submit work for the wrong page.
         let viewport = content_viewport(window);
-        let (columns, rows, _, _) = gallery_metrics(
+        let (columns, rows, _, _) = gallery_metrics_for(
             f32::from(viewport.width),
             f32::from(viewport.height),
             f32::from(window.rem_size()),
+            window.is_fullscreen(),
         );
         Self {
             runtime,
             data,
             loupe_reader,
+            loupe_reads: Default::default(),
+            cover_in_flight: false,
             filters: Filters {
                 per_page: columns * rows,
                 ..Filters::default()
@@ -75,6 +80,9 @@ impl PhotosPane {
             search_id: 0,
             page_epoch: 0,
             loaded_filters: None,
+            fullscreen_request: None,
+            fullscreen_epoch: 0,
+            fullscreen_focus: cx.focus_handle(),
             hovered_photo: None,
             hovered_select: None,
             visible_columns: 0,
@@ -92,6 +100,8 @@ impl PhotosPane {
             action_gate: None,
             #[cfg(test)]
             page_gate: None,
+            #[cfg(test)]
+            cover_gate: None,
             busy: false,
             loupe: Loupe::default(),
             previews: Default::default(),
@@ -132,6 +142,10 @@ impl PhotosPane {
         }
         self.load(true, window, cx);
         self.retaining_refresh = retain;
+        if retain && self.loupe.target.is_some() {
+            self.loupe.refresh_after_gallery = true;
+            self.loupe.detail_refreshing = self.loupe.detail.is_some();
+        }
     }
 
     pub fn show_album(&mut self, name: String, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -147,6 +161,8 @@ impl PhotosPane {
     }
 
     pub(super) fn reset(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.dismiss_cleanup(window, cx);
+        self.dismiss_loupe(window, cx);
         self.filters = Filters {
             per_page: self.filters.per_page,
             ..Filters::default()
@@ -156,8 +172,6 @@ impl PhotosPane {
         self.search_id = self.search_id.wrapping_add(1);
         self.selection.clear();
         self.reset_scroll();
-        self.dismiss_cleanup(window, cx);
-        self.dismiss_loupe(window, cx);
     }
 
     fn reset_scroll(&mut self) {
@@ -258,6 +272,7 @@ impl PhotosPane {
 
     pub(super) fn change_filter(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.loupe.pending_offset = None;
+        self.loupe.turn_origin = None;
         self.filters.page = 1;
         self.filters.resize_anchor = 0;
         self.reset_scroll();
@@ -336,9 +351,34 @@ impl PhotosPane {
                     this.viewport_anchor = None;
                     this.remember_viewport();
                 }
+                let refresh_detail = std::mem::take(&mut this.loupe.refresh_after_gallery);
                 this.loading = false;
                 this.retaining_refresh = false;
                 let loupe_offset = this.loupe.pending_offset.take();
+                if let (Some(offset), Some(origin)) = (loupe_offset, this.loupe.turn_origin.take())
+                {
+                    let found = result.as_ref().ok().is_some_and(|page| {
+                        let start = (page.page - 1).saturating_mul(page.per_page);
+                        usize::try_from(offset - start)
+                            .ok()
+                            .is_some_and(|index| index < page.items.len())
+                    });
+                    if !found {
+                        // A failed or shortened page must not orphan the open
+                        // photo. Retry uses the coherent previous gallery.
+                        this.filters = origin;
+                        this.loupe.turn_failed = true;
+                        this.prefetched_query = None;
+                        this.prepare_thumbnails(cx);
+                        if refresh_detail {
+                            this.refresh_loupe_detail(cx);
+                        }
+                        this.queue_nearby_previews(cx);
+                        cx.notify();
+                        return;
+                    }
+                    this.reset_scroll();
+                }
                 match result {
                     Ok(page) => {
                         let page_start = (page.page - 1).saturating_mul(page.per_page);
@@ -378,6 +418,15 @@ impl PhotosPane {
                             this.load_loupe_photo(photo.uid.clone(), photo.pid.clone(), cx);
                         }
                     }
+                    Err(_) if refresh_detail && this.page.is_some() => {
+                        // A failed (possibly superseded by resize) refresh must
+                        // not destroy navigation while Loupe displays old rows.
+                        // Existing feed Retry remains available after dismissal.
+                        this.viewport_anchor = None;
+                        this.extension_failure = Some(crate::feed::FeedFailure::Refresh);
+                        this.prefetched_query = None;
+                        this.prepare_thumbnails(cx);
+                    }
                     Err(error) => {
                         this.viewport_anchor = None;
                         this.layout = Default::default();
@@ -390,6 +439,9 @@ impl PhotosPane {
                 }
                 // A failed turn leaves the old photo open. Its preview may have
                 // finished while the pending offset paused preview delivery.
+                if refresh_detail && loupe_offset.is_none() {
+                    this.refresh_loupe_detail(cx);
+                }
                 this.queue_nearby_previews(cx);
                 cx.notify();
             });
@@ -489,6 +541,7 @@ impl PhotosPane {
             self.remember_viewport();
         }
         self.workspace_active = false;
+        self.request_gallery_fullscreen(false, window, cx);
         self.hovered_photo = None;
         self.hovered_select = None;
         self.invalidate_workspace_actions(cx);

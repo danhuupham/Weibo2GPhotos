@@ -16,6 +16,7 @@ type PreviewKey = (PhotoKey, String);
 pub(super) struct Previews {
     cache: VecDeque<(PreviewKey, Arc<RenderImage>)>,
     fetching: HashSet<PreviewKey>,
+    pub(super) pending_failures: Vec<(PreviewKey, String)>,
     gif_job: Option<Arc<AtomicBool>>,
     pub(super) nearby: VecDeque<PreviewKey>,
     pub(super) next_row: Vec<PreviewKey>,
@@ -86,6 +87,16 @@ impl PhotosPane {
         };
         if self.loupe.preview.is_none() {
             let key = (photo_key(&detail.item), detail.item.ext.clone());
+            if let Some((_, error)) = self
+                .previews
+                .pending_failures
+                .drain(..)
+                .find(|(failed, _)| failed == &key)
+            {
+                self.loupe.preview = Some(Err(error));
+                cx.notify();
+                return;
+            }
             if let Some(image) = self.previews.cached(&key) {
                 self.loupe.preview = Some(Ok(image));
                 cx.notify();
@@ -94,7 +105,7 @@ impl PhotosPane {
                 self.loupe.fade_preview = true;
                 // One spare slot lets a user request overtake a speculative download.
                 if self.previews.fetching.len() < 2 {
-                    self.fetch_preview(key, Some(self.loupe.version), cx);
+                    self.fetch_preview(key, cx);
                 }
                 return;
             }
@@ -107,7 +118,7 @@ impl PhotosPane {
         }
         while let Some(key) = self.previews.nearby.pop_front() {
             if !self.previews.cache.iter().any(|(cached, _)| cached == &key) {
-                self.fetch_preview(key, None, cx);
+                self.fetch_preview(key, cx);
                 break;
             }
         }
@@ -157,7 +168,7 @@ impl PhotosPane {
         .detach();
     }
 
-    fn fetch_preview(&mut self, key: PreviewKey, version: Option<u64>, cx: &mut Context<'_, Self>) {
+    pub(super) fn fetch_preview(&mut self, key: PreviewKey, cx: &mut Context<'_, Self>) {
         if !self.previews.fetching.insert(key.clone()) {
             return;
         }
@@ -182,9 +193,19 @@ impl PhotosPane {
                         this.previews.cache.push_front((key, image));
                         this.previews.cache.truncate(MAX_PREVIEWS);
                     }
-                    Err(error) if version == Some(this.loupe.version) => {
-                        this.loupe.preview = Some(Err(error));
-                        cx.notify();
+                    Err(error) if this.loupe.target.as_ref() == Some(&key.0) => {
+                        // A speculative request may have become the selected photo.
+                        // Preserve its exact rendition failure even if local details
+                        // have not finished loading yet; do not retry a denial/throttle.
+                        // At most two fetches can be in flight. Keep both
+                        // exact extensions until the selected record resolves.
+                        this.previews
+                            .pending_failures
+                            .retain(|(failed, _)| failed != &key);
+                        this.previews.pending_failures.push((key, error));
+                        if this.previews.pending_failures.len() > 2 {
+                            this.previews.pending_failures.remove(0);
+                        }
                     }
                     Err(_) => {}
                 }

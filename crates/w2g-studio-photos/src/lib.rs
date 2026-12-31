@@ -30,7 +30,7 @@ use w2g_desktop::runtime::DesktopRuntime;
 use w2g_studio_core::notices::NoticeEvent;
 pub use w2g_studio_core::route::PHOTO_STATUSES as STATUSES;
 
-pub use loupe::{Loupe, LoupeDetailsScroll, LoupeSurface};
+pub use loupe::{Loupe, LoupeDetailError, LoupeDetailsScroll, LoupeSurface};
 
 #[derive(Debug)]
 pub struct PhotoDialogChanged;
@@ -48,6 +48,56 @@ pub use view::{
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
 pub mod test_support {
     pub use super::view::gallery_metrics;
+    /// Measure a visible gallery item and its fractional clipped height; no key means the first.
+    #[must_use]
+    pub fn viewport_sample(
+        pane: &super::PhotosPane,
+        key: Option<&super::PhotoKey>,
+    ) -> Option<(super::PhotoKey, f32)> {
+        let top = -pane.gallery_scroll.offset().y;
+        let bottom = top + pane.gallery_scroll.bounds().size.height;
+        pane.page_items()
+            .iter()
+            .zip(&pane.layout.tiles)
+            .find(|(photo, tile)| {
+                tile.top() < bottom
+                    && tile.bottom() > top
+                    && key.is_none_or(|key| key == &super::photo_key(photo))
+            })
+            .map(|(photo, tile)| {
+                (
+                    super::photo_key(photo),
+                    (tile.top() - top) / tile.size.height,
+                )
+            })
+    }
+    /// Focus the real fullscreen control for keyboard activation tests.
+    pub fn focus_fullscreen_control(
+        pane: &mut super::PhotosPane,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<'_, super::PhotosPane>,
+    ) -> gpui::FocusHandle {
+        pane.fullscreen_focus.focus(window, cx);
+        pane.fullscreen_focus.clone()
+    }
+    /// Test-only delayed native exit: the actual platform remains fullscreen until confirmation.
+    pub fn hold_fullscreen_exit(
+        pane: &mut super::PhotosPane,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<'_, super::PhotosPane>,
+    ) {
+        assert!(window.is_fullscreen());
+        pane.fullscreen_epoch = pane.fullscreen_epoch.wrapping_add(1);
+        pane.fullscreen_request = Some(super::GalleryFullscreenRequest {
+            pending: false,
+            desired: false,
+            id: pane.fullscreen_epoch,
+            unconfirmed: false,
+        });
+        pane.watch_fullscreen_confirmation(window, cx, pane.fullscreen_epoch);
+        window.refresh();
+        cx.notify();
+    }
     /// Real pointer input reveals an initially hidden Select control in fixture tiles.
     pub fn photo_control_bounds(
         cx: &mut gpui::VisualTestContext,
@@ -75,8 +125,8 @@ pub mod test_support {
         Filters, LOUPE_COPY_SELECTORS, LOUPE_DETAILS_ACTIONS_SELECTOR,
         LOUPE_DETAILS_LOADING_SELECTOR, LOUPE_DETAILS_SELECTOR, LOUPE_IMAGE_SELECTOR,
         LOUPE_PREVIEW_ERROR_SELECTOR, LOUPE_PREVIEW_LOADING_SELECTOR, LOUPE_WELL_LOADING_SELECTOR,
-        LOUPE_WELL_SELECTOR, Loupe, LoupeDetailsScroll, LoupeSurface, PhotoKey, PhotoPickers,
-        Picker, PickerChoices, Selection, offline_runtime, photo_key,
+        LOUPE_WELL_SELECTOR, Loupe, LoupeDetailError, LoupeDetailsScroll, LoupeSurface, PhotoKey,
+        PhotoPickers, Picker, PickerChoices, Selection, offline_runtime, photo_key,
     };
 }
 
@@ -90,10 +140,20 @@ pub enum PickerChoices {
     Unavailable,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct GalleryFullscreenRequest {
+    pending: bool,
+    desired: bool,
+    id: u64,
+    unconfirmed: bool,
+}
+
 pub struct PhotosPane {
     runtime: DesktopRuntime,
     data: Arc<DashboardState>,
     loupe_reader: ReadOnlyPool,
+    loupe_reads: loupe::LoupeReads,
+    cover_in_flight: bool,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub filters: Filters,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
@@ -118,6 +178,9 @@ pub struct PhotosPane {
     search_id: u64,
     page_epoch: u64,
     loaded_filters: Option<Filters>,
+    fullscreen_request: Option<GalleryFullscreenRequest>,
+    fullscreen_epoch: u64,
+    fullscreen_focus: FocusHandle,
     hovered_photo: Option<PhotoKey>,
     hovered_select: Option<PhotoKey>,
     visible_columns: usize,
@@ -162,6 +225,8 @@ pub struct PhotosPane {
     pub action_gate: Option<async_channel::Receiver<()>>,
     #[cfg(test)]
     page_gate: Option<async_channel::Receiver<()>>,
+    #[cfg(test)]
+    cover_gate: Option<async_channel::Receiver<()>>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub busy: bool,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]

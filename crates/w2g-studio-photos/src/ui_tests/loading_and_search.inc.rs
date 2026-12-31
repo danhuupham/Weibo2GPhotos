@@ -4,6 +4,7 @@ struct SyntheticThumbs {
     requests: AtomicUsize,
     previews: std::sync::Mutex<Vec<String>>,
     png: Vec<u8>,
+    fail_previews: std::sync::Mutex<HashSet<String>>,
 }
 
 impl w2g_desktop::dashboard_cache::CdnFetcher for SyntheticThumbs {
@@ -11,6 +12,9 @@ impl w2g_desktop::dashboard_cache::CdnFetcher for SyntheticThumbs {
         self.requests.fetch_add(1, Ordering::SeqCst);
         if let Some((_, filename)) = url.split_once("/mw1024/") {
             self.previews.lock().unwrap().push(filename.to_owned());
+            if self.fail_previews.lock().unwrap().contains(filename) {
+                return Err(w2g_core::net::sina_cdn::CdnError::Http(429));
+            }
         }
         Ok(self.png.clone())
     }
@@ -34,6 +38,7 @@ fn synthetic_thumbnails(home: &tempfile::TempDir) -> (DesktopRuntime, Arc<Synthe
         requests: AtomicUsize::new(0),
         previews: Default::default(),
         png: png.into_inner(),
+        fail_previews: Default::default(),
     });
     runtime.fixture_cdn = Some(Arc::<SyntheticThumbs>::clone(&cdn));
     (runtime, cdn)
@@ -131,15 +136,533 @@ fn loupe_shows_the_completed_preview_when_a_page_turn_fails(cx: &mut TestAppCont
     drop(fail_page);
     cx.run_until_parked();
     pane.read_with(cx, |pane, _| {
-        assert_eq!(pane.error.as_deref(), Some("Fixture page read failed"));
-        assert!(!pane.loading && pane.page.is_none() && pane.loupe.pending_offset.is_none());
+        assert!(!pane.loading && pane.page.is_some() && pane.loupe.pending_offset.is_none());
+        assert!(pane.error.is_none());
         assert_eq!(pane.loupe.target.as_ref(), Some(&current));
         assert!(pane.has_loupe_detail(&current.0, &current.1));
         assert!(matches!(pane.loupe.preview, Some(Ok(_))));
     });
     assert!(cx.debug_bounds(LOUPE_PREVIEW_LOADING_SELECTOR).is_none());
     assert!(cx.debug_bounds(LOUPE_IMAGE_SELECTOR).is_some());
-    assert_eq!(cdn.previews.lock().unwrap().len(), 1);
+    assert_eq!(
+        cdn.previews
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|pid| pid.as_str() == format!("{}.jpg", current.1))
+            .count(),
+        1
+    );
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(!pane.loading && pane.loupe.pending_offset.is_none());
+        assert_ne!(pane.loupe.target.as_ref(), Some(&current));
+    });
+}
+
+#[gpui::test]
+fn speculative_preview_failure_is_not_retried_when_photo_becomes_selected(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    seed_cleanup_pages(&home.path().join("state.sqlite3"), 24).unwrap();
+    let (runtime, cdn) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.run_until_parked();
+    cdn.previews.lock().unwrap().clear();
+    let (first_release, first_gate) = async_channel::bounded(1);
+    let (next_release, next_gate) = async_channel::bounded(1);
+    let next = pane.update_in(cx, |pane, window, cx| {
+        let first = photo_key(&pane.page_items()[0]);
+        let next = photo_key(&pane.page_items()[1]);
+        pane.previews.fetch_gate = Some(first_gate);
+        pane.open_photo(first.0, first.1, window, cx);
+        next
+    });
+    cx.run_until_parked();
+    let filename = format!("{}.jpg", next.1);
+    cdn.fail_previews.lock().unwrap().insert(filename.clone());
+    pane.update(cx, |pane, _| pane.previews.fetch_gate = Some(next_gate));
+    first_release.try_send(()).unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| pane.has_loupe_detail(&next.0, &next.1)));
+    next_release.try_send(()).unwrap();
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(matches!(pane.loupe.preview, Some(Err(_))));
+    });
+    assert_eq!(
+        cdn.previews
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| **p == filename)
+            .count(),
+        1
+    );
+}
+
+#[gpui::test]
+fn loupe_retains_navigation_after_failed_refresh_and_retries_from_displayed_batch(
+    cx: &mut TestAppContext,
+) {
+    let home = tempfile::tempdir().unwrap();
+    seed_cleanup_pages(&home.path().join("state.sqlite3"), 36).unwrap();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_resize(gpui::size(gpui::px(860.), gpui::px(760.)));
+    cx.run_until_parked();
+    let (current, next) = pane.update_in(cx, |pane, window, cx| {
+        assert_eq!(pane.page_items().len(), 12);
+        let current = photo_key(pane.page_items().last().unwrap());
+        let next = pane.previews.next_row[0].0.clone();
+        pane.open_photo(current.0.clone(), current.1.clone(), window, cx);
+        (current, next)
+    });
+    cx.run_until_parked();
+    let (fail, gate) = async_channel::bounded(1);
+    pane.update_in(cx, |pane, window, cx| {
+        pane.page_gate = Some(gate);
+        pane.refresh(window, cx);
+    });
+    cx.run_until_parked();
+    drop(fail);
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.loupe.target.as_ref(), Some(&current));
+        assert_eq!(pane.page_items().len(), 12);
+        assert!(matches!(
+            pane.extension_failure,
+            Some(crate::feed::FeedFailure::Refresh)
+        ));
+    });
+    let retry = cx.debug_bounds("photos-loupe-retry-refresh").unwrap();
+    cx.simulate_click(retry.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| pane.extension_failure.is_none()));
+    assert!(cx.debug_bounds("photos-loupe-retry-refresh").is_none());
+
+    // A resize changes the requested batch size but the second read fails.
+    // The displayed 12-row batch remains the source for the next absolute offset.
+    let (old_release, old_gate) = async_channel::bounded(1);
+    let (resized_fail, resized_gate) = async_channel::bounded(1);
+    let first_query = pane.update_in(cx, |pane, window, cx| {
+        pane.page_gate = Some(old_gate);
+        pane.refresh(window, cx);
+        pane.query_id
+    });
+    cx.run_until_parked();
+    pane.update(cx, |pane, _| pane.page_gate = Some(resized_gate));
+    cx.simulate_resize(gpui::size(gpui::px(708.), gpui::px(560.)));
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_ne!(pane.query_id, first_query);
+        assert_eq!(pane.filters.per_page, 6);
+        assert_eq!(pane.page.as_ref().unwrap().per_page, 12);
+    });
+    drop(resized_fail);
+    cx.run_until_parked();
+    old_release.try_send(()).unwrap();
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(matches!(
+            pane.extension_failure,
+            Some(crate::feed::FeedFailure::Refresh)
+        ));
+        assert_eq!(pane.page.as_ref().unwrap().per_page, 12);
+        assert_eq!(pane.loupe.target.as_ref(), Some(&current));
+    });
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.filters.page, 3);
+        assert_eq!(pane.loupe.target.as_ref(), Some(&next));
+        assert!(pane.has_loupe_detail(&next.0, &next.1));
+        assert!(pane.extension_failure.is_none());
+    });
+}
+
+#[gpui::test]
+fn loupe_preserves_both_exact_rendition_failures_while_detail_is_pending(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    seed_cleanup_pages(&home.path().join("state.sqlite3"), 12).unwrap();
+    let (runtime, cdn) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.run_until_parked();
+    cdn.previews.lock().unwrap().clear();
+    let (detail_release, detail_gate) = async_channel::bounded(1);
+    let (jpg_release, jpg_gate) = async_channel::bounded(1);
+    let (png_release, png_gate) = async_channel::bounded(1);
+    let filename = pane.update_in(cx, |pane, window, cx| {
+        let photo = &pane.page_items()[0];
+        let target = photo_key(photo);
+        let ext = photo.ext.clone();
+        let filename = format!("{}.jpg", target.1);
+        cdn.fail_previews
+            .lock()
+            .unwrap()
+            .extend([filename.clone(), format!("{}.png", target.1)]);
+        pane.loupe_reads.gate = Some(detail_gate);
+        pane.open_photo(target.0.clone(), target.1.clone(), window, cx);
+        pane.previews.fetch_gate = Some(jpg_gate);
+        pane.fetch_preview((target.clone(), ext), cx);
+        pane.previews.fetch_gate = Some(png_gate);
+        pane.fetch_preview((target, ".png".to_owned()), cx);
+        filename
+    });
+    cx.run_until_parked();
+    jpg_release.try_send(()).unwrap();
+    cx.run_until_parked();
+    png_release.try_send(()).unwrap();
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| pane.loupe.detail.is_none()));
+    assert_eq!(
+        pane.read_with(cx, |pane, _| pane.previews.pending_failures.len()),
+        2
+    );
+    detail_release.try_send(()).unwrap();
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(matches!(pane.loupe.preview, Some(Err(_))));
+        assert!(pane.previews.pending_failures.is_empty());
+    });
+    assert_eq!(
+        cdn.previews
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.as_str() == filename)
+            .count(),
+        1
+    );
+}
+
+#[gpui::test]
+fn loupe_keeps_old_view_when_a_successful_turn_has_no_requested_row(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("state.sqlite3");
+    seed_cleanup_pages(&path, 12).unwrap();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_resize(gpui::size(gpui::px(860.), gpui::px(760.)));
+    cx.run_until_parked();
+    pane.update_in(cx, |pane, window, cx| {
+        pane.show_status("uploaded".to_owned(), window, cx)
+    });
+    cx.run_until_parked();
+    let (release, gate) = async_channel::bounded(1);
+    let (current, next) = pane.update_in(cx, |pane, window, cx| {
+        assert_eq!(pane.page_items().len(), 12);
+        let current = photo_key(pane.page_items().last().unwrap());
+        let next = pane.previews.next_row[0].0.clone();
+        pane.page_gate = Some(gate);
+        pane.open_photo(current.0.clone(), current.1.clone(), window, cx);
+        (current, next)
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    let suffix = next.1.strip_prefix("fixture-").unwrap();
+    let db = w2g_db::SyncDatabase::open(&path).unwrap();
+    let dedup = format!("dedup-{suffix}");
+    assert_eq!(
+        db.photos
+            .mark_trashed_by_dedup_keys(&HashMap::from([(
+                dedup.clone(),
+                "synthetic fixture".to_owned()
+            )]))
+            .unwrap(),
+        1
+    );
+    release.try_send(()).unwrap();
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.loupe.turn_failed);
+        assert_eq!(pane.loupe.target.as_ref(), Some(&current));
+        assert_eq!(pane.page_items().len(), 12);
+        assert!(pane.loupe.pending_offset.is_none());
+    });
+    assert_eq!(
+        db.photos
+            .restore_trashed_by_dedup_keys(&[dedup], "synthetic fixture")
+            .unwrap(),
+        1
+    );
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(!pane.loupe.turn_failed);
+        assert_eq!(pane.loupe.target.as_ref(), Some(&next));
+    });
+}
+
+#[gpui::test]
+fn loupe_rapid_steps_keep_only_the_latest_blocking_detail_request(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    seed_cleanup_pages(&home.path().join("state.sqlite3"), 12).unwrap();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.run_until_parked();
+    let (release, gate) = async_channel::bounded(1);
+    let expected = pane.update_in(cx, |pane, window, cx| {
+        let first = photo_key(&pane.page_items()[0]);
+        let third = photo_key(&pane.page_items()[2]);
+        pane.loupe_reads.gate = Some(gate);
+        pane.open_photo(first.0, first.1, window, cx);
+        third
+    });
+    cx.run_until_parked();
+    for _ in 0..20 {
+        cx.simulate_keystrokes("right left");
+    }
+    cx.simulate_keystrokes("right right");
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.loupe.target.as_ref(), Some(&expected));
+        assert!(pane.loupe.detail.is_none());
+        assert_eq!(pane.loupe_reads.started, 1);
+    });
+    release.try_send(()).unwrap();
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.has_loupe_detail(&expected.0, &expected.1));
+        assert_eq!(pane.loupe_reads.started, 2);
+        assert!(!pane.loupe.technical_expanded);
+    });
+    // Use the real keyboard release: Kit activates the focused disclosure on KeyUp.
+    let toggle = pane.read_with(cx, |pane, _| pane.loupe_details_scroll.actions[2].clone());
+    cx.update(|window, app| toggle.focus(window, app));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| pane.loupe.technical_expanded));
+    cx.simulate_keystrokes("left");
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| pane.loupe.technical_expanded));
+    cx.simulate_keystrokes("escape");
+    pane.update_in(cx, |pane, window, cx| {
+        pane.open_photo(expected.0, expected.1, window, cx)
+    });
+    cx.run_until_parked();
+    assert!(!pane.read_with(cx, |pane, _| pane.loupe.technical_expanded));
+}
+
+#[gpui::test]
+fn loupe_refresh_reads_changed_cover_binding_without_discarding_preview(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("state.sqlite3");
+    seed_cleanup_pages(&path, 12).unwrap();
+    let (runtime, cdn) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.run_until_parked();
+    pane.update_in(cx, |pane, window, cx| {
+        let (uid, pid) = photo_key(&pane.page_items()[0]);
+        pane.open_photo(uid, pid, window, cx);
+    });
+    cx.run_until_parked();
+    let (preview, version) = pane.read_with(cx, |pane, _| {
+        assert_eq!(
+            pane.loupe.cover_slot.as_ref().unwrap().album_id,
+            "saved-fixture"
+        );
+        (
+            pane.loupe
+                .preview
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .clone(),
+            pane.loupe.version,
+        )
+    });
+    let calls = cdn.previews.lock().unwrap().len();
+    w2g_db::SyncDatabase::open(&path)
+        .unwrap()
+        .albums
+        .set_album_id("Album A", "replacement-fixture")
+        .unwrap();
+    pane.update_in(cx, |pane, window, cx| pane.refresh(window, cx));
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(
+            pane.loupe.cover_slot.as_ref().unwrap().album_id,
+            "replacement-fixture"
+        );
+        assert_eq!(pane.loupe.version, version);
+        assert!(Arc::ptr_eq(
+            pane.loupe.preview.as_ref().unwrap().as_ref().unwrap(),
+            &preview
+        ));
+    });
+    assert_eq!(cdn.previews.lock().unwrap().len(), calls);
+}
+
+#[gpui::test]
+fn loupe_refresh_survives_a_superseding_resize_and_rejects_a_stale_cover_press(
+    cx: &mut TestAppContext,
+) {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("state.sqlite3");
+    seed_cleanup_pages(&path, 36).unwrap();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_resize(gpui::size(gpui::px(860.), gpui::px(760.)));
+    cx.run_until_parked();
+    let target = pane.update_in(cx, |pane, window, cx| {
+        let key = photo_key(&pane.page_items()[0]);
+        pane.open_photo(key.0.clone(), key.1.clone(), window, cx);
+        key
+    });
+    cx.run_until_parked();
+    let (preview, version, revision) = pane.read_with(cx, |pane, _| {
+        assert_eq!(
+            pane.loupe.cover_slot.as_ref().unwrap().album_id,
+            "saved-fixture"
+        );
+        (
+            pane.loupe
+                .preview
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .clone(),
+            pane.loupe.version,
+            pane.loupe.action_revision,
+        )
+    });
+    let (release, gate) = async_channel::bounded(1);
+    let db = w2g_db::SyncDatabase::open(&path).unwrap();
+    db.albums.set_album_id("Album A", "").unwrap();
+    let refresh = pane.update_in(cx, |pane, window, cx| {
+        pane.page_gate = Some(gate);
+        pane.refresh(window, cx);
+        pane.query_id
+    });
+    cx.run_until_parked();
+    cx.simulate_resize(gpui::size(gpui::px(708.), gpui::px(560.)));
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_ne!(pane.query_id, refresh);
+        assert!(!pane.loupe.detail_refreshing);
+        assert!(pane.loupe.cover_slot.as_ref().unwrap().album_id.is_empty());
+        assert_ne!(pane.loupe.action_revision, revision);
+        assert_eq!(pane.loupe.version, version);
+        assert!(Arc::ptr_eq(
+            pane.loupe.preview.as_ref().unwrap().as_ref().unwrap(),
+            &preview
+        ));
+    });
+    release.try_send(()).unwrap();
+    cx.run_until_parked();
+
+    // A separate real held click is invalidated when the displayed binding changes.
+    db.albums
+        .set_album_id("Album A", "another-fixture")
+        .unwrap();
+    pane.update_in(cx, |pane, window, cx| pane.refresh(window, cx));
+    cx.run_until_parked();
+    let position = cx
+        .debug_bounds("photos-loupe-cover")
+        .expect("visible cover action")
+        .center();
+    cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+    cx.simulate_mouse_down(position, gpui::MouseButton::Left, gpui::Modifiers::none());
+    db.albums.set_album_id("Album A", "").unwrap();
+    pane.update_in(cx, |pane, window, cx| pane.refresh(window, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("photos-loupe-cover").unwrap().center(),
+        position
+    );
+    cx.simulate_mouse_up(position, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        db.albums.list_covers(None).unwrap().is_empty(),
+        "stale release must not choose a cover"
+    );
+    cx.simulate_click(position, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(db.albums.list_covers(None).unwrap()[0].pid, target.1);
+}
+
+#[gpui::test]
+fn loupe_cover_pick_cannot_be_overtaken_while_the_first_selection_is_pending(
+    cx: &mut TestAppContext,
+) {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("state.sqlite3");
+    seed_cleanup_pages(&path, 12).unwrap();
+    let db = w2g_db::SyncDatabase::open(&path).unwrap();
+    db.albums.set_album_id("Album A", "").unwrap();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    // This fixture intentionally has no saved remote destination; only local picks run.
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.run_until_parked();
+    let (release, gate) = async_channel::bounded(1);
+    let (first, second) = pane.update_in(cx, |pane, window, cx| {
+        let first = photo_key(&pane.page_items()[0]);
+        let second = photo_key(&pane.page_items()[1]);
+        pane.cover_gate = Some(gate);
+        pane.open_photo(first.0.clone(), first.1.clone(), window, cx);
+        (first, second)
+    });
+    cx.run_until_parked();
+    pane.update(cx, |pane, cx| pane.pick_cover(cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.loupe.target.as_ref(), Some(&second));
+        assert!(pane.loupe.cover_slot.as_ref().unwrap().album_id.is_empty());
+    });
+    pane.update(cx, |pane, cx| pane.pick_cover(cx));
+    cx.run_until_parked();
+    assert!(
+        db.albums.list_covers(None).unwrap().is_empty(),
+        "second click must wait for first local pick"
+    );
+    release.try_send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(db.albums.list_covers(None).unwrap()[0].pid, first.1);
+    pane.update(cx, |pane, cx| pane.pick_cover(cx));
+    cx.run_until_parked();
+    assert_eq!(db.albums.list_covers(None).unwrap()[0].pid, second.1);
 }
 
 #[gpui::test]
