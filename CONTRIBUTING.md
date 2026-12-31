@@ -99,10 +99,24 @@ feature set stable. Keep test data and paths relative to the active checkout.
 
 ### Hosted checks
 
-PRs and ordinary pushes to `main` run **Betterleaks (git history)** and
-**Fast CI**: workspace formatting, docs/fixtures, core/tooling Clippy and tests,
-dependency audit, and automation checks. These checks do not build packages or
-claim native coverage. Independent code review still applies.
+Two required checks stay stable: **Betterleaks (git history)** and **Fast CI**.
+Every PR and push to `main` runs formatting, docs/fixtures, portable core and
+tooling Clippy/tests, dependency audit and script checks. On a PR, Fast CI
+also requires the [change-selected suites](.github/workflows/ci.yml):
+
+| Change | Additional automatic evidence |
+| --- | --- |
+| Documentation-only Markdown | None |
+| Rust code, dependencies or build inputs | Headless Linux workspace Clippy and tests |
+| Studio and its runtime dependencies | Linux Studio feature Clippy + synthetic GPUI interaction tests |
+| Windows/native or updater code | Windows workspace tests, DirectML fixture, production-feature host build, isolated updater controls and the Windows GPUI suite when Studio is affected |
+| Shared manifests, unfamiliar paths or CI workflows | All three suites |
+
+The selector compares the exact PR merge tree to its base, including deleted
+and renamed paths. Missing evidence fails the required gate. Runs use hosted
+runners with read-only repository permissions; no manual dispatch, package
+build for distribution, or credentials are needed for PR tests. Ordinary main
+pushes do not repeat the selected PR suites. Independent review still applies.
 
 The [release candidate](.github/workflows/snapshot.yml) runs the full workspace
 gate, platform suites, X11/Wayland/Windows journeys, four package builds and
@@ -122,6 +136,8 @@ The
 `ci-report` for matching open pull requests. Check its commit before relying
 on the results.
 
+[Extended CodeQL](.github/workflows/codeql.yml) also runs weekly on main;
+a failed scan or High/Critical finding fails that scheduled run.
 [Coverage](.github/workflows/coverage.yml) runs weekly or by manual dispatch
 on `main` and publishes headless Linux test coverage to Codecov. It is not a
 PR merge gate.

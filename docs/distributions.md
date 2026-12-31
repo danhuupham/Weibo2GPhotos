@@ -191,7 +191,8 @@ Push a stable `vMAJOR.MINOR.PATCH` tag at the intended commit on `main`.
 That is sufficient: the tag workflow checks the version, changelog and main
 ancestry, then runs the full Windows/Linux test, native smoke, package and
 Extended CodeQL checks **before** publishing. CodeQL scans Rust, C/C++ and
-GitHub Actions, on the actual release tag (or `main` during a manual snapshot).
+GitHub Actions on the actual release tag or exact main preflight. A separate
+weekly scan of main does not replace release evidence.
 A failed scan or High/Critical security finding blocks publication. A green scan
 is not proof that CodeQL modeled all source files or found every vulnerability.
 
