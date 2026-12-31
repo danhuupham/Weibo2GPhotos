@@ -503,7 +503,7 @@ fn manual_scroll_back_to_the_first_photos_restores_the_original_aligned_columns(
     use w2g_core::models::PhotoStatus;
     use w2g_db::records::{PhotoRecord, PostRecord};
     let home = tempfile::tempdir().unwrap();
-    let db = w2g_db::SyncDatabase::open(&home.path().join("state.sqlite3")).unwrap();
+    let db = w2g_db::SyncDatabase::open(home.path().join("state.sqlite3")).unwrap();
     let widths = [175, 50, 100, 200, 75, 125, 60];
     let photos = (0..300)
         .map(|i| {
