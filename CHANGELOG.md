@@ -6,7 +6,7 @@ copying the full commit log.
 
 ## [Unreleased]
 
-## [0.4.0]
+## [0.4.1]
 
 ### Added
 
@@ -39,6 +39,13 @@ copying the full commit log.
 - The photo viewer keeps the complete image within its available space,
   retains the current photo when a gallery refresh fails, and has safer
   fullscreen transition and exit controls.
+- Updated the native keyboard acceptance test to open Technical details
+  before checking photo ID copy actions.
+
+## [0.4.0]
+
+- Tagged release candidate only; the native Linux X11 acceptance gate failed
+  and no distributions were published.
 
 ## [0.3.1]
 
