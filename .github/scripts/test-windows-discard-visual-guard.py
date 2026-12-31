@@ -2,6 +2,7 @@
 """Stand-ins for the owned discard-visual guards; never use native input/capture."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -246,6 +247,104 @@ class VisualGuardTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "capture deadline elapsed"):
                     visual.bounded_capture(home, {}, 123, 456, CLIENT, time.monotonic() - 1)
                 worker.assert_not_called()
+
+    def test_readme_dashboard_requires_exact_sample_status_and_theme(self):
+        for theme in ("light", "dark"):
+            targets = visual.dashboard_targets(theme)
+            self.assertEqual(len(targets), 11)
+            self.assertTrue(visual.dashboard_ready(guard.state(*map(node, targets)), theme))
+            self.assertFalse(visual.dashboard_ready(guard.state(*map(node, targets[1:])), theme))
+            self.assertFalse(visual.dashboard_ready(guard.state(*map(node, targets), node(targets[0])), theme))
+            wrong_theme = "dark" if theme == "light" else "light"
+            self.assertFalse(visual.dashboard_ready(guard.state(*map(node, targets)), wrong_theme))
+            hidden = guard.state(*map(node, targets))
+            hidden["all"][-1]["visible"] = False
+            self.assertFalse(visual.dashboard_ready(hidden, theme))
+            modal = guard.state(*map(node, targets), inside=(node(visual.DIALOG),))
+            self.assertFalse(visual.dashboard_ready(modal, theme))
+            menu = guard.state(*map(node, targets), node((visual.stage.MENU_KIND, None)))
+            self.assertFalse(visual.dashboard_ready(menu, theme))
+
+    def test_readme_snapshot_checks_only_disposable_fixture_and_exact_theme(self):
+        with tempfile.TemporaryDirectory(prefix=visual.README_PREFIX) as directory:
+            home = Path(directory)
+            demo = home / "w2g-demo-fixture"
+            demo.mkdir()
+            prefs = demo / "studio-preferences.json"
+            style = dict(color_scheme="dark", language="en", reduce_motion=True)
+            prefs.write_text(json.dumps(style), encoding="utf-8")
+            with patch.object(visual.stage, "snapshot", return_value=b"synthetic logical snapshot") as db:
+                fixture, saved = visual.dashboard_snapshot(home, "dark")
+                db.assert_called_once_with(home)
+                self.assertEqual(fixture, b"synthetic logical snapshot")
+                self.assertEqual(json.loads(saved), style)
+                for wrong in (dict(style, color_scheme="light"), dict(style, language="vi"),
+                              dict(style, reduce_motion=False)):
+                    prefs.write_text(json.dumps(wrong), encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, "unexpected demo appearance"):
+                        visual.dashboard_snapshot(home, "dark")
+                prefs.write_bytes(b" " * 4097)
+                with self.assertRaisesRegex(RuntimeError, "appearance size"):
+                    visual.dashboard_snapshot(home, "dark")
+
+    def test_readme_capture_requires_manual_main_and_uses_one_bounded_worker(self):
+        gates = dict(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                     RUNNER_OS="Windows", GITHUB_REPOSITORY="danhuupham/Weibo2GPhotos",
+                     GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main")
+        with tempfile.TemporaryDirectory(prefix=visual.README_PREFIX) as directory, \
+                patch.dict(os.environ, gates, clear=True), patch.object(visual.sys, "platform", "win32"), \
+                patch.object(visual.subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                patch.object(visual.subprocess, "run", side_effect=subprocess.TimeoutExpired("stand-in", 10)) as worker:
+            home = Path(directory)
+            self.assertTrue(visual.hosted_readme())
+            with self.assertRaisesRegex(RuntimeError, "capture timed out"):
+                visual.bounded_capture(home, {}, 123, 456, (0, 0, 1280, 720), time.monotonic() + 25, "light")
+            self.assertEqual(worker.call_count, 1)
+            self.assertEqual(worker.call_args.args[0][4:7], ["--capture-dashboard-owned", "light", "123"])
+            self.assertEqual(worker.call_args.kwargs["env"]["GITHUB_REF"], "refs/heads/main")
+            self.assertLessEqual(worker.call_args.kwargs["timeout"], 10)
+            self.assertFalse((home / "studio-light.png").exists())
+            worker.reset_mock()
+            for bad in (dict(GITHUB_EVENT_NAME="push"), dict(GITHUB_REF="refs/heads/topic"),
+                        dict(GITHUB_REPOSITORY="someone/fork"), dict(RUNNER_ENVIRONMENT="self-hosted")):
+                with patch.dict(os.environ, bad):
+                    self.assertFalse(visual.hosted_readme())
+                    with self.assertRaisesRegex(RuntimeError, "requires isolated main fixture"):
+                        visual.bounded_capture(home, {}, 123, 456, (0, 0, 1280, 720), time.monotonic() + 25, "light")
+            with self.assertRaisesRegex(RuntimeError, "unknown demo appearance"):
+                visual.bounded_capture(home, {}, 123, 456, (0, 0, 1280, 720), time.monotonic() + 25, "../outside")
+            worker.assert_not_called()
+
+    def test_readme_upload_pair_is_not_created_from_one_success(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"RUNNER_TEMP": directory}), \
+                patch.object(visual, "hosted_readme", return_value=True), \
+                patch.object(visual.uia, "uia_preflight"), patch.object(visual, "native_api"), \
+                patch.object(visual.stage, "run_demo", side_effect=[b"image one", RuntimeError("second failed")]) as journey:
+            with self.assertRaisesRegex(RuntimeError, "second failed"):
+                visual.run_dashboard(Path("synthetic-studio-demo.exe"))
+            self.assertEqual([call.kwargs["readme_theme"] for call in journey.call_args_list], ["light", "dark"])
+            self.assertFalse((Path(directory) / "w2g-readme-dashboard").exists())
+
+    def test_readme_pair_requires_distinct_equal_size_images(self):
+        def image(width, height, red):
+            pixels = bytes(component for i in range(width * height) for component in (i % 256, 0, red, 255))
+            return visual.png_bytes(width, height, pixels)
+
+        light, dark = image(64, 64, 255), image(64, 64, 0)
+        for pair in ((light, light), (light, image(72, 64, 0)), (light, dark)):
+            with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"RUNNER_TEMP": directory}), \
+                    patch.object(visual, "hosted_readme", return_value=True), \
+                    patch.object(visual.uia, "uia_preflight"), patch.object(visual, "native_api"), \
+                    patch.object(visual.stage, "run_demo", side_effect=pair):
+                output = Path(directory) / "w2g-readme-dashboard"
+                if pair == (light, dark):
+                    visual.run_dashboard(Path("synthetic-studio-demo.exe"))
+                    self.assertEqual((output / "studio-light.png").read_bytes(), light)
+                    self.assertEqual((output / "studio-dark.png").read_bytes(), dark)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "distinct and share the same dimensions"):
+                        visual.run_dashboard(Path("synthetic-studio-demo.exe"))
+                    self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":

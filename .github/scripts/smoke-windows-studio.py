@@ -465,15 +465,19 @@ class Journey:
         require(not list(self.home.glob("w2g-demo-*")), "demo home was not cleaned on Close")
 
 
-def run_demo(binary, api, journey_type, prefix):
+def run_demo(binary, api, journey_type, prefix, *, readme_theme=None):
     """Launch one guarded, disposable offline demo journey on the hosted desktop."""
+    require(readme_theme in (None, "light", "dark"), "unknown demo appearance")
+    args = [str(binary), "normal", "--size", "960x560"]
+    if readme_theme is not None:
+        args = [str(binary), "normal", "--size", "1280x720", "--readme-theme", readme_theme]
     probe.active_session(api, os.getpid())
     with tempfile.TemporaryDirectory(prefix=prefix) as path:
         home = Path(path).resolve()
         # No inherited tokens, provider settings or a personal profile. The demo
         # itself uses an in-memory credential store and creates its own database.
         env = uia.fixture_environment(home)
-        child = subprocess.Popen([str(binary), "normal", "--size", "960x560"], cwd=home, env=env,
+        child = subprocess.Popen(args, cwd=home, env=env,
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  creationflags=subprocess.CREATE_NO_WINDOW)
         try:
