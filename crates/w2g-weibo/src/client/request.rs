@@ -342,8 +342,12 @@ impl WeiboClient {
             return Ok(parse_user_search_html(&html));
         }
 
+        let is_throttle = |err: &WeiboError| {
+            matches!(err.status_code(), Some(418 | 429)) || err.retry_after().is_some()
+        };
         let side_url = format!("{}/ajax/side/search", self.weibo_base_url);
         let side_endpoint = format!("user search (query={query:?})");
+        let mut side_restriction = None;
         let side_users = match self.get_json(&side_url, &[("q", query)], None, &side_endpoint) {
             Ok(payload) if payload.get("ok").and_then(Value::as_i64) == Some(1) => {
                 parse_user_search(&payload)
@@ -351,6 +355,12 @@ impl WeiboClient {
             Err(err @ (WeiboError::LoginRequired { .. } | WeiboError::Aborted { .. })) => {
                 return Err(err);
             }
+            // HTML can still succeed, but its failure must not trigger a restricted API replay.
+            Err(err @ WeiboError::VisitorRestricted { .. }) => {
+                side_restriction = Some(err);
+                Vec::new()
+            }
+            Err(err) if is_throttle(&err) => return Err(err),
             Ok(_) | Err(_) => Vec::new(),
         };
 
@@ -364,12 +374,10 @@ impl WeiboClient {
             Err(err @ (WeiboError::LoginRequired { .. } | WeiboError::Aborted { .. })) => {
                 return Err(err);
             }
-            Err(err) => {
-                if !side_users.is_empty() {
-                    return Ok(side_users);
-                }
-                return Err(err);
-            }
+            Err(_) if !side_users.is_empty() => return Ok(side_users),
+            // Explicit server backoff takes precedence over a visitor login hint.
+            Err(err) if is_throttle(&err) => return Err(err),
+            Err(err) => return Err(side_restriction.unwrap_or(err)),
         };
 
         let mut merged = Vec::new();

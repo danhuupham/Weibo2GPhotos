@@ -28,11 +28,10 @@ In Bash, replace `& $w2g` with `"$w2g"`, as in `"$w2g" sync --help`.
 Use the same app home throughout. Replace the fictional artist name `Aster Vale` and sample IDs
 with your own values.
 
-For an MCP-compatible assistant using a build newer than v0.1.0 with MCP support,
-[connect the installed executable over
-stdio](agent-integration.md) or export its public skills with
-`weibo2gphotos skills export <new-directory>`. Neither requires a source
-checkout. Direct CLI automation remains available independently.
+Local agents with terminal access should run these same CLI commands directly.
+See [the installed agent guide](agent-integration.md) or run
+`weibo2gphotos skills guide` for the full workflow. MCP is optional; loading
+private preferences through it does not require enabling network or write tools.
 
 Use `--json` for scripts or `--toon` for compact [TOON](https://toonformat.dev/)
 reports. Both have the same fields and exit codes. Choose one or neither;
@@ -93,10 +92,12 @@ verify the ID and title, then confirm.
 
 **In the CLI**, [set up your shell](#run-the-examples). If you need a new local
 profile, [look up the UID](user-guide.md#i-cant-find-an-account) and save it first.
-Skip this command for an existing profile: it replaces the entire source list.
+`--create-only` rejects existing titles and owned UIDs, including historical
+profiles that no longer appear in `album list`. Do not drop the flag to work
+around a conflict: plain `album set` can replace sources and reuse a binding.
 
 ```powershell
-& $w2g album set --name "Aster Vale" --uids 1000000001
+& $w2g album set --create-only --name "Aster Vale" --uids 1000000001
 ```
 
 For the saved profile:

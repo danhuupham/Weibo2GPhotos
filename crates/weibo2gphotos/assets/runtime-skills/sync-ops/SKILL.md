@@ -1,9 +1,9 @@
 ---
 name: sync-ops
-description: Inspect Weibo2GPhotos sync scope, backlog and expected side effects without running discovery or uploading.
+description: Inspect scope and backlog, then run or monitor an authorized Weibo2GPhotos sync with the installed CLI.
 ---
 
-# Inspect a scoped run plan
+# Plan and run a scoped sync with the CLI
 
 Use `weibo2gphotos sync --plan --album "Aster Vale" --json` with the actual
 selected local album. A UID-specific plan uses `--uids UID`. Do not drop an
@@ -18,6 +18,11 @@ discovery results. Distinguish observed counts from estimates.
 **not** a substitute: it can contact Weibo and persist discovery progress and
 pending items for later upload. A normal sync can change Google Photos and the
 local database. An inspection request authorizes neither operation.
+
+For a requested live run, check `auth status`, confirm the saved destination
+and use the same installed CLI, home and scope without `--plan`. Never widen
+the scope. Monitor with `status --toon`. Use `--background` only for a Windows
+Studio job on the same library; a running instance keeps its own paths.
 
 If a user asks about an interrupted run, inspect local status and history
 before proposing another run. A network failure is not evidence of deletion,

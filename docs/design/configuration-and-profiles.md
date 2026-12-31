@@ -128,12 +128,16 @@ remain saved and take effect again when the mode returns to `portrait`.
   shows albums whose name, Han name, or UID contains `TEXT`, ignoring case and
   Vietnamese accents. `--limit` bounds output while both structured formats
   report the full matched `total` alongside the shown `count`.
-- `weibo2gphotos album set --name <NAME> [--han <HAN>] --uids <UIDS> [--rename-from <OLD>] [--json | --toon]`
+- `weibo2gphotos album set --name <NAME> [--han <HAN>] --uids <UIDS> [--create-only | --rename-from <OLD>] [--json | --toon]`
   and `weibo2gphotos album remove --name <NAME> [--json | --toon]` provide
   atomic CRUD on `state.sqlite3` alongside Desktop Studio. In Studio, **Albums →
   New** requires a title not already stored locally, including titles reserved
   by earlier syncs. Select an existing profile in the roster to edit its
   sources; `album set` can still update it by name.
+- `album set --create-only` checks the normalized name and UID ownership in
+  the same transaction as creation. It rejects even unconfigured historical
+  owners and creates only an unbound local profile, without loading Google
+  Photos credentials or reconciling remote titles.
 - `album set --rename-from <OLD>` performs an O(1) rename in `state.sqlite3` by
   updating one `albums` row. `sync_search_trash_album_rename` updates album
   references in `config.toml`.

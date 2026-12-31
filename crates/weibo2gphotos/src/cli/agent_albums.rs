@@ -51,6 +51,36 @@ impl AlbumPlan {
     pub(super) fn requires_network(&self) -> bool {
         matches!(self.change, AlbumChange::Bind { .. })
     }
+
+    // Guidance belongs in the response, not the plan compared at confirmation time.
+    pub(super) fn report(&self) -> Value {
+        let mut report = json!(self);
+        if let AlbumChange::Create { name, .. } = &self.change {
+            add_destination_steps(&mut report, name);
+        }
+        report
+    }
+}
+
+fn add_destination_steps(report: &mut Value, name: &str) {
+    let mut args = vec!["album", "bind"];
+    let attached;
+    if name.starts_with('-') {
+        // Clap would otherwise parse an option-like title as a flag.
+        attached = format!("--name={name}");
+        args.push(&attached);
+    } else {
+        args.extend(["--name", name]);
+    }
+    let preview = [args.as_slice(), &["--json"]].concat();
+    args.extend(["--create", "--apply", "--json"]);
+    report["remote_destination"] = json!("missing");
+    report["next_cli_steps"] = json!({
+        "instructions": "After local creation, use weibo2gphotos with the same app home and any config or database overrides. Pass argv directly, without a shell. Run preview_argv first with permission to read Google Photos.",
+        "preview_argv": preview,
+        "create_only_if": "The preview succeeded with previous_id=null and exact_title_ids=[], and the operator explicitly authorized creating and binding a new Google Photos album.",
+        "create_argv": args,
+    });
 }
 
 fn invalid(message: &'static str) -> AppError {
@@ -219,7 +249,11 @@ fn apply_with(
                 uids: uids.clone(),
                 overrides: Default::default(),
             })?;
-            Ok(json!({"operation":"create","created_local_profile":saved,"remote_mutated":false}))
+            let mut receipt = json!({
+                "operation": "create", "created_local_profile": saved, "remote_mutated": false,
+            });
+            add_destination_steps(&mut receipt, &saved.name);
+            Ok(receipt)
         }
         AlbumChange::Bind { name, album_id } => {
             let source = plan

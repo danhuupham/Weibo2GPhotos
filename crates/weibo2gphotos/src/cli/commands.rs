@@ -321,6 +321,7 @@ pub(crate) struct AlbumSetParams<'a> {
     pub(crate) app_home: &'a Path,
     pub(crate) config_path: &'a Path,
     pub(crate) db_path: &'a Path,
+    pub(crate) create_only: bool,
     pub(crate) rename_from: Option<&'a str>,
     pub(crate) name: &'a str,
     pub(crate) han: Option<&'a str>,
@@ -354,6 +355,7 @@ pub(crate) fn cmd_album_set(
         app_home,
         config_path,
         db_path,
+        create_only,
         rename_from,
         name,
         han,
@@ -366,9 +368,17 @@ pub(crate) fn cmd_album_set(
     };
     preload_config_for_album_write(config_path)?;
     let db = SyncDatabase::open(db_path)?;
-    let saved =
+    let saved = if create_only {
+        db.albums.create_album_with_unowned_uids(&AlbumEntry {
+            name: name.to_owned(),
+            han: han.map(str::to_owned),
+            uids: uids.to_vec(),
+            overrides: Default::default(),
+        })?
+    } else {
         db.albums
-            .upsert_album_preserving_metadata(rename_from, name, han, uids.to_vec())?;
+            .upsert_album_preserving_metadata(rename_from, name, han, uids.to_vec())?
+    };
     if let Err(err) = sync_search_trash_after_album_rename(config_path, rename_from, &saved.name) {
         warn_config_sync_failed("cli.album", "album rename", &err);
         let _ = writeln!(
@@ -376,7 +386,11 @@ pub(crate) fn cmd_album_set(
             "Warning: state.sqlite3 was updated but [search_trash] in config.toml needs a manual sync: {err}"
         );
     }
-    let remote_rename = reconcile_remote_titles(gp_auth_data, &db, &saved.name);
+    let remote_rename = if create_only {
+        RemoteRenameJson::skipped("no_remote_collections")
+    } else {
+        reconcile_remote_titles(gp_auth_data, &db, &saved.name)
+    };
     if !remote_rename.failed.is_empty() {
         let _ = writeln!(
             io.err,

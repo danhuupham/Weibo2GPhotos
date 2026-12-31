@@ -487,6 +487,120 @@ fn cli_album_list_emit_agent_friendly_filter_and_limit() {
 }
 
 #[test]
+fn cli_create_only_never_adopts_a_removed_album_or_its_sources() {
+    let (dir, cfg, path) = seed_operational_json_workspace();
+    let run = |args: &[&str]| run_json_cli_with_paths(dir.path(), &cfg, &path, args);
+    let db = SyncDatabase::open(&path).unwrap();
+    let original = db.albums.album_num_for_name("AlbHigh").unwrap().unwrap();
+    drop(db);
+    assert_eq!(
+        run(&["album", "remove", "--name", "AlbHigh", "--json"]).0,
+        0
+    );
+    let (code, listed) = run(&["album", "list", "--filter", "AlbHigh", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(listed["total"], 0);
+
+    for (name, uids) in [
+        (" AlbHigh ", "300"),
+        ("Fresh", "300, 200"),
+        ("AlbLow", "300"),
+        ("Fresh", "100"),
+    ] {
+        let (code, error) = run(&[
+            "album",
+            "set",
+            "--create-only",
+            "--name",
+            name,
+            "--uids",
+            uids,
+            "--json",
+        ]);
+        assert_eq!(code, 1, "{error}");
+        assert_eq!(error["ok"], false);
+        assert!(error["error"].as_str().unwrap().contains("already"));
+    }
+    let db = SyncDatabase::open(&path).unwrap();
+    let albums = &db.albums;
+    assert_eq!(
+        albums.album_num_for_name("AlbHigh").unwrap(),
+        Some(original)
+    );
+    assert_eq!(
+        albums.get_album_id("AlbHigh").unwrap().as_deref(),
+        Some("gp-aid-high")
+    );
+    assert_eq!(albums.album_uploaded_count("AlbHigh").unwrap(), 1);
+    assert_eq!(
+        albums.album_name_for_uid("200").unwrap().as_deref(),
+        Some("AlbHigh")
+    );
+    assert_eq!(albums.album_name_for_uid("300").unwrap(), None);
+    assert_eq!(albums.album_num_for_name("Fresh").unwrap(), None);
+    let configured = albums.list_configured_albums().unwrap();
+    assert_eq!(configured.len(), 1);
+    assert_eq!(configured[0].name, "AlbLow");
+    assert_eq!(configured[0].uids, ["100"]);
+}
+
+#[test]
+fn cli_create_only_saves_an_unbound_profile_in_both_formats_and_rejects_rename() {
+    let args = [
+        "album",
+        "set",
+        "--create-only",
+        "--name",
+        "Fresh",
+        "--han",
+        "示例",
+        "--uids",
+        "302,301",
+    ];
+    assert!(
+        Cli::try_parse_from(
+            ["w2g"]
+                .into_iter()
+                .chain(args)
+                .chain(["--rename-from", "Old"])
+        )
+        .is_err()
+    );
+    let dir = TempDir::new().unwrap();
+    let create = |format: &str| {
+        let home = dir.path().join(format);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_with_args_io(
+            ["w2g", "--home", home.to_str().unwrap()]
+                .into_iter()
+                .chain(args)
+                .chain([format]),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+        assert!(err.is_empty());
+        let db = ReadOnlyDb::open(home.join("state.sqlite3")).unwrap();
+        assert_eq!(db.get_album_id("Fresh").unwrap(), None);
+        out
+    };
+    let mut json: Value = serde_json::from_slice(&create("--json")).unwrap();
+    let mut toon: Value =
+        toon_format::decode_strict(std::str::from_utf8(&create("--toon")).unwrap()).unwrap();
+    json.as_object_mut().unwrap().remove("db_path");
+    toon.as_object_mut().unwrap().remove("db_path");
+    assert_eq!(json, toon);
+    assert_eq!(json["album"]["uids"], json!(["302", "301"]));
+    assert_eq!(json["album"]["han"], "示例");
+    assert_eq!(json["remote_rename"]["attempted"], false);
+    assert_eq!(
+        json["remote_rename"]["skipped_reason"],
+        "no_remote_collections"
+    );
+}
+
+#[test]
 fn cli_album_list_folds_vietnamese_without_rewriting_saved_title() {
     let (dir, cfg_path, db_path) = seed_operational_json_workspace();
     let title = "Ảnh sự kiện";

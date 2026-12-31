@@ -14,9 +14,10 @@ Prefer `--toon` when reading CLI reports as an agent, especially long lists. Use
 `--json` when a script or tool parses JSON (for example, `ConvertFrom-Json`).
 Choose one flag per command.
 
-Use the Windows or Linux CLI from the
-[setup guide](../../../README.md#get-started), or run the commands below from a
-source checkout with Cargo. An album in `state.sqlite3` records the selected
+For local agents with terminal access, use the [installed CLI](../../../docs/agent-integration.md)
+from lookup to verification. Use the same executable and app home throughout;
+MCP is optional. The Cargo examples below are for source checkouts. An album in
+`state.sqlite3` records the selected
 Weibo accounts and a separate Google Photos album ID. A source UID can belong to
 only one configured album. Global settings live in `config.toml` (see
 [the example](../../../config.example.toml)).
@@ -61,7 +62,11 @@ Supply the complete UID list when editing or renaming an album. Saving an
 existing title replaces its source list; keep existing sources unless the user
 requests a change, and ask before dropping any unrequested source.
 
-Use the `album` CLI to manage albums in `state.sqlite3`. Renames also update
+For a new profile use `album set --create-only`. It rejects existing titles
+and owned UIDs, including history hidden from `album list`. If the flag is
+unavailable or creation fails, stop; do not retry without it.
+
+Use plain `album set` only for intended edits. Renames also update
 `[search_trash]` references in `config.toml`. Check `remote_rename` for Google
 Photos title changes and repeat `album set` to retry mismatches.
 
@@ -73,7 +78,7 @@ Photos title changes and repeat `album set` to retry mismatches.
 
 ```powershell
 cargo run --release -p weibo2gphotos -- album list --toon --filter "<name>"
-cargo run --release -p weibo2gphotos -- album set --name "<name>" --uids "<uids>" --toon
+cargo run --release -p weibo2gphotos -- album set --create-only --name "<name>" --uids "<uids>" --toon
 cargo run --release -p weibo2gphotos -- album set --name "<new name>" --rename-from "<old name>" --uids "<uids>" --toon
 cargo run --release -p weibo2gphotos -- album remove --name "<name>" --toon
 ```

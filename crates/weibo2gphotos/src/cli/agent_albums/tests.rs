@@ -99,6 +99,68 @@ fn create_preview_never_initializes_home_and_apply_cannot_update_or_steal() {
 }
 
 #[test]
+fn local_create_reports_missing_destination_and_conditional_cli_steps() {
+    let lib = Library::new();
+    let name = r#"Fixture "A" & $(example) --apply"#;
+    let plan = preview(&lib.db, create(name, "101")).unwrap();
+    let report = plan.report();
+    let receipt = lib.apply(&plan, no_provider).unwrap();
+    assert_eq!(report["remote_destination"], "missing");
+    assert_eq!(receipt["remote_destination"], "missing");
+    let steps = &report["next_cli_steps"];
+    assert_eq!(&receipt["next_cli_steps"], steps);
+    assert_eq!(
+        steps["preview_argv"],
+        json!(["album", "bind", "--name", name, "--json"])
+    );
+    assert_eq!(
+        steps["create_argv"],
+        json!([
+            "album", "bind", "--name", name, "--create", "--apply", "--json"
+        ])
+    );
+    let instructions = steps["instructions"].as_str().unwrap();
+    assert!(instructions.contains("same app home"));
+    let condition = steps["create_only_if"].as_str().unwrap();
+    assert!(condition.contains("explicitly authorized"));
+    assert!(condition.contains("exact_title_ids=[]"));
+    assert!(condition.contains("previous_id=null"));
+    assert_eq!(
+        ReadOnlyDb::open(&lib.db)
+            .unwrap()
+            .get_album_id(name)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn destination_argv_keeps_option_like_names_out_of_bind_flags() {
+    use crate::cli::{AlbumSubcommand, Cli, Commands};
+    use clap::Parser;
+
+    let lib = Library::new();
+    let plan = preview(&lib.db, create("--apply", "101")).unwrap();
+    let steps = &plan.report()["next_cli_steps"];
+    for (key, write) in [("preview_argv", false), ("create_argv", true)] {
+        let args: Vec<String> = serde_json::from_value(steps[key].clone()).unwrap();
+        let cli =
+            Cli::try_parse_from(["weibo2gphotos".to_owned()].into_iter().chain(args)).unwrap();
+        let Some(Commands::Album(album)) = cli.command else {
+            panic!("Expected album command");
+        };
+        let AlbumSubcommand::Bind(bind) = album.action else {
+            panic!("Expected bind subcommand");
+        };
+        assert_eq!(bind.name, "--apply");
+        assert_eq!(
+            (bind.create, bind.apply, bind.replace),
+            (write, write, false)
+        );
+    }
+}
+
+#[test]
 fn validation_and_locks_fail_closed_before_contact_or_write() {
     let lib = Library::new();
     for invalid in [
@@ -156,6 +218,10 @@ fn binding_uses_one_exact_read_checks_identity_and_never_rebinds() {
     assert_eq!(receipt["remote_readability"], "verified");
     assert_eq!(receipt["remote_mutated"], false);
     assert_eq!(receipt["remote_write_permission"], "not_checked");
+    for report in [plan.report(), receipt] {
+        assert!(report.get("remote_destination").is_none());
+        assert!(report.get("next_cli_steps").is_none());
+    }
     assert_eq!(lib.current().as_deref(), Some("exact_1"));
     assert!(lib.apply(&plan, no_provider).is_err());
     assert!(preview(&lib.db, bind("other")).is_err());

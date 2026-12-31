@@ -87,6 +87,193 @@ fn lookup_find_uid_supports_uids_queries_pacing_and_report() {
 }
 
 #[test]
+fn exact_name_in_html_precedes_side_results_before_truncation() {
+    let server = MockHttpServer::from_queue(vec![
+        MockResponse::json(json!({"ok":1,"data":{"users":[
+            {"idstr":"101", "screen_name":"Aster Fans", "followers_count":9000},
+            {"idstr":"102", "screen_name":"Aster Studio", "verified":true, "verified_type":2},
+            {"idstr":"103", "screen_name":"Aster News"}
+        ]}})),
+        MockResponse::html(
+            r#"<div class="card card-user-b"><div class="info"><div><a href="//weibo.com/u/104" class="name">Aster</a></div></div></div>"#,
+        ),
+    ]);
+    let client = WeiboClient::builder()
+        .load_cookies(false)
+        .base_urls(server.base_url(), server.base_url())
+        .build()
+        .unwrap();
+    let req = FindUidRequest {
+        queries: vec!["Aster".into()],
+        limit: 3,
+        ..Default::default()
+    };
+    let outcome = lookup_find_uid(&client, &req, &mut |_| panic!("unexpected retry"));
+    let FindUidSearchEntry::Results {
+        users, total_found, ..
+    } = &outcome.search_entries[0]
+    else {
+        panic!("expected results");
+    };
+    assert_eq!(*total_found, 4);
+    assert_eq!(
+        users.iter().map(|u| u.id.as_str()).collect::<Vec<_>>(),
+        ["104", "101", "102"]
+    );
+}
+
+#[test]
+fn anonymous_name_search_backs_off_and_recovers_without_cookies() {
+    let empty = MockResponse::json(json!({"ok":1, "data":{"users":[]}}));
+    let server = MockHttpServer::from_queue(vec![
+        empty.clone(),
+        MockResponse::status(503, "Unavailable"),
+        empty,
+        MockResponse::status(502, "Bad Gateway"),
+        MockResponse::json(
+            json!({"ok":1, "data":{"users":[{"idstr":"201","screen_name":"Aster"}]}}),
+        ),
+        MockResponse::html(""),
+    ]);
+    let client = WeiboClient::builder()
+        .load_cookies(false)
+        .base_urls(server.base_url(), server.base_url())
+        .build()
+        .unwrap();
+    let req = FindUidRequest {
+        queries: vec!["Aster".into()],
+        ..Default::default()
+    };
+    let mut sleeps = Vec::new();
+    let outcome = lookup_find_uid(&client, &req, &mut |delay| sleeps.push(delay));
+    assert_eq!(sleeps, [FIND_UID_PACE, FIND_UID_PACE * 2]);
+    assert!(!outcome.has_failures());
+    assert_eq!(
+        outcome.to_report(&AlbumUidMap::new()).searches[0].users[0].uid,
+        "201"
+    );
+    let calls = server.requests();
+    assert_eq!(calls.len(), 6);
+    assert!(calls.iter().all(|req| req.header("cookie").is_none()));
+}
+
+#[test]
+fn name_retries_are_bounded_and_never_replay_auth_or_rate_limits() {
+    for (response, attempts) in [
+        (MockResponse::status(503, "Unavailable"), 3),
+        (
+            MockResponse::status(503, "Unavailable").with_header("Retry-After", "30"),
+            1,
+        ),
+        (MockResponse::status(403, "Forbidden"), 1),
+        (MockResponse::status(429, "Too Many Requests"), 1),
+        (MockResponse::status(404, "Not Found"), 1),
+    ] {
+        let server = MockHttpServer::with_handler(move |_| response.clone());
+        let client = WeiboClient::builder()
+            .load_cookies(false)
+            .base_urls(server.base_url(), server.base_url())
+            .build()
+            .unwrap();
+        let req = FindUidRequest {
+            queries: vec!["Fixture".into()],
+            org_only: true,
+            ..Default::default()
+        };
+        let mut delays = Vec::new();
+        let outcome = lookup_find_uid(&client, &req, &mut |delay| delays.push(delay));
+        assert!(outcome.has_failures());
+        assert_eq!(server.requests().len(), attempts);
+        assert_eq!(delays.len(), attempts - 1);
+    }
+}
+
+#[test]
+fn side_search_throttling_stops_before_html_can_mask_it_and_trigger_a_retry() {
+    for response in [
+        MockResponse::status(429, "Too Many Requests"),
+        MockResponse::status(418, "Throttled"),
+        MockResponse::status(503, "Unavailable").with_header("Retry-After", "30"),
+    ] {
+        let server =
+            MockHttpServer::from_queue(vec![response, MockResponse::status(503, "Unavailable")]);
+        let client = WeiboClient::builder()
+            .load_cookies(false)
+            .base_urls(server.base_url(), server.base_url())
+            .build()
+            .unwrap();
+        let req = FindUidRequest {
+            queries: vec!["Fixture".into()],
+            org_only: false,
+            ..Default::default()
+        };
+        let outcome = lookup_find_uid(&client, &req, &mut |_| panic!("unexpected retry"));
+        assert!(outcome.has_failures());
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/ajax/side/search");
+    }
+}
+
+fn with_restricted_side_search(html: MockResponse, check: impl FnOnce(&WeiboClient)) {
+    let home = tempfile::tempdir().unwrap();
+    let server = MockHttpServer::from_queue(vec![
+        MockResponse::html(
+            r#"visitor_gray_callback({"retcode":20000000,"data":{"sub":"_2AkFixture","subp":"0033Fixture"}});"#,
+        ),
+        MockResponse::json(json!({"ok": -100})),
+        html,
+    ]);
+    let client = WeiboClient::builder()
+        .app_home(home.path())
+        .weibo_cookie("")
+        .visitor_urls([format!("{}/visitor/genvisitor2", server.base_url())])
+        .base_urls(server.base_url(), server.base_url())
+        .build()
+        .unwrap();
+    check(&client);
+    let requests = server.requests();
+    assert_eq!(
+        requests.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+        ["/visitor/genvisitor2", "/ajax/side/search", "/user"]
+    );
+}
+
+#[test]
+fn visitor_restriction_survives_html_failure_without_replaying_search() {
+    with_restricted_side_search(MockResponse::status(503, "Unavailable"), |client| {
+        let req = FindUidRequest {
+            queries: vec!["Fixture".into()],
+            ..Default::default()
+        };
+        let outcome = lookup_find_uid(client, &req, &mut |_| panic!("retried a restricted search"));
+        assert!(matches!(
+            outcome.search_entries.as_slice(),
+            [FindUidSearchEntry::Error {
+                login_required: true,
+                ..
+            }]
+        ));
+        assert!(!outcome.aborted_login);
+    });
+}
+
+#[test]
+fn html_throttle_preserves_status_and_delay_over_side_visitor_restriction() {
+    for (status, delay) in [(418, None), (429, None), (429, Some(30)), (503, Some(30))] {
+        let mut html = MockResponse::status(status, "Throttled");
+        if let Some(seconds) = delay {
+            html = html.with_header("Retry-After", seconds.to_string());
+        }
+        with_restricted_side_search(html, |client| {
+            let err = client.search_users("Fixture", false).unwrap_err();
+            assert_eq!(err.status_code(), Some(status), "{err}");
+            assert_eq!(err.retry_after(), delay.map(f64::from));
+        });
+    }
+}
+
+#[test]
 fn lookup_find_uid_org_flag_and_limit() {
     let org_html = r#"
         <div class="card card-user-b">

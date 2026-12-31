@@ -260,6 +260,56 @@ fn run_find_uid_cli_handles_visitor_restricted_without_aborting_remaining_target
 }
 
 #[test]
+fn run_find_uid_cli_reports_html_retry_after_instead_of_a_visitor_login_hint() {
+    for status in [429, 503] {
+        let run = |format| -> serde_json::Value {
+            let home = tempfile::tempdir().unwrap();
+            let server = MockServer::start(vec![
+                MockResp::html(
+                    r#"visitor_gray_callback({"retcode":20000000,"data":{"sub":"_2AkVis","subp":"0033Vis"}});"#,
+                ),
+                MockResp::json(json!({"ok": -100})),
+                MockResp::status(status, "Throttled").with_header("Retry-After", "30"),
+            ]);
+            let client = WeiboClient::builder()
+                .app_home(home.path())
+                .weibo_cookie("")
+                .visitor_urls([format!("{}/genvisitor2", server.base_url)])
+                .base_urls(&server.base_url, &server.base_url)
+                .build()
+                .unwrap();
+            let opts = FindUidCliOptions {
+                queries: vec!["Fixture".into()],
+                format: Some(format),
+                ..Default::default()
+            };
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = run_find_uid_cli(
+                &client,
+                &opts,
+                &AlbumUidMap::new(),
+                &mut out,
+                &mut err,
+                &mut |_| panic!("retried a throttled search"),
+            );
+            assert_eq!(code, 1);
+            assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
+            match format {
+                OutputFormat::Json => serde_json::from_slice(&out).unwrap(),
+                OutputFormat::Toon => {
+                    toon_format::decode_strict(std::str::from_utf8(&out).unwrap()).unwrap()
+                }
+            }
+        };
+        let report = run(OutputFormat::Json);
+        assert_eq!(report, run(OutputFormat::Toon));
+        let message = report["errors"][0]["error"].as_str().unwrap();
+        assert!(message.contains(&status.to_string()), "{message}");
+        assert!(message.contains("Retry-After: 30s"), "{message}");
+    }
+}
+
+#[test]
 fn run_find_uid_cli_post_search_requires_uid_and_resolve_post_limit() {
     assert_eq!(resolve_post_limit(None), 200);
     assert_eq!(resolve_post_limit(Some(0)), 1);
@@ -318,7 +368,10 @@ fn run_find_uid_cli_renders_json_text_and_login_hints() {
         MockResp::status(500, "Server Error"),
         MockResp::json(json!({
             "ok": 1,
-            "data": {"users": [{"idstr": "222", "screen_name": "SearchUser", "followers_count": 900, "description": long_bio}]}
+            "data": {"users": [
+                {"idstr": "333", "screen_name": "Artist Fans", "followers_count": 5000},
+                {"idstr": "222", "screen_name": "Artist", "followers_count": 900, "description": long_bio}
+            ]}
         })),
         MockResp::html("<html><body></body></html>"),
     ]);
@@ -352,6 +405,7 @@ fn run_find_uid_cli_renders_json_text_and_login_hints() {
     assert_eq!(payload["uids"][0]["description"], long_bio);
     assert_eq!(payload["searches"][0]["query"], "Artist");
     assert_eq!(payload["searches"][0]["users"][0]["uid"], "222");
+    assert_eq!(payload["searches"][0]["users"][1]["uid"], "333");
     assert_eq!(payload["errors"][0]["target"], "999");
 
     // Org text mode
