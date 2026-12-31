@@ -1,16 +1,16 @@
 //! Retain discovery independently of the draft: rescanning must never change what will be saved.
 use super::Draft;
-use crate::search::SectionExt as _;
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+use crate::Section;
+use crate::SettingsPane;
 use crate::view::{button, note, title, warning};
-use crate::{Section, SettingsPane};
-use gpui::{Context, Div, SharedString, prelude::*};
-use gpui_component::radio::{Radio, RadioGroup};
+use gpui::{Context, Div, prelude::*};
 use gpui_component::{h_flex, v_flex};
 use w2g_core::config_profiles::InferenceDevice;
 use w2g_desktop::config_service::ConfigGroup;
-use w2g_studio_core::input::modal_open;
-use w2g_studio_core::locale::tr;
+use w2g_studio_core::locale::{message, tr};
 
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 const PAGE: Section = Section::Library(ConfigGroup::Performance);
 
 #[derive(Default)]
@@ -23,7 +23,7 @@ pub(crate) enum Devices {
 }
 
 impl Devices {
-    fn adapters(&self) -> &[(String, String)] {
+    pub(super) fn adapters(&self) -> &[(String, String)] {
         if let Self::Ready(list) = self {
             list
         } else {
@@ -31,7 +31,7 @@ impl Devices {
         }
     }
 
-    fn selectable(&self, choice: &InferenceDevice) -> bool {
+    pub(super) fn selectable(&self, choice: &InferenceDevice) -> bool {
         match choice {
             InferenceDevice::Auto | InferenceDevice::Cpu => true,
             InferenceDevice::Gpu(key) => self.adapters().iter().any(|(id, _)| id == key),
@@ -72,39 +72,8 @@ impl SettingsPane {
         cx: &mut Context<'_, Self>,
     ) -> Div {
         let selected = &draft.values.runtime.inference_device;
-        let mut choices = vec![InferenceDevice::Auto, InferenceDevice::Cpu];
-        let mut group = RadioGroup::vertical("inference-device")
-            .child(
-                Radio::new("inference-auto")
-                    .label(tr("Automatic"))
-                    .debug_selector(|| "inference-auto".into()),
-            )
-            .child(
-                Radio::new("inference-cpu")
-                    .label("CPU")
-                    .debug_selector(|| "inference-cpu".into()),
-            );
-        for (key, name) in self.devices.adapters() {
-            choices.push(InferenceDevice::Gpu(key.clone()));
-            let selector = format!("inference-{key}");
-            group = group.child(
-                Radio::new(SharedString::from(format!("inference-gpu-{key}")))
-                    .label(SharedString::from(name.clone()))
-                    .debug_selector(move || selector.clone()),
-            );
-        }
         let demo = self.runtime.is_demo();
         let missing = !self.devices.selectable(selected);
-        if missing {
-            choices.push(selected.clone());
-            group = group.child(
-                Radio::new("inference-saved-gpu")
-                    .label(tr("Saved GPU"))
-                    .debug_selector(|| "inference-saved-gpu".into())
-                    .disabled(true),
-            );
-        }
-        let choice_index = choices.iter().position(|choice| choice == selected);
         let info = match &self.devices {
             _ if demo => Some(tr(
                 "The offline demo does not check this computer for GPUs.",
@@ -121,21 +90,6 @@ impl SettingsPane {
             )),
             Devices::Ready(_) => None,
         };
-        let picker = group
-            .selected_index(choice_index)
-            .disabled(disabled)
-            .on_change(cx.listener(move |pane, index, window, cx| {
-                if pane.inference_controls_active(window, cx)
-                    && let Some(choice) = choices.get(*index)
-                    && pane.devices.selectable(choice)
-                {
-                    pane.edit_library(
-                        ConfigGroup::Performance,
-                        |draft| draft.values.runtime.inference_device = choice.clone(),
-                        cx,
-                    );
-                }
-            }));
         let caution = !demo
             && (matches!(self.devices, Devices::Failed)
                 || (missing && matches!(self.devices, Devices::Ready(_))));
@@ -144,7 +98,7 @@ impl SettingsPane {
             tr("Refresh GPU list"),
             !disabled && !matches!(self.devices, Devices::Checking),
             cx.listener(|pane, _, window, cx| {
-                if pane.inference_controls_active(window, cx)
+                if pane.library_control_active(ConfigGroup::Performance, window, cx)
                     && !matches!(pane.devices, Devices::Checking)
                 {
                     pane.devices = Devices::Unknown;
@@ -159,27 +113,29 @@ impl SettingsPane {
             .child(note(gpui::text!(tr(
                 "Automatic prefers a compatible GPU. Screening tries CPU if the GPU cannot be used."
             )), cx))
-            .child(picker)
-            .child(note(gpui::text!(tr(
-                "A saved GPU identifies a model at its system-reported location, not a physical serial number. A same-model replacement there may be recognized as the same GPU. Compatible GPUs without a stable location can only be used in Automatic mode."
-            )), cx))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(self.library_pickers.device(disabled))
+                    .when(!demo, |row| row.child(refresh)),
+            )
+            .when(!demo, |panel| {
+                let status = self.runtime.cached_inference_device().map_or_else(
+                    || tr("Detector session: not reported").to_owned(),
+                    |device| message("Detector session: {}", &[&device]),
+                );
+                panel.child(
+                    note(gpui::text!(id = "inference-session-text", status), cx)
+                        .id("inference-session-status")
+                        .role(gpui::Role::Status),
+                )
+            })
             .when_some(info, |panel, text| {
                 let text = gpui::text!(id = "inference-device-feedback", text);
                 let status = if caution { warning(text, cx) } else { note(text, cx) };
                 panel.child(status.id("inference-device-status").role(gpui::Role::Status))
             })
-            .when(!demo, |panel| panel.child(h_flex().child(refresh)))
-    }
-
-    fn inference_controls_active(
-        &self,
-        window: &mut gpui::Window,
-        cx: &mut Context<'_, Self>,
-    ) -> bool {
-        !modal_open(window, cx)
-            && self.visible_page.get() == Some(PAGE)
-            && self.settings.read(cx).selected_index().page_ix == PAGE.index().page_ix
-            && self.library_editable(ConfigGroup::Performance)
     }
 }
 
@@ -255,7 +211,6 @@ mod tests {
             for label in [
                 "Portrait screening device",
                 "Saved GPU",
-                "A saved GPU identifies a model at its system-reported location, not a physical serial number. A same-model replacement there may be recognized as the same GPU. Compatible GPUs without a stable location can only be used in Automatic mode.",
                 "The saved GPU cannot be identified. Your choice is kept; screening will try CPU.",
             ] {
                 assert!(
@@ -263,6 +218,20 @@ mod tests {
                     "{language:?}: {label}"
                 );
             }
+            let status = language.translate("Detector session: not reported");
+            let parsed: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            assert!(
+                parsed["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|node| ["label", "value"]
+                        .iter()
+                        .any(|key| node["aria"][*key].as_str() == Some(status))),
+                "missing accessible session status in {language:?}"
+            );
+            click("inference-device", cx);
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
             // Debug tree IDs identify the controls, but only aria labels/values
             // can be presented by assistive technology.
             let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
@@ -282,14 +251,23 @@ mod tests {
                     assert!(!text.contains("fixture-99"));
                 }
             }
+            cx.simulate_keystrokes("escape");
+            draw(cx);
         }
-        click("inference-saved-gpu", cx);
+        click("inference-device", cx);
+        click("library-option-GPU đã lưu", cx);
+        if cx.debug_bounds("library-option-CPU").is_some() {
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+        }
         pane.update(cx, |pane, _| assert!(!pane.is_dirty()));
-        click("inference-cpu", cx);
+        click("inference-device", cx);
+        click("library-option-CPU", cx);
         click("library-revert", cx);
         pane.update(cx, |pane, _| assert!(!pane.is_dirty()));
         assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
-        click("inference-fixture-42", cx);
+        click("inference-device", cx);
+        click("library-option-Fixture GPU [a102be4f]", cx);
         click("library-save", cx);
         let saved = load_config_doc(&config).unwrap().runtime;
         assert_eq!(
@@ -297,13 +275,15 @@ mod tests {
             InferenceDevice::Gpu("fixture-42".into())
         );
         assert_eq!(saved.cpu_threads, 3);
-        click("inference-cpu", cx);
+        click("inference-device", cx);
+        click("library-option-CPU", cx);
         click("library-save", cx);
         assert_eq!(
             load_config_doc(&config).unwrap().runtime.inference_device,
             InferenceDevice::Cpu
         );
-        click("inference-auto", cx);
+        click("inference-device", cx);
+        click("library-option-Tự động", cx);
         click("library-save", cx);
         assert_eq!(
             load_config_doc(&config).unwrap().runtime.inference_device,

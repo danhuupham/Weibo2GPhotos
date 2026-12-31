@@ -7,11 +7,9 @@ use gpui_component::{
     checkbox::Checkbox,
     h_flex,
     input::Textarea,
-    radio::{Radio, RadioGroup},
     setting::{SettingGroup, SettingPage},
     v_flex,
 };
-use w2g_core::config_profiles::{MetadataMode, ScreeningMode};
 use w2g_studio_core::input::{inert_text_mirror, modal_open, studio_input};
 use w2g_studio_core::motion::HoverIconExt as _;
 
@@ -170,7 +168,7 @@ impl SettingsPane {
                     Part::Actions => pane.library_feedback(draft, window, cx),
                     Part::Inference => pane.inference_settings(draft, disabled, cx),
                     Part::Permissions => pane.trash_schedule(draft, disabled, window, cx),
-                    _ => draft.render_part(part, disabled, window, cx),
+                    _ => draft.render_part(part, disabled, &pane.library_pickers, window, cx),
                 }
                 .when(
                     matches!(part, Part::More | Part::Inference | Part::Permissions),
@@ -251,6 +249,7 @@ impl Draft {
         &self,
         part: Part,
         disabled: bool,
+        pickers: &super::selectors::LibraryPickers,
         window: &mut Window,
         cx: &mut Context<'_, SettingsPane>,
     ) -> Div {
@@ -305,28 +304,7 @@ impl Draft {
                 .child(fields(4..6, window, cx)),
             (ConfigGroup::Photos, Part::Main) => panel
                 .child(title(tr("Screening")))
-                .child(
-                    RadioGroup::new("screening-mode")
-                        .child(Radio::new("all-photos").label(tr("All photos")))
-                        .child(Radio::new("portrait").label(tr("Portraits")))
-                        .selected_index(Some(usize::from(
-                            doc.screening.mode == ScreeningMode::Portrait,
-                        )))
-                        .disabled(disabled)
-                        .on_change(cx.listener(move |pane, i, _, cx| {
-                            pane.edit_library(
-                                group,
-                                |d| {
-                                    d.values.screening.mode = if *i == 0 {
-                                        ScreeningMode::AllPhotos
-                                    } else {
-                                        ScreeningMode::Portrait
-                                    };
-                                },
-                                cx,
-                            )
-                        })),
-                )
+                .child(pickers.screening(disabled))
                 .child(note(
                     gpui::text!(tr("Face and aspect ratio filters apply to portraits.")),
                     cx,
@@ -346,36 +324,7 @@ impl Draft {
                 ))
                 .child(fields(4..5, window, cx))
                 .child(title(tr("Metadata")).mt_3())
-                .child(
-                    RadioGroup::new("metadata-mode")
-                        .child(
-                            Radio::new("preserve")
-                                .label(tr("Original metadata"))
-                                .debug_selector(|| "preserve".into()),
-                        )
-                        .child(
-                            Radio::new("curate")
-                                .label(tr("Weibo metadata"))
-                                .debug_selector(|| "curate".into()),
-                        )
-                        .selected_index(Some(usize::from(
-                            doc.metadata.mode == MetadataMode::Weibo,
-                        )))
-                        .disabled(disabled)
-                        .on_change(cx.listener(move |pane, i, _, cx| {
-                            pane.edit_library(
-                                group,
-                                |d| {
-                                    d.values.metadata.mode = if *i == 0 {
-                                        MetadataMode::Original
-                                    } else {
-                                        MetadataMode::Weibo
-                                    };
-                                },
-                                cx,
-                            )
-                        })),
-                )
+                .child(pickers.metadata(disabled))
                 .child(note(
                     gpui::text!(tr(
                         "Original keeps existing camera metadata and skips automatic captions and favorites. Weibo uses post time and adds captions, plus qualifying favorites when enabled."

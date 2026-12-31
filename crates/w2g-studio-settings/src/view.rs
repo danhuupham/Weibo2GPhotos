@@ -97,6 +97,13 @@ impl Render for SettingsPane {
         let modal_inert = modal_open(window, cx);
         let style = Style::current(cx);
         self.pickers.sync(&style, window, cx);
+        self.library_pickers.sync(
+            &self.library,
+            &self.devices,
+            style.language.resolved(),
+            window,
+            cx,
+        );
         self.sync_cleanup_mode_picker(&style, window, cx);
         // Kit keeps its last selection for an empty search. Only a rendered
         // page header can enable Save or clear the no-results announcement.

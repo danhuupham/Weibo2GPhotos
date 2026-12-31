@@ -79,6 +79,7 @@ pub struct SettingsPane {
     updates: view::UpdateState,
     library: Vec<library::Draft>,
     devices: library::device::Devices,
+    library_pickers: library::selectors::LibraryPickers,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub app: Option<AppStateDto>,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]

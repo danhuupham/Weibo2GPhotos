@@ -376,6 +376,12 @@ struct DedupFacesResult {
 }
 
 impl<D: YunetDetector> ClearFaceFilter<D> {
+    /// Snapshot of the real detector session, not its configured preference.
+    #[must_use]
+    pub fn session_device(&self) -> Option<String> {
+        self.detector.session_device()
+    }
+
     /// Build a `ClearFaceFilter` with a custom `YunetDetector` backend.
     #[must_use]
     pub const fn with_detector(

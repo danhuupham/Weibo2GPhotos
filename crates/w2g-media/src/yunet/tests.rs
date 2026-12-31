@@ -259,11 +259,17 @@ fn injected_session_error_retries_current_frame_and_stays_on_cpu() {
     let detector = OrtYunetDetector {
         model_path: path,
         recovery_model: Some(bytes.into_boxed_slice()),
+        device_label: Mutex::new(state.device_label()),
         state: Mutex::new(state),
     };
+    {
+        let _inference_in_progress = lock_mutex(&detector.state);
+        assert_eq!(detector.session_device().as_deref(), Some("WebGPU"));
+    }
     let frame = vec![128u8; 3 * 96 * 96];
     assert!(detector.detect_rgb(&frame, 96, 96, 0.6).unwrap().is_empty());
     assert_eq!(detector.backend(), YunetBackend::Cpu);
+    assert_eq!(detector.session_device().as_deref(), Some("CPU"));
     assert!(detector.detect_rgb(&frame, 96, 96, 0.6).unwrap().is_empty());
 }
 

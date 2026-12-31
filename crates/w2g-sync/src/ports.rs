@@ -162,11 +162,20 @@ impl MediaDownloader for ReqwestTransport {
 /// Abstract `YuNet` face detector and quality scorer. One detector is shared per run;
 /// the resolved per-album [`FacePolicy`] travels with each analysis.
 pub trait FaceAnalyzer: Send + Sync {
+    /// Nonblocking device summary when the detector exposes its current session.
+    fn session_device(&self) -> Option<String> {
+        None
+    }
+
     fn analyze_rgb(&self, rgb: &[u8], orig_w: u32, orig_h: u32, policy: FacePolicy)
     -> FaceAnalysis;
 }
 
 impl<D: YunetDetector + Send + Sync> FaceAnalyzer for ClearFaceFilter<D> {
+    fn session_device(&self) -> Option<String> {
+        Self::session_device(self)
+    }
+
     fn analyze_rgb(
         &self,
         rgb: &[u8],
