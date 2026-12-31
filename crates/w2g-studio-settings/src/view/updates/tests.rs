@@ -123,12 +123,13 @@ fn one_click_from_idle_checks_verifies_and_hands_off_once(cx: &mut gpui::TestApp
     let handoffs = Arc::new(AtomicUsize::new(0));
     let verified = |result: Result<(), UpdateError>| {
         let count = handoffs.clone();
-        Ok(Outcome::Verified(VerifiedUpdate::Fixture(Box::new(
-            move || {
+        Ok(Outcome::Verified(
+            Package::manual_test_fixture("v9.7.0"),
+            VerifiedUpdate::Fixture(Box::new(move || {
                 count.fetch_add(1, Ordering::SeqCst);
                 result
-            },
-        ))))
+            })),
+        ))
     };
     for lang in [Language::En, Language::Vi] {
         cx.update(|window, app| {
@@ -231,6 +232,98 @@ fn one_click_from_idle_checks_verifies_and_hands_off_once(cx: &mut gpui::TestApp
     let _ = draw(cx);
     assert_eq!(cx.update(|w, app| w.active_dialog(app)), Some(dialog));
     assert_eq!(handoffs.load(Ordering::SeqCst), 2);
+}
+
+#[gpui::test]
+fn failed_handoff_keeps_the_verified_offer_and_manual_recovery(cx: &mut gpui::TestAppContext) {
+    use super::restart::{Outcome, VerifiedUpdate};
+    use gpui::Modifiers;
+    use gpui_component::{Root, WindowExt as _};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    let tmp = tempfile::tempdir().unwrap();
+    let runtime = DesktopRuntime::with_credential_store(
+        tmp.path().into(),
+        tmp.path().join("config.toml"),
+        tmp.path().join("fixture.sqlite3"),
+        Arc::new(MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    cx.update(w2g_studio_core::theme::init_kit);
+    let (root, cx) = cx.add_window_view(|window, cx| {
+        let pane = cx.new(|cx| SettingsPane::new(runtime, window, cx));
+        Root::new(pane, window, cx)
+    });
+    let pane = root.read_with(cx, |root, _| {
+        root.view().clone().downcast::<SettingsPane>().unwrap()
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(1400.)));
+    cx.simulate_accessibility_activation();
+
+    let (deliver, gate) = async_channel::bounded(1);
+    let (send, replies) = async_channel::bounded(1);
+    let old = Package::manual_test_fixture("v9.7.0");
+    let new = Package::manual_test_fixture("v9.8.0");
+    pane.update_in(cx, |p, window, cx| {
+        p.open_section(Section::Storage, window, cx);
+        p.one_click_updates = true;
+        p.update_fixture = Some(gate);
+        p.manual_check_fixture = Some(replies);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let handoffs = Arc::new(AtomicUsize::new(0));
+    let count = handoffs.clone();
+    deliver
+        .try_send(Ok(Outcome::Verified(
+            old.clone(),
+            VerifiedUpdate::Fixture(Box::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                Err(UpdateError::Handoff)
+            })),
+        )))
+        .unwrap();
+    let restart = cx.debug_bounds("studio-update-restart").unwrap();
+    cx.simulate_click(restart.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    assert_eq!(handoffs.load(Ordering::SeqCst), 1);
+    assert!(!cx.update(|w, app| w.has_active_dialog(app)));
+    assert!(pane.read_with(cx, |p, _| !p.update_handoff_pending()
+        && !p.one_click_updates
+        && p.updates.package() == Some(&old)));
+    for button in ["studio-update-check", "studio-update-download"] {
+        assert!(cx.debug_bounds(button).is_some(), "{button}");
+    }
+    assert!(cx.debug_bounds("studio-update-restart").is_none());
+    assert_eq!(
+        pane.read_with(cx, |p, _| p.updates.description(false)),
+        error_label(UpdateError::Handoff)
+    );
+
+    // Rechecking the same or a newer offer never retries the failed native handoff.
+    deliver.try_send(Ok(Outcome::Current)).unwrap();
+    for pkg in [&old, &new] {
+        send.try_send(Ok(UpdateCheck::Available(pkg.clone())))
+            .unwrap();
+        let check = cx.debug_bounds("studio-update-check").unwrap();
+        cx.simulate_click(check.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(deliver.len(), 1);
+        assert_eq!(handoffs.load(Ordering::SeqCst), 1);
+        assert!(pane.read_with(cx, |p, _| p.updates.package() == Some(pkg)));
+        assert!(cx.debug_bounds("studio-update-restart").is_none());
+
+        let download = cx.debug_bounds("studio-update-download").unwrap();
+        cx.simulate_click(download.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(pane.read_with(cx, |p, _| matches!(p.updates, UpdateState::Choosing)));
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        assert!(pane.read_with(cx, |p, _| p.updates.package() == Some(pkg)));
+    }
 }
 
 #[gpui::test]

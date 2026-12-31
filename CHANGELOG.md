@@ -13,7 +13,9 @@ copying the full commit log.
   still offer a verified manual download.
 - In Photos, drag across thumbnails to select a group. Actions appear only
   when needed, and the result count stays with the filters. The gallery crops
-  extreme aspect ratios to fill their tiles; open a photo for its full frame.
+  ultra-wide landscapes to fill their tiles and fits tall portraits without
+  further cropping. Fitted photos blend into the gallery background; open a
+  photo for its full frame.
   The information panel no longer slides when moving between photos.
 - The Dashboard photo status chart uses distinct colors for each status.
 

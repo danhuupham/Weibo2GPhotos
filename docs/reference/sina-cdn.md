@@ -41,7 +41,9 @@ https://wx1.sinaimg.cn/<size>/<pid><ext>
 | `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`), **Photos** gallery and **Photo Loupe** still preview |
 | `large` | Untouched original | Download, fallback screening (`large_url`), `pic_ids` expansion fallback and explicitly opened GIF animation |
 
-[Photos gallery previews](../design/studio-photo-wall.md) center-crop extreme panoramas and tall strips only in the gallery. The Loupe retains the full frame.
+[Photos gallery previews](../design/studio-photo-wall.md) center-crop extreme
+panoramas only in the gallery. Portrait previews are fitted without further
+cropping; the Loupe retains the full frame.
 Gallery decoding limits retained pixels; GIF animation has separate limits and
 is requested only for the opened photo with motion enabled.
 

@@ -30,7 +30,8 @@ pub(super) const PHOTO_BOTTOM_INSET: f32 = 12.;
 pub(super) fn gallery_image_fit(source: gpui::Size<gpui::DevicePixels>) -> ObjectFit {
     // Use the decoded, oriented aspect instead of potentially absent or stale database metadata.
     let (w, h) = (source.width.0 as f32, source.height.0 as f32);
-    if w.max(h) > w.min(h) * crate::masonry::MAX_TILE_ASPECT {
+    // Keep an entire vertical strip visible; only ultra-wide landscapes crop.
+    if w > h * crate::masonry::MAX_TILE_ASPECT {
         ObjectFit::Cover
     } else {
         ObjectFit::Contain
@@ -368,7 +369,15 @@ impl PhotosPane {
         let caption_visible =
             hovered || keyboard_focused || (selection_focused && window.last_input_was_keyboard());
         let select_visible = selected || caption_visible || selection_focused;
-        let (preview, description) = match self.thumbnails.get(&key) {
+        let thumbnail_state = self.thumbnails.get(&key);
+        // A fitted image can leave unavoidable side space. Let that space
+        // blend into the gallery canvas rather than paint contrasting bars.
+        let media_surface = if thumbnail_state.is_some_and(Result::is_ok) {
+            cx.theme().background
+        } else {
+            recessed_well_surface(cx)
+        };
+        let (preview, description) = match thumbnail_state {
             Some(Ok(render)) => {
                 let opacity =
                     motion::thumb_fade_opacity((tile_id.clone(), "thumbnail"), window, cx);
@@ -461,7 +470,7 @@ impl PhotosPane {
             .size_full()
             .flex_none()
             .overflow_hidden()
-            .bg(recessed_well_surface(cx))
+            .bg(media_surface)
             .track_focus(&focus)
             .child(preview)
             .when(photo.status == "failed", |tile| {
@@ -804,7 +813,7 @@ fn thumbnail(
     index: usize,
 ) -> AnyElement {
     // Layout uses stored dimensions; the actual oriented image may be quite different.
-    // Center-crop extreme aspect ratios in the gallery; the Loupe shows the full image.
+    // Center-crop only ultra-wide landscapes; portraits and the Loupe retain the full frame.
     img(Arc::clone(render))
         .opacity(opacity)
         .debug_selector(|| {

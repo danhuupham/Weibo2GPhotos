@@ -9,10 +9,11 @@ and cleanup limited to the current page. The Albums cover pager is unchanged.
 
 Photos uses a continuous wall instead of pages. Up to five columns share the
 available width. Each photo’s stored dimensions determine its height before
-the thumbnail arrives; missing dimensions produce a square. Normal portraits
-and landscapes fit without cropping. Photos more than twice as tall as wide,
-or twice as wide as tall, use centered gallery crops. Open a photo to see the
-full frame. Studio requests a bounded preview, then a smaller full-frame
+the thumbnail arrives; missing dimensions produce a square. Portraits and
+ordinary landscapes fit without cropping, including very tall strips. Images
+more than twice as wide as tall use centered gallery crops. Unused space
+beside a fitted image blends into the gallery background. Open a photo to see
+the full frame. Studio requests a bounded preview, then a smaller full-frame
 image if needed. Only the gallery can fall back to a cropped thumbnail.
 
 Browsing does not run face detection or update stored face metadata. Hover or

@@ -41,7 +41,7 @@ pub(crate) enum Outcome {
     NoRelease,
     Manual(Package),
     Fallback(Package),
-    Verified(VerifiedUpdate),
+    Verified(Package, VerifiedUpdate),
     Cancelled,
 }
 
@@ -67,7 +67,7 @@ fn check_and_prepare(
         return Ok(Outcome::Manual(package));
     }
     match runtime.prepare_studio_update(&package) {
-        Ok(stage) => Ok(Outcome::Verified(VerifiedUpdate::Package(stage))),
+        Ok(stage) => Ok(Outcome::Verified(package, VerifiedUpdate::Package(stage))),
         Err(
             UpdateError::Destination
             | UpdateError::AlreadyExists
@@ -231,7 +231,7 @@ impl SettingsPane {
                 Ok(Outcome::Fallback(p)) => UpdateState::ManualFallback(p),
                 Ok(Outcome::Cancelled) => UpdateState::Restart(RestartState::Cancelled),
                 Err(e) => UpdateState::Failed(e),
-                Ok(Outcome::Verified(prepared)) => {
+                Ok(Outcome::Verified(package, prepared)) => {
                     // Check again after background I/O: a new draft, modal, navigation or job
                     // cannot be interrupted by the earlier click. Dropping the stage cleans it.
                     if !self.update_controls_active(window, cx) || window.has_active_prompt() {
@@ -239,7 +239,7 @@ impl SettingsPane {
                     } else if self.restart_blocker().is_some() {
                         UpdateState::Idle
                     } else {
-                        self.handoff_verified_update(prepared, window, cx);
+                        self.handoff_verified_update(package, prepared, window, cx);
                         return;
                     }
                 }
@@ -250,6 +250,7 @@ impl SettingsPane {
 
     fn handoff_verified_update(
         &mut self,
+        package: Package,
         prepared: VerifiedUpdate,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -277,7 +278,16 @@ impl SettingsPane {
             if let Err(error) = task.await {
                 let _ = pane.update_in(cx, |pane, window, cx| {
                     window.close_dialog_by_id(dialog, cx);
-                    pane.updates = UpdateState::Failed(error);
+                    pane.updates = if error == UpdateError::Handoff {
+                        // A local failure such as a read-only executable can persist even
+                        // when its release and containing folder passed preparation. Keep
+                        // the exact offer and allow verified manual downloads, including
+                        // after another explicit check, for this running session.
+                        pane.one_click_updates = false;
+                        UpdateState::RetryDownload(package, error)
+                    } else {
+                        UpdateState::Failed(error)
+                    };
                     cx.notify();
                 });
             }
