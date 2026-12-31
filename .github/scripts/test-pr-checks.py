@@ -52,7 +52,17 @@ class Checks(unittest.TestCase):
             # file count limit or name interpolation. Weird names stay one path.
             cases = [
                 ("docs/two\nlines.md", "notes", ()),
+                ("README.md", "# CLI guide", ("headless", "studio")),
+                ("docs/cli-and-automation.md", "CLI contract", ("headless", "studio")),
+                ("docs/reference/gphotos-rpc.md", "RPC contract", ("headless",)),
+                ("docs/agent-integration.md", "embedded guide", ("headless",)),
                 ("crates/xtask/src/test.rs", "fn test() {}", ("headless",)),
+                ("crates/weibo2gphotos/tests/it/main.rs", "mod linux_cli;", ("headless", "studio")),
+                ("crates/weibo2gphotos/tests/it/linux_cli.rs", "#[cfg(feature = \"gpui-studio\")]\nfn test() {}", ("headless", "studio")),
+                ("crates/weibo2gphotos/src/cli/dispatch/ipc_control.rs", "#[cfg(all(feature = \"gpui-studio\", target_os = \"linux\"))]\nfn launch() {}", ("headless", "studio", "windows")),
+                ("crates/weibo2gphotos/src/cli/agent_skills.rs", "#[cfg(not(unix))]\nfn export() {}", ("headless", "studio", "windows")),
+                ("crates/weibo2gphotos/src/cli/mcp/tests.rs", "#[cfg(unix)]\nfn socket() {}", ("headless", "studio", "windows")),
+                ("crates/weibo2gphotos/src/cli/platform.rs", "#[cfg(\n    not(unix)\n)]\nfn native() {}", ("headless", "studio", "windows")),
                 ("crates/w2g-db/src/state.rs", "fn test() {}", ("headless", "studio")),
                 ("crates/w2g-studio-core/src/toasts.rs", "fn test() {}", ("headless", "studio")),
                 ("crates/w2g-desktop/src/updates.rs", "fn offer() {}", ("headless", "studio", "windows")),
@@ -66,6 +76,29 @@ class Checks(unittest.TestCase):
                 after = commit()
                 verify(prev, after, expected)
                 prev = after
+
+            # A file-mode change can alter the build/runtime contract even
+            # if no Markdown bytes changed. A symlink replacement also fails wide.
+            (root / "README.md").chmod(0o755)
+            mode = commit()
+            verify(prev, mode, ("headless", "studio", "windows"))
+            (root / "README.md").chmod(0o644)
+            unmode = commit()
+            verify(mode, unmode, ("headless", "studio", "windows"))
+            document = root / "docs/two\nlines.md"
+            document.unlink()
+            document.symlink_to("../README.md")
+            link = commit()
+            verify(unmode, link, ("headless", "studio", "windows"))
+            document.unlink()
+            deleted = commit()
+            verify(link, deleted, ("headless", "studio", "windows"))
+
+            platform = "crates/weibo2gphotos/src/cli/platform.rs"
+            put(platform, "fn native() {}")
+            removed_unix_cfg = commit()
+            verify(deleted, removed_unix_cfg, ("headless", "studio", "windows"))
+            prev = removed_unix_cfg
             conditional = "crates/w2g-studio-core/src/adapter.rs"
             put(conditional, "#[cfg(windows)]\nfn f() {}")
             win = commit()
@@ -81,6 +114,14 @@ class Checks(unittest.TestCase):
                 run = self.invoke("select", repo=tmp, GITHUB_EVENT_NAME="pull_request",
                                   BASE_SHA=base, GITHUB_SHA=head)
                 self.assertNotEqual(run.returncode, 0)
+
+    def test_studio_lane_exercises_the_feature_dependent_cli_integration_target(self):
+        workflow = (GUARD.parents[1] / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        lane = workflow.split("\n  studio:\n", 1)[1].split("\n  windows:\n", 1)[0]
+        self.assertIn(
+            "run: cargo test --locked -p weibo2gphotos --features gpui-studio,gpui-ui-test,studio-demo --test it",
+            {line.strip() for line in lane.splitlines()},
+        )
 
     def test_windows_lane_exercises_feature_only_tests_not_just_a_host_build(self):
         workflow = (GUARD.parents[1] / "workflows" / "ci.yml").read_text(encoding="utf-8")

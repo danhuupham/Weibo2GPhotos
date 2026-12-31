@@ -165,6 +165,8 @@ jobs:
         run: |
           cargo clippy --locked -p w2g-studio-core -p w2g-studio-albums -p w2g-studio-photos -p w2g-studio-settings -p w2g-studio-monitor -p w2g-studio -p weibo2gphotos --all-targets --features gpui-ui-test,studio-demo -- -D warnings
           python3 -I -B .github/scripts/dev-check.py studio --all
+      - name: Exercise CLI integration with Studio enabled
+        run: cargo test --locked -p weibo2gphotos --features gpui-studio,gpui-ui-test,studio-demo --test it
 
   windows:
     name: Windows native checks

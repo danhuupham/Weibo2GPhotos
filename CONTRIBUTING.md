@@ -106,14 +106,16 @@ also requires the [change-selected suites](.github/workflows/ci.yml):
 
 | Change | Additional automatic evidence |
 | --- | --- |
-| Documentation-only Markdown | None |
+| Ordinary documentation-only Markdown | None |
+| Tested/embedded docs (README, CLI guide, RPC limits, agent guide) | Headless tests, plus Studio for CLI contract docs |
 | Rust code, dependencies or build inputs | Headless Linux workspace Clippy and tests |
-| Studio and its runtime dependencies | Linux Studio feature Clippy + synthetic GPUI interaction tests |
+| Studio, CLI and their runtime dependencies | Linux Studio feature Clippy, synthetic GPUI tests and CLI integration with Studio enabled |
 | Windows/native or updater code | Windows workspace tests, DirectML fixture, production-feature host build, isolated updater controls and the Windows GPUI suite when Studio is affected |
 | Shared manifests, unfamiliar paths or CI workflows | All three suites |
 
 The selector compares the exact PR merge tree to its base, including deleted
-and renamed paths. Missing evidence fails the required gate. Runs use hosted
+and renamed paths. Executable, symlink and other file-type/mode changes
+select all suites. Missing evidence fails the required gate. Runs use hosted
 runners with read-only repository permissions; no manual dispatch, package
 build for distribution, or credentials are needed for PR tests. Ordinary main
 pushes do not repeat the selected PR suites. Independent review still applies.
