@@ -10,7 +10,7 @@ fn screen(cx: &mut gpui::VisualTestContext) -> Option<String> {
 #[cfg(debug_assertions)]
 fn click(cx: &mut gpui::VisualTestContext, control: &'static str) {
     cx.run_until_parked();
-    let bounds = cx.debug_bounds(control);
+    let bounds = w2g_studio_photos::test_support::photo_control_bounds(cx, control);
     assert!(bounds.is_some(), "missing control {control}");
     let position = bounds.unwrap_or_default().center();
     cx.simulate_click(position, gpui::Modifiers::none());

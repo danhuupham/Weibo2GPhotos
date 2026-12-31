@@ -12,7 +12,7 @@ mod restart;
 #[cfg(test)]
 mod tests;
 mod transfer;
-pub use restart::PreparedUpdate;
+pub use restart::{PreparedUpdate, offers_in_place_updates};
 #[cfg(windows)]
 pub mod native;
 
@@ -71,6 +71,20 @@ impl Package {
     #[must_use]
     pub fn supports_restart(&self) -> bool {
         self.restart_eligible
+    }
+
+    /// Manual-only offer for synthetic Studio controls; cannot authorize a native handoff.
+    #[cfg(all(feature = "test-support", debug_assertions))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn manual_test_fixture(tag: &str) -> Self {
+        Self {
+            tag: tag.into(),
+            name: LINUX,
+            size: 1,
+            digest: [0; 32],
+            restart_eligible: false,
+        }
     }
 
     fn url(&self) -> String {

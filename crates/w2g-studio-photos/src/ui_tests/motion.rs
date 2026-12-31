@@ -82,22 +82,54 @@ fn decoded_thumbnails_fade_once_without_new_queries_or_idle_frames(cx: &mut Test
 #[gpui::test]
 fn hovering_a_tile_reveals_its_caption_without_reflow(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
-    let (_pane, _, cx) = mount(cx, &home);
+    let (pane, _, cx) = mount(cx, &home);
     tick(cx, 500);
     let card = bounds(cx, "photos-media-1");
     let neighbor = bounds(cx, "photos-media-0");
-    let footer = bounds(cx, "photos-footer");
+    let footer = bounds(cx, "photos-query-tools");
+    cx.simulate_mouse_move(footer.center(), None, gpui::Modifiers::none());
+    tick(cx, 150);
+    assert!(cx.debug_bounds("photos-caption-1").is_none());
+    assert!(cx.debug_bounds("photos-select-1").is_none());
     cx.simulate_mouse_move(card.center(), None, gpui::Modifiers::none());
     tick(cx, 150);
     let caption = bounds(cx, "photos-caption-1");
+    let select = bounds(cx, "photos-select-1");
+    let title = bounds(cx, "photos-caption-title-1");
+    let status = bounds(cx, "photos-caption-status-1");
     assert_eq!(card.intersect(&caption), caption);
-    assert_eq!(bounds(cx, "photos-media-1"), card);
-    assert_eq!(bounds(cx, "photos-media-0"), neighbor);
-    assert_eq!(bounds(cx, "photos-footer"), footer);
+    assert_eq!(card.intersect(&select), select);
+    assert_eq!(select.bottom(), card.bottom());
+    assert_eq!(select.right(), card.right());
+    assert_eq!(caption.size.height, select.size.height);
+    assert!((title.center().y - status.center().y).abs() <= px(1.));
+    assert!(title.right() <= status.left() && status.right() <= select.left());
+    cx.update(|window, app| {
+        let ink = gpui_component::Theme::global(app).background.opacity(0.82);
+        assert!(ink.a > 0.7 && ink.a < 0.9);
+        let center = caption.center().scale(window.scale_factor());
+        assert!(window.painted_quads().iter().any(|quad| {
+            quad.bounds.contains(&center) && quad.background.as_solid() == Some(ink)
+        }));
+    });
+    let key = pane.read_with(cx, |pane, _| photo_key(&pane.page_items()[1]));
+    cx.simulate_mouse_move(select.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("photos-select-1"), Some(select));
+    cx.simulate_click(select.center(), gpui::Modifiers::none());
+    tick(cx, 150);
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.selection.selected.contains_key(&key));
+        assert!(!pane.loupe_is_open());
+    });
     cx.simulate_mouse_move(neighbor.center(), None, gpui::Modifiers::none());
     tick(cx, 150);
     assert!(cx.debug_bounds("photos-caption-1").is_none());
     assert!(cx.debug_bounds("photos-caption-0").is_some());
+    assert_eq!(cx.debug_bounds("photos-select-1"), Some(select));
+    assert_eq!(bounds(cx, "photos-media-1"), card);
+    assert_eq!(bounds(cx, "photos-media-0"), neighbor);
+    assert_eq!(bounds(cx, "photos-query-tools"), footer);
 }
 
 #[gpui::test]
@@ -107,8 +139,12 @@ fn selection_reverses_without_reflow_and_reduced_motion_unmounts_immediately(
     let home = tempfile::tempdir().unwrap();
     let (_pane, _, cx) = mount(cx, &home);
     tick(cx, 500);
-    let geometry =
-        |cx: &mut VisualTestContext| [bounds(cx, "photos-media-0"), bounds(cx, "photos-footer")];
+    let geometry = |cx: &mut VisualTestContext| {
+        [
+            bounds(cx, "photos-media-0"),
+            bounds(cx, "photos-query-tools"),
+        ]
+    };
     let original = geometry(cx);
     assert!(cx.debug_bounds("photos-selection-bar").is_none());
     click_cleanup_control(cx, "photos-select-0").unwrap();
@@ -218,22 +254,40 @@ fn loupe_arrows_redirect_motion_without_moving_the_dialog_or_losing_focus(cx: &m
         "the next preview is ready before Right"
     );
     let details = bounds(cx, LOUPE_DETAILS_SELECTOR);
+    let metadata_key = |cx: &mut VisualTestContext| {
+        pane.read_with(cx, |pane, _| {
+            let key = photo_key(
+                &pane
+                    .loupe
+                    .detail
+                    .as_ref()
+                    .expect("metadata for selected photo")
+                    .item,
+            );
+            assert_eq!(pane.loupe.target.as_ref(), Some(&key));
+            key
+        })
+    };
+    let initial_key = metadata_key(cx);
     cx.simulate_keystrokes("right");
     assert!(
         cx.debug_bounds("photos-loupe-underlay").is_none(),
         "a preloaded image skips the thumbnail fade"
     );
+    assert_ne!(metadata_key(cx), initial_key);
     let next = bounds(cx, LOUPE_IMAGE_SELECTOR);
-    let delta = bounds(cx, LOUPE_DETAILS_SELECTOR).left() - details.left();
-    assert!(px(0.) < delta && delta < next.left() - image.left());
+    assert_eq!(bounds(cx, LOUPE_DETAILS_SELECTOR), details);
+    assert!(next.left() > image.left());
     assert_eq!(bounds(cx, "dialog-0"), dialog);
     assert_eq!(bounds(cx, LOUPE_WELL_SELECTOR), well);
     tick(cx, 30);
     assert!(bounds(cx, LOUPE_IMAGE_SELECTOR).left() < next.left());
+    assert_eq!(bounds(cx, LOUPE_DETAILS_SELECTOR), details);
     cx.simulate_keystrokes("left");
     assert!(bounds(cx, LOUPE_IMAGE_SELECTOR).left() < image.left());
-    assert!(bounds(cx, LOUPE_DETAILS_SELECTOR).left() < details.left());
+    assert_eq!(bounds(cx, LOUPE_DETAILS_SELECTOR), details);
     tick(cx, 220);
+    assert_eq!(metadata_key(cx), initial_key);
     assert_eq!(bounds(cx, "dialog-0"), dialog);
     assert_eq!(bounds(cx, LOUPE_WELL_SELECTOR), well);
     assert_eq!(bounds(cx, LOUPE_IMAGE_SELECTOR), image);

@@ -338,6 +338,9 @@ impl SettingsPane {
         let mut previous = settings.read(cx).selected_index().page_ix;
         subscriptions.push(cx.observe(&settings, move |pane, state, cx| {
             let next = state.read(cx).selected_index().page_ix;
+            if next != previous && Section::ALL.get(next) != Some(&Section::Storage) {
+                pane.updates.cancel_preparation();
+            }
             // Kit notifies after drawing a search-driven selection. Only explicit
             // navigation changes the page before its header has been rendered.
             if next != previous && pane.visible_page.get() != Section::ALL.get(next).copied() {
@@ -402,6 +405,12 @@ impl SettingsPane {
         }
         let mut pane = Self {
             updates: Default::default(),
+            one_click_updates: !runtime.is_demo()
+                && w2g_desktop::updates::offers_in_place_updates(),
+            #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+            update_fixture: None,
+            #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+            manual_check_fixture: None,
             library: Vec::new(),
             devices: Default::default(),
             library_pickers,

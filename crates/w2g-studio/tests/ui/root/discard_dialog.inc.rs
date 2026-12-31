@@ -49,7 +49,7 @@ fn discard_hover_keeps_focused_surface(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(keep, None, gpui::Modifiers::none());
     assert_discard_surface(cx, "keep-editing", |t| t.button_active)
         .expect("discard action painted");
-    assert_discard_surface(cx, "discard", |t| t.button).expect("discard action painted");
+    assert_discard_surface(cx, "discard", |t| t.button_danger).expect("discard action painted");
     cx.simulate_keystrokes("tab");
     // GPUI may clear hover during keyboard traversal. A real mouse
     // move inside the now-unfocused action still shows its hover surface.
@@ -59,9 +59,11 @@ fn discard_hover_keeps_focused_surface(cx: &mut TestAppContext) {
         gpui::Modifiers::none(),
     );
     assert_discard_surface(cx, "keep-editing", |t| t.button_hover).expect("discard action painted");
-    assert_discard_surface(cx, "discard", |t| t.button_active).expect("discard action painted");
+    assert_discard_surface(cx, "discard", |t| t.button_danger_active)
+        .expect("discard action painted");
     cx.simulate_mouse_move(discard, None, gpui::Modifiers::none());
-    assert_discard_surface(cx, "discard", |t| t.button_active).expect("discard action painted");
+    assert_discard_surface(cx, "discard", |t| t.button_danger_active)
+        .expect("discard action painted");
     assert_discard_surface(cx, "keep-editing", |t| t.button).expect("discard action painted");
     cx.simulate_keystrokes("shift-tab");
     cx.simulate_mouse_move(
@@ -69,7 +71,8 @@ fn discard_hover_keeps_focused_surface(cx: &mut TestAppContext) {
         None,
         gpui::Modifiers::none(),
     );
-    assert_discard_surface(cx, "discard", |t| t.button_hover).expect("discard action painted");
+    assert_discard_surface(cx, "discard", |t| t.button_danger_hover)
+        .expect("discard action painted");
     assert_discard_surface(cx, "keep-editing", |t| t.button_active)
         .expect("discard action painted");
     cx.simulate_keystrokes("escape");

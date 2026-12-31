@@ -77,7 +77,6 @@ impl SidebarItem for RailEntry {
         let item = self
             .item
             .icon(icon)
-            .rounded(cx.theme().radius_full())
             .min_h(gpui::rems(row_height))
             .when_else(compact, Styled::px_1, |item| item.px_2p5().gap_x_3());
         let menu = SidebarMenu::new().collapsed(compact).child(item);
@@ -205,7 +204,6 @@ impl StudioRoot {
         Button::new("open-studio-launcher")
             .debug_selector(|| "studio-search".into())
             .secondary()
-            .rounded(cx.theme().radius_full())
             .bg(theme::segmented_track_surface(cx))
             .text_color(theme::muted_on_tint(cx))
             .flex_1()
@@ -307,7 +305,6 @@ impl StudioRoot {
                                     .content(
                                         Button::new("studio-theme")
                                             .ghost()
-                                            .rounded(cx.theme().radius_full())
                                             .occlude()
                                             .accessibility_label(theme_label)
                                             .icon_tooltip(theme_label)
@@ -320,7 +317,6 @@ impl StudioRoot {
                                     .content(
                                         Button::new("refresh-studio")
                                             .ghost()
-                                            .rounded(cx.theme().radius_full())
                                             .occlude()
                                             .track_focus(&self.dashboard.read(cx).refresh_focus)
                                             .accessibility_label(tr("Refresh Studio"))
@@ -369,7 +365,6 @@ impl StudioRoot {
     ) -> gpui::AnyElement {
         let button = Button::new("open-activity")
             .ghost()
-            .rounded(cx.theme().radius_full())
             .occlude()
             .track_focus(&self.activity_button_focus)
             .accessibility_label(tr("Activity"))

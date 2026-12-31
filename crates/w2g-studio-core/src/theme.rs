@@ -294,6 +294,38 @@ pub fn card_hover_surface(cx: &App) -> gpui::Hsla {
     card_surface(cx).blend(cx.theme().foreground.opacity(0.055))
 }
 
+/// Translucent album captions sit over uncontrolled image pixels; use contrasting
+/// opaque ink rather than a theme's potentially muted foreground text.
+#[must_use]
+pub fn photo_caption_colors(theme: &Theme) -> (gpui::Hsla, gpui::Hsla) {
+    (
+        theme.background.opacity(0.82),
+        gpui::rgb(if theme.is_dark() { 0xffffff } else { 0x000000 }).into(),
+    )
+}
+
+/// Categorical photo-status ink shared by the chart, its legend and tooltips.
+/// These are data roles, not control accents: community themes may reuse an
+/// accent or semantic token for several otherwise unrelated statuses.
+#[must_use]
+pub fn photo_status_color(status: &str, theme: &Theme) -> gpui::Hsla {
+    // Keep the same hue family by status across modes; shade the light palette
+    // darker and the dark palette lighter for contrast on their canvases.
+    let (light, dark) = match status {
+        "uploaded" => (0x2563eb, 0x60a5fa),      // blue
+        "pending" => (0xc2410c, 0xfb923c),       // orange
+        "failed" => (0x991b1b, 0xf87171),        // red
+        "duplicate" => (0x6d28d9, 0xa78bfa),     // violet
+        "gif" => (0x166534, 0x4ade80),           // green
+        "no_face" => (0x0e7490, 0x22d3ee),       // cyan
+        "multi_face" => (0xa21caf, 0xf472d0),    // magenta
+        "invalid_ratio" => (0x82710b, 0xfacc15), // gold
+        "trashed" => (0x374151, 0xa1a1aa),       // neutral
+        _ => return theme.muted_foreground,
+    };
+    gpui::rgb(if theme.is_dark() { dark } else { light }).into()
+}
+
 /// Shared visual mark for selected photos and cover candidates, independent of the hit area.
 #[must_use]
 pub fn media_selection_mark(selected: bool, cx: &App) -> Div {

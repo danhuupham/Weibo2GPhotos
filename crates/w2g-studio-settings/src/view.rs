@@ -6,6 +6,8 @@ mod updates;
 mod widgets;
 
 pub(super) use updates::UpdateState;
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+pub(crate) use updates::restart::UpdateFixture;
 
 pub(super) use widgets::{button, feedback, note, pending_line, signin_body, title, warning};
 
@@ -30,6 +32,7 @@ impl SettingsPane {
     /// Retained controls from a previously displayed Settings page must not
     /// authorize any action while a different workspace is active.
     pub fn leave_workspace(&self) {
+        self.updates.cancel_preparation();
         self.visible_page.set(None);
     }
 

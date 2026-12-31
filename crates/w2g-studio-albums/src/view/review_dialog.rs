@@ -282,7 +282,11 @@ impl AlbumsPane {
                             .child(
                                 Button::new(("album-confirm", review_id))
                                     .label(commit_label)
-                                    .when(destructive, ButtonVariants::danger)
+                                    .when_else(
+                                        destructive,
+                                        ButtonVariants::danger,
+                                        ButtonVariants::primary,
+                                    )
                                     .disabled(!active)
                                     .debug_selector(|| "album-confirm".into())
                                     .when(active, |button| {

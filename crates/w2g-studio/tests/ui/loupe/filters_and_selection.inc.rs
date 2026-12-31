@@ -316,6 +316,20 @@ fn check_gallery_selection(
             .debug_bounds("photos-gallery")
             .ok_or("gallery viewport")?;
         let scroll = pane.read_with(cx, |pane, _| pane.gallery_scroll.clone());
+        // Removing the permanent footer gives the gallery more space. When its
+        // first SQL batch fits entirely, prepaint requests the next batch on a
+        // native frame. Drive that callback before exercising a real wheel.
+        for _ in 0..4 {
+            if scroll.max_offset().y > px(0.) {
+                break;
+            }
+            cx.update(|window, app| window.simulate_next_frame(app));
+            cx.run_until_parked();
+        }
+        require(
+            scroll.max_offset().y > px(0.),
+            "gallery fills forward until its results can scroll",
+        )?;
         cx.update(|window, app| {
             let focus = pane.read(app).focus.clone();
             focus.focus(window, app);
@@ -341,12 +355,22 @@ fn check_gallery_selection(
         cx.run_until_parked();
         require(scroll.offset().y == px(0.), "Page Up returns to the top")?;
     }
-    // Both buttons unmount on activation. Keyboard focus must stay on Photos.
+    // Clear unmounts; Reset stays in the same location and becomes inert.
+    // In both cases, keyboard focus must stay on Photos.
     for (selector, status) in [("photos-clear", "uploaded"), ("photos-reset-filters", "")] {
         let button = cx.debug_bounds(selector).ok_or(selector)?;
         cx.simulate_click(button.center(), Modifiers::none());
         cx.run_until_parked();
-        require(cx.debug_bounds(selector).is_none(), "button unmounted")?;
+        if selector == "photos-clear" {
+            require(cx.debug_bounds(selector).is_none(), "Clear unmounted")?;
+        } else {
+            require_equal(&cx.debug_bounds(selector), &Some(button))?;
+            let query = pane.read_with(cx, |pane, _| pane.query_id);
+            cx.simulate_click(button.center(), Modifiers::none());
+            cx.run_until_parked();
+            require_equal(&pane.read_with(cx, |pane, _| pane.query_id), &query)?;
+            require_equal(&cx.debug_bounds(selector), &Some(button))?;
+        }
         let focus = focused(cx);
         pane.read_with(cx, |pane, _| {
             require(pane.selection.selected.is_empty(), "selection cleared")?;

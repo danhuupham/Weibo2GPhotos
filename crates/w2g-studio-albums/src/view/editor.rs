@@ -287,10 +287,10 @@ impl AlbumsPane {
                             }
                         },
                     )
+                    .danger()
+                    .outline()
                     .when(self.can_remove_profile(), |remove| {
-                        remove
-                            .track_focus(&self.remove_focus)
-                            .text_color(cx.theme().danger)
+                        remove.track_focus(&self.remove_focus)
                     })
                     .debug_selector(|| "remove-profile".into()),
                 )

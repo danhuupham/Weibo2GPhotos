@@ -57,7 +57,11 @@ fn check_grid_position(
         assert!(cx.debug_bounds("photos-picker-all").is_none());
     }
     assert!(cx.debug_bounds("photos-selection-actions").is_none());
-    cx.simulate_click(select, gpui::Modifiers::default());
+    // Closing the pickers hides the contextual marker. Re-enter the tile and
+    // require its click target to return to exactly the same position.
+    let revealed = photo_control_bounds(cx, "photos-select-2")?;
+    assert_eq!(revealed.center(), select);
+    cx.simulate_click(revealed.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     assert!(cx.debug_bounds("photos-selection-actions").is_some());
     assert_eq!(cx.debug_bounds("photos-media-0"), Some(before));
@@ -132,10 +136,10 @@ fn studio_photo_grid_preserves_aspects_and_first_row_actions(cx: &mut TestAppCon
         let first = bounds("photos-media-0");
         let middle = bounds("photos-media-1");
         let last = bounds("photos-media-2");
-        let select = bounds("photos-select-2");
         let body = bounds("photos-body");
         let gallery = bounds("photos-gallery");
-        let footer = bounds("photos-footer");
+        let tools = bounds("photos-query-tools");
+        let select = photo_control_bounds(cx, "photos-select-2").unwrap();
         let (actual_viewport, scale) =
             cx.update(|window, _| (window.viewport_size(), window.scale_factor()));
         assert_eq!(actual_viewport, size(px(width), px(height)));
@@ -156,17 +160,17 @@ fn studio_photo_grid_preserves_aspects_and_first_row_actions(cx: &mut TestAppCon
         assert!(first.origin.x < last.origin.x && last.right() <= body.right());
         assert_eq!(last.intersect(&select), select);
         assert_eq!(select.right(), last.right());
-        assert_eq!(select.top(), last.top());
+        assert_eq!(select.bottom(), last.bottom());
         assert!(select.size.width >= px(28.) && select.size.height >= px(28.));
         assert!(
             select.bottom() <= body.bottom() && select.bottom() <= gallery.bottom(),
-            "{width}x{height}, scale {scale}, client {client}, compact {compact}: Select {select:?} is clipped; media {last:?}, gallery {gallery:?}, body {body:?}, footer {footer:?}"
+            "{width}x{height}, scale {scale}, client {client}, compact {compact}: Select {select:?} is clipped; media {last:?}, gallery {gallery:?}, body {body:?}, query tools {tools:?}"
         );
         assert!(
             select.origin.x >= last.origin.x && select.right() <= last.right(),
             "{width}x{height}, scale {scale}: Select {select:?} extends outside its card width {last:?}"
         );
-        assert!(footer.origin.y >= body.bottom());
+        assert!(tools.bottom() <= body.top());
         // Kit's client border is one pixel plus its 20px Linux shadow.
         let frame_bottom = if client {
             if cfg!(target_os = "linux") { 21. } else { 1. }
@@ -177,7 +181,7 @@ fn studio_photo_grid_preserves_aspects_and_first_row_actions(cx: &mut TestAppCon
             .debug_bounds("studio-status-bar")
             .expect("workspace status");
         assert_eq!(status.bottom(), px(height - frame_bottom));
-        assert_eq!(footer.bottom(), status.top() - px(12.));
+        assert_eq!(body.bottom(), status.top() - px(12.));
         check_grid_position(cx, select.center())
             .expect("open and close both filters before selecting a photo");
         pane.update(cx, |pane, cx| {
@@ -293,7 +297,8 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
             assert!(labels.contains(language.translate("Uploaded")));
             assert!(labels.contains("★") && labels.contains("Live"));
             assert!(labels.contains("Mùa thu Hà Nội 微博精选"));
-            let select = visual.debug_bounds("photos-select-0").unwrap();
+            assert!(visual.debug_bounds("photos-select-0").is_none());
+            let select = photo_control_bounds(visual, "photos-select-0").unwrap();
             visual.simulate_click(select.center(), gpui::Modifiers::none());
             visual.run_until_parked();
             assert_eq!(
@@ -345,11 +350,13 @@ fn assert_score_and_failure_fit(cx: &mut VisualTestContext, language: Language, 
     let media = cx.debug_bounds("photos-media-0").unwrap();
     let score = cx.debug_bounds("photos-score-0").unwrap();
     assert_eq!(media.intersect(&score), score);
-    assert!(cx.debug_bounds("photos-select-0").unwrap().bottom() <= score.top());
+    let select = photo_control_bounds(cx, "photos-select-0").unwrap();
+    assert!(!score.intersects(&select));
     let failed = cx.debug_bounds("photos-failed-1").unwrap();
     let tile = cx.debug_bounds("photos-media-1").unwrap();
     assert_eq!(tile.intersect(&failed), failed);
-    assert!(failed.right() <= cx.debug_bounds("photos-select-1").unwrap().left());
+    let select = photo_control_bounds(cx, "photos-select-1").unwrap();
+    assert!(!failed.intersects(&select));
     assert!(cx.debug_bounds("photos-failed-2").is_none());
     assert_score_text_fits(cx, score, "100.0");
 }
@@ -436,12 +443,12 @@ fn masonry_scroll_viewport_and_selection_bar_do_not_displace_each_other(cx: &mut
         let gallery = cx.debug_bounds("photos-gallery").expect("photos gallery");
         assert_eq!(body, gallery, "the gallery is the single scroll viewport");
         let first = cx.debug_bounds("photos-media-0").unwrap();
-        let select = cx.debug_bounds("photos-select-0").unwrap();
+        let select = photo_control_bounds(cx, "photos-select-0").unwrap();
         assert_eq!(select.intersect(&gallery), select);
         click_cleanup_control(cx, "photos-select-0").unwrap();
         settle_gallery_layout(cx);
         let actions = cx.debug_bounds("photos-selection-actions").unwrap();
-        assert!(gallery.bottom() <= actions.top());
+        assert_eq!(gallery.intersect(&actions), actions);
         assert_eq!(cx.debug_bounds("photos-gallery"), Some(gallery));
         assert_eq!(cx.debug_bounds("photos-media-0"), Some(first));
         pane.read_with(cx, |pane, _| {
@@ -462,7 +469,7 @@ fn masonry_scroll_viewport_and_selection_bar_do_not_displace_each_other(cx: &mut
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn selection_keeps_summary_and_retry_on_one_fixed_row(cx: &mut TestAppContext) {
+fn selection_floats_without_displacing_query_tools_or_photos(cx: &mut TestAppContext) {
     let _locale = locale::lock_component_locale_for_test();
     let temp = tempfile::tempdir().unwrap();
     let db_path = temp.path().join("empty.sqlite3");
@@ -515,9 +522,29 @@ fn selection_keeps_summary_and_retry_on_one_fixed_row(cx: &mut TestAppContext) {
         });
         settle_gallery_layout(cx);
         let tile = cx.debug_bounds("photos-media-0").unwrap();
-        let footer = cx.debug_bounds("photos-footer").unwrap();
-        click_cleanup_control(cx, "photos-select-0").unwrap();
+        assert!(cx.debug_bounds("photos-footer").is_none());
+        let tools = cx.debug_bounds("photos-query-tools").unwrap();
+        let viewport = cx.debug_bounds("photos-body").unwrap();
+        let marker = photo_control_bounds(cx, "photos-select-0").unwrap();
+        if viewport.intersect(&marker) == marker {
+            cx.simulate_click(marker.center(), gpui::Modifiers::none());
+        } else {
+            // At the smallest viewport the portrait extends below the visible
+            // wall. Ctrl-click selects the actual visible photo without scrolling
+            // to its lower-right circle, preserving the view under test.
+            assert_eq!(width, 640.);
+            let visible = viewport.intersect(&tile);
+            assert!(visible.size.height > px(0.));
+            cx.simulate_click(
+                visible.center(),
+                gpui::Modifiers {
+                    control: true,
+                    ..gpui::Modifiers::none()
+                },
+            );
+        }
         settle_gallery_layout(cx);
+        assert!(!pane.read_with(cx, |pane, _| pane.loupe_is_open()));
         let [body, strip, summary, retry, status] = [
             "photos-body",
             "photos-selection-bar",
@@ -525,14 +552,25 @@ fn selection_keeps_summary_and_retry_on_one_fixed_row(cx: &mut TestAppContext) {
             "photos-retry",
             "studio-status-bar",
         ]
-        .map(|id| cx.debug_bounds(id).unwrap());
-        assert_eq!(cx.debug_bounds("photos-footer"), Some(footer));
+        .map(|id| {
+            cx.debug_bounds(id)
+                .unwrap_or_else(|| panic!("{width}x{height}: missing {id}"))
+        });
+        assert_eq!(cx.debug_bounds("photos-query-tools"), Some(tools));
+        assert_eq!(cx.debug_bounds("photos-body"), Some(viewport));
         assert_eq!(cx.debug_bounds("photos-media-0"), Some(tile));
-        assert!(body.bottom() <= strip.top() && footer.bottom() < status.top());
-        assert!(strip.right() <= summary.left() && summary.right() <= retry.left());
-        for control in [strip, summary, retry] {
-            assert_eq!(footer.intersect(&control), control, "{width}×{height}");
+        assert_eq!(body.intersect(&strip), strip);
+        assert!(tools.bottom() <= body.top() && strip.bottom() < status.top());
+        assert!(summary.right() <= retry.left());
+        for control in [summary, retry] {
+            assert_eq!(tools.intersect(&control), control, "{width}×{height}");
         }
+        let clear = cx.debug_bounds("photos-clear").unwrap();
+        assert!(
+            clear.size.width > clear.size.height * 1.5,
+            "{width}×{height}: {clear:?}"
+        );
+        assert_eq!(strip.intersect(&clear), clear);
         let actions = cx.debug_bounds("photos-selection-actions").unwrap();
         assert_eq!(strip.intersect(&actions), actions);
         pane.read_with(cx, |pane, _| {
@@ -555,11 +593,33 @@ fn selection_keeps_summary_and_retry_on_one_fixed_row(cx: &mut TestAppContext) {
         let mixed = cx.debug_bounds("photos-selection-bar").unwrap();
         let retry = cx.debug_bounds("photos-retry").unwrap();
         assert_eq!(cx.debug_bounds("photos-media-0"), Some(tile));
-        assert_eq!(cx.debug_bounds("photos-footer"), Some(footer));
-        assert!(
-            mixed.right() <= retry.left() && retry.right() <= footer.right(),
-            "{width}×{height}: {mixed:?}, {retry:?}, {footer:?}"
-        );
+        assert_eq!(cx.debug_bounds("photos-query-tools"), Some(tools));
+        assert_eq!(cx.debug_bounds("photos-body"), Some(viewport));
+        assert_eq!(body.intersect(&mixed), mixed);
+        assert!(retry.bottom() <= mixed.top());
+        if width == 640. {
+            pane.update(cx, |pane, cx| {
+                add_fixture_overflow(pane);
+                let page = pane.page.as_mut().unwrap();
+                page.total = i64::try_from(page.items.len()).unwrap();
+                cx.notify();
+            });
+            settle_gallery_layout(cx);
+            pane.update(cx, |pane, cx| {
+                let h = pane.gallery_scroll.bounds().size.height;
+                assert!(pane.gallery_scroll.max_offset().y >= h * 0.5);
+                pane.gallery_scroll
+                    .set_offset(gpui::point(px(0.), -(h * 0.6)));
+                cx.notify();
+            });
+            settle_gallery_layout(cx);
+            let back = cx.debug_bounds("photos-back-to-top").unwrap();
+            let strip = cx.debug_bounds("photos-selection-bar").unwrap();
+            assert_eq!(back.size, size(px(44.), px(44.)));
+            assert_eq!(body.intersect(&back), back);
+            assert_eq!(body.intersect(&strip), strip);
+            assert!(strip.right() + px(4.) <= back.left() || strip.bottom() + px(4.) <= back.top());
+        }
         click_cleanup_control(cx, "photos-clear").unwrap();
         settle_gallery_layout(cx);
         assert!(cx.debug_bounds("photos-selection-bar").is_none());
@@ -590,7 +650,7 @@ fn check_compact_selection_stays_put(
     for selector in ["photos-select-0", "photos-select-1"] {
         assert_eq!(scroll.offset().y, px(0.));
         let extent = scroll.max_offset().y;
-        let before = cx.debug_bounds(selector).unwrap();
+        let before = photo_control_bounds(cx, selector).unwrap();
         click_cleanup_control(cx, selector).expect("select a visible photo");
         settle_gallery_layout(cx);
         assert_eq!(scroll.max_offset().y, extent);
@@ -647,7 +707,7 @@ fn check_photo_notice(cx: &mut VisualTestContext, pane: &Entity<PhotosPane>, fix
     crate::advance_motion(cx, 450);
     let notice = cx.debug_bounds("studio-notice-photos").unwrap();
     assert!(notice.size.height > px(80.));
-    assert!(notice.bottom() < cx.debug_bounds("photos-footer").unwrap().top());
+    assert!(notice.bottom() < cx.debug_bounds("studio-status-bar").unwrap().top());
     assert_eq!(
         geometry(cx),
         before,
@@ -749,7 +809,7 @@ fn check_photo_scroll_with_notice(
     assert!(populated.is_ok(), "{populated:?}");
     cx.run_until_parked();
     let notice = cx.debug_bounds("studio-notice-photos");
-    let footer = cx.debug_bounds("photos-footer");
+    let footer = cx.debug_bounds("studio-status-bar");
     assert!(
         notice
             .zip(footer)

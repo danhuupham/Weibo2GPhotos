@@ -530,12 +530,15 @@ fn launcher_and_active_workspace_fit_both_rails_at_large_text(cx: &mut TestAppCo
             let quads = window.painted_quads();
             for bounds in [row, search] {
                 let bounds = bounds.scale(scale);
-                let diameter = bounds.size.width.0.min(bounds.size.height.0);
+                let radius = app.theme().radius.scale(scale).0;
                 assert!(
                     quads.iter().any(|quad| {
-                        quad.bounds == bounds && quad.corner_radii.top_left.0 * 2. >= diameter
+                        quad.bounds == bounds
+                            && !quad.content_mask.bounds.is_empty()
+                            && (quad.corner_radii.top_left.0 - radius).abs() < 0.5
+                            && (quad.corner_radii.top_right.0 - radius).abs() < 0.5
                     }),
-                    "missing pill at {bounds:?}"
+                    "missing theme-rounded surface at {bounds:?}"
                 );
             }
             assert!(quads.iter().any(|quad| {

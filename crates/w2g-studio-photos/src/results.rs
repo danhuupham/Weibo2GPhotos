@@ -35,6 +35,16 @@ impl PhotosPane {
             },
         )];
         let pickers = PhotoPickers::new(window, cx, &mut subscriptions);
+        subscriptions.push(cx.observe_window_activation(window, |pane, window, cx| {
+            if !window.is_window_active() && pane.marquee.cancel() {
+                cx.notify();
+            }
+        }));
+        subscriptions.push(cx.observe_window_bounds(window, |pane, _, cx| {
+            if pane.marquee.cancel() {
+                cx.notify();
+            }
+        }));
         let data = Arc::new(DashboardState::new(
             runtime.db_path().to_path_buf(),
             cdn_fetcher(&runtime),
@@ -66,6 +76,7 @@ impl PhotosPane {
             page_epoch: 0,
             loaded_filters: None,
             hovered_photo: None,
+            hovered_select: None,
             visible_columns: 0,
             prefetched_query: None,
             albums: Vec::new(),
@@ -87,6 +98,7 @@ impl PhotosPane {
             focus: cx.focus_handle(),
             loupe_focus: cx.focus_handle(),
             gallery_scroll: ScrollHandle::new(),
+            marquee: Default::default(),
             cleanup_dialog: None,
             layout: Default::default(),
             viewport_anchor: None,
@@ -149,6 +161,7 @@ impl PhotosPane {
     }
 
     fn reset_scroll(&mut self) {
+        self.marquee.cancel();
         self.viewport_anchor = None;
         self.gallery_scroll.set_offset(gpui::Point::default());
     }
@@ -206,6 +219,7 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.marquee.cancel();
         self.search_id = self.search_id.wrapping_add(1);
         let id = self.search_id;
         let text = field.read(cx).value().trim().to_owned();
@@ -258,6 +272,7 @@ impl PhotosPane {
     ) {
         // A resize can supersede the first page query before it returns. Carry
         // unresolved choices into its replacement; a successful empty list is ready.
+        self.marquee.cancel();
         let refresh_choices = refresh_choices || self.picker_choices != PickerChoices::Ready;
         if refresh_choices {
             self.picker_choices = PickerChoices::Loading;
@@ -338,6 +353,7 @@ impl PhotosPane {
                                 this.page_epoch = this.page_epoch.wrapping_add(1);
                             }
                             this.hovered_photo = None;
+                            this.hovered_select = None;
                         }
                         // Reuse masonry columns when an unchanged refresh re-reads the
                         // retained window, including its history-dependent prepend layout.
@@ -368,6 +384,7 @@ impl PhotosPane {
                         this.page = None;
                         this.loaded_filters = None;
                         this.hovered_photo = None;
+                        this.hovered_select = None;
                         this.error = Some(error);
                     }
                 }
@@ -460,6 +477,7 @@ impl PhotosPane {
     }
 
     pub fn invalidate_workspace_actions(&mut self, cx: &mut Context<'_, Self>) {
+        self.marquee.cancel();
         self.workspace_generation = self.workspace_generation.wrapping_add(1);
         cx.notify();
     }
@@ -472,6 +490,7 @@ impl PhotosPane {
         }
         self.workspace_active = false;
         self.hovered_photo = None;
+        self.hovered_select = None;
         self.invalidate_workspace_actions(cx);
         self.dismiss_cleanup(window, cx);
         self.dismiss_loupe(window, cx);

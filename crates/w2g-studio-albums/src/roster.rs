@@ -240,7 +240,7 @@ impl ListDelegate for AlbumRoster {
                 .h(height)
                 .w_full()
                 .min_w_0()
-                .rounded(cx.theme().radius_full())
+                .rounded(cx.theme().radius)
                 .p_0()
                 // With no check icon, confirmed only suppresses Kit's instant hover fill.
                 // Kit still owns keyboard highlighting and the actual selected index.
@@ -262,8 +262,6 @@ impl ListDelegate for AlbumRoster {
                         .flex_1()
                         .items_center()
                         .min_w_0()
-                        .gap_2()
-                        .child(crate::view::roster_monogram(&entry.name, active, cx))
                         .child(
                             div()
                                 .flex_1()
@@ -272,6 +270,9 @@ impl ListDelegate for AlbumRoster {
                                 .flex_col()
                                 .child(
                                     div()
+                                        .debug_selector(move || {
+                                            format!("album-roster-title-{index}")
+                                        })
                                         .w_full()
                                         .truncate()
                                         .font_weight(if active {
@@ -283,6 +284,9 @@ impl ListDelegate for AlbumRoster {
                                 )
                                 .child(
                                     div()
+                                        .debug_selector(move || {
+                                            format!("album-roster-detail-{index}")
+                                        })
                                         .flex()
                                         .items_center()
                                         .gap_1()
@@ -295,13 +299,18 @@ impl ListDelegate for AlbumRoster {
                                         })
                                         .when_some(entry.cover_needs, |line, needs_cover| {
                                             line.child(
-                                                div().size_1p5().flex_none().rounded_full().bg(
-                                                    if needs_cover {
+                                                div()
+                                                    .debug_selector(move || {
+                                                        format!("album-roster-status-{index}")
+                                                    })
+                                                    .size_1p5()
+                                                    .flex_none()
+                                                    .rounded_full()
+                                                    .bg(if needs_cover {
                                                         cx.theme().warning
                                                     } else {
                                                         cx.theme().success
-                                                    },
-                                                ),
+                                                    }),
                                             )
                                         })
                                         .child(div().min_w_0().truncate().child(entry.detail)),
@@ -315,7 +324,7 @@ impl ListDelegate for AlbumRoster {
                                 .h(height)
                                 .px_2()
                                 .when(active, |row| {
-                                    row.rounded(cx.theme().radius_full())
+                                    row.rounded(cx.theme().radius)
                                         .bg(cx.theme().sidebar_accent)
                                         .text_color(cx.theme().sidebar_accent_foreground)
                                 })

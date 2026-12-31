@@ -6,7 +6,6 @@ pub(super) mod review_dialog;
 mod roster;
 
 pub(super) use controls::{album_notice_label, album_read_status, button, segments, source_count};
-pub(super) use roster::roster_monogram;
 
 use crate::AlbumsPane;
 use crate::state::Stage;

@@ -110,6 +110,11 @@ impl Selection {
         self.anchor = Some(target.clone());
     }
 
+    pub(super) fn finish_marquee(&mut self, anchor: Option<PhotoKey>) {
+        self.revision = self.revision.wrapping_add(1);
+        self.anchor = anchor;
+    }
+
     pub(super) fn update_statuses(&mut self, photos: &[PhotoItem]) {
         for photo in photos {
             if let Some(status) = self.selected.get_mut(&photo_key(photo))

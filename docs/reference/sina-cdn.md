@@ -36,14 +36,26 @@ https://wx1.sinaimg.cn/<size>/<pid><ext>
 | Prefix | Shape | Use |
 | :--- | :--- | :--- |
 | `thumb300` | 300 × 300 square | **Albums** cover tiles |
-| `orj360` | Proportional | **Photos** gallery fallback if the sharper rendition cannot be loaded |
+| `orj360` | Can be cropped | Last fallback in the **Photos** gallery, never a full-frame Loupe preview |
+| `mw690` | Proportional | Smaller full-frame fallback for **Photos** and **Photo Loupe** |
 | `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`), **Photos** gallery and **Photo Loupe** still preview |
 | `large` | Untouched original | Download, fallback screening (`large_url`), `pic_ids` expansion fallback and explicitly opened GIF animation |
 
-[Photos gallery previews](../design/studio-photo-wall.md) fit full portraits and
-normal landscapes, cropping ultra-wide photos only in the gallery.
+[Photos gallery previews](../design/studio-photo-wall.md) center-crop extreme
+panoramas only in the gallery. Portrait previews are fitted without further
+cropping; the Loupe retains the full frame.
 Gallery decoding limits retained pixels; GIF animation has separate limits and
 is requested only for the opened photo with motion enabled.
+
+Older short JPEG identifiers may have used extensionless Sina URLs. If every
+shard for the first canonical Studio rendition reports HTTP 404 or 410, a
+recognized old identifier gets one proportional `ss1.sinaimg.cn/bmiddle/<pid>&690`
+preview attempt. No legacy attempt is made after a failed connection, denied
+access, throttling or a service failure. The same preview byte and decoding
+limits apply, and there is no original-image fallback. The photo ID and stored
+extension stay unchanged. The original source host is not retained in the
+database, so recovery is best effort and cannot guarantee obsolete or deleted
+media are still available.
 
 ### Other incoming prefixes
 
@@ -74,6 +86,6 @@ center-crops, and resizes any decoded image to a square JPEG.
 
 | Setting | Value | Defined in | What it sets |
 | :--- | :--- | :--- | :--- |
-| `ThumbSize::dir` | `small` → `thumb300`, `grid` → `orj360`, `preview` → `mw1024` | [`sina_cdn.rs`](../../crates/w2g-core/src/net/sina_cdn.rs) | Studio thumbnail resolver in [`thumbnails.rs`](../../crates/w2g-studio-core/src/thumbnails.rs) and [`dashboard_cache.rs`](../../crates/w2g-desktop/src/dashboard_cache.rs). |
+| `ThumbSize::dir` | `small` → `thumb300`, `grid` → `orj360`, `medium` → `mw690`, `preview` → `mw1024` | [`sina_cdn.rs`](../../crates/w2g-core/src/net/sina_cdn.rs) | Studio thumbnail resolver in [`thumbnails.rs`](../../crates/w2g-studio-core/src/thumbnails.rs) and [`dashboard_cache.rs`](../../crates/w2g-desktop/src/dashboard_cache.rs). |
 | `preview_url` | `mw1024` | [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs) | In-memory preview URL on `Candidate` ([`models.rs`](../../crates/w2g-sync/src/models.rs)). |
 | `large_url` | `large` | [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs) | Downloaded original URL on `Candidate` ([`models.rs`](../../crates/w2g-sync/src/models.rs)), with `pic_ids` fallback in [`parser.rs`](../../crates/w2g-weibo/src/parser.rs). |

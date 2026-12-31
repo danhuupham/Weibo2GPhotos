@@ -16,6 +16,8 @@ impl CdnFetcher for Posters {
         assert!(url.contains("/mw1024/"));
         let (w, h) = if url.ends_with("/stage-scroll.png") {
             (80, 1280)
+        } else if url.ends_with("/stage-portrait.png") {
+            (320, 480)
         } else if url.ends_with("/stage-panorama.png")
             || url.ends_with("/stage-panorama-legacy.png")
         {
@@ -41,14 +43,20 @@ impl CdnFetcher for Posters {
 
 // Scene capture works without a display or hardware GPU on all existing Studio UI test runners.
 #[derive(Clone, Default)]
-struct SubmittedImages(Rc<RefCell<Vec<gpui::PolychromeSprite>>>);
+struct SubmittedImages {
+    sprites: Rc<RefCell<Vec<gpui::PolychromeSprite>>>,
+    quads: Rc<RefCell<Vec<gpui::Quad>>>,
+}
 
 impl PlatformHeadlessRenderer for SubmittedImages {
     fn sprite_atlas(&self) -> Arc<dyn gpui::PlatformAtlas> {
         Arc::new(gpui::HeadlessAtlas::default())
     }
     fn render_scene(&mut self, scene: &Scene, _: Size<DevicePixels>) -> gpui::Result<()> {
-        self.0.borrow_mut().clone_from(&scene.polychrome_sprites);
+        self.sprites
+            .borrow_mut()
+            .clone_from(&scene.polychrome_sprites);
+        self.quads.borrow_mut().clone_from(&scene.quads);
         Ok(())
     }
     fn render_scene_to_image(
@@ -65,7 +73,13 @@ fn render_fixture(cx: &mut HeadlessAppContext, painted: &SubmittedImages) {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("state.sqlite3");
     let db = w2g_db::SyncDatabase::open(&path).unwrap();
-    let photos = ["stage-scroll", "stage-panorama", "stage-panorama-legacy"].map(|pid| {
+    let photos = [
+        "stage-scroll",
+        "stage-panorama",
+        "stage-panorama-legacy",
+        "stage-portrait",
+    ]
+    .map(|pid| {
         let mut p = PhotoRecord::new(pid, "concert", PhotoStatus::Uploaded);
         p.ext = ".png".into();
         p.filename = Some(format!("{pid}.png"));
@@ -74,6 +88,9 @@ fn render_fixture(cx: &mut HeadlessAppContext, painted: &SubmittedImages) {
             p.width = Some(80);
             p.height = Some(1280);
             p.face_box_norm = Some((0.4, 0.85, 0.2, 0.1));
+        } else if pid == "stage-portrait" {
+            p.width = Some(320);
+            p.height = Some(480);
         } else if pid == "stage-panorama" {
             p.width = Some(1280);
             p.height = Some(80);
@@ -115,6 +132,7 @@ fn render_fixture(cx: &mut HeadlessAppContext, painted: &SubmittedImages) {
         studio.update(app, |studio, cx| {
             let mut style = Style::current(cx);
             style.reduce_motion = true;
+            style.color_scheme = theme::Preference::Dark;
             studio.change_style(style, window, cx);
             studio.navigate(StudioRoute::Workspace(Workspace::Photos), window, cx);
         });
@@ -122,16 +140,63 @@ fn render_fixture(cx: &mut HeadlessAppContext, painted: &SubmittedImages) {
     .unwrap();
     settle(cx, window.into());
     {
-        let sprites = painted.0.borrow();
+        let (background, scale) = cx
+            .update_window(window.into(), |_, win, app| {
+                (
+                    gpui_component::Theme::global(app).background,
+                    win.scale_factor(),
+                )
+            })
+            .unwrap();
+        let sprites = painted.sprites.borrow();
         let portrait = sprites
             .iter()
-            .find(|s| (s.tile.bounds.size.width.0, s.tile.bounds.size.height.0) == (64, 1024))
-            .expect("the tall image retains the full decoded atlas texture");
+            .find(|s| {
+                let tile = s.tile.bounds;
+                (tile.size.width.0, tile.size.height.0) == (64, 1024)
+                    && tile.origin.x.0 == 0
+                    && tile.origin.y.0 == 0
+            })
+            .expect("the tall portrait submits the full 64×1024 rendition");
         assert_eq!(
             portrait.bounds.intersect(&portrait.content_mask.bounds),
             portrait.bounds
         );
-        assert!((portrait.bounds.size.width.0 - portrait.bounds.size.height.0 / 16.).abs() <= 2.);
+        assert!((portrait.bounds.size.height.0 - portrait.bounds.size.width.0 * 16.).abs() <= 17.);
+        // The narrow, fully contained portrait has unavoidable side space.
+        // At its left, the actual painted surround is the gallery canvas,
+        // not a contrasting black well or a duplicate blurred image.
+        let side = gpui::point(
+            portrait.bounds.left() - px(4.).scale(scale),
+            portrait.bounds.center().y,
+        );
+        assert!(portrait.content_mask.bounds.contains(&side));
+        let quads = painted.quads.borrow();
+        let surround = quads
+            .iter()
+            .filter(|quad| {
+                quad.bounds.contains(&side)
+                    && quad.content_mask.bounds.contains(&side)
+                    && !quad.background.is_transparent()
+            })
+            .max_by_key(|quad| quad.order)
+            .expect("painted canvas behind tall image");
+        assert_eq!(surround.background.as_solid(), Some(background));
+        let ordinary = sprites
+            .iter()
+            .find(|s| {
+                (s.tile.bounds.size.width.0, s.tile.bounds.size.height.0) == (320, 480)
+                    && s.tile.bounds.origin.x.0 == 0
+                    && s.tile.bounds.origin.y.0 == 0
+            })
+            .expect("ordinary portrait submits the full rendition");
+        assert_eq!(
+            ordinary.bounds.intersect(&ordinary.content_mask.bounds),
+            ordinary.bounds
+        );
+        assert!(
+            (ordinary.bounds.size.width.0 - ordinary.bounds.size.height.0 * 2. / 3.).abs() <= 2.
+        );
         // Known panoramas have a 2:1 tile, missing dimensions produce a square.
         // GPUI Cover paints a centered subregion of the full 1024×64 atlas texture.
         for expected_width in [128_i32, 64] {
@@ -154,26 +219,30 @@ fn render_fixture(cx: &mut HeadlessAppContext, painted: &SubmittedImages) {
         }
     }
 
-    // Open the same wide photo in the real Studio inspector. The higher-resolution
-    // still preview must fit both ends, independently of the gallery crop.
-    cx.update_window(window.into(), |_, win, app| {
-        let pane = studio.read(app).photos.clone().unwrap();
-        pane.update(app, |pane, cx| {
-            pane.open_photo("100".into(), "stage-panorama".into(), win, cx);
-        });
-    })
-    .unwrap();
-    settle(cx, window.into());
-    let sprites = painted.0.borrow();
-    let panorama = sprites
-        .iter()
-        .find(|s| (s.tile.bounds.size.width.0, s.tile.bounds.size.height.0) == (1280, 80))
-        .expect("the loupe submits the entire panorama preview");
-    assert_eq!(
-        panorama.bounds.intersect(&panorama.content_mask.bounds),
-        panorama.bounds
-    );
-    assert!((panorama.bounds.size.width.0 - panorama.bounds.size.height.0 * 16.).abs() <= 17.);
+    // The inspector must show both ends of each original, not the cropped tile.
+    for (pid, full_size) in [("stage-scroll", (80, 1280)), ("stage-panorama", (1280, 80))] {
+        cx.update_window(window.into(), |_, win, app| {
+            let pane = studio.read(app).photos.clone().unwrap();
+            pane.update(app, |pane, cx| {
+                pane.open_photo("100".into(), pid.into(), win, cx);
+            });
+        })
+        .unwrap();
+        settle(cx, window.into());
+        let sprites = painted.sprites.borrow();
+        let photo = sprites
+            .iter()
+            .find(|s| (s.tile.bounds.size.width.0, s.tile.bounds.size.height.0) == full_size)
+            .expect("the loupe submits the entire full-size preview");
+        assert_eq!(
+            photo.bounds.intersect(&photo.content_mask.bounds),
+            photo.bounds
+        );
+        let aspect = full_size.0 as f32 / full_size.1 as f32;
+        assert!(
+            (photo.bounds.size.width.0 - photo.bounds.size.height.0 * aspect).abs() <= 1. + aspect
+        );
+    }
 }
 
 fn settle(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle) {
@@ -191,7 +260,7 @@ fn settle(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle) {
 }
 
 #[test]
-fn photos_paints_full_portraits_centered_panorama_crops_and_full_loupe_previews() {
+fn photos_paints_full_portraits_centered_panoramas_and_full_loupe_previews() {
     let painted = SubmittedImages::default();
     let mut cx = HeadlessAppContext::with_platform(
         Arc::new(gpui::NoopTextSystem),

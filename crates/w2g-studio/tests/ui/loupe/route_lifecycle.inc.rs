@@ -298,6 +298,11 @@ fn shell_overlay_blocks_stale_rendered_photo_actions(cx: &mut TestAppContext) {
     // A freshly rendered tile remains actionable after both transitions.
     let key = pane.read_with(cx, |pane, _| photo_key(&pane.page_items()[0]));
     open_first_tile(cx).unwrap();
+    pane.read_with(cx, |pane, _| {
+        assert!(!pane.loupe_is_open());
+        assert!(!pane.selection.selected.contains_key(&key));
+    });
+    activate_focused_control(cx).unwrap();
     assert!(pane.read_with(cx, |pane, _| pane.loupe.target.as_ref() == Some(&key)));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
@@ -322,8 +327,17 @@ fn departed_photos_tile_release_does_not_open_a_loupe(cx: &mut TestAppContext) {
 
     cx.simulate_keystrokes("alt-2");
     cx.run_until_parked();
+    assert_eq!(
+        pane.read_with(cx, |pane, _| pane.selection.selected.len()),
+        targets.len()
+    );
     let key = pane.read_with(cx, |pane, _| photo_key(&pane.page_items()[0]));
     open_first_tile(cx).unwrap();
+    pane.read_with(cx, |pane, _| {
+        assert!(!pane.loupe_is_open());
+        assert!(!pane.selection.selected.contains_key(&key));
+    });
+    activate_focused_control(cx).unwrap();
     pane.read_with(cx, |pane, _| {
         assert_eq!(pane.loupe.target.as_ref(), Some(&key));
     });
@@ -394,6 +408,11 @@ fn photos_reentry_invalidates_previous_frame_clicks(cx: &mut TestAppContext) {
     assert_eq!(cx.debug_bounds("photos-loupe-close"), None);
     let key = pane.read_with(cx, |pane, _| photo_key(&pane.page_items()[0]));
     open_first_tile(cx).unwrap();
+    pane.read_with(cx, |pane, _| {
+        assert!(!pane.loupe_is_open());
+        assert!(!pane.selection.selected.contains_key(&key));
+    });
+    activate_focused_control(cx).unwrap();
     pane.read_with(cx, |pane, _| {
         assert_eq!(pane.loupe.target.as_ref(), Some(&key));
     });

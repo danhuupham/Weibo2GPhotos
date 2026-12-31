@@ -195,7 +195,8 @@ def page_summary(names):
     for name in names:
         if match := re.fullmatch(r"([0-9,]+) photos? · Page ([0-9,]+) of ([0-9,]+)", name):
             summaries.append(tuple(int(n.replace(",", "")) for n in match.groups()))
-        elif match := re.fullmatch(r"Total photos: ([0-9,]+)", name):
+        # Compare the current filter-bar count with builds using the earlier footer label.
+        elif match := re.fullmatch(r"(?:Results|Total photos): ([0-9,]+)", name):
             summaries.append((int(match[1].replace(",", "")), None, None))
     return summaries[0] if len(summaries) == 1 else None
 

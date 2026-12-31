@@ -99,6 +99,8 @@ fn workspace_motion_keeps_chrome_stable_across_presets_and_languages(cx: &mut Te
                 let shell = geometry(cx);
                 let start = cue_alpha(cx);
                 assert!(start > 0.5, "new destination actually painted: {start}");
+                assert_active_rail_highlight(cx, "kbd:4");
+                assert_search_shape(cx);
                 let first_width = cx.debug_bounds("workspace-nav-cue").unwrap().size.width;
                 let pane = cx.debug_bounds("studio-active-pane").unwrap();
                 advance_motion(cx, 90);
@@ -160,17 +162,51 @@ fn workspace_motion_keeps_chrome_stable_across_presets_and_languages(cx: &mut Te
     }
 }
 
-fn assert_active_rail_pill(cx: &mut gpui::VisualTestContext, shortcut: &'static str) {
+fn assert_active_rail_highlight(cx: &mut gpui::VisualTestContext, shortcut: &'static str) {
     let row = cx.debug_bounds(shortcut).expect("workspace shortcut");
     cx.update(|window, app| {
         let point = row.center().scale(window.scale_factor());
+        let radius = app.theme().radius.scale(window.scale_factor()).0;
+        let quads = window.painted_quads();
+        let active = |quad: &&gpui::Quad| {
+            quad.background.as_solid() == Some(app.theme().sidebar_accent)
+                && quad.bounds.contains(&point)
+        };
+        assert!(
+            quads
+                .iter()
+                .filter(active)
+                .any(|quad| quad.content_mask.bounds.contains(&point)),
+            "missing active highlight for {shortcut}"
+        );
+        // Rounded fills have separate rectangular interior and rounded edge quads.
+        assert!(
+            quads.iter().filter(active).any(|quad| {
+                !quad.content_mask.bounds.is_empty()
+                    && (quad.corner_radii.top_left.0 - radius).abs() < 0.5
+                    && (quad.corner_radii.top_right.0 - radius).abs() < 0.5
+                    && (quad.corner_radii.bottom_left.0 - radius).abs() < 0.5
+                    && (quad.corner_radii.bottom_right.0 - radius).abs() < 0.5
+            }),
+            "missing theme-shaped active highlight for {shortcut}"
+        );
+    });
+}
+
+fn assert_search_shape(cx: &mut gpui::VisualTestContext) {
+    let bounds = cx.debug_bounds("studio-search").expect("quick launcher");
+    cx.update(|window, app| {
+        let scale = window.scale_factor();
+        let bounds = bounds.scale(scale);
+        let radius = app.theme().radius.scale(scale).0;
         assert!(
             window.painted_quads().iter().any(|quad| {
-                quad.background.as_solid() == Some(app.theme().sidebar_accent)
-                    && quad.bounds.contains(&point)
-                    && quad.content_mask.bounds.contains(&point)
+                quad.bounds == bounds
+                    && quad.background.as_solid() == Some(theme::segmented_track_surface(app))
+                    && (quad.corner_radii.top_left.0 - radius).abs() < 0.5
+                    && (quad.corner_radii.bottom_right.0 - radius).abs() < 0.5
             }),
-            "missing active pill for {shortcut}"
+            "quick launcher should use the theme's standard corner radius"
         );
     });
 }
@@ -199,9 +235,9 @@ fn workspace_motion_tracks_all_six_destinations_then_stops(cx: &mut TestAppConte
             distance
         };
         assert_eq!(cx.debug_bounds("studio-active-pane"), Some(entry));
-        assert_active_rail_pill(cx, shortcut);
+        assert_active_rail_highlight(cx, shortcut);
         assert!(advance_motion(cx, 45) > 0);
-        assert_active_rail_pill(cx, shortcut);
+        assert_active_rail_highlight(cx, shortcut);
         let midway = cue_alpha(cx);
         assert!(midway > 0. && midway < start);
         let pane = cx.debug_bounds("studio-active-pane").unwrap();
@@ -215,7 +251,7 @@ fn workspace_motion_tracks_all_six_destinations_then_stops(cx: &mut TestAppConte
         assert!(cx.debug_bounds("workspace-nav-cue").is_none());
         assert_eq!(cx.debug_bounds("studio-active-pane"), Some(rest));
         advance_motion(cx, 1000);
-        assert_active_rail_pill(cx, shortcut);
+        assert_active_rail_highlight(cx, shortcut);
         assert_motion_idle(cx);
     }
 }
@@ -325,7 +361,7 @@ fn initial_platform_reduce_motion_overrides_saved_off_for_all_workspaces(cx: &mu
         assert_eq!(cx.debug_bounds("studio-active-pane"), Some(pane));
         assert!(cx.debug_bounds("workspace-nav-cue").is_none());
         assert_eq!(cue_alpha(cx), 0.);
-        assert_active_rail_pill(cx, shortcut);
+        assert_active_rail_highlight(cx, shortcut);
         // Deliver first-layout work (gallery measurement and Kit tab stops) at t=0.
         advance_motion(cx, 0);
         let before = wakes.get();

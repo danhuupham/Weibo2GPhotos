@@ -124,7 +124,6 @@ impl SectionExt for Section {
                 "Copy diagnostics",
                 "Studio updates",
                 "Check for updates",
-                "Prepare update",
                 "Update & restart",
                 "Download update",
             ],

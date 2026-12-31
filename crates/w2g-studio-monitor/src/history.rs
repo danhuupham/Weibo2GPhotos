@@ -604,7 +604,6 @@ impl HistoryPane {
             ))
             .label(label)
             .ghost()
-            .rounded_full()
             .selected(selected)
             .toggled(selected)
             .when(selected, |button| {

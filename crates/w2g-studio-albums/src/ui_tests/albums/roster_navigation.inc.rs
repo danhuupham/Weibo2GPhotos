@@ -1,4 +1,169 @@
 #[gpui::test]
+fn roster_titles_use_the_available_width_at_both_locales_and_viewports(cx: &mut TestAppContext) {
+    use w2g_studio_core::{
+        preferences::{Language, Style},
+        theme,
+    };
+    use w2g_sync::maint::cover_picker::PickerAlbum;
+
+    const FIRST: &str = "A Ảnh mẫu tổng hợp";
+    const SECOND: &str = "B Bộ sưu tập ảnh kiểm thử rất dài";
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    cx.update(gpui_component::init);
+    cx.update(|app| app.set_reduce_motion(true));
+    let (_home, runtime) = preview_test_runtime(&[]).expect("offline fixture");
+    for (name, han, sources) in [
+        (FIRST, "测试影集", "123456, 123457"),
+        (SECOND, "示例影集", "987654"),
+    ] {
+        let draft = AlbumDraft {
+            name: name.to_owned(),
+            han: han.to_owned(),
+            uids_text: sources.to_owned(),
+            ..AlbumDraft::default()
+        };
+        runtime
+            .upsert_album_sync(draft.to_upsert_req().unwrap())
+            .unwrap();
+    }
+    let observed = runtime.clone();
+    let before = observed.get_config_sync();
+    let (pane, cx) = add_album_view(cx, |window, app| AlbumsPane::new(runtime, window, app))
+        .expect("mount Kit Albums fixture");
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    pane.update_in(cx, |pane, window, cx| {
+        pane.show_album(FIRST.to_owned(), window, cx);
+        pane.stage = Stage::Profile;
+    });
+    cx.run_until_parked();
+    pane.update_in(cx, |pane, window, cx| {
+        pane.covers.roster.albums = [(FIRST, true), (SECOND, false)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (name, picked))| PickerAlbum {
+                album_num: u32::try_from(index + 1).unwrap(),
+                album_name: name.to_owned(),
+                start_year: i32::MIN,
+                end_year: i32::MAX,
+                cells: vec![],
+                cover: None,
+                cover_cell: None,
+                picked,
+            })
+            .collect();
+        pane.sync_roster(window, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    for (language, size, first_detail, second_detail) in [
+        (
+            Language::En,
+            16,
+            "测试影集 · 2 Weibo sources",
+            "示例影集 · 1 Weibo source · Needs cover",
+        ),
+        (
+            Language::Vi,
+            18,
+            "测试影集 · 2 nguồn Weibo",
+            "示例影集 · 1 nguồn Weibo · Cần ảnh bìa",
+        ),
+    ] {
+        cx.update(|window, app| {
+            let mut style = Style::default();
+            style.language = language;
+            style.size = size;
+            style.reduce_motion = true;
+            theme::update(app, style, window.appearance());
+        });
+        for (width, height) in [(960., 560.), (1440., 900.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.run_until_parked();
+            let selectors = [
+                "album-roster-row-0",
+                "album-roster-row-1",
+                "album-roster-title-0",
+                "album-roster-title-1",
+            ];
+            let geometry = selectors.map(|id| cx.debug_bounds(id).expect("visible roster row"));
+            let row_height =
+                cx.update(|window, _| window.pixel_snap(window.rem_size() * ROSTER_ROW_REM));
+            for (index, (content_id, detail_id, status_id)) in [
+                (
+                    "album-roster-content-0",
+                    "album-roster-detail-0",
+                    "album-roster-status-0",
+                ),
+                (
+                    "album-roster-content-1",
+                    "album-roster-detail-1",
+                    "album-roster-status-1",
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let row = geometry[index];
+                let title = geometry[index + 2];
+                let content = cx.debug_bounds(content_id).unwrap();
+                let detail = cx.debug_bounds(detail_id).unwrap();
+                let dot = cx.debug_bounds(status_id).unwrap();
+                assert_eq!(row.size.height, row_height);
+                assert!(
+                    (title.left() - content.left()).abs() <= px(1.),
+                    "{language:?} {width}: a decorative leading slot must not take title space"
+                );
+                assert!((title.right() - content.right()).abs() <= px(1.));
+                assert_eq!(detail.left(), title.left());
+                assert_eq!(dot.left(), detail.left());
+            }
+            let raw = cx.update(|window, app| {
+                window.refresh();
+                window.draw(app).clear(app);
+                window.debug_a11y_tree_json().unwrap()
+            });
+            let tree: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            for label in [
+                format!("{FIRST} · {first_detail}"),
+                format!("{SECOND} · {second_detail}"),
+            ] {
+                assert!(
+                    nodes.values().any(|node| node["aria"]["label"] == label),
+                    "full roster identity and status must remain readable: {label}"
+                );
+            }
+            pane.update_in(cx, |pane, window, cx| {
+                pane.roster.read(cx).focus_handle(cx).focus(window, cx);
+            });
+            cx.simulate_keystrokes("home down");
+            cx.run_until_parked();
+            pane.read_with(cx, |pane, app| {
+                assert_eq!(pane.selected.as_deref(), Some(FIRST));
+                assert_eq!(
+                    pane.roster.read(app).selected_index().map(|ix| ix.row),
+                    Some(1)
+                );
+            });
+            assert_eq!(
+                selectors.map(|id| cx.debug_bounds(id).unwrap()),
+                geometry,
+                "keyboard movement must not shift row geometry"
+            );
+        }
+    }
+    press_keyboard_key(cx, "enter").expect("open keyboard-highlighted album");
+    assert_eq!(
+        pane.read_with(cx, |pane, _| pane.selected.clone())
+            .as_deref(),
+        Some(SECOND)
+    );
+    assert_eq!(observed.get_config_sync(), before);
+}
+
+#[gpui::test]
 fn roster_keyboard_highlight_and_confirmation_keep_the_dirty_profile(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);
     cx.update(|app| app.set_reduce_motion(true));
@@ -58,16 +223,12 @@ fn roster_keyboard_highlight_and_confirmation_keep_the_dirty_profile(cx: &mut Te
         // GPUI splits a rounded fill into a square interior and corner strips
         // sharing the same bounds and color. Check the painted edge, not the
         // first matching quad (which can be the square interior).
-        let shape = gpui_component::Theme::global(app).radius_full();
+        let radius = f32::from(gpui_component::Theme::global(app).radius) * window.scale_factor();
         assert!(
             window.painted_quads().iter().any(|quad| {
                 quad.bounds == active
                     && quad.background.as_solid() == Some(tint)
-                    && if shape == px(0.) {
-                        quad.corner_radii.top_left.0 == 0.
-                    } else {
-                        quad.corner_radii.top_left.0 >= active.size.height.0 / 2.
-                    }
+                    && (quad.corner_radii.top_left.0 - radius).abs() <= 0.5
             }),
             "the open album must retain its theme-shaped tint when the keyboard cursor moves"
         );

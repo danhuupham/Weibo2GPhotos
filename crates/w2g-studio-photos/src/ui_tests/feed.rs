@@ -30,7 +30,7 @@ fn feed_scrolls_both_ways_with_bounded_batches_and_an_evicted_range_anchor(
                 .all(|p| p.has_faces && p.face_box_norm.is_none())
         );
     });
-    let select = cx.debug_bounds("photos-select-0").unwrap();
+    let select = photo_control_bounds(cx, "photos-select-0").unwrap();
     cx.simulate_click(select.center(), Modifiers::none());
     pane.update_in(cx, |pane, window, cx| pane.focus.focus(window, cx));
     for _ in 0..28 {
@@ -175,13 +175,20 @@ fn focused_tile_shift_space_selects_the_loaded_range_without_opening_the_loupe(
     let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
     cx.simulate_resize(size(px(1280.), px(720.)));
     cx.run_until_parked();
-    let first = cx.debug_bounds("photos-select-0").unwrap();
-    cx.simulate_click(first.center(), Modifiers::none());
     let third = cx.debug_bounds("photos-media-2").unwrap();
     cx.simulate_click(third.center(), Modifiers::none());
     cx.run_until_parked();
     assert!(pane.read_with(cx, |pane, _| pane.loupe_is_open()));
     cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    // Keep focus on the third tile and seed the same first-tile range anchor.
+    // An ordinary pointer click with an active selection now toggles instead
+    // of opening the Loupe; Shift+Space still selects the full loaded range.
+    pane.update(cx, |pane, cx| {
+        let first = pane.page_items()[0].clone();
+        pane.selection.toggle(&first);
+        cx.notify();
+    });
     cx.run_until_parked();
     cx.simulate_keystrokes("shift-space");
     cx.run_until_parked();
@@ -321,7 +328,7 @@ fn held_failed_cleanup_receipt_preserves_the_latest_deep_viewport_and_selection(
     .unwrap();
     cx.simulate_resize(size(px(960.), px(560.)));
     draw(cx);
-    let select = cx.debug_bounds("photos-select-0").unwrap();
+    let select = photo_control_bounds(cx, "photos-select-0").unwrap();
     cx.simulate_click(select.center(), Modifiers::none());
     pane.update_in(cx, |pane, window, cx| pane.focus.focus(window, cx));
     for _ in 0..32 {
@@ -416,7 +423,7 @@ fn back_to_top_returns_to_the_filtered_origin_even_with_an_evicted_first_batch(
         assert_eq!(pane.page.as_ref().unwrap().total, 150);
         (pane.filters.clone(), photo_key(&pane.page_items()[0]))
     });
-    let select = cx.debug_bounds("photos-select-0").unwrap();
+    let select = photo_control_bounds(cx, "photos-select-0").unwrap();
     cx.simulate_click(select.center(), Modifiers::none());
     pane.update_in(cx, |pane, window, cx| pane.focus.focus(window, cx));
     for _ in 0..28 {
@@ -462,6 +469,11 @@ fn back_to_top_returns_to_the_filtered_origin_even_with_an_evicted_first_batch(
         );
     }
     let button = cx.debug_bounds("photos-back-to-top").unwrap();
+    let viewport = cx.debug_bounds("photos-body").unwrap();
+    let actions = cx.debug_bounds("photos-selection-bar").unwrap();
+    assert_eq!(button.size, size(px(44.), px(44.)));
+    assert_eq!(viewport.intersect(&button), button);
+    assert!(actions.right() <= button.left());
     cx.simulate_click(button.center(), Modifiers::none());
     draw(cx);
     hold.try_send(()).unwrap();
@@ -597,7 +609,7 @@ fn same_batch_size_resize_preserves_the_deep_viewport_without_reading_again(
     .unwrap();
     cx.simulate_resize(size(px(1280.), px(720.)));
     draw(cx);
-    let select = cx.debug_bounds("photos-select-0").unwrap();
+    let select = photo_control_bounds(cx, "photos-select-0").unwrap();
     cx.simulate_click(select.center(), Modifiers::none());
     pane.update_in(cx, |pane, window, cx| pane.focus.focus(window, cx));
     for _ in 0..32 {
@@ -661,4 +673,336 @@ fn same_batch_size_resize_preserves_the_deep_viewport_without_reading_again(
         assert!(!pane.loading && pane.extending.is_none() && pane.page_gate.is_some());
         assert!(pane.viewport_anchor.is_none());
     });
+}
+
+#[gpui::test]
+fn marquee_drag_selects_visible_tiles_and_keeps_hidden_selection(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, point};
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("state.sqlite3");
+    let keys = seed_cleanup_pages(&path, 239).unwrap();
+    let version = w2g_db::db_version_token(&path);
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(gpui_component::init);
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.update(|_, app| app.set_reduce_motion(true));
+    cx.simulate_accessibility_activation();
+
+    for (width, height) in [(960., 560.), (1440., 900.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        draw(cx);
+        pane.update(cx, |pane, cx| {
+            pane.selection.clear();
+            let hidden = keys
+                .iter()
+                .find(|key| !pane.page_items().iter().any(|p| photo_key(p) == **key))
+                .unwrap()
+                .clone();
+            pane.selection.selected.insert(hidden, "uploaded".into());
+            cx.notify();
+        });
+        draw(cx);
+
+        let first = cx.debug_bounds("photos-media-0").unwrap();
+        let second = cx.debug_bounds("photos-media-1").unwrap();
+        let start = point(first.left() + px(8.), first.top() + px(48.));
+        let end = point(second.right() - px(8.), second.top() + px(80.));
+        let baseline = pane.read_with(cx, |pane, _| pane.selection.selected.clone());
+        let expected = pane.read_with(cx, |pane, _| {
+            let rectangle = gpui::Bounds::new(start, size(end.x - start.x, end.y - start.y));
+            let viewport = pane.gallery_scroll.bounds();
+            let offset = pane.gallery_scroll.offset();
+            let mut selected = baseline.clone();
+            for (photo, tile) in pane.page_items().iter().zip(&pane.layout.tiles) {
+                let mut tile = *tile;
+                tile.origin += viewport.origin + offset;
+                if tile.intersects(&rectangle) {
+                    selected.insert(photo_key(photo), photo.status.clone());
+                }
+            }
+            selected
+        });
+        assert_eq!(
+            expected.len(),
+            baseline.len() + 2,
+            "fixture rectangle covers two real rendered tiles"
+        );
+        let marker_label = pane.read_with(cx, |pane, _| {
+            let photo = &pane.page_items()[0];
+            format!(
+                "{} {}",
+                tr("Deselect"),
+                photo.filename.as_deref().unwrap_or(&photo.pid)
+            )
+        });
+        let marker_clickable = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, app| {
+                window.draw(app).clear(app);
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let marker = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|node| {
+                        node["aria"]["role"] == "Button" && node["aria"]["label"] == marker_label
+                    })
+                    .expect("selected photo keeps its visible selection control");
+                marker["aria"]["on_action"]
+                    .as_array()
+                    .is_some_and(|actions| actions.iter().any(|action| action == "Click"))
+            })
+        };
+        let before_drag = pane.update(cx, |pane, cx| {
+            let third = pane.page_items()[2].clone();
+            assert!(!expected.contains_key(&photo_key(&third)));
+            pane.selection.toggle(&third);
+            cx.notify();
+            pane.selection.selected.clone()
+        });
+        draw(cx);
+        let (hold, gate) = async_channel::bounded(1);
+        pane.update(cx, |pane, _| pane.action_gate = Some(gate));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        pane.update_in(cx, |pane, window, cx| {
+            assert!(!pane.selection_action_ready(cx));
+            // Even a stale callback or direct keyboard command is refused.
+            for kind in [PhotoActionKind::Archive, PhotoActionKind::Trash] {
+                pane.request_action(kind, window, cx);
+            }
+            assert!(pane.action_gate.is_some() && !pane.busy && !pane.dialog_is_open());
+        });
+        pane.read_with(cx, |pane, _| {
+            assert!(pane.marquee.active());
+            assert_eq!(
+                pane.selection.selected, before_drag,
+                "preview does not commit the selection early"
+            );
+        });
+        assert!(
+            !marker_clickable(cx),
+            "Select is disabled during a marquee preview"
+        );
+        cx.update(|window, app| {
+            use gpui_component::ActiveTheme as _;
+            let expected_fill = app.theme().primary.opacity(0.16);
+            let middle = ((start + end) * 0.5).scale(window.scale_factor());
+            assert!(
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.background.as_solid() == Some(expected_fill)
+                        && quad.bounds.contains(&middle)),
+                "the real drag paints its theme-colored rectangle"
+            );
+        });
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        pane.update(cx, |pane, cx| {
+            assert!(!pane.marquee.active() && !pane.dialog_is_open());
+            assert_eq!(pane.selection.selected, expected);
+            assert!(pane.selection_action_ready(cx));
+            assert!(pane.action_gate.take().is_some(), "no cleanup job ran");
+        });
+        assert!(
+            marker_clickable(cx),
+            "Select is actionable after marquee release"
+        );
+        drop(hold);
+
+        // Ctrl toggles intersected tiles against the previous baseline.
+        let ctrl = Modifiers {
+            control: true,
+            ..Modifiers::none()
+        };
+        cx.simulate_mouse_down(start, MouseButton::Left, ctrl);
+        cx.simulate_mouse_move(end, MouseButton::Left, ctrl);
+        cx.simulate_mouse_up(end, MouseButton::Left, ctrl);
+        draw(cx);
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.selection.selected.clone()),
+            baseline
+        );
+
+        // Crossing the threshold is sticky: returning to the origin cannot
+        // turn the release into an ordinary click on the first photo.
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.selection.selected, baseline);
+            assert!(!pane.loupe_is_open());
+        });
+
+        // Shift adds and Escape cancels without clearing previously selected photos.
+        let shift = Modifiers::shift();
+        cx.simulate_mouse_down(start, MouseButton::Left, shift);
+        cx.simulate_mouse_move(end, MouseButton::Left, shift);
+        draw(cx);
+        cx.simulate_keystrokes("escape");
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("escape").unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        cx.simulate_mouse_up(start, MouseButton::Left, shift);
+        // Key repeat can outlive the pointer release too.
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("escape").unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        draw(cx);
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.selection.selected.clone()),
+            baseline
+        );
+        assert!(!pane.read_with(cx, |pane, _| pane.dialog_is_open()));
+        cx.simulate_mouse_down(start, MouseButton::Left, shift);
+        cx.simulate_mouse_move(end, MouseButton::Left, shift);
+        cx.simulate_mouse_up(end, MouseButton::Left, shift);
+        draw(cx);
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.selection.selected.clone()),
+            expected
+        );
+
+        // An accessible Inspect route can open and dismiss the Loupe before
+        // the pointer is released. The stale Ctrl drag must not deselect the
+        // two original photos after the overlay disappears.
+        cx.simulate_mouse_down(start, MouseButton::Left, ctrl);
+        cx.simulate_mouse_move(end, MouseButton::Left, ctrl);
+        pane.update_in(cx, |pane, window, cx| {
+            let key = photo_key(&pane.page_items()[0]);
+            pane.open_photo(key.0, key.1, window, cx);
+        });
+        draw(cx);
+        assert!(pane.read_with(cx, |pane, _| pane.loupe_is_open()));
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.simulate_mouse_up(end, MouseButton::Left, ctrl);
+        draw(cx);
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.selection.selected, expected);
+            assert!(!pane.dialog_is_open());
+        });
+
+        // Resize during a drag cancels rather than applying obsolete geometry.
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_resize(size(px(width + 20.), px(height)));
+        draw(cx);
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.selection.selected.clone()),
+            expected
+        );
+        assert!(!pane.read_with(cx, |pane, _| pane.dialog_is_open()));
+
+        let first = cx.debug_bounds("photos-media-0").unwrap();
+        let start = point(first.left() + px(8.), first.top() + px(48.));
+        let end = point(first.right() - px(8.), first.top() + px(80.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_event(gpui::ScrollEvent {
+            position: end,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), -px(70.))),
+            ..Default::default()
+        });
+        draw(cx);
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.selection.selected.clone()),
+            expected
+        );
+
+        pane.update_in(cx, |pane, window, cx| pane.back_to_top(window, cx));
+        draw(cx);
+        let first = cx.debug_bounds("photos-media-0").unwrap();
+        let start = point(first.left() + px(8.), first.top() + px(48.));
+        let end = point(first.right() - px(8.), first.top() + px(80.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        pane.update_in(cx, |pane, window, cx| {
+            pane.filters.status = "trashed".into();
+            pane.change_filter(window, cx);
+        });
+        draw(cx);
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.selection.selected, expected);
+            assert!(!pane.dialog_is_open());
+        });
+        pane.update_in(cx, |pane, window, cx| {
+            pane.filters.status.clear();
+            pane.change_filter(window, cx);
+        });
+        draw(cx);
+    }
+    assert_eq!(w2g_db::db_version_token(&path), version);
+}
+
+#[gpui::test]
+fn active_selection_toggles_clicks_but_keyboard_can_inspect(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("state.sqlite3");
+    seed_cleanup_pages(&path, 9).unwrap();
+    let version = w2g_db::db_version_token(&path);
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(gpui_component::init);
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_resize(size(px(1280.), px(720.)));
+    cx.update(|_, app| app.set_reduce_motion(true));
+    draw(cx);
+    let first = photo_control_bounds(cx, "photos-select-0")
+        .unwrap()
+        .center();
+    cx.simulate_click(first, Modifiers::none());
+    draw(cx);
+    assert_eq!(
+        pane.read_with(cx, |pane, _| pane.selection.selected.len()),
+        1
+    );
+    let second = cx.debug_bounds("photos-media-1").unwrap().center();
+    cx.simulate_click(second, Modifiers::none());
+    draw(cx);
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.selection.selected.len(), 2);
+        assert!(!pane.loupe_is_open());
+    });
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    draw(cx);
+    assert!(pane.read_with(cx, |pane, _| pane.loupe_is_open()));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    cx.simulate_click(second, Modifiers::none());
+    draw(cx);
+    assert_eq!(
+        pane.read_with(cx, |pane, _| pane.selection.selected.len()),
+        1
+    );
+    let first_tile = cx.debug_bounds("photos-media-0").unwrap().center();
+    cx.simulate_click(first_tile, Modifiers::none());
+    draw(cx);
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.selection.selected.is_empty());
+        assert!(!pane.loupe_is_open());
+    });
+    cx.simulate_click(first_tile, Modifiers::none());
+    draw(cx);
+    assert!(pane.read_with(cx, |pane, _| pane.loupe_is_open()));
+    assert_eq!(w2g_db::db_version_token(&path), version);
 }

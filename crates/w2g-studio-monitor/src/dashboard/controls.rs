@@ -384,6 +384,8 @@ fn stop_control(
         let job_id = job.id;
         Button::new(id)
             .label(format!("{}…", tr("Force Stop")))
+            .danger()
+            .outline()
             .when_some(
                 force_trigger.filter(|trigger| trigger.job_id == job_id),
                 |button, trigger| button.track_focus(&trigger.focus),

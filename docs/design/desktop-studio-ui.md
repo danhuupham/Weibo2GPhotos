@@ -221,8 +221,10 @@ unchanged status poll does not show it. Switching to an uncached range keeps
 the library totals and photo status visible while placeholders replace only
 the chart and its range total.
 **Photo status** shows the whole library across all chart ranges. Each row
-shows a count and its percentage of **Total photos**. The ring grows into the
-space beside the total without crowding the rows. Hovering over a segment
+shows a count and its percentage of **Total photos**. Each status has a
+consistent categorical color in the ring, legend and tooltip, with separate
+light and dark shades. Labels and counts never rely on color. The ring grows
+into the space beside the total without crowding the rows. Hovering over a segment
 highlights its row and shows the exact count and share. Hovering over a row
 emphasizes its segment. Leaving the chart and legend clears the highlight,
 including when the pointer leaves the window. Select a row to see those photos.

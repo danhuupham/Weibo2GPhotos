@@ -6,6 +6,7 @@
 mod cleanup;
 mod feed;
 mod loupe;
+mod marquee;
 mod masonry;
 mod previews;
 mod results;
@@ -47,6 +48,29 @@ pub use view::{
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
 pub mod test_support {
     pub use super::view::gallery_metrics;
+    /// Real pointer input reveals an initially hidden Select control in fixture tiles.
+    pub fn photo_control_bounds(
+        cx: &mut gpui::VisualTestContext,
+        selector: &'static str,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let tile = match selector {
+            "photos-select-0" => Some("photos-media-0"),
+            "photos-select-1" => Some("photos-media-1"),
+            "photos-select-2" => Some("photos-media-2"),
+            _ => None,
+        };
+        if let Some(tile) = tile {
+            let target = cx
+                .debug_bounds(tile)?
+                .intersect(&cx.debug_bounds("photos-gallery")?);
+            if target.size.width <= gpui::px(0.) || target.size.height <= gpui::px(0.) {
+                return None;
+            }
+            cx.simulate_mouse_move(target.center(), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+        }
+        cx.debug_bounds(selector)
+    }
     pub use super::{
         Filters, LOUPE_COPY_SELECTORS, LOUPE_DETAILS_ACTIONS_SELECTOR,
         LOUPE_DETAILS_LOADING_SELECTOR, LOUPE_DETAILS_SELECTOR, LOUPE_IMAGE_SELECTOR,
@@ -95,6 +119,7 @@ pub struct PhotosPane {
     page_epoch: u64,
     loaded_filters: Option<Filters>,
     hovered_photo: Option<PhotoKey>,
+    hovered_select: Option<PhotoKey>,
     visible_columns: usize,
     prefetched_query: Option<(u64, usize, i64)>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
@@ -158,6 +183,7 @@ pub struct PhotosPane {
     pub gallery_scroll: ScrollHandle,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     gallery_scroll: ScrollHandle,
+    marquee: marquee::Marquee,
     cleanup_dialog: Option<gpui_component::dialog::DialogId>,
     layout: masonry::Masonry,
     viewport_anchor: Option<feed::ViewportAnchor>,

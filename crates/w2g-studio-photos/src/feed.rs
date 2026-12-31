@@ -237,6 +237,9 @@ impl PhotosPane {
     }
 
     pub(super) fn scroll_intent(&mut self, delta_y: Pixels, cx: &mut Context<'_, Self>) {
+        if self.marquee.cancel() {
+            cx.notify();
+        }
         if let (Some((locked, _)), Some(page)) = (self.edge_lock, &self.page)
             && (delta_y > px(0.) && locked < page.page
                 || delta_y < px(0.) && locked > last_page(page))
@@ -272,6 +275,7 @@ impl PhotosPane {
             || self.busy
             || self.dialog_is_open()
             || self.results_loading(cx)
+            || self.marquee.tracking()
             || self.extending.is_some()
             || self.extension_failure.is_some()
             || self.layout.tiles.len() != page.items.len()
