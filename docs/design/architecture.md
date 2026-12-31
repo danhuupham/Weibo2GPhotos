@@ -228,9 +228,11 @@ checks. The exact steps are defined in
 formatting, documentation and synthetic fixtures.
 
 [Fast CI](../../.github/workflows/ci.yml) runs on PRs and ordinary main
-pushes, including a full-history Betterleaks scan. The
+pushes, alongside a full-history Betterleaks scan. PRs automatically test
+changed workspace, Studio and Windows scopes before merging. The
 [release candidate](../../.github/workflows/snapshot.yml) owns the full
-workspace/platform gates, native journeys, Extended CodeQL and packages.
+release gate, full native journeys, Extended CodeQL and packages. CodeQL also
+runs weekly on main.
 See [hosted checks](../../CONTRIBUTING.md#hosted-checks) for the required
 checks and migration order.
 

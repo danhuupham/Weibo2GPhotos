@@ -1,13 +1,16 @@
-name: Release CodeQL
+name: CodeQL
 
 on:
   workflow_call:
+  schedule:
+    - cron: '19 4 * * 3'
 
 permissions: {}
 
 jobs:
   analyze:
-    # snapshot.yml validates the ref and its main ancestry before calling us.
+    # The release caller verifies ancestry; schedules run on the default branch only.
+    if: github.event_name != 'schedule' || (github.ref == 'refs/heads/main' && !github.event.repository.fork)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -38,7 +41,7 @@ jobs:
         with:
           category: /language:${{ matrix.language }}
           wait-for-processing: true
-      - name: Block promotion on high or critical security findings
+      - name: Fail on high or critical security findings
         env:
           SARIF_DIR: ${{ steps.scan.outputs.sarif-output }}
           LANGUAGE: ${{ matrix.language }}

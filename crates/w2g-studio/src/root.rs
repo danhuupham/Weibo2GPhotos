@@ -277,6 +277,7 @@ impl StudioRoot {
                 ToggleLauncher,
                 Some("Studio && !StudioPhotoDialog"),
             ),
+            KeyBinding::new(launcher_key, ToggleLauncher, Some("StudioNotice")),
             KeyBinding::new("tab", FocusNext, focus_scope),
             KeyBinding::new("shift-tab", FocusPrev, focus_scope),
             KeyBinding::new("ctrl-j", ToggleActivity, scope),
