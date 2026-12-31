@@ -36,6 +36,24 @@ fn gallery_fits_fixed_width_tracks_at_every_supported_zoom() {
     }
 }
 
+// ObjectFit scales with f32 arithmetic; tiny target-dependent rounding does
+// not change the rendered pixel. Require agreement within 1/100 logical px.
+#[track_caller]
+fn assert_px_near(actual: gpui::Pixels, expected: gpui::Pixels) {
+    assert!(
+        f32::from(actual - expected).abs() < 0.01,
+        "expected {expected:?}, got {actual:?}"
+    );
+}
+
+#[track_caller]
+fn assert_bounds_near(actual: gpui::Bounds<gpui::Pixels>, expected: gpui::Bounds<gpui::Pixels>) {
+    assert_px_near(actual.center().x, expected.center().x);
+    assert_px_near(actual.center().y, expected.center().y);
+    assert_px_near(actual.size.width, expected.size.width);
+    assert_px_near(actual.size.height, expected.size.height);
+}
+
 #[test]
 fn only_ultra_wide_gallery_images_crop_and_the_loupe_always_fits_the_full_image() {
     use gpui::{Bounds, DevicePixels, point, size};
@@ -54,15 +72,16 @@ fn only_ultra_wide_gallery_images_crop_and_the_loupe_always_fits_the_full_image(
         let loupe = LOUPE_IMAGE_FIT.get_bounds(square, source);
         if width > 2 * height {
             // A missing metadata ratio may give a square tile. The panorama still fills it.
-            assert_eq!(grid.size, size(px(3840.), px(240.)));
-            assert_eq!(grid.intersect(&square), square);
-            assert_eq!(grid.center(), square.center());
+            let wide = Bounds::new(point(px(-1800.), px(0.)), size(px(3840.), px(240.)));
+            assert_bounds_near(grid, wide);
+            assert_bounds_near(grid.intersect(&square), square);
         } else {
-            assert_eq!(grid, loupe);
+            assert_bounds_near(grid, loupe);
         }
-        assert!((f32::from(loupe.size.width) - fit_width).abs() < 0.01);
-        assert!((f32::from(loupe.size.height) - fit_height).abs() < 0.01);
-        assert_eq!(loupe.center(), square.center());
+        assert_px_near(loupe.size.width, px(fit_width));
+        assert_px_near(loupe.size.height, px(fit_height));
+        assert_px_near(loupe.center().x, square.center().x);
+        assert_px_near(loupe.center().y, square.center().y);
     }
 }
 
@@ -73,8 +92,7 @@ fn known_panorama_fills_a_two_to_one_tile_from_its_center() {
     let tile = Bounds::new(point(px(0.), px(0.)), size(px(240.), px(120.)));
     let source = size(DevicePixels(1600), DevicePixels(100));
     let fitted = gallery_image_fit(source).get_bounds(tile, source);
-    assert_eq!(fitted.size.height, tile.size.height);
-    assert_eq!(fitted.size.width, px(1920.));
-    assert_eq!(fitted.center(), tile.center());
-    assert_eq!(fitted.intersect(&tile), tile);
+    let wide = Bounds::new(point(px(-840.), px(0.)), size(px(1920.), px(120.)));
+    assert_bounds_near(fitted, wide);
+    assert_bounds_near(fitted.intersect(&tile), tile);
 }

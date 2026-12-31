@@ -9,7 +9,6 @@ use w2g_studio_core::notices::NoticeEvent;
 use w2g_studio_core::route::{StudioRoute, Workspace};
 use w2g_studio_core::{preferences, theme};
 use w2g_studio_monitor::album_status::AlbumStatusPane;
-use w2g_studio_monitor::dashboard::DashboardPane;
 use w2g_studio_monitor::history::HistoryPane;
 use w2g_studio_monitor::issues::IssuesPane;
 use w2g_studio_photos::PhotosPane;

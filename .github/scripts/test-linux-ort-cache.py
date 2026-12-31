@@ -125,8 +125,16 @@ class OrtCacheRecovery(unittest.TestCase):
         directory.parent.mkdir(parents=True)
         directory.symlink_to(outside, target_is_directory=True)
         self.output("debug/build/ort-sys/ab/run/stdout", directory)
-        result = subprocess.run(["bash", str(SCRIPT)], env=self.env)
-        self.assertNotEqual(result.returncode, 0)
+        # The expected refusal emits a workflow error command. Capture it instead
+        # of reporting a false CI error, and verify it was the intended refusal.
+        result = subprocess.run(
+            ["bash", str(SCRIPT)], env=self.env, capture_output=True, text=True
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "Unexpected ONNX Runtime cache artifact path; refusing to remove it.",
+            result.stdout + result.stderr,
+        )
         self.assertTrue(marker.exists())
         self.assertFalse(self.calls.exists())
 

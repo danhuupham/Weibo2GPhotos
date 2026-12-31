@@ -267,9 +267,12 @@ fn fixture_wall_gate_disconnects_before_request() -> TestResult {
 }
 
 #[gpui::test]
-fn dashboard_explicit_refresh_coalesces_a_queued_request_during_sync(
-    cx: &mut TestAppContext,
-) -> TestResult {
+fn dashboard_explicit_refresh_coalesces_a_queued_request_during_sync(cx: &mut TestAppContext) {
+    let result = explicit_refresh_during_held_sync(cx);
+    assert!(result.is_ok(), "{result:?}");
+}
+
+fn explicit_refresh_during_held_sync(cx: &mut TestAppContext) -> TestResult {
     use w2g_studio_monitor::dashboard::DashboardPane;
 
     let _locale = locale::lock_component_locale_for_test();
