@@ -191,6 +191,9 @@ cookie values, response bodies or account IDs.
 
 #### Retry exceptions and follows
 
+- In Visitor mode, `find-uid` can still use HTML search results when the
+  side API requires login. If the HTML request also fails, a transient error
+  there must not trigger a retry of the restricted API request.
 - Post details stop retrying missing or visitor-restricted posts
   (`WeiboError::Parse`, `WeiboError::VisitorRestricted`, HTTP 404/410), while
   statuses 418, 429, and 5xx still back off.

@@ -216,6 +216,45 @@ fn side_search_throttling_stops_before_html_can_mask_it_and_trigger_a_retry() {
 }
 
 #[test]
+fn visitor_restriction_survives_html_failure_without_replaying_search() {
+    let home = tempfile::tempdir().unwrap();
+    let server = MockHttpServer::from_queue(vec![
+        MockResponse::html(
+            r#"visitor_gray_callback({"retcode":20000000,"data":{"sub":"_2AkFixture","subp":"0033Fixture"}});"#,
+        ),
+        MockResponse::json(json!({"ok": -100})),
+        MockResponse::status(503, "Unavailable"),
+    ]);
+    let client = WeiboClient::builder()
+        .app_home(home.path())
+        .weibo_cookie("")
+        .visitor_urls([format!("{}/visitor/genvisitor2", server.base_url())])
+        .base_urls(server.base_url(), server.base_url())
+        .build()
+        .unwrap();
+    let req = FindUidRequest {
+        queries: vec!["Fixture".into()],
+        ..Default::default()
+    };
+    let outcome = lookup_find_uid(&client, &req, &mut |_| {
+        panic!("retried a restricted search")
+    });
+    assert!(matches!(
+        outcome.search_entries.as_slice(),
+        [FindUidSearchEntry::Error {
+            login_required: true,
+            ..
+        }]
+    ));
+    assert!(!outcome.aborted_login);
+    let requests = server.requests();
+    assert_eq!(
+        requests.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+        ["/visitor/genvisitor2", "/ajax/side/search", "/user"]
+    );
+}
+
+#[test]
 fn lookup_find_uid_org_flag_and_limit() {
     let org_html = r#"
         <div class="card card-user-b">

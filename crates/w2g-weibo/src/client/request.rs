@@ -344,12 +344,18 @@ impl WeiboClient {
 
         let side_url = format!("{}/ajax/side/search", self.weibo_base_url);
         let side_endpoint = format!("user search (query={query:?})");
+        let mut side_restriction = None;
         let side_users = match self.get_json(&side_url, &[("q", query)], None, &side_endpoint) {
             Ok(payload) if payload.get("ok").and_then(Value::as_i64) == Some(1) => {
                 parse_user_search(&payload)
             }
             Err(err @ (WeiboError::LoginRequired { .. } | WeiboError::Aborted { .. })) => {
                 return Err(err);
+            }
+            // HTML can still succeed, but its failure must not trigger a restricted API replay.
+            Err(err @ WeiboError::VisitorRestricted { .. }) => {
+                side_restriction = Some(err);
+                Vec::new()
             }
             // An HTML failure must not hide a throttle and cause both requests to replay.
             Err(err)
@@ -370,12 +376,8 @@ impl WeiboClient {
             Err(err @ (WeiboError::LoginRequired { .. } | WeiboError::Aborted { .. })) => {
                 return Err(err);
             }
-            Err(err) => {
-                if !side_users.is_empty() {
-                    return Ok(side_users);
-                }
-                return Err(err);
-            }
+            Err(_) if !side_users.is_empty() => return Ok(side_users),
+            Err(err) => return Err(side_restriction.unwrap_or(err)),
         };
 
         let mut merged = Vec::new();
