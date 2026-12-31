@@ -129,6 +129,8 @@ impl JobRunner {
                 next_job_id: 1,
                 spawning_jobs: 0,
                 shutting_down: false,
+                update_reserved: false,
+                inline_work: 0,
                 run_at_login,
             }),
             spawn_cv: Condvar::new(),

@@ -15,6 +15,8 @@ pub mod startup;
 #[cfg(all(windows, feature = "system-directml"))]
 mod system_directml;
 #[cfg(windows)]
+pub mod update_native;
+#[cfg(windows)]
 pub mod win32;
 
 /// Process-local singleton worker thread names omitted from structured `thread=` log fields.

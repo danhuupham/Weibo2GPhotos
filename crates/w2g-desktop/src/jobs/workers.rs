@@ -68,7 +68,63 @@ fn join_worker_bounded(handle: JoinHandle<()>, deadline: Instant, kind: &str) {
     }
 }
 
+/// Non-slot work, such as a Watch poll or a pending keyring write, must finish
+/// before an update can quit the process. Holding the guard never holds a mutex.
+pub(crate) struct InlineWork<'a>(&'a JobRunner);
+
+impl Drop for InlineWork<'_> {
+    fn drop(&mut self) {
+        w2g_core::lock_mutex(&self.0.state).inline_work -= 1;
+    }
+}
+
 impl JobRunner {
+    pub(crate) fn begin_inline_work(&self) -> Result<InlineWork<'_>, BackendError> {
+        let mut state = w2g_core::lock_mutex(&self.state);
+        if state.shutting_down || state.update_reserved {
+            return Err(BackendError::conflict(
+                "Studio is already closing or updating.",
+            ));
+        }
+        state.inline_work += 1;
+        Ok(InlineWork(self))
+    }
+
+    /// Check idle and close admission under the same mutex used to reserve every job.
+    /// In particular a read-only maintenance job need not hold any filesystem lock.
+    pub(crate) fn reserve_update_restart(&self) -> Result<(), BackendError> {
+        let mut state = w2g_core::lock_mutex(&self.state);
+        if state.shutting_down || state.update_reserved {
+            return Err(BackendError::conflict(
+                "Studio is already closing or updating.",
+            ));
+        }
+        // A worker clears its slot before writing the final History receipt. A spawning
+        // slot cannot disappear untracked: its reservation is released only after its
+        // JoinHandle is published. Do not truncate either tail during shutdown.
+        if state.sync_job.is_some()
+            || !state.maint_jobs.is_empty()
+            || state.inline_work != 0
+            || state.spawning_jobs != 0
+            || !w2g_core::lock_mutex(&self.sync_workers)
+                .iter()
+                .all(JoinHandle::is_finished)
+            || !w2g_core::lock_mutex(&self.maint_workers)
+                .iter()
+                .all(JoinHandle::is_finished)
+        {
+            return Err(BackendError::conflict(
+                "Wait for active jobs to finish before updating.",
+            ));
+        }
+        state.update_reserved = true;
+        Ok(())
+    }
+
+    pub(crate) fn cancel_update_restart(&self) {
+        w2g_core::lock_mutex(&self.state).update_reserved = false;
+    }
+
     pub(crate) fn begin_shutdown(&self) {
         let mut state = w2g_core::lock_mutex(&self.state);
         state.shutting_down = true;
@@ -164,6 +220,11 @@ impl JobRunner {
         let mut state = w2g_core::lock_mutex(&self.state);
         if state.shutting_down {
             return Err(BackendError::unavailable("Application is shutting down."));
+        }
+        if state.update_reserved {
+            return Err(BackendError::conflict(
+                "An application update is in progress.",
+            ));
         }
         let (kind, sync_trackers, maint_lane) = match target {
             JobSlotTarget::Sync {

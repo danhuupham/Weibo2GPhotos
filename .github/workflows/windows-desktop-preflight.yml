@@ -39,6 +39,8 @@ on:
       - 'crates/w2g-platform/src/**'
       - 'crates/w2g-sync/Cargo.toml'
       - 'crates/w2g-sync/src/**'
+      - 'crates/w2g-desktop/examples/windows-update-fixture.rs'
+      - 'crates/w2g-desktop/examples/windows-update-local-shell-control.rs'
       - 'crates/w2g-desktop/Cargo.toml'
       - 'crates/w2g-desktop/src/**'
       - 'crates/w2g-studio-core/Cargo.toml'
@@ -112,6 +114,15 @@ jobs:
         with:
           cache-bin: false
           cache-on-failure: true
+      - name: Verify full and hosted updater fixture case selection
+        run: cargo test --locked -p w2g-desktop --example windows-update-fixture
+      - name: Build offline update and restart fixture
+        run: cargo build --locked -p w2g-desktop --example windows-update-fixture --example windows-update-local-shell-control
+      - name: Exercise native updater safety and local Shell controls
+        # Marked activation requires an attended Windows session; the hosted
+        # runner cannot reliably complete normal Windows security decisions.
+        timeout-minutes: 15
+        run: .\target\debug\examples\windows-update-fixture.exe --hosted-safety-controls
       - name: Build native offline Studio fixtures
         run: cargo build --locked -p weibo2gphotos --features studio-demo --example studio-demo --example studio-active-vacuum-close
       - name: Close native Windows Studio during a real offline VACUUM
