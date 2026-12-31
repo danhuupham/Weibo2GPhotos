@@ -32,9 +32,10 @@ ERRORS = {
 }
 
 
-def command(*args):
-    return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          check=True, timeout=5, encoding="utf-8").stdout
+def command(*args, data=None):
+    # xclip's writer forks; do not leave its inherited output pipe open.
+    return subprocess.run(args, input=data, stdout=subprocess.PIPE if data is None else subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, check=True, timeout=5, encoding="utf-8").stdout
 
 
 def wait(description, probe, children, seconds=10):
@@ -81,6 +82,7 @@ def mapped_window(pid, title=TITLE):
 class Focus(NamedTuple):
     label: tuple
     path: tuple
+    in_dialog: bool = False
 
 
 class Snapshot(NamedTuple):
@@ -104,6 +106,21 @@ def roster_cursor(state, expected):
     return (len(rosters) == 1 and state.focus is not None
             and state.focus.label[0] == Atspi.Role.LIST and state.focus.path == rosters[0]
             and [name for name, selected in state.list_rows[rosters[0]] if selected] == [expected])
+
+
+def photo_preview_ready(state, filename, *, disclosed=False):
+    required = {
+        DIALOG, (Atspi.Role.HEADING, ALBUM), (BUTTON, "View album"),
+        (Atspi.Role.LABEL, filename), (BUTTON, "Technical details"),
+    }
+    if not filename or not required <= state.dialog_labels:
+        return False
+    technical_copies = {name for role, name in state.dialog_labels if role == BUTTON
+                        and name.startswith(("Copy PID: ", "Copy Post ID: ", "Copy Media key: "))}
+    if not disclosed:
+        return not technical_copies
+    pid = filename.rsplit(".", 1)[0]
+    return {name for name in technical_copies if name.startswith("Copy PID: ")} == {"Copy PID: " + pid}
 
 
 class Journey:
@@ -147,7 +164,7 @@ class Journey:
             if in_dialog:
                 dialog_labels.add(label)
             if states.contains(Atspi.StateType.FOCUSED):
-                focused.append(Focus(label, path))
+                focused.append(Focus(label, path, in_dialog))
             for i in range(node.get_child_count()):
                 if child := node.get_child_at_index(i):
                     stack.append((child, (*path, i), in_dialog, list_path))
@@ -225,16 +242,52 @@ class Journey:
             and all(scoped(label) for label in s.labels if inspect(label))
         ))
         opener = self.tab_to("photo Inspect button", scoped)
+        self.inspect_photo_preview(opener)
+
+    def inspect_photo_preview(self, opener):
         filename = opener[1].removeprefix("Inspect ").removesuffix(" " + ALBUM)
         pid = filename.rsplit(".", 1)[0]
+        technical = (BUTTON, "Technical details")
+        copy_pid = (BUTTON, "Copy PID: " + pid)
+
+        def collapsed(state):
+            return photo_preview_ready(state, filename)
+
+        def focused(state, target, *, disclosed):
+            return (photo_preview_ready(state, filename, disclosed=disclosed)
+                    and state.focus is not None and state.focus.in_dialog and state.focus.label == target)
+
         self.keys("Return")
-        self.observe("photo preview with the selected album and PID", lambda s: {
-            DIALOG, (Atspi.Role.HEADING, ALBUM), (BUTTON, "View album"), (BUTTON, "Copy PID: " + pid),
-        } <= s.dialog_labels)
-        self.keys("Escape")
-        self.observe("photo preview dismissed and exact Inspect focus restored",
-                     lambda s: DIALOG not in s.labels and s.focus is not None
-                     and s.focus.label == opener)
+        self.observe("selected album and filename with hidden technical details", collapsed)
+        self.tab_to("Technical details", lambda label: label == technical)
+        self.observe("focused disclosure in the selected photo preview",
+                     lambda s: focused(s, technical, disclosed=False))
+        self.keys("Return")
+        self.observe("disclosed exact selected PID", lambda s: focused(s, technical, disclosed=True))
+        self.tab_to("Copy selected PID", lambda label: label == copy_pid)
+
+        # The fixture owns an isolated X11 clipboard. Prime a distinct value so
+        # the actual keyboard Copy must replace it with the selected photo's PID.
+        clipboard = ("xclip", "-selection", "clipboard")
+        sentinel = "before copying fixture PID"
+        command(*clipboard, "-in", data=sentinel)
+        wait("isolated clipboard sentinel", lambda: command(*clipboard, "-out") == sentinel, self.children)
+        self.observe("exact Copy PID focus inside the selected photo preview",
+                     lambda s: focused(s, copy_pid, disclosed=True))
+        self.keys("Return")
+        wait("exact selected PID copied to clipboard", lambda: command(*clipboard, "-out") == pid, self.children)
+        self.observe("selected preview retained its Copy PID focus",
+                     lambda s: focused(s, copy_pid, disclosed=True))
+
+        def dismiss():
+            self.keys("Escape")
+            self.observe("photo preview dismissed and exact Inspect focus restored",
+                         lambda s: DIALOG not in s.labels and s.focus is not None and s.focus.label == opener)
+
+        dismiss()
+        self.keys("Return")
+        self.observe("new preview session defaults to hidden technical details", collapsed)
+        dismiss()
 
     def inspect_history(self):
         self.keys("alt+5")

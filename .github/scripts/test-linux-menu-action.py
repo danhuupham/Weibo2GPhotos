@@ -27,7 +27,7 @@ with patch.dict(sys.modules, {
     "first_sync_journey": contract,
     "gi": Mock(),
     "gi.repository.Atspi": SimpleNamespace(
-        Role=SimpleNamespace(PUSH_BUTTON=1, DIALOG=2, LIST=3, LABEL=4, STATUS_BAR=5), Accessible=object),
+        Role=SimpleNamespace(PUSH_BUTTON=1, DIALOG=2, LIST=3, LABEL=4, STATUS_BAR=5, HEADING=6), Accessible=object),
     "gi.repository.GLib": Mock(),
 }):
     spec.loader.exec_module(driver)
@@ -54,6 +54,117 @@ class RosterCursorTests(unittest.TestCase):
         ):
             with self.subTest(invalid=invalid):
                 self.assertFalse(driver.roster_cursor(invalid, second))
+
+
+class PhotoPreviewDisclosureTests(unittest.TestCase):
+    filename = "demo-7000002-00042.jpg"
+    pid = filename.rsplit(".", 1)[0]
+    opener = (driver.BUTTON, f"Inspect {filename} {driver.ALBUM}")
+    technical = (driver.BUTTON, "Technical details")
+    copy_pid = (driver.BUTTON, "Copy PID: " + pid)
+    required = {
+        driver.DIALOG, (driver.Atspi.Role.HEADING, driver.ALBUM), (driver.BUTTON, "View album"),
+        (driver.Atspi.Role.LABEL, filename), technical,
+    }
+
+    def preview(self, *, disclosed=False, focus=None, labels=None):
+        visible = set(self.required if labels is None else labels)
+        if disclosed:
+            visible.add(self.copy_pid)
+        return driver.Snapshot(focus, visible | {self.opener}, visible, {})
+
+    def focused(self, label, *, inside=True):
+        return driver.Focus(label, (2, 1), inside)
+
+    def closed(self):
+        return driver.Snapshot(self.focused(self.opener, inside=False), {self.opener}, set(), {})
+
+    def test_exact_filename_album_and_hidden_copy_controls_are_required(self):
+        collapsed = self.preview()
+        disclosed = self.preview(disclosed=True)
+        self.assertTrue(driver.photo_preview_ready(collapsed, self.filename))
+        self.assertTrue(driver.photo_preview_ready(disclosed, self.filename, disclosed=True))
+        self.assertFalse(driver.photo_preview_ready(disclosed, self.filename))
+        self.assertFalse(driver.photo_preview_ready(collapsed, self.filename, disclosed=True))
+        for item in self.required:
+            with self.subTest(missing=item):
+                absent = self.preview(labels=self.required - {item})
+                self.assertFalse(driver.photo_preview_ready(absent, self.filename))
+                # Matching text outside the actual preview is not an identity.
+                self.assertFalse(driver.photo_preview_ready(absent._replace(labels=absent.labels | {item}), self.filename))
+        for label in ((driver.BUTTON, "Copy PID: wrong"), (driver.BUTTON, "Copy Post ID: wrong"),
+                      (driver.BUTTON, "Copy Media key: wrong")):
+            with self.subTest(unexpected=label):
+                self.assertFalse(driver.photo_preview_ready(self.preview(labels=self.required | {label}), self.filename))
+        wrong_pid = self.preview(labels=self.required | {(driver.BUTTON, "Copy PID: wrong")})
+        self.assertFalse(driver.photo_preview_ready(wrong_pid, self.filename, disclosed=True))
+        duplicate_identity = self.preview(disclosed=True, labels=wrong_pid.dialog_labels)
+        self.assertFalse(driver.photo_preview_ready(duplicate_identity, self.filename, disclosed=True))
+
+    def run_preview(self, observations, clipboard_reads, expected_keys, *, succeeds):
+        ui = object.__new__(driver.Journey)
+        ui.children = ()
+        ui.keys = Mock()
+        snapshots, tabs, reads = iter(observations), iter((self.technical, self.copy_pid)), iter(clipboard_reads)
+
+        def observe(description, predicate):
+            state = next(snapshots)
+            if not predicate(state):
+                raise RuntimeError(description)
+            return state
+
+        def tab_to(_description, match):
+            label = next(tabs)
+            self.assertTrue(match(label))
+            return label
+
+        def clipboard(*args, data=None):
+            if data is not None:
+                self.assertEqual(args, ("xclip", "-selection", "clipboard", "-in"))
+                self.assertEqual(data, "before copying fixture PID")
+                return None
+            self.assertEqual(args, ("xclip", "-selection", "clipboard", "-out"))
+            return next(reads)
+
+        def poll(description, probe, _children):
+            if result := probe():
+                return result
+            raise RuntimeError(description)
+
+        ui.observe, ui.tab_to = observe, tab_to
+        with patch.object(driver, "command", side_effect=clipboard), patch.object(driver, "wait", side_effect=poll):
+            if succeeds:
+                ui.inspect_photo_preview(self.opener)
+            else:
+                with self.assertRaises(RuntimeError):
+                    ui.inspect_photo_preview(self.opener)
+        self.assertEqual([call.args for call in ui.keys.call_args_list], [(key,) for key in expected_keys])
+
+    def test_keyboard_disclosure_copy_escape_and_new_session_reset(self):
+        technical_focus = self.focused(self.technical)
+        copy_focus = self.focused(self.copy_pid)
+        observations = [self.preview(), self.preview(focus=technical_focus),
+                        self.preview(disclosed=True, focus=technical_focus),
+                        self.preview(disclosed=True, focus=copy_focus),
+                        self.preview(disclosed=True, focus=copy_focus), self.closed(), self.preview(), self.closed()]
+        self.run_preview(observations, ["before copying fixture PID", self.pid],
+                         ["Return", "Return", "Return", "Escape", "Return", "Escape"], succeeds=True)
+
+        # The old always-visible fixture would accept this state; the new
+        # default contract requires the user to actually disclose the fields.
+        self.run_preview([self.preview(disclosed=True)], [], ["Return"], succeeds=False)
+
+        outside = self.preview(focus=self.focused(self.technical, inside=False))
+        self.run_preview([self.preview(), outside], [], ["Return"], succeeds=False)
+        self.run_preview([*observations[:2], self.preview(focus=technical_focus)], [],
+                         ["Return", "Return"], succeeds=False)
+        self.run_preview([*observations[:3], self.preview(disclosed=True, focus=self.focused(self.copy_pid, inside=False))],
+                         ["before copying fixture PID"], ["Return", "Return"], succeeds=False)
+        self.run_preview(observations[:4], ["wrong sentinel"], ["Return", "Return"], succeeds=False)
+        self.run_preview(observations[:4], ["before copying fixture PID", "wrong PID"],
+                         ["Return", "Return", "Return"], succeeds=False)
+        self.run_preview([*observations[:6], self.preview(disclosed=True)], ["before copying fixture PID", self.pid],
+                         ["Return", "Return", "Return", "Escape", "Return"], succeeds=False)
 
 
 class FocusConfirmationTests(unittest.TestCase):
