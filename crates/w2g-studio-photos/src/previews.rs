@@ -44,7 +44,7 @@ impl Previews {
         Some(image)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
     pub(super) fn cached_len(&self) -> usize {
         self.cache.len()
     }
