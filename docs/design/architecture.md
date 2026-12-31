@@ -221,20 +221,20 @@ check remaining safety constraints.
 
 ### Quality gate
 
-Run `cargo gate` before pushing; see
-[development tools](../../CONTRIBUTING.md#development-tools) for scoped
-checks. The exact steps are defined in
+Use [development tools](../../CONTRIBUTING.md#development-tools) for scoped
+checks while editing. A full local `cargo gate` is optional; hosted validation
+runs automatically. The exact steps are defined in
 [`xtask`](../../crates/xtask/src/main.rs). Pre-commit checks staged paths,
 formatting, documentation and synthetic fixtures.
 
-[Fast CI](../../.github/workflows/ci.yml) runs on PRs and ordinary main
-pushes, alongside a full-history Betterleaks scan. PRs automatically test
-changed workspace, Studio and Windows scopes before merging. The
-[release candidate](../../.github/workflows/snapshot.yml) owns the full
-release gate, full native journeys, Extended CodeQL and packages. CodeQL also
-runs weekly on main.
-See [hosted checks](../../CONTRIBUTING.md#hosted-checks) for the required
-checks and migration order.
+[Fast CI](../../.github/workflows/ci.yml) and Betterleaks run on PRs and main.
+PRs require selected Linux workspace/Studio and focused Windows checks.
+[Main validation](../../.github/workflows/main-snapshot.yml) automatically runs
+full [snapshots](../../.github/workflows/snapshot.yml) with Windows/Linux
+workspace tests, native journeys, Extended CodeQL and packages after meaningful
+changes. Docs-only pushes skip the heavy matrix only if their predecessor has
+accepted validation. Stable tags require complete exact snapshot evidence or
+run it themselves; CodeQL also runs weekly. See [hosted checks](../../CONTRIBUTING.md#hosted-checks).
 
 A green launch is not evidence that a sync or maintenance operation works:
 
@@ -272,3 +272,35 @@ license policy. The version-specific `tiny-keccak` 2.0.2 exception covers
 X11's `zed-xim` dependency via `ahash`, `const-random` and
 `const-random-macro` ([#65](https://github.com/danhuupham/Weibo2GPhotos/issues/65)).
 It does not globally allow CC0-1.0.
+
+### Deeper diagnostics
+
+These are optional focused investigations, not routine manual merge gates.
+The [weekly coverage job](../../.github/workflows/coverage.yml) publishes
+headless Linux coverage to Codecov.
+
+#### Album shard property fuzzing
+
+The [weekly fuzz job](../../.github/workflows/fuzz.yml) checks that generated
+album shard names preserve their parent and year range with synthetic
+labels. It needs no account and is not a release gate. From a Linux checkout,
+run the two shell steps in that workflow to use the same pinned tools and
+60-second budget as CI. Generated inputs stay in the ignored `fuzz/corpus/`
+directory; only synthetic seeds belong in `fuzz/seeds/`.
+
+#### Opt-in mutation audit
+
+The [mutation audit](../../.github/workflows/mutation-audit.yml) is a manual
+workflow on `main`. Select the `focus`, `remaining` or `all` candidate cohort.
+It runs package tests against a fixed revision with synthetic data and
+reports survivors, timeouts and missed candidates. Compare identical
+candidates between runs; a mutant that never executed is not a survivor.
+
+For a local preview with cargo-mutants, use a clean disposable checkout:
+
+```sh
+bash .github/scripts/mutation-focus.sh w2g-core 0/4 /tmp/w2g-audit --list
+```
+
+Omit `--list` to execute. For media and sync, use the workflow’s verified YuNet
+model. GNU/Linux x86_64 links ONNX Runtime at build time.

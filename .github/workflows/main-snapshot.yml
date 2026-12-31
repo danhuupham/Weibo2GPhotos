@@ -1,0 +1,71 @@
+name: Main validation
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Only obsolete automatic main runs are cancelled, never a tagged release or
+# an explicit snapshot. A docs-only successor must carry outstanding work.
+concurrency:
+  group: main-distribution-snapshot
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    name: Select main validation scope
+    if: github.repository == 'danhuupham/Weibo2GPhotos' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify source and preserve outstanding validation after a docs push
+        id: scope
+        env:
+          EVENT_DELETED: ${{ github.event.deleted }}
+          BASE_SHA: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BASE_SHA='' bash .github/scripts/snapshot-guard.sh source
+          changed=$(python3 -I -B .github/scripts/pr-checks.py main)
+          full=true
+          if [[ "$changed" == false ]] && covered=$(python3 -I -B .github/scripts/publish-distributions.py --main-covered "$BASE_SHA") && [[ "$covered" == true ]]; then
+            full=false
+          fi
+          printf 'full=%s\n' "$full" >> "$GITHUB_OUTPUT"
+
+  snapshot:
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
+    uses: ./.github/workflows/snapshot.yml
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+
+  accept:
+    name: Accept main validation
+    needs: [scope, snapshot]
+    if: ${{ always() && github.repository == 'danhuupham/Weibo2GPhotos' && !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Require the selected main validation and distinguish a docs-only run
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: bash .github/scripts/snapshot-guard.sh main-acceptance

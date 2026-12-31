@@ -342,9 +342,9 @@ If the minimum tile size cannot fit, the cover area scrolls vertically.
 Hovering over a candidate does not add a text label. The selected cover uses
 the same round corner checkmark as Photos. Progress and results share
 the action bar, so they do not move the tiles. Standard desktop windows fit
-each page of candidates on one screen. Like **Photos**, the Kit pager shows
-page numbers and collapses long ranges into menus. Compact windows show the
-page count and arrows. Changing albums or year slots resets to page 1. An
+each page of candidates on one screen. The Albums Kit pager shows page numbers
+and collapses long ranges into menus. Compact windows show the page count and
+arrows. [Photos](studio-photo-wall.md) instead uses a continuous wall with Back to top. Changing albums or year slots resets to page 1. An
 off-page saved cover links to its page if the photo is still eligible.
 Refresh keeps the loaded gallery (including an empty result), target and page visible until the focused
 read finishes. Select one album or all albums, choose whether to force a
@@ -556,9 +556,67 @@ and check wrapping and focus in the native app. Missing entries fall back to
 English. Service responses and technical error details can retain their original
 language.
 
+### Offline Studio demo
+
+Run these commands from the checkout on a
+[supported Studio platform](../../README.md#get-started). The default scenario is
+`normal`. The first build may need to download Rust dependencies.
+
+```sh
+cargo xtask demo
+cargo xtask demo edge --size 960x560
+cargo xtask demo errors --size 1280x720
+cargo xtask demo --check
+```
+
+| Scenario | Albums | Photos | What to check |
+| :--- | ---: | ---: | :--- |
+| `empty` | 0 | 0 | First launch, empty lists and missing credentials |
+| `normal` | 20 | 500 | Charts, mixed statuses, multi-account albums, year shards, covers and schedules |
+| `large` | 100 | 2,000,000 | Large counts, scrolling, pagination and filters at 1600×900 |
+| `errors` | 8 | 400 | Expired sessions, missing previews, failed runs and retries for the same photo ID across accounts |
+| `edge` | 12 | 900 | Long and short titles, accents and mixed scripts |
+
+Each run creates a temporary SQLite library and settings folder. Photos and
+previews show locally generated stage portraits. Album names are fictional
+artists; posts include rehearsals, premieres and press sessions. The demo simulates connection
+and watch status. It skips the OS keyring, tray, IPC server and background
+schedules. Online actions and changes to credentials or schedules are blocked.
+Try a local edit or retry, then close the window to discard changes.
+
+Use `--check` to validate counts and run the dashboard and failure queries
+without opening a window. The large scenario builds real rows and indexes,
+so allow several GB of free temporary disk space. Tests can pass a fixed UTC
+time to the [generator](../../crates/w2g-db/src/demo.rs) to reproduce dates.
+The launcher anchors activity to the current time to populate recent charts.
+
+If you already have a separate CLI home seeded with the normal demo, these
+read-only examples find **Aster Vale** and list the artist’s 19 uploaded photos.
+Use the [CLI setup](../cli-and-automation.md#run-the-examples) and point
+`$fixture` at that synthetic home, not your personal library:
+
+```powershell
+& $w2g --home "$fixture" album list --filter "Aster" --json
+& $w2g --home "$fixture" photo list --album "Aster Vale" --status uploaded --toon
+```
+
+#### Measure large-library reads
+
+Run `cargo run --locked -p weibo2gphotos --example studio-query-bench -- --large`
+for backend timings on a new, disposable two-million-photo demo. Omit `--large`
+for a quick 500-photo run. To reuse the same distribution when comparing
+revisions, pass the printed timestamp to `--anchor` in both runs. Recent chart
+buckets still use the current clock; compare the revisions close together.
+
+Fixture creation is reported separately. The first access uses a fresh
+application cache, not necessarily a cold OS file cache. A subsequent identical
+access measures the application cache; neither number includes frame rendering,
+thumbnail decoding, or time to paint a native window. Compare the same build
+profile, viewport for separate native tests, hardware, and fixture size.
+
 ### Fonts, textures, and background workers
 
-Use the [offline Studio demo](../../CONTRIBUTING.md#offline-studio-demo) to
+Use the [offline Studio demo](#offline-studio-demo) to
 exercise the native workspaces with temporary data. Its local image provider
 feeds the same cover, grid and Loupe loaders as a regular session.
 
@@ -624,7 +682,7 @@ shared operations and the authenticated IPC backend.
 
 ### Experimental Wayland fractional typography and dirty Close
 
-The optional [native Wayland workflow](../../.github/workflows/native-wayland-experimental.yml)
+The [native Wayland snapshot lane](../../.github/workflows/native-wayland-experimental.yml)
 also launches the offline typography example in two separate private Sway
 compositors. Physical 1280×800 at 125% and 1536×960 at 150% must both expose
 a logical 1024×640 output and the fractional-scale and viewporter protocols.
@@ -651,10 +709,10 @@ pixels, visible focus-ring proof or Windows display scaling.
 
 ### Hosted Windows desktop capability
 
-The optional, path-filtered
-[Windows desktop preflight](../../.github/workflows/windows-desktop-preflight.yml)
-runs on the same `windows-latest` hosted runner label as Studio CI. It can also
-be dispatched manually. It is not a required release check. The probe refuses
+The [Windows desktop preflight](../../.github/workflows/windows-desktop-preflight.yml)
+runs on the same `windows-2025-vs2026` hosted runner label as Studio CI, as part
+of automatic main and full release snapshots. It can also be dispatched
+manually for diagnostics. The probe refuses
 to run outside a GitHub-hosted Windows VM. It checks an active input desktop,
 creates a small synthetic window, verifies ownership and foreground focus
 before one unmodified F13 pair, and confirms the marked key events reach that
@@ -696,7 +754,7 @@ Escape must restore the timer draft and focus; explicit Discard must close
 without saving. Only after the journey succeeds is
 the fixed synthetic candidate image retained for three days. Inspect its actual
 pixels separately: successful accessibility and geometry checks alone do not
-prove visible styling. Blank or unavailable capture fails this optional check.
+prove visible styling. Blank or unavailable capture fails the snapshot check.
 
 Generate README images locally using the [offline Studio demo](../../CONTRIBUTING.md#offline-studio-demo)
 with `normal --size 1600x900 --readme-theme light` (or `dark`). Inspect the
@@ -805,12 +863,10 @@ These are synthetic acceptance checks, not live provider verification.
 
 ### Paired native performance measurements
 
-Run **CI → Run workflow** on the candidate branch and set `studio_perf_base` to
-the complete SHA of an ancestor to compare. For a same-repository PR, include
-a single line `<!-- studio-native-performance-benchmark:BASE -->` in its body
-before opening or updating the branch (replace `BASE` with the 40-character
-ancestor SHA). Fork PRs cannot opt in. Leave both options unset for ordinary
-CI. The Linux job builds both revisions on one runner, outside the measured
+For optional paired diagnostics, dispatch **Distribution snapshot** on `main`
+with `studio_perf_base` set to the complete SHA of an ancestor to compare.
+Ordinary PRs and automatic main/tag checks do not run this benchmark. The
+Linux job builds both revisions on one runner, outside the measured
 intervals, and uploads aggregate timings and process RSS in
 `studio-native-performance`. No production launcher, keyring or online
 provider participates.
