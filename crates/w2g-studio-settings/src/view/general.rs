@@ -303,6 +303,7 @@ fn picker<D: gpui_component::select::SelectDelegate + 'static>(
         title,
         SettingField::render(move |_, window, cx| {
             let field = div()
+                .id((gpui::ElementId::from("settings-picker-host"), id))
                 .w(gpui::rems(15.))
                 .max_w_full()
                 .debug_selector(move || id.to_owned())

@@ -127,11 +127,46 @@ fn settings_shortcut_saves_only_the_visible_language_or_appearance_draft(cx: &mu
 }
 
 #[cfg(debug_assertions)]
+fn reveal_appearance_control(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+    // The real compact form scrolls independently of the persistent action
+    // footer; a debug bound alone does not guarantee a pointer can reach it.
+    for _ in 0..8 {
+        let form = cx
+            .debug_bounds("settings-form-viewport")
+            .expect("Settings form");
+        let target = cx.debug_bounds(selector).expect(selector);
+        if form.contains(&target.center()) {
+            return;
+        }
+        let delta = if target.center().y > form.bottom() {
+            -220.
+        } else {
+            220.
+        };
+        cx.simulate_event(gpui::ScrollEvent {
+            position: form.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(delta))),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| window.draw(app).clear(app));
+    }
+    panic!("the compact Settings form must make {selector} reachable");
+}
+
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn window_preset_picker_previews_cancels_and_saves_in_both_languages(cx: &mut TestAppContext) {
     use preferences::{Language, Style, WindowSizePreset};
     let _locale = locale::lock_component_locale_for_test();
-    cx.update(|app| app.set_global(Style::default().with_language(Language::En)));
+    cx.update(|app| {
+        let mut style = Style::default().with_language(Language::En);
+        style.size = 18;
+        style.window_size = WindowSizePreset::Standard;
+        app.set_global(style);
+    });
     let temp = tempfile::tempdir().unwrap();
     let runtime = fixture_runtime(temp.path());
     let path = runtime.preferences_path();
@@ -143,18 +178,89 @@ fn window_preset_picker_previews_cancels_and_saves_in_both_languages(cx: &mut Te
     super::settings::select_page(cx, Section::Appearance);
 
     assert!(screen(cx).is_some_and(|tree| tree.contains("Standard (1280 × 720)")));
+    reveal_appearance_control(cx, "style-window-size-picker");
+    click(cx, "style-window-size-picker");
+    assert!(
+        cx.debug_bounds("style-option-Standard (1280 × 720)")
+            .is_some()
+    );
+    assert!(cx.debug_bounds("style-option-Large (1600 × 900)").is_some());
+    assert!(cx.debug_bounds("style-option-Small (960 × 560)").is_none());
+    assert!(
+        cx.debug_bounds("style-option-Extra Large (1920 × 1080)")
+            .is_some()
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
     pick_appearance_by_keyboard(
         cx,
         "style-window-size-picker",
         "Search options",
-        "960",
-        "style-option-Small (960 × 560)",
+        "1600",
         "style-option-Large (1600 × 900)",
+        "style-option-Standard (1280 × 720)",
     );
     assert_eq!(
         cx.update(|_, app| Style::current(app).window_size),
-        WindowSizePreset::Compact
+        WindowSizePreset::Large
     );
+    // A narrow monitor still shows all six navigation items and the action
+    // footer at 18px even though the old Small choice no longer exists.
+    cx.simulate_resize(size(px(960.), px(560.)));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| Style::current(app).window_size),
+        WindowSizePreset::Large
+    );
+    let tree = screen(cx).expect("render preferred size");
+    assert!(tree.contains("Large (1600 × 900)"));
+    reveal_appearance_control(cx, "style-window-size-picker");
+    click(cx, "style-window-size-picker");
+    assert!(
+        cx.debug_bounds("style-option-Standard (1280 × 720)")
+            .is_some()
+    );
+    assert!(cx.debug_bounds("style-option-Large (1600 × 900)").is_some());
+    assert!(
+        cx.debug_bounds("style-option-Extra Large (1920 × 1080)")
+            .is_some()
+    );
+    // On the compact viewport all three choices are still available; use the
+    // largest preference without requiring access to native monitor metrics.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    pick_appearance_by_keyboard(
+        cx,
+        "style-window-size-picker",
+        "Search options",
+        "1920",
+        "style-option-Extra Large (1920 × 1080)",
+        "style-option-Standard (1280 × 720)",
+    );
+    assert_eq!(
+        cx.update(|_, app| Style::current(app).window_size),
+        WindowSizePreset::ExtraLarge
+    );
+    for selector in [
+        "kbd:1",
+        "kbd:2",
+        "kbd:3",
+        "kbd:4",
+        "kbd:5",
+        "kbd:6",
+        "cancel-style",
+        "apply-style",
+    ] {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        assert!(
+            bounds.top() >= px(0.) && bounds.bottom() <= px(560.),
+            "{selector}: {bounds:?}"
+        );
+        assert!(
+            bounds.left() >= px(0.) && bounds.right() <= px(960.),
+            "{selector}: {bounds:?}"
+        );
+    }
     click(cx, "cancel-style");
     assert_eq!(
         cx.update(|_, app| Style::current(app).window_size),
@@ -162,21 +268,53 @@ fn window_preset_picker_previews_cancels_and_saves_in_both_languages(cx: &mut Te
     );
     assert!(!path.exists(), "cancel must not write the preview");
 
+    reveal_appearance_control(cx, "style-language-picker");
     click(cx, "style-language-picker");
     click(cx, "style-option-Tiếng Việt");
     assert!(screen(cx).is_some_and(|tree| tree.contains("Kích thước cửa sổ")));
+    reveal_appearance_control(cx, "style-window-size-picker");
+    click(cx, "style-window-size-picker");
+    assert!(cx.debug_bounds("style-option-Chuẩn (1280 × 720)").is_some());
+    assert!(cx.debug_bounds("style-option-Lớn (1600 × 900)").is_some());
+    assert!(cx.debug_bounds("style-option-Nhỏ (960 × 560)").is_none());
+    assert!(
+        cx.debug_bounds("style-option-Rất lớn (1920 × 1080)")
+            .is_some()
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
     pick_appearance_by_keyboard(
         cx,
         "style-window-size-picker",
         "Tìm tùy chọn",
-        "1600",
-        "style-option-Lớn (1600 × 900)",
+        "1920",
+        "style-option-Rất lớn (1920 × 1080)",
         "style-option-Chuẩn (1280 × 720)",
     );
     click(cx, "apply-style");
     let saved = Style::parse(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved.language, Language::Vi);
-    assert_eq!(saved.window_size, WindowSizePreset::Large);
+    assert_eq!(saved.window_size, WindowSizePreset::ExtraLarge);
+    let bytes = std::fs::read(&path).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, app| Style::current(app).window_size),
+        WindowSizePreset::ExtraLarge
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    cx.run_until_parked();
+    let tree = screen(cx).expect("render saved preferred size after resize");
+    assert!(tree.contains("Rất lớn (1920 × 1080)"));
+    reveal_appearance_control(cx, "style-window-size-picker");
+    click(cx, "style-window-size-picker");
+    assert!(cx.debug_bounds("style-option-Chuẩn (1280 × 720)").is_some());
+    assert!(cx.debug_bounds("style-option-Lớn (1600 × 900)").is_some());
+    assert!(
+        cx.debug_bounds("style-option-Rất lớn (1920 × 1080)")
+            .is_some()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }
 
 #[cfg(debug_assertions)]

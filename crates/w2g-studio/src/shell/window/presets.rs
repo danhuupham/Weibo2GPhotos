@@ -18,6 +18,8 @@ fn logical(preset: WindowSizePreset) -> Size<Pixels> {
 // reserve a modest border/caption allowance rather than treating the work
 // area as client space. Windows refines this with the actual frame after map.
 const FRAME_ALLOWANCE: Size<Pixels> = size(px(16.), px(48.));
+// Internal screen-fit fallback, not a selectable or persisted preset.
+const SCREEN_FALLBACK: Size<Pixels> = size(px(960.), px(560.));
 
 fn client_budget(work: Size<Pixels>, frame: Size<Pixels>) -> Size<Pixels> {
     size(
@@ -35,15 +37,16 @@ fn from_physical(work: i32, frame: i32, dpi: u32) -> Pixels {
 }
 
 fn fitted(preferred: WindowSizePreset, budget: Option<Size<Pixels>>) -> Size<Pixels> {
-    let compact = logical(WindowSizePreset::Compact);
-    let Some(budget) = budget else { return compact };
+    let Some(budget) = budget else {
+        return SCREEN_FALLBACK;
+    };
     let candidates: &[WindowSizePreset] = match preferred {
-        WindowSizePreset::Compact => &[WindowSizePreset::Compact],
-        WindowSizePreset::Standard => &[WindowSizePreset::Standard, WindowSizePreset::Compact],
-        WindowSizePreset::Large => &[
+        WindowSizePreset::Standard => &[WindowSizePreset::Standard],
+        WindowSizePreset::Large => &[WindowSizePreset::Large, WindowSizePreset::Standard],
+        WindowSizePreset::ExtraLarge => &[
+            WindowSizePreset::ExtraLarge,
             WindowSizePreset::Large,
             WindowSizePreset::Standard,
-            WindowSizePreset::Compact,
         ],
     };
     candidates
@@ -51,9 +54,9 @@ fn fitted(preferred: WindowSizePreset, budget: Option<Size<Pixels>>) -> Size<Pix
         .copied()
         .map(logical)
         .find(|candidate| candidate.width <= budget.width && candidate.height <= budget.height)
-        // Even Compact cannot fit: a system-only temporary fallback. Never
-        // write this back or install a bigger native minimum.
-        .unwrap_or_else(|| compact.min(&budget))
+        // A system-only temporary fallback. Never write this back or install
+        // a bigger native minimum; fit each axis on exceptionally small screens.
+        .unwrap_or_else(|| SCREEN_FALLBACK.min(&budget))
 }
 
 pub(super) fn startup_bounds(
@@ -104,8 +107,10 @@ impl Layout {
             .try_global::<Style>()
             .map_or_else(WindowSizePreset::default, |style| style.window_size);
         #[cfg(windows)]
-        if let Some(metrics) =
-            native_handle(window).and_then(w2g_platform::win32::studio_window_metrics)
+        if !window.is_fullscreen()
+            && !window.is_maximized()
+            && let Some(metrics) =
+                native_handle(window).and_then(w2g_platform::win32::studio_window_metrics)
         {
             let scale = metrics.dpi as f32 / 96.;
             // The same GetMonitorInfo call already identified the current
@@ -115,16 +120,19 @@ impl Layout {
                 point(logical(metrics.work_left), logical(metrics.work_top)),
                 size(logical(metrics.work_width), logical(metrics.work_height)),
             ));
+            let budget = Some(size(
+                from_physical(metrics.work_width, metrics.frame_width, metrics.dpi),
+                from_physical(metrics.work_height, metrics.frame_height, metrics.dpi),
+            ));
             return Self {
                 preferred,
                 work,
                 scale,
-                budget: Some(size(
-                    from_physical(metrics.work_width, metrics.frame_width, metrics.dpi),
-                    from_physical(metrics.work_height, metrics.frame_height, metrics.dpi),
-                )),
+                budget,
             };
         }
+        // On platforms without usable normal-frame metrics, keep the existing
+        // best-effort display fit. The compositor can choose a different size.
         let work = window.display(cx).map(|display| display.visible_bounds());
         #[cfg(all(test, feature = "gpui-ui-test"))]
         let work = cx.try_global::<TestWorkArea>().map(|area| area.0).or(work);

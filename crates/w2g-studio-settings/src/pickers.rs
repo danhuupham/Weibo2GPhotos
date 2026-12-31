@@ -10,11 +10,6 @@ use w2g_studio_core::preferences::{FontCatalog, Language, Style, Typeface, Windo
 use w2g_studio_core::theme::Preference;
 
 const TEXT_SIZES: [(u8, &str); 3] = [(14, "14 px"), (16, "16 px (default)"), (18, "18 px")];
-const WINDOW_SIZES: [(WindowSizePreset, &str); 3] = [
-    (WindowSizePreset::Compact, "Small (960 × 560)"),
-    (WindowSizePreset::Standard, "Standard (1280 × 720)"),
-    (WindowSizePreset::Large, "Large (1600 × 900)"),
-];
 
 #[derive(Clone)]
 pub(super) struct PickerItem<T> {
@@ -263,6 +258,13 @@ fn appearance_items<T: Copy + PartialEq>(
     )
 }
 
+fn window_size_items(language: Language) -> AppearanceList<WindowSizePreset> {
+    appearance_items(
+        &WindowSizePreset::ALL.map(|preset| (preset, preset.label())),
+        language,
+    )
+}
+
 fn new_appearance_picker<T: Copy + PartialEq + 'static>(
     items: AppearanceList<T>,
     selected: T,
@@ -357,7 +359,7 @@ impl AppearancePickers {
             subscriptions,
         );
         let window_size = new_appearance_picker(
-            appearance_items(&WINDOW_SIZES, language),
+            window_size_items(language),
             style.window_size,
             |style| &mut style.window_size,
             window,
@@ -454,7 +456,7 @@ impl AppearancePickers {
         sync_appearance_picker(
             &self.window_size,
             style.window_size,
-            language_changed.then(|| appearance_items(&WINDOW_SIZES, language)),
+            language_changed.then(|| window_size_items(language)),
             window,
             cx,
         );
