@@ -117,14 +117,26 @@ impl Render for PhotosPane {
             gallery_metrics(width, f32::from(viewport.height), rem_size);
         let available = gallery_width(width, rem_size);
         let columns = usize::try_from(cols).unwrap_or_default();
+        let gap = window.pixel_snap(window.rem_size() * 0.25);
+        let tile_width = ((px(available) + gap) / columns as f32 - gap).floor();
+        let page_size_changed = cols * rows != self.filters.per_page;
+        let at_origin = self.page.as_ref().is_some_and(|page| page.page == 1)
+            && self.gallery_scroll.offset().y >= px(0.);
+        // A wider column or a different gap can reflow every retained tile even
+        // when the estimated SQL batch size stays unchanged. Capture the old
+        // geometry before fitting; only a batch-size change requires a new read.
+        if !self.loading
+            && self.loupe.pending_offset.is_none()
+            && (page_size_changed
+                || (!at_origin && self.layout.geometry_changed(columns, tile_width, gap)))
+        {
+            self.remember_viewport();
+        }
         if self.visible_columns != columns {
             self.visible_columns = columns;
             self.prefetch_first_row(cx);
         }
-        if cols * rows != self.filters.per_page {
-            if !self.loading && self.loupe.pending_offset.is_none() {
-                self.remember_viewport();
-            }
+        if page_size_changed {
             if let Some(anchor) = &self.viewport_anchor {
                 self.filters.resize_anchor = anchor.index;
                 self.filters.page = anchor.page(self.filters.per_page);
@@ -134,8 +146,6 @@ impl Render for PhotosPane {
             }
         }
         self.sync_pickers(window, cx);
-        let gap = window.pixel_snap(window.rem_size() * 0.25);
-        let tile_width = ((px(available) + gap) / columns as f32 - gap).floor();
         let items = self
             .page
             .as_ref()
@@ -143,10 +153,13 @@ impl Render for PhotosPane {
         // Keep the old result and its geometry together while a resize read is
         // outstanding. New geometry is installed with its matching rows, once.
         if !self.loading || self.viewport_anchor.is_none() {
-            let at_origin = self.page.as_ref().is_some_and(|page| page.page == 1)
-                && self.gallery_scroll.offset().y >= px(0.)
-                && self.viewport_anchor.is_none();
-            self.layout.fit(items, columns, tile_width, gap, at_origin);
+            self.layout.fit(
+                items,
+                columns,
+                tile_width,
+                gap,
+                at_origin && self.viewport_anchor.is_none(),
+            );
         }
         if !self.loading {
             self.restore_viewport();

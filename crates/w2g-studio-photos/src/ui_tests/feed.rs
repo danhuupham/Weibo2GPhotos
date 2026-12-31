@@ -581,3 +581,84 @@ fn manual_scroll_back_to_the_first_photos_restores_the_original_aligned_columns(
         );
     });
 }
+
+#[gpui::test]
+fn same_batch_size_resize_preserves_the_deep_viewport_without_reading_again(
+    cx: &mut TestAppContext,
+) {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("state.sqlite3");
+    seed_cleanup_pages(&path, 299).unwrap();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(gpui_component::init);
+    let (pane, cx) = mount_photos(cx, |window, cx| {
+        PhotosPane::new(offline_runtime(runtime), window, cx)
+    })
+    .unwrap();
+    cx.simulate_resize(size(px(1280.), px(720.)));
+    draw(cx);
+    let select = cx.debug_bounds("photos-select-0").unwrap();
+    cx.simulate_click(select.center(), Modifiers::none());
+    pane.update_in(cx, |pane, window, cx| pane.focus.focus(window, cx));
+    for _ in 0..32 {
+        cx.simulate_keystrokes("pagedown");
+        draw(cx);
+        if pane.read_with(cx, |pane, _| pane.page.as_ref().unwrap().page >= 4) {
+            break;
+        }
+    }
+    // Center the retained window away from both query boundaries, partly through
+    // a row. Resizing must maintain the same normalized position in that row.
+    pane.update(cx, |pane, cx| {
+        let page = pane.page.as_ref().unwrap();
+        assert!(page.page >= 4);
+        assert_eq!(page.items.len() as i64, 4 * page.per_page);
+        assert_eq!(pane.visible_columns, 5);
+        let tile = pane.layout.tiles[page.items.len() / 2];
+        pane.gallery_scroll
+            .set_offset(gpui::point(px(0.), -tile.top() - px(17.)));
+        cx.notify();
+    });
+    draw(cx);
+    let snapshot = |cx: &mut gpui::VisualTestContext| {
+        pane.read_with(cx, |pane, _| {
+            let page = pane.page.as_ref().unwrap();
+            let top = -pane.gallery_scroll.offset().y;
+            let (item, tile) = page
+                .items
+                .iter()
+                .zip(&pane.layout.tiles)
+                .find(|(_, tile)| tile.bottom() > top)
+                .unwrap();
+            (
+                photo_key(item),
+                (tile.top() - top) / tile.size.height,
+                tile.size.width,
+                pane.query_id,
+                page.page,
+                page.per_page,
+                page.items.iter().map(photo_key).collect::<Vec<_>>(),
+                pane.selection.selected.clone(),
+            )
+        })
+    };
+    let (key, fraction, old_width, query, first, batch, keys, selected) = snapshot(cx);
+    assert!(fraction < 0. && fraction > -1.);
+    assert!(!selected.is_empty());
+    let (_hold, gate) = async_channel::bounded(1);
+    pane.update(cx, |pane, _| pane.page_gate = Some(gate));
+    cx.simulate_resize(size(px(1360.), px(720.)));
+    draw(cx);
+    let (current, new_fraction, new_width, new_query, new_first, new_batch, new_keys, new_selected) =
+        snapshot(cx);
+    assert!(new_width > old_width);
+    assert_eq!(current, key);
+    assert!((new_fraction - fraction).abs() * f32::from(new_width) < 1.);
+    assert_eq!((new_query, new_first, new_batch), (query, first, batch));
+    assert_eq!(new_keys, keys);
+    assert_eq!(new_selected, selected);
+    pane.read_with(cx, |pane, _| {
+        assert!(!pane.loading && pane.extending.is_none() && pane.page_gate.is_some());
+        assert!(pane.viewport_anchor.is_none());
+    });
+}

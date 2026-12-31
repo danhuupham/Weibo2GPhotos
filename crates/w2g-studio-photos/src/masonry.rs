@@ -27,6 +27,10 @@ fn aspect(width: Option<i64>, height: Option<i64>) -> f32 {
 }
 
 impl Masonry {
+    pub(super) fn geometry_changed(&self, columns: usize, width: Pixels, gap: Pixels) -> bool {
+        (self.columns, self.width, self.gap) != (columns, width, gap)
+    }
+
     pub fn fit(
         &mut self,
         items: &[PhotoItem],
@@ -35,8 +39,7 @@ impl Masonry {
         gap: Pixels,
         at_origin: bool,
     ) {
-        if (self.columns, self.width, self.gap, self.tiles.len())
-            == (columns, width, gap, items.len())
+        if !self.geometry_changed(columns, width, gap) && self.tiles.len() == items.len()
             // Reverse packing preserves the visible tiles but can leave leading
             // space in some columns. Only at the physical start of the first
             // batch, restore the same first row as a freshly opened gallery.
