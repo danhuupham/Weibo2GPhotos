@@ -2,6 +2,12 @@ name: Windows interactive desktop preflight
 
 on:
   workflow_dispatch:
+    inputs:
+      readme_dashboard:
+        description: Capture synthetic light and dark Dashboard screenshots
+        type: boolean
+        required: false
+        default: false
   workflow_call:
 
 permissions:
@@ -83,5 +89,19 @@ jobs:
         with:
           name: native-discard-dialog
           path: ${{ runner.temp }}/w2g-discard-dialog-proof.png
+          if-no-files-found: error
+          retention-days: 3
+      - name: Capture both README Dashboard appearances
+        if: github.event_name == 'workflow_dispatch' && inputs.readme_dashboard
+        timeout-minutes: 5
+        run: python -I -B .github/scripts/smoke-windows-discard-visual.py --dashboard-readme target/debug/examples/studio-demo.exe
+      - name: Upload only the validated synthetic Dashboard images
+        if: github.event_name == 'workflow_dispatch' && inputs.readme_dashboard
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: readme-dashboard
+          path: |
+            ${{ runner.temp }}/w2g-readme-dashboard/studio-light.png
+            ${{ runner.temp }}/w2g-readme-dashboard/studio-dark.png
           if-no-files-found: error
           retention-days: 3

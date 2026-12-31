@@ -677,6 +677,14 @@ the fixed synthetic candidate image retained for three days. Inspect its actual
 pixels separately: successful accessibility and geometry checks alone do not
 prove visible styling. Blank or unavailable capture fails this optional check.
 
+To refresh the README images, manually dispatch the Windows desktop preflight
+on `main` with `readme_dashboard` enabled. This uses two disposable Normal demo
+windows (500 photos, 20 albums), explicit English light/dark preferences and
+the Large (1600×900) logical viewport. Only bounded, owner-checked client PNGs
+with exactly 1600×900 physical pixels are uploaded after both journeys succeed.
+A different native pixel size fails the capture without resizing. Inspect the
+pixels before replacing the README assets. Routine runs do not capture them.
+
 The job logs the actual window DPI and client size. These checks test offline
 Studio workspaces, not the production shell, tray Open/Quit or active jobs; a
 96 DPI run does not cover increased-DPI layout.

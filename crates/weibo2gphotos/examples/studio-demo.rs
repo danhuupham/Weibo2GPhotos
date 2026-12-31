@@ -14,6 +14,21 @@ enum Library {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum ReadmeTheme {
+    Light,
+    Dark,
+}
+
+impl From<ReadmeTheme> for w2g_studio::demo::ReadmeTheme {
+    fn from(theme: ReadmeTheme) -> Self {
+        match theme {
+            ReadmeTheme::Light => Self::Light,
+            ReadmeTheme::Dark => Self::Dark,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum NativeScale {
     #[value(name = "125")]
     Percent125,
@@ -38,6 +53,9 @@ struct Args {
     /// Window size in logical pixels.
     #[arg(long, default_value = "1600x900", value_parser = ["960x560", "1280x720", "1440x900", "1600x900"])]
     size: String,
+    /// Seed the matching English appearance for documentation screenshots.
+    #[arg(long, value_enum, conflicts_with = "check_typography")]
+    readme_theme: Option<ReadmeTheme>,
     /// Validate the library without opening a window.
     #[arg(long)]
     check: bool,
@@ -76,7 +94,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Offline demo {scenario:?} · {albums} albums · {} photos",
         albums * per_album
     )?;
-    w2g_studio::demo::run(scenario, size, args.check)?;
+    w2g_studio::demo::run(
+        scenario,
+        size,
+        args.check,
+        args.readme_theme.map(Into::into),
+    )?;
     writeln!(io::stdout(), "Demo finished. Temporary library closed.")?;
     Ok(())
 }

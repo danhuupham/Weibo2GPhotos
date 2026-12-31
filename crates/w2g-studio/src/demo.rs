@@ -9,6 +9,10 @@ use w2g_db::{
 };
 
 use w2g_desktop::runtime::DesktopRuntime;
+use w2g_studio_core::{
+    preferences::{Language, Style},
+    theme::Preference,
+};
 
 use crate::{root::StudioRoot, shell::window::window_options};
 mod active_close;
@@ -34,8 +38,32 @@ pub fn check_typography(family: String, expected_scale: Option<f32>) -> Result<(
     crate::native_typography::run(family, expected_scale)
 }
 
+/// Deterministic appearance for a documentation capture of the offline demo.
+#[derive(Clone, Copy)]
+pub enum ReadmeTheme {
+    Light,
+    Dark,
+}
+
+impl ReadmeTheme {
+    fn style(self) -> Style {
+        let mut style = Style::default().with_language(Language::En);
+        style.color_scheme = match self {
+            Self::Light => Preference::Light,
+            Self::Dark => Preference::Dark,
+        };
+        style.reduce_motion = true;
+        style
+    }
+}
+
 /// Launch the real GPUI workspaces in a private, disposable app home.
-pub fn run(scenario: Scenario, viewport: (f32, f32), check: bool) -> Result<(), Box<dyn Error>> {
+pub fn run(
+    scenario: Scenario,
+    viewport: (f32, f32),
+    check: bool,
+    readme_theme: Option<ReadmeTheme>,
+) -> Result<(), Box<dyn Error>> {
     let home = tempfile::Builder::new().prefix("w2g-demo-").tempdir()?;
     let path = home.path().join("demo.sqlite3");
     demo::create(&path, scenario, Timestamp::now())?;
@@ -43,6 +71,9 @@ pub fn run(scenario: Scenario, viewport: (f32, f32), check: bool) -> Result<(), 
         std::fs::write(home.path().join("config.toml"), SCHEDULES)?;
     }
     let runtime = DesktopRuntime::demo(home.path(), scenario);
+    if let Some(theme) = readme_theme {
+        w2g_core::paths::write_json_atomic(&runtime.preferences_path(), &theme.style())?;
+    }
     let state = runtime.app_state_sync();
     if let Some(error) = state.config_error {
         return Err(error.into());
@@ -143,6 +174,23 @@ mod tests {
         LiveWatchState, ScheduleUpdateReq, SinoLookupReq, SyncStartReq,
     };
     use w2g_sync::maint::photo_actions::PhotoActionKind;
+
+    #[test]
+    fn readme_theme_uses_default_palettes_and_explicit_english() {
+        for (theme, scheme) in [
+            (ReadmeTheme::Light, Preference::Light),
+            (ReadmeTheme::Dark, Preference::Dark),
+        ] {
+            let mut expected = Style::default().with_language(Language::En);
+            expected.color_scheme = scheme;
+            expected.reduce_motion = true;
+            assert_eq!(theme.style(), expected);
+            assert_eq!(
+                Style::parse(&serde_json::to_vec(&theme.style()).unwrap()),
+                Some(expected)
+            );
+        }
+    }
 
     #[test]
     fn retry_updates_only_the_selected_account_in_the_temporary_library() {
