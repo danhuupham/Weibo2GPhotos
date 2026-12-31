@@ -6,8 +6,8 @@ use crate::preferences::{Language, Style};
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui::{
-    App, Div, Font, FontFeatures, Global, Pixels, SharedString, WindowAppearance, div, font,
-    prelude::*, px,
+    Anchor, App, Div, Font, FontFeatures, Global, Pixels, SharedString, WindowAppearance, div,
+    font, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme as _, Colorize as _, Icon, IconName, Theme, ThemeConfig, ThemeMode, ThemeRegistry,
@@ -199,15 +199,18 @@ pub fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
         theme.sheet.margin_top = px(0.);
         theme.font_family = font_family.clone();
         theme.font_size = px(f32::from(style.size));
-        // Leave a 1rem gutter below the toolbar and above the status bar (1.5rem)
-        // plus the Settings action strip or Photos pager (3rem).
-        theme.notification.width = theme.font_size * 20.;
+        theme.notification.placement = Anchor::TopRight;
+        theme.notification.width = theme.font_size * 24.;
         theme.notification.margins.right = theme.font_size;
-        // Allow both toolbar rows at the smallest supported viewport (5rem
-        // plus its border) and a gutter. Kit 1.2 moves top notices 96 logical
-        // pixels during entry/exit; this reserves the complete hitbox path.
+        // Kit 1.2 has a fixed 96px corner slide. Even reduced motion
+        // settles an auto-hide exit at that offset with an occluding hitbox
+        // until Kit completes the lifecycle. Keep its full path clear of
+        // both toolbar rows without disabling or forking Kit's animation.
         theme.notification.margins.top = theme.font_size * 6. + px(96.);
-        theme.notification.margins.bottom = theme.font_size * 5.5;
+        // The message viewport also protects the footer and the Photos
+        // floating controls (including the 44px Back to top button).
+        theme.notification.margins.bottom =
+            (theme.font_size * 5.5).max(theme.font_size * 2. + px(56.));
     });
     if let Some((background, rail, mode, name)) = previous
         && (cx.theme().background != background

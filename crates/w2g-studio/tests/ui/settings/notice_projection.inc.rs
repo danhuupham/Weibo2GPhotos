@@ -12,11 +12,12 @@ fn check_routes(cx: &mut TestAppContext) -> Option<()> {
     cx.simulate_keystrokes("ctrl-j");
     assert_notice(cx, SCHEDULE.0, EARLY, true)?;
 
-    // Expand the front receipt and dismiss an older one independently.
+    // A second receipt waits without replacing the first.
     pane.update(cx, |_, cx| {
         show_notice(NoticeSource::Watch, "Check requested", cx)
     });
-    expand_stack(cx, WATCH.0)?;
+    assert_notice(cx, WATCH.0, "Check requested", false)?;
+    assert!(tree(cx)?.contains("1 more notification"));
     dismiss(cx, SCHEDULE)?;
     assert_notice(cx, WATCH.0, "Check requested", true)?;
     cx.simulate_keystrokes("1");
@@ -88,7 +89,7 @@ fn check_routes(cx: &mut TestAppContext) -> Option<()> {
 }
 
 #[gpui::test]
-fn settings_notice_aligns_above_the_footer_and_expires(cx: &mut TestAppContext) {
+fn settings_notice_aligns_at_top_right_and_expires(cx: &mut TestAppContext) {
     let (studio, cx, _temp) = scaled_compact_settings(cx, Language::En, 1.25).unwrap();
     select_page(cx, Section::Schedule);
     let pane = studio
@@ -104,17 +105,20 @@ fn settings_notice_aligns_above_the_footer_and_expires(cx: &mut TestAppContext) 
             notices.test_message_scroll(NoticeSource::Schedule)
         })
         .unwrap();
-    for (width, height) in [(960., 560.), (1440., 900.)] {
+    for (width, height) in [(640., 480.), (960., 560.), (1440., 900.)] {
         cx.simulate_resize(size(px(width), px(height)));
         redraw(cx);
-        let form = cx.debug_bounds("settings-form-viewport").unwrap();
+        let toolbar = cx.debug_bounds("studio-toolbar").unwrap();
+        let footer = cx.debug_bounds("studio-status-bar").unwrap();
+        let viewport = cx.update(|window, _| window.fully_visible_bounds());
         let row = cx.debug_bounds(SCHEDULE.0).unwrap();
         let message = cx.debug_bounds("studio-notice-message-schedule").unwrap();
         let close = cx.debug_bounds(SCHEDULE.1).unwrap();
         let rem = cx.update(|window, _| window.rem_size());
-        assert!(row.left() > form.center().x && row.right() < form.right());
-        assert!(row.bottom() < form.bottom() && form.bottom() - row.bottom() < rem * 2.);
-        assert!(row.size.height <= rem * 3.);
+        assert!((viewport.right() - row.right() - rem).abs() <= px(3.));
+        assert!(row.top() >= toolbar.bottom() && row.bottom() < footer.top());
+        assert!(row.size.width >= rem * 23.);
+        assert!(close.size.height >= rem * 1.5);
         assert_eq!(scroll.max_offset().y, px(0.));
         assert!((message.center().y - close.center().y).abs() <= px(1.));
     }
@@ -151,7 +155,8 @@ fn check_rejected_schedule(cx: &mut TestAppContext) -> Option<()> {
     };
     cx.simulate_keystrokes(save);
     assert_notice(cx, SCHEDULE.0, SAVED, true)?;
-    assert_notice(cx, WATCH.0, WATCH_SENT, true)?;
+    assert_notice(cx, WATCH.0, WATCH_SENT, false)?;
+    assert!(tree(cx)?.contains("1 more notification"));
     pane.update_in(cx, |pane, window, cx| {
         // Set a snapshot directly to isolate the Save path from InputEvent::Change.
         pane.timers[TimerField::WatchMinutes as usize].update(cx, |input, cx| {
@@ -201,6 +206,7 @@ fn check_overflow(cx: &mut TestAppContext) -> Option<()> {
     let notices = studio.read_with(cx, |studio, _| studio.notices.clone());
     seed_overflow_notices(&notices, &sync_error, cx);
     redraw(cx);
+    assert!(tree(cx)?.contains("Còn 4 thông báo"));
     check_compact_page_navigation(cx);
 
     let form = cx.debug_bounds("settings-form-viewport")?;
@@ -216,9 +222,17 @@ fn check_overflow(cx: &mut TestAppContext) -> Option<()> {
         "the Settings button remains operable with five notices"
     );
     assert!(!tree(cx)?.contains("Appearance completion fixture"));
+    let remaining_label = cx.update(|_, app| {
+        let _locale = paint_scope(app);
+        w2g_studio_core::locale::message("{} more notifications", &[&3])
+    });
+    assert!(
+        tree(cx)?.contains(&remaining_label),
+        "Reset clears only its queued Appearance receipt"
+    );
     // Resetting restores the default 16px text size; recapture the
-    // steady button bounds so subsequent notice scrolling and
-    // dismissal still prove the form does not move.
+    // steady button bounds so subsequent notice dismissal still
+    // proves the form does not move.
     let reset = cx.debug_bounds("reset-style")?;
     assert!(form.contains(&reset.center()));
     project_notice(
@@ -228,7 +242,14 @@ fn check_overflow(cx: &mut TestAppContext) -> Option<()> {
         "Appearance reset fixture",
         cx,
     );
-    assert_notice(cx, APPEARANCE.0, "Appearance reset fixture", true)?;
+    assert_notice(cx, APPEARANCE.0, "Appearance reset fixture", false)?;
+    let pending_label = cx.update(|_, app| {
+        let _locale = paint_scope(app);
+        w2g_studio_core::locale::message("{} more notifications", &[&4])
+    });
+    assert!(tree(cx)?.contains(&pending_label));
+    dismiss(cx, SYNC)?;
+    assert_notice(cx, SCHEDULE.0, "Schedule completion fixture", true)?;
     let oldest = notices.read_with(cx, |notices, _| {
         notices.test_dismiss_focus(NoticeSource::Schedule)
     })?;
@@ -241,12 +262,11 @@ fn check_overflow(cx: &mut TestAppContext) -> Option<()> {
     press_enter(cx)?;
     assert!(cx.debug_bounds(SCHEDULE.0).is_none());
     assert!(cx.update(|window, app| window.focused(app).is_some() && !oldest.is_focused(window)));
-    assert_notice(cx, APPEARANCE.0, "Appearance reset fixture", true)?;
-    dismiss(cx, SYNC)?;
+    assert_notice(cx, CREDENTIALS.0, "Credentials completion fixture", true)?;
     for (ids, label) in [
-        (APPEARANCE, "Appearance reset fixture"),
-        (WATCH, "Watch completion fixture"),
         (CREDENTIALS, "Credentials completion fixture"),
+        (WATCH, "Watch completion fixture"),
+        (APPEARANCE, "Appearance reset fixture"),
     ] {
         assert_notice(cx, ids.0, label, true)?;
         dismiss(cx, ids)?;
@@ -277,8 +297,8 @@ fn check_compact_page_navigation(cx: &mut VisualTestContext) {
 }
 
 fn seed_overflow_notices(notices: &Entity<Notices>, sync_error: &str, cx: &mut VisualTestContext) {
-    // The oldest (global) error keeps its separate anchor while the newer
-    // Settings successes share a Kit stack and retain independent actions.
+    // The global error takes priority while Settings successes remain queued,
+    // retaining independent dismissal and a fresh timer when displayed.
     project_notice(
         notices,
         NoticeSource::Sync,
@@ -353,13 +373,6 @@ fn check_priority_text(
         scroll.offset().y < px(0.),
         "the focused message takes Page Down"
     );
-    Some(())
-}
-
-fn expand_stack(cx: &mut VisualTestContext, front: &'static str) -> Option<()> {
-    let bounds = cx.debug_bounds(front)?;
-    cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
-    redraw(cx);
     Some(())
 }
 

@@ -302,8 +302,13 @@ fn check_notice_routes(cx: &mut TestAppContext) -> Option<()> {
         ));
     });
     assert_photo_notice_projection(cx, EARLY, true)?;
+    crate::advance_motion(cx, 450);
     let mounted = cx.update(WindowExt::notifications);
-    assert_eq!(mounted.len(), 2);
+    assert_eq!(
+        mounted.len(),
+        1,
+        "only the priority receipt remains mounted"
+    );
 
     cx.simulate_keystrokes("1");
     let first_frame = cx.update(|window, app| {
@@ -356,9 +361,14 @@ fn assert_photo_notice_projection(
     in_photos: bool,
 ) -> Option<()> {
     let tree = screen(cx)?;
-    assert!(
+    assert_eq!(
         tree.contains("Sync result fixture"),
-        "global Sync remains visible"
+        !in_photos,
+        "the global receipt remains queued while the more urgent Photos result is visible"
+    );
+    assert_eq!(
+        cx.debug_bounds("studio-notice-waiting").is_some(),
+        in_photos
     );
     assert_eq!(tree.contains(private_message), in_photos);
     assert_eq!(cx.debug_bounds("studio-notice-photos").is_some(), in_photos);

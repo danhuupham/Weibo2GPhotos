@@ -417,15 +417,21 @@ diagnostics report as Activity.
 **Language** picker, marking unsaved previews together. Ctrl/Cmd+S
 saves only the displayed page. Empty results and **Accounts** never submit a
 draft. Credential fields stay masked and require explicit per-service actions.
-Kit's native `Notification` stack shows Settings and Photos receipts at the
-bottom right above the action strip or pager. Sync results appear separately
-below the toolbar. Receipts do not change the workspace layout or send system
-notifications. A newer receipt from the same source replaces its predecessor.
-Scroll long messages or focus the text and use Page Up and Page Down.
+Kit's native `Notification` presents one readable receipt at the top right
+below the toolbar. A small pending count indicates additional receipts; urgent
+results take priority and other receipts appear after dismissal or expiry.
+The single visible card keeps its dismissal and message reachable even at a
+compact window size. The inset reserves Kit's 96px entry and exit path below
+the toolbar, including the invisible hitbox during a reduced-motion exit.
+Receipts do not change the
+workspace layout or send system notifications. A newer receipt from the same
+source replaces its predecessor. Scroll long messages or focus the text and
+use Page Up and Page Down.
 
-Settings confirmations disappear after five seconds unless hovered or focused.
-Leaving Settings clears its receipts; a result that arrives while away appears
-on the next visit. Photo receipts stay local to Photos. Use **Dismiss** to
+Settings confirmations disappear five seconds after display unless hovered or focused.
+Leaving Settings clears the displayed receipt; queued or redacted completions
+and results arriving while away appear on return. Photo receipts stay local to
+Photos. Use **Dismiss** to
 clear a receipt manually. Dialogs and sheets hide receipts from both the
 screen and the accessibility tree. When the last overlay closes, Settings
 confirmations get a fresh five seconds, including any that arrived while hidden.
