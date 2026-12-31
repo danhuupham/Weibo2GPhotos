@@ -75,6 +75,7 @@ impl PhotosPane {
             page: None,
             loading: false,
             retaining_refresh: false,
+            retained_loupe_refresh: false,
             error: None,
             query_id: 0,
             search_id: 0,
@@ -143,7 +144,7 @@ impl PhotosPane {
         self.load(true, window, cx);
         self.retaining_refresh = retain;
         if retain && self.loupe.target.is_some() {
-            self.loupe.refresh_after_gallery = true;
+            self.retained_loupe_refresh = true;
             self.loupe.detail_refreshing = self.loupe.detail.is_some();
         }
     }
@@ -163,6 +164,7 @@ impl PhotosPane {
     pub(super) fn reset(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.dismiss_cleanup(window, cx);
         self.dismiss_loupe(window, cx);
+        self.retire_retained_loupe_refresh(cx);
         self.filters = Filters {
             per_page: self.filters.per_page,
             ..Filters::default()
@@ -270,7 +272,16 @@ impl PhotosPane {
         }
     }
 
+    fn retire_retained_loupe_refresh(&mut self, cx: &mut Context<'_, Self>) {
+        // An actual scope/page change no longer owns the old retained batch.
+        // Settle any still-open inspector through its own exact detail reader.
+        if std::mem::take(&mut self.retained_loupe_refresh) {
+            self.refresh_loupe_detail(cx);
+        }
+    }
+
     pub(super) fn change_filter(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.retire_retained_loupe_refresh(cx);
         self.loupe.pending_offset = None;
         self.loupe.turn_origin = None;
         self.filters.page = 1;
@@ -351,7 +362,9 @@ impl PhotosPane {
                     this.viewport_anchor = None;
                     this.remember_viewport();
                 }
-                let refresh_detail = std::mem::take(&mut this.loupe.refresh_after_gallery);
+                // Only the winning gallery read consumes its retention intent;
+                // in-batch photo changes and superseding resizes do not.
+                let refresh_detail = std::mem::take(&mut this.retained_loupe_refresh);
                 this.loading = false;
                 this.retaining_refresh = false;
                 let loupe_offset = this.loupe.pending_offset.take();
@@ -493,6 +506,7 @@ impl PhotosPane {
         let pages = self.page.as_ref().map_or(1, |data| data.pages.max(1));
         let chosen = page.clamp(1, pages);
         if chosen != self.filters.page || self.viewport_page() != chosen {
+            self.retire_retained_loupe_refresh(cx);
             self.filters.page = chosen;
             self.reset_scroll();
             self.load(false, window, cx);

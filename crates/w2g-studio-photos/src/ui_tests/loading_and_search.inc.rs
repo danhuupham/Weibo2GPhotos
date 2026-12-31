@@ -292,6 +292,186 @@ fn loupe_retains_navigation_after_failed_refresh_and_retries_from_displayed_batc
 }
 
 #[gpui::test]
+fn loupe_in_batch_step_keeps_the_retained_refresh_and_current_detail(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("state.sqlite3");
+    seed_cleanup_pages(&path, 36).unwrap();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_resize(gpui::size(gpui::px(860.), gpui::px(760.)));
+    cx.run_until_parked();
+    let photos = pane.update_in(cx, |pane, window, cx| {
+        let keys: Vec<_> = pane.page_items().iter().map(photo_key).collect();
+        assert_eq!(keys.len(), 12);
+        pane.open_photo(keys[0].0.clone(), keys[0].1.clone(), window, cx);
+        keys
+    });
+    cx.run_until_parked();
+    let db = w2g_db::SyncDatabase::open(&path).unwrap();
+    let (fail, gate) = async_channel::bounded(1);
+    let refresh = pane.update_in(cx, |pane, window, cx| {
+        pane.page_gate = Some(gate);
+        pane.refresh(window, cx);
+        pane.query_id
+    });
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.loading && pane.retaining_refresh);
+        assert!(pane.has_loupe_detail(&photos[0].0, &photos[0].1));
+    });
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    let (preview, version, revision, reads, refreshing) = pane.read_with(cx, |pane, _| {
+        assert!(pane.loading && pane.retaining_refresh);
+        assert_eq!(
+            pane.query_id, refresh,
+            "in-batch navigation must not replace the held read"
+        );
+        assert_eq!(pane.loupe.target.as_ref(), Some(&photos[1]));
+        assert!(pane.has_loupe_detail(&photos[1].0, &photos[1].1));
+        assert_eq!(
+            pane.loupe.cover_slot.as_ref().unwrap().album_id,
+            "saved-fixture"
+        );
+        (
+            pane.loupe
+                .preview
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .clone(),
+            pane.loupe.version,
+            pane.loupe.action_revision,
+            pane.loupe_reads.started,
+            pane.loupe.detail_refreshing,
+        )
+    });
+    db.albums
+        .set_album_id("Album A", "replacement-after-step")
+        .unwrap();
+    drop(fail);
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.loupe.target.as_ref(), Some(&photos[1]));
+        assert_eq!(pane.page_items().iter().map(photo_key).collect::<Vec<_>>(), photos,
+            "a failed retained refresh must never discard the displayed batch after an in-batch step");
+        assert!(matches!(pane.extension_failure, Some(crate::feed::FeedFailure::Refresh)));
+        assert!(!pane.loading && pane.error.is_none());
+        assert!(refreshing, "the newly shown detail was still awaiting the held gallery refresh");
+        assert!(!pane.loupe.detail_refreshing);
+        assert!(pane.has_loupe_detail(&photos[1].0, &photos[1].1));
+        assert_eq!(pane.loupe.cover_slot.as_ref().unwrap().album_id, "replacement-after-step");
+        assert_eq!(pane.loupe_reads.started, reads + 1);
+        assert_ne!(pane.loupe.action_revision, revision);
+        assert_eq!(pane.loupe.version, version);
+        assert!(Arc::ptr_eq(pane.loupe.preview.as_ref().unwrap().as_ref().unwrap(), &preview));
+    });
+    assert!(cx.debug_bounds("photos-loupe-retry-refresh").is_some());
+    cx.simulate_keystrokes("left");
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| {
+        pane.has_loupe_detail(&photos[0].0, &photos[0].1)
+    }));
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| {
+        pane.has_loupe_detail(&photos[1].0, &photos[1].1)
+    }));
+    let retry = cx.debug_bounds("photos-loupe-retry-refresh").unwrap();
+    cx.simulate_click(retry.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.extension_failure.is_none() && !pane.loading);
+        assert!(pane.has_loupe_detail(&photos[1].0, &photos[1].1));
+        assert_ne!(pane.query_id, refresh);
+    });
+    assert!(cx.debug_bounds("photos-loupe-retry-refresh").is_none());
+
+    // A successful held refresh also settles the now-selected photo, not the original target.
+    let (release, gate) = async_channel::bounded(1);
+    pane.update_in(cx, |pane, window, cx| {
+        pane.page_gate = Some(gate);
+        pane.refresh(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.loading && pane.retaining_refresh);
+        assert!(pane.has_loupe_detail(&photos[2].0, &photos[2].1));
+        assert_eq!(
+            pane.loupe.cover_slot.as_ref().unwrap().album_id,
+            "replacement-after-step"
+        );
+    });
+    db.albums
+        .set_album_id("Album A", "successful-after-step")
+        .unwrap();
+    release.try_send(()).unwrap();
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(!pane.loading && pane.extension_failure.is_none());
+        assert!(!pane.loupe.detail_refreshing);
+        assert!(pane.has_loupe_detail(&photos[2].0, &photos[2].1));
+        assert_eq!(
+            pane.loupe.cover_slot.as_ref().unwrap().album_id,
+            "successful-after-step"
+        );
+    });
+}
+
+#[gpui::test]
+fn loupe_pending_gallery_refresh_does_not_retain_an_unrelated_filter(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    seed_cleanup_pages(&home.path().join("state.sqlite3"), 36).unwrap();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.run_until_parked();
+    pane.update_in(cx, |pane, window, cx| {
+        let (uid, pid) = photo_key(&pane.page_items()[0]);
+        pane.open_photo(uid, pid, window, cx);
+    });
+    cx.run_until_parked();
+    let (old_release, old_gate) = async_channel::bounded(1);
+    let old_query = pane.update_in(cx, |pane, window, cx| {
+        pane.page_gate = Some(old_gate);
+        pane.refresh(window, cx);
+        pane.query_id
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let (fail, gate) = async_channel::bounded(1);
+    pane.update_in(cx, |pane, window, cx| {
+        assert!(!pane.loupe_is_open());
+        pane.page_gate = Some(gate);
+        pane.filters.note = "unrelated fixture scope".to_owned();
+        pane.change_filter(window, cx);
+        assert_ne!(pane.query_id, old_query);
+    });
+    cx.run_until_parked();
+    drop(fail);
+    cx.run_until_parked();
+    old_release.try_send(()).unwrap();
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(!pane.loading && pane.page.is_none());
+        assert_eq!(pane.error.as_deref(), Some("Fixture page read failed"));
+        assert!(pane.extension_failure.is_none());
+        assert_eq!(pane.filters.note, "unrelated fixture scope");
+    });
+}
+
+#[gpui::test]
 fn loupe_preserves_both_exact_rendition_failures_while_detail_is_pending(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     seed_cleanup_pages(&home.path().join("state.sqlite3"), 12).unwrap();

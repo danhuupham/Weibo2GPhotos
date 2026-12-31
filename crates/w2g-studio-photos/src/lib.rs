@@ -167,6 +167,8 @@ pub struct PhotosPane {
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     loading: bool,
     retaining_refresh: bool,
+    // A retained gallery request can outlive the currently inspected photo.
+    retained_loupe_refresh: bool,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub error: Option<String>,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]

@@ -201,7 +201,6 @@ pub struct Loupe {
     pub(super) error: Option<LoupeDetailError>,
     tile_album: Option<String>,
     pub(super) detail_refreshing: bool,
-    pub(super) refresh_after_gallery: bool,
     pub(super) action_revision: u64,
     pub(super) technical_expanded: bool,
     pub(super) fade_preview: bool,
@@ -444,6 +443,7 @@ impl PhotosPane {
             .find(|item| item.uid == uid && item.pid == pid)
             .and_then(|item| item.album_name.clone());
         self.loupe.target = Some((uid, pid));
+        self.retained_loupe_refresh |= self.retaining_refresh;
         self.loupe.technical_expanded = previous.technical_expanded;
         self.loupe_details_scroll
             .handle
@@ -511,7 +511,6 @@ impl PhotosPane {
                 // A replaced request never paints, and only the newest pending
                 // selection may start another blocking SQLite read.
                 if this.loupe.version == version && this.loupe_reads.pending.is_none() {
-                    this.loupe.detail_refreshing = false;
                     match result {
                         Ok((detail, cover_slot)) => {
                             // Retire only action identities when their exact data
@@ -559,6 +558,11 @@ impl PhotosPane {
                             this.loupe.error = Some(error);
                         }
                     }
+                    // A newly inspected photo can finish its own read before
+                    // the retained gallery refresh. Its final detail still
+                    // needs reconciliation before the cover action is current.
+                    this.loupe.detail_refreshing =
+                        this.retained_loupe_refresh && this.loupe.detail.is_some();
                     cx.notify();
                 }
                 this.start_loupe_read(cx);
@@ -604,6 +608,7 @@ impl PhotosPane {
             self.query_id = self.query_id.wrapping_add(1);
             self.loading = false;
             self.retaining_refresh = false;
+            self.retained_loupe_refresh = false;
             self.prefetched_query = None;
             self.prepare_thumbnails(cx);
         }
