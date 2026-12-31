@@ -318,7 +318,10 @@ fn run_find_uid_cli_renders_json_text_and_login_hints() {
         MockResp::status(500, "Server Error"),
         MockResp::json(json!({
             "ok": 1,
-            "data": {"users": [{"idstr": "222", "screen_name": "SearchUser", "followers_count": 900, "description": long_bio}]}
+            "data": {"users": [
+                {"idstr": "333", "screen_name": "Artist Fans", "followers_count": 5000},
+                {"idstr": "222", "screen_name": "Artist", "followers_count": 900, "description": long_bio}
+            ]}
         })),
         MockResp::html("<html><body></body></html>"),
     ]);
@@ -352,6 +355,7 @@ fn run_find_uid_cli_renders_json_text_and_login_hints() {
     assert_eq!(payload["uids"][0]["description"], long_bio);
     assert_eq!(payload["searches"][0]["query"], "Artist");
     assert_eq!(payload["searches"][0]["users"][0]["uid"], "222");
+    assert_eq!(payload["searches"][0]["users"][1]["uid"], "333");
     assert_eq!(payload["errors"][0]["target"], "999");
 
     // Org text mode

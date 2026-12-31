@@ -419,6 +419,11 @@ fn assert_album_cli_rename_remove_and_preserve(
     assert_eq!(rename_code, 0);
     assert_eq!(rename_json["album"]["name"], "Album Mẫu Mới");
     assert_eq!(rename_json["album"]["han"], "示例艺人");
+    assert_eq!(rename_json["remote_rename"]["attempted"], false);
+    assert_eq!(
+        rename_json["remote_rename"]["skipped_reason"],
+        "gp_auth_unavailable"
+    );
     let renamed_doc = w2g_core::config::load_config_doc(album_cfg).unwrap();
     assert_eq!(
         renamed_doc.search_trash.include_albums.as_deref().unwrap(),

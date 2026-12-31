@@ -144,13 +144,12 @@ scheduled cleanup has separate permissions. See the
 
 ### AI assistants
 
-With a build that includes MCP (`weibo2gphotos mcp --help`), connect the
-installed app to your own AI client using stdio. It starts offline and
-read-only. Public skills describe how to verify credentials, manage albums
-and inspect syncs; use `weibo2gphotos skills list` to see them.
-No separate server executable or source checkout is needed.
+A local agent with terminal access can run the installed CLI directly, from
+lookup to verification. Start with `weibo2gphotos skills guide`. No source
+checkout or MCP server is required. Optional MCP support can deliver a private
+workflow or provide limited tools to a client without terminal access.
 
-[Connect an assistant or export skills](docs/agent-integration.md).
+[Use a local agent, load preferences or export skills](docs/agent-integration.md).
 
 ## Keep your library safe
 

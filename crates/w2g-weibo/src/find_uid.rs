@@ -38,6 +38,29 @@ pub(crate) fn call_with_transport_retry<T>(
     }
 }
 
+// Retry only a failed name search, not any successful results, profile reads or follows.
+fn search_with_backoff(
+    client: &WeiboClient,
+    query: &str,
+    org_only: bool,
+    sleep: &mut dyn FnMut(Duration),
+) -> Result<Vec<User>, WeiboError> {
+    let search = || client.search_users(query, org_only);
+    for delay in [FIND_UID_PACE, FIND_UID_PACE * 2] {
+        match search() {
+            Err(err)
+                if err.retry_after().is_none()
+                    && (err.is_transport_error()
+                        || matches!(err.status_code(), Some(500 | 502 | 503 | 504))) =>
+            {
+                sleep(delay)
+            }
+            result => return result,
+        }
+    }
+    search()
+}
+
 /// Pure request parameters for [`lookup_find_uid`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindUidRequest {
@@ -547,8 +570,11 @@ pub fn lookup_find_uid(
                 sleep(FIND_UID_PACE);
             }
             requests_made += 1;
-            match call_with_transport_retry(sleep, || client.search_users(query, req.org_only)) {
-                Ok(users) => {
+            match search_with_backoff(client, query, req.org_only, sleep) {
+                Ok(mut users) => {
+                    // The API and HTML results are merged in provider order. Promote exact
+                    // names before truncation, keeping that order within each group.
+                    users.sort_by_key(|user| user.screen_name != *query);
                     let total_found = users.len();
                     let ranked: Vec<User> = users.into_iter().take(req.limit).collect();
                     outcome.search_entries.push(FindUidSearchEntry::Results {

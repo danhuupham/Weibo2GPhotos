@@ -104,6 +104,18 @@ fn official_client_reads_same_cli_plan_without_side_effects() {
                     ),
                     ("sync_plan", json!({"scope":{"kind":"uid","uid":""}})),
                     ("sync_plan", json!({"scope":{"kind":"album","name":"A,B"}})),
+                    (
+                        "sync_plan",
+                        json!({"scope":{"kind":"all_configured"},"exclusions_limit":0}),
+                    ),
+                    (
+                        "sync_plan",
+                        json!({"scope":{"kind":"all_configured"},"exclusions_limit":101}),
+                    ),
+                    (
+                        "sync_plan",
+                        json!({"scope":{"kind":"all_configured"},"exclusions_offset":-1}),
+                    ),
                     ("list_albums", json!({"limit":101})),
                     ("library_status", json!({"db":"other.sqlite3"})),
                     (
@@ -156,7 +168,9 @@ fn official_client_reads_same_cli_plan_without_side_effects() {
                     .await
                     .unwrap();
                 assert!(direct.status.success(), "{:?}", direct.stderr);
-                let expected: Value = serde_json::from_slice(&direct.stdout).unwrap();
+                let mut expected: Value = serde_json::from_slice(&direct.stdout).unwrap();
+                expected["exclusions_total"] = json!(0);
+                expected["exclusions_next_offset"] = Value::Null;
                 assert_eq!(
                     c.call("sync_plan", json!({"scope":{"kind":"all_configured"}}))
                         .await
@@ -171,6 +185,141 @@ fn official_client_reads_same_cli_plan_without_side_effects() {
             })
             .await
             .expect("bounded test");
+        });
+}
+
+#[test]
+fn personal_workflow_is_opt_in_and_only_sent_at_initialization() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            timeout(TIMEOUT, async {
+                let work = tempfile::tempdir().unwrap();
+                let home = work.path().join("library");
+                let file = work.path().join("album notes.md");
+                let note = "# Private fixture\nPrefer the credited name for 示例.\n";
+                std::fs::write(&file, format!("\u{feff}{note}")).unwrap();
+                let default = TestClient::connect(&home, &[]).await;
+                let base = default
+                    .service
+                    .peer_info()
+                    .unwrap()
+                    .instructions
+                    .clone()
+                    .unwrap();
+                assert!(base.contains("use the installed CLI"));
+                assert!(!base.contains(note));
+                default.stop().await;
+
+                let c =
+                    TestClient::connect(&home, &["--personal-workflow", file.to_str().unwrap()])
+                        .await;
+                let peer = c.service.peer_info().unwrap();
+                let instructions = peer.instructions.as_deref().unwrap();
+                assert!(instructions.starts_with(&base));
+                assert!(instructions.ends_with(note));
+                assert!(!instructions.contains('\u{feff}'));
+                assert!(!instructions.contains("album notes.md"));
+                let tools = c.service.list_all_tools().await.unwrap();
+                assert!(!tools.iter().any(|t| matches!(
+                    t.name.as_ref(),
+                    "apply_album_change" | "find_uid" | "sino_vietnamese"
+                )));
+                let resources = c.service.list_all_resources().await.unwrap();
+                assert_eq!(resources.len(), 4);
+                for name in ["guide", "library-ops"] {
+                    let doc = c.call("read_skill", json!({"name":name})).await.unwrap();
+                    assert!(
+                        !doc["markdown"]
+                            .as_str()
+                            .unwrap()
+                            .contains("Private fixture")
+                    );
+                }
+                let refused = c.call("read_skill", json!({"name":file})).await.unwrap();
+                assert_eq!(refused["code"], "unknown_skill");
+                c.stop().await;
+                assert!(!home.exists());
+            })
+            .await
+            .expect("bounded test");
+        });
+}
+
+#[test]
+fn invalid_personal_workflows_fail_before_stdio_without_echoing_private_data() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let work = tempfile::tempdir().unwrap();
+            let home = work.path().join("library");
+            let path = work.path().join("private-file.md");
+            for data in [
+                None,
+                Some(b"  \n".to_vec()),
+                Some(b"private-note\xff".to_vec()),
+                Some(vec![b'x'; 32 * 1024 + 1]),
+            ] {
+                if let Some(data) = data {
+                    std::fs::write(&path, data).unwrap();
+                }
+                let result = command(&home)
+                    .args(["mcp", "--personal-workflow"])
+                    .arg(&path)
+                    .stdin(Stdio::null())
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(!result.status.success());
+                assert!(result.stdout.is_empty());
+                let stderr = String::from_utf8(result.stderr).unwrap();
+                assert!(stderr.contains("--personal-workflow"));
+                assert!(!stderr.contains("private-file") && !stderr.contains("private-note"));
+            }
+            assert!(!home.exists());
+        });
+}
+
+#[test]
+fn scoped_plan_pages_only_exclusions_and_keeps_the_cli_inventory_complete() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all().build().unwrap().block_on(async {
+            timeout(TIMEOUT, async {
+                let work = tempfile::tempdir().unwrap();
+                let home = work.path().join("library");
+                std::fs::create_dir(&home).unwrap();
+                let db = w2g_db::SyncDatabase::open(home.join("state.sqlite3")).unwrap();
+                let excluded: Vec<_> = (2001..2015).map(|n| n.to_string()).collect();
+                for (name, uids) in [("Selected", vec!["1001".into()]), ("Other", excluded.clone())] {
+                    db.albums.create_album_with_unowned_uids(&w2g_core::config_profiles::AlbumEntry {
+                        name: name.into(), uids, han: None, overrides: Default::default(),
+                    }).unwrap();
+                }
+                drop(db);
+                let c = TestClient::connect(&home, &[]).await;
+                let scope = json!({"kind":"album", "name":"Selected"});
+                let page = c.call("sync_plan", json!({"scope":scope})).await.unwrap();
+                assert_eq!(page["exclusions_total"], 14);
+                assert_eq!(page["exclusions"], json!(excluded[..10]));
+                assert_eq!(page["exclusions_next_offset"], 10);
+                for (offset, end, next) in [(10, 13, json!(13)), (13, 14, Value::Null), (14, 14, Value::Null)] {
+                    let more = c.call("sync_plan", json!({"scope":scope, "exclusions_offset":offset, "exclusions_limit":3})).await.unwrap();
+                    assert_eq!(more["albums"], page["albums"]);
+                    assert_eq!(more["exclusions"], json!(excluded[offset..end]));
+                    assert_eq!(more["exclusions_total"], 14);
+                    assert_eq!(more["exclusions_next_offset"], next);
+                }
+                let cli = command(&home).args(["sync", "--plan", "--album", "Selected", "--json"]).output().await.unwrap();
+                assert!(cli.status.success());
+                let full: Value = serde_json::from_slice(&cli.stdout).unwrap();
+                assert_eq!(page["albums"], full["albums"]);
+                assert_eq!(full["exclusions"], json!(excluded));
+                c.stop().await;
+            }).await.expect("bounded test")
         });
 }
 
@@ -238,11 +387,12 @@ async fn exercise_confirmed_writes() {
         .await
         .unwrap()["confirmation_token"]
         .clone();
-    let token2 = c
+    let second = c
         .call("preview_album_change", preview("Second", "1002"))
         .await
-        .unwrap()["confirmation_token"]
-        .clone();
+        .unwrap();
+    assert_eq!(second["preview"]["remote_destination"], "missing");
+    let token2 = second["confirmation_token"].clone();
     assert!(token.is_string() && token2.is_string() && token != token2);
     assert!(
         !home.join("state.sqlite3").exists(),
@@ -257,6 +407,8 @@ async fn exercise_confirmed_writes() {
     let apply = json!({"confirmation_token":token2});
     let saved = c.call("apply_album_change", apply.clone()).await.unwrap();
     assert!(saved.get("code").is_none(), "{saved}");
+    assert_eq!(saved["remote_mutated"], false);
+    assert_eq!(saved["remote_destination"], "missing");
     assert_eq!(
         c.call("apply_album_change", apply).await.unwrap()["code"],
         "invalid_preview"
@@ -293,10 +445,10 @@ async fn exercise_confirmed_writes() {
         .await
         .unwrap();
     assert!(direct.status.success());
-    assert_eq!(
-        plan,
-        serde_json::from_slice::<Value>(&direct.stdout).unwrap()
-    );
+    let mut expected: Value = serde_json::from_slice(&direct.stdout).unwrap();
+    expected["exclusions_total"] = json!(0);
+    expected["exclusions_next_offset"] = Value::Null;
+    assert_eq!(plan, expected);
     c.stop().await;
 }
 
@@ -358,10 +510,10 @@ fn stdio_cancellation_during_config_validation_prevents_commit() {
                         Err(e) => panic!("unexpected FIFO error: {e}"),
                     }
                 };
-                assert_eq!(
-                    client.call("library_status", json!({})).await.unwrap()["code"],
-                    "busy"
-                );
+                let busy = client.call("library_status", json!({})).await.unwrap();
+                assert_eq!(busy["code"], "busy");
+                assert_eq!(busy["retryable"], true);
+                assert!(busy["hint"].as_str().unwrap().contains("retry"));
                 live.cancel(Some("cancel synthetic operation".into()))
                     .await
                     .unwrap();

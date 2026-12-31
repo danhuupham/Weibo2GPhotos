@@ -14,9 +14,10 @@ Prefer `--toon` when reading CLI reports as an agent, especially long lists. Use
 `--json` when a script or tool parses JSON (for example, `ConvertFrom-Json`).
 Choose one flag per command.
 
-Use the Windows or Linux CLI from the
-[setup guide](../../../README.md#get-started), or run the commands below from a
-source checkout with Cargo. An album in `state.sqlite3` records the selected
+For local agents with terminal access, use the [installed CLI](../../../docs/agent-integration.md)
+from lookup to verification. Use the same executable and app home throughout;
+MCP is optional. The Cargo examples below are for source checkouts. An album in
+`state.sqlite3` records the selected
 Weibo accounts and a separate Google Photos album ID. A source UID can belong to
 only one configured album. Global settings live in `config.toml` (see
 [the example](../../../config.example.toml)).

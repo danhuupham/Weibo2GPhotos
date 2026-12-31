@@ -60,11 +60,10 @@ and schema definitions.
 
 ## For agents
 
-**Using a downloaded app?** In builds with public skills (added after v0.1.0),
-run `weibo2gphotos skills guide` or read
-[Use an AI assistant with the installed app](agent-integration.md). The
-embedded MCP server and three public operating skills do not require this
-checkout or the workspace development tools below.
+**Using a downloaded app?** Use the installed CLI for local agents with
+terminal access. Run `weibo2gphotos skills guide` on builds with public skills,
+or read [Use an AI assistant with the installed app](agent-integration.md).
+MCP is optional. Neither a checkout nor the development tools below are needed.
 
 **Working on the code?** Start with [AGENTS.md](../AGENTS.md). Use the single
 [task map](CODEBASE_MAP.md#task-map) for source and test entry points instead

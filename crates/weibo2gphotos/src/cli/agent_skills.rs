@@ -43,7 +43,7 @@ enum SkillAction {
     List(OutputArgs),
     /// Print the exact SKILL.md for one public skill.
     Show { name: String },
-    /// Show how to connect a local MCP client or use the CLI and public skills.
+    /// Show how to run the installed CLI as a local agent, with optional MCP integration.
     Guide,
     /// Write a versioned skills bundle into a new directory (never overwrite).
     Export {

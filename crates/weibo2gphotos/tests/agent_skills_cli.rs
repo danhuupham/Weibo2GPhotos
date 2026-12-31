@@ -81,6 +81,23 @@ fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
         fs::read(published.join("README.md")).unwrap(),
         success(cli(cwd, &["guide"]))
     );
+    let guide = fs::read_to_string(published.join("README.md")).unwrap();
+    assert!(
+        guide
+            .starts_with("# Use an AI assistant with the installed app\n\n**Use the installed CLI")
+    );
+    for required in [
+        "MCP is optional",
+        "One active tool call",
+        "No remote album creation",
+        "No follow tool",
+        "weibo-follow --uid",
+        "find-uid ",
+        "exclusions_next_offset",
+        "--personal-workflow",
+    ] {
+        assert!(guide.contains(required), "missing guidance: {required}");
+    }
     for name in skills {
         let skill = published.join(name);
         assert_eq!(names(&skill), ["SKILL.md"]);
@@ -90,6 +107,19 @@ fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
         assert!(text.starts_with(&format!("---\nname: {name}\ndescription: ")));
         assert!(text.contains("\n---\n"));
         assert!(!text.contains("../") && !text.contains("cargo run"));
+        if name == "library-ops" {
+            let (cli, _) = text.split_once("## If using MCP tools instead").unwrap();
+            for step in [
+                "find-uid",
+                "album list",
+                "album set",
+                "album bind",
+                "--create --apply",
+                "sync --plan",
+            ] {
+                assert!(cli.contains(step), "missing CLI step: {step}");
+            }
+        }
     }
     // Existing files never influence skill lookup or permit path traversal.
     fs::write(cwd.join("private-fixture"), b"synthetic-private-sentinel").unwrap();

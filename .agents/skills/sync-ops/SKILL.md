@@ -13,8 +13,9 @@ Prefer `--toon` when reading CLI reports as an agent, especially long lists. Use
 `--json` when a script or tool parses JSON (for example, `ConvertFrom-Json`).
 Choose one flag per command.
 
-On Windows, run commands with `./target/release/weibo2gphotos.exe` (or
-`cargo run --release -p weibo2gphotos --`). Use the requested state directory.
+For an installed library, use the verified CLI and the same app home throughout.
+The Windows `target/release` and Cargo examples below are for source checkouts;
+substitute the installed executable for normal library operations.
 
 On Linux, use the binary and persistent app home from the
 [headless setup](../../../docs/linux.md#headless-linux-x86_64). For an
