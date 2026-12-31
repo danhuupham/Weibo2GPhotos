@@ -45,11 +45,12 @@ classify() (
       docs/cli-and-automation.md|docs/reference/gphotos-rpc.md|docs/agent-integration.md|\
       crates/weibo2gphotos/src/cli/agent_skills.rs|crates/weibo2gphotos/src/cli/agent_albums*.rs|\
       crates/weibo2gphotos/src/cli/weibo.rs|crates/weibo2gphotos/src/cli/mcp.rs|\
-      crates/weibo2gphotos/src/cli/mcp/*.rs|crates/weibo2gphotos/tests/it/*.rs)
+      crates/weibo2gphotos/src/cli/mcp/*.rs|crates/weibo2gphotos/tests/it/cli_weibo.rs|\
+      crates/weibo2gphotos/tests/it/maintenance_cli.rs|crates/weibo2gphotos/tests/it/sync_plan_cli.rs)
         # CLI-only source, embedded operating guide or Rust-tested documentation.
         [[ $scope != docs ]] || scope=cli ;;
       crates/*/build.rs|crates/weibo2gphotos/src/bin/*|crates/w2g-native-webgpu/*|\
-      crates/w2g-platform/src/system_directml.rs|crates/w2g-media/src/yunet.rs|\
+      crates/w2g-platform/src/lib.rs|crates/w2g-platform/src/system_directml.rs|crates/w2g-media/src/yunet.rs|\
       crates/w2g-media/src/yunet/*|crates/w2g-media/tests/it/main.rs|\
       crates/weibo2gphotos/tests/windows_system_directml.rs)
         return 1 ;;

@@ -13,7 +13,7 @@ git config core.fileMode true
 mkdir -p docs/design .github/workflows
 echo original >docs/design/example.md
 echo '[CLI](docs/cli-and-automation.md)' >README.md
-echo 'Tool runs all subcommands directly (`sync`).' >docs/cli-and-automation.md
+echo 'Tool runs all subcommands directly (sync).' >docs/cli-and-automation.md
 echo original >example.rs
 echo original >.github/workflows/example.yml
 git add .
@@ -97,7 +97,16 @@ echo changed >crates/w2g-studio/src/window.rs
 mixed_ui=$(commit_fixture ui)
 assert_classification rust pull_request "$base" "$mixed_ui" 'CLI plus native source'
 
-for path in Cargo.toml Cargo.lock crates/weibo2gphotos/build.rs crates/w2g-media/src/yunet.rs \
+# These integration tests include Studio-only cfgs; unrelated CLI tests do not.
+for path in crates/weibo2gphotos/tests/it/{linux_cli,main,new_test}.rs; do
+  git checkout -q --detach "$base"
+  mkdir -p "$(dirname -- "$path")"
+  echo changed >"$path"
+  change=$(commit_fixture studio-test)
+  assert_classification rust pull_request "$base" "$change" "Studio-sensitive test: $path"
+done
+
+for path in Cargo.toml Cargo.lock crates/w2g-platform/src/lib.rs crates/weibo2gphotos/build.rs crates/w2g-media/src/yunet.rs \
   crates/w2g-native-webgpu/src/native.rs crates/w2g-platform/src/system_directml.rs; do
   git checkout -q --detach "$base"
   mkdir -p "$(dirname -- "$path")"
