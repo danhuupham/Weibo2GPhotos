@@ -30,7 +30,7 @@ pub const CONFIG_TOML_HEADER: &str = "\
 # Structured TOML configuration:
 #   [runtime]      download, upload, and CPU worker pools
 #   [discovery]    wall pacing and fast-feed trigger discovery
-#   [screening]    photo selection mode and portrait filters
+#   [screening]    photo selection mode and face filters
 #   [phash]        perceptual deduplication thresholds and UID overrides
 #   [favorites]    aesthetic scoring thresholds
 #   [metadata]     preserve camera time or curate photo metadata

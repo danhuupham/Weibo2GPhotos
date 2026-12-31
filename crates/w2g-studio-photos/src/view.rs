@@ -3,13 +3,15 @@ mod loupe;
 mod pickers;
 mod selection;
 
-use super::{PhotosPane, STATUSES};
+use super::{GalleryFullscreenRequest, PhotosPane, STATUSES};
+pub(super) use gallery::gallery_metrics_for;
 use gallery::{PHOTO_BOTTOM_INSET, PHOTO_GUTTER_REM, gallery_width};
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Focusable as _, KeyDownEvent, Role, SharedString, Window, div, px};
 use gpui_component::ActiveTheme as _;
 use std::borrow::Cow;
-use w2g_studio_core::input::content_viewport;
+use std::time::Duration;
+use w2g_studio_core::input::{content_viewport, modal_open};
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::theme::paint_scope;
 
@@ -43,6 +45,131 @@ fn photo_status_label(status: &str) -> Cow<'_, str> {
 }
 
 impl PhotosPane {
+    /// True only when Photos should hide the normal Studio chrome. An exit
+    /// request restores that chrome even while the compositor is responding.
+    #[must_use]
+    pub fn immersive_gallery(&self, window: &Window) -> bool {
+        window.is_fullscreen() && self.fullscreen_desired(window)
+    }
+
+    #[must_use]
+    pub fn waiting_to_exit_fullscreen(&self, window: &Window) -> bool {
+        window.is_fullscreen()
+            && self
+                .fullscreen_request
+                .is_some_and(|request| !request.desired)
+    }
+
+    #[must_use]
+    pub fn fullscreen_change_unconfirmed(&self) -> bool {
+        self.fullscreen_request
+            .is_some_and(|request| request.unconfirmed)
+    }
+
+    pub(super) fn watch_fullscreen_confirmation(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        id: u64,
+    ) {
+        let timer = cx.background_executor().timer(Duration::from_secs(3));
+        cx.spawn_in(window, async move |this, cx| {
+            timer.await;
+            let _ = this.update_in(cx, |pane, window, cx| {
+                if let Some(request) = &mut pane.fullscreen_request
+                    && request.id == id
+                    && window.is_fullscreen() != request.pending
+                {
+                    // Time measures uncertainty for the UI only. It never
+                    // authorizes another native toggle or clears the request.
+                    request.unconfirmed = true;
+                    window.refresh();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn exit_gallery_fullscreen(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.request_gallery_fullscreen(false, window, cx);
+    }
+
+    fn fullscreen_desired(&self, window: &Window) -> bool {
+        self.fullscreen_request
+            .map_or_else(|| window.is_fullscreen(), |request| request.desired)
+    }
+
+    /// GPUI exposes a native toggle, not an idempotent setter. Never retry a
+    /// toggle based on a timeout; wait for the actual target state. A new user
+    /// intent (including navigation) can change the desired state meanwhile.
+    pub(super) fn request_gallery_fullscreen(
+        &mut self,
+        wanted: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(mut request) = self.fullscreen_request {
+            if request.desired != wanted {
+                if self.workspace_active && !self.loading {
+                    self.remember_viewport();
+                }
+                request.desired = wanted;
+                self.fullscreen_request = Some(request);
+                window.refresh();
+                cx.notify();
+            }
+            self.settle_gallery_fullscreen(window, cx);
+            return;
+        }
+        if window.is_fullscreen() == wanted {
+            return;
+        }
+        if self.workspace_active && !self.loading {
+            self.remember_viewport();
+        }
+        self.fullscreen_epoch = self.fullscreen_epoch.wrapping_add(1);
+        self.fullscreen_request = Some(GalleryFullscreenRequest {
+            pending: wanted,
+            desired: wanted,
+            id: self.fullscreen_epoch,
+            unconfirmed: false,
+        });
+        self.watch_fullscreen_confirmation(window, cx, self.fullscreen_epoch);
+        window.toggle_fullscreen();
+        window.refresh();
+        cx.notify();
+    }
+
+    pub(super) fn settle_gallery_fullscreen(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(request) = self.fullscreen_request
+            && window.is_fullscreen() == request.pending
+        {
+            self.fullscreen_request = None;
+            // A late enter acknowledged after Escape or navigation is reversed
+            // once, only after the original toggle actually settled.
+            self.request_gallery_fullscreen(request.desired, window, cx);
+            window.refresh();
+            cx.notify();
+        }
+    }
+
+    fn toggle_gallery_fullscreen(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.workspace_active
+            && !self.dialog_is_open()
+            && !modal_open(window, cx)
+            && !self.pickers.contains_popup_focus(window, cx)
+            && !self.marquee.tracking()
+            && !self.waiting_to_exit_fullscreen(window)
+        {
+            self.request_gallery_fullscreen(!self.fullscreen_desired(window), window, cx);
+        }
+    }
+
     pub fn panel_key(
         &mut self,
         event: &KeyDownEvent,
@@ -67,13 +194,24 @@ impl PhotosPane {
                 cx.notify();
                 return;
             }
-            if self.busy || self.selection.selected.is_empty() {
+            if self.selection.selected.is_empty() || self.busy {
+                if (window.is_fullscreen() || self.fullscreen_desired(window))
+                    && !modal_open(window, cx)
+                {
+                    self.request_gallery_fullscreen(false, window, cx);
+                    cx.stop_propagation();
+                }
                 return;
             }
             self.selection.clear();
             self.focus.focus(window, cx);
             cx.stop_propagation();
             cx.notify();
+        } else if key == "f11" && event.keystroke.modifiers == gpui::Modifiers::none() {
+            if !event.is_held {
+                self.toggle_gallery_fullscreen(window, cx);
+            }
+            cx.stop_propagation();
         } else if key == "f5"
             && !event.is_held
             && event.keystroke.modifiers == gpui::Modifiers::none()
@@ -125,9 +263,10 @@ impl Render for PhotosPane {
         let viewport = content_viewport(window);
         let width = f32::from(viewport.width);
         let rem_size = f32::from(window.rem_size());
+        let fullscreen = self.immersive_gallery(window);
         let (cols, rows, tile, compact) =
-            gallery_metrics(width, f32::from(viewport.height), rem_size);
-        let available = gallery_width(width, rem_size);
+            gallery_metrics_for(width, f32::from(viewport.height), rem_size, fullscreen);
+        let available = gallery_width(width, rem_size, fullscreen);
         let columns = usize::try_from(cols).unwrap_or_default();
         let gap = window.pixel_snap(window.rem_size() * 0.25);
         let tile_width = ((px(available) + gap) / columns as f32 - gap).floor();

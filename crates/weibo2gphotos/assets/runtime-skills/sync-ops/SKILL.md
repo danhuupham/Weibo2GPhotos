@@ -14,6 +14,10 @@ backlog and blocked or deferred actions. The plan uses local records. It does
 not verify present access to either provider and cannot predict the next
 discovery results. Distinguish observed counts from estimates.
 
+Inspect `config show --json` to report the chosen screening mode: `portrait`
+is Faces only (face filters and the optional aspect-ratio filter), while
+`all_photos` skips those gates. An inspection does not change the mode.
+
 `sync --plan` reads local state without starting a job. `sync --dry-run` is
 **not** a substitute: it can contact Weibo and persist discovery progress and
 pending items for later upload. A normal sync can change Google Photos and the

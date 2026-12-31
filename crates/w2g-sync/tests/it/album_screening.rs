@@ -186,7 +186,7 @@ fn all_photos_accepts_unrated_images_and_retains_format_checks() {
             weibo: Arc::new(MockWeibo::default()),
             gp_client: MockMobileBackend::client(Arc::default()),
             media,
-            face_filter: Some(Arc::new(face_filter)), // Would reject multiple faces in portrait mode.
+            face_filter: Some(Arc::new(face_filter)), // Would reject multiple faces in Faces only mode.
             shutdown: Arc::new(GracefulShutdown::new()),
             report_interval_secs: None,
             batch_progress: None,

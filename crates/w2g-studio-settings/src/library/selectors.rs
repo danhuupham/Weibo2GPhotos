@@ -172,7 +172,7 @@ impl LibraryPickers {
                     choices(
                         [
                             (ScreeningMode::AllPhotos, "All photos"),
-                            (ScreeningMode::Portrait, "Portraits"),
+                            (ScreeningMode::Faces, "Faces only"),
                         ],
                         language,
                     )
@@ -230,7 +230,7 @@ impl LibraryPickers {
     }
     pub(super) fn device(&self, disabled: bool) -> Div {
         self.device
-            .render("inference-device", "Portrait screening device", disabled)
+            .render("inference-device", "Face screening device", disabled)
     }
     pub(super) fn screening(&self, disabled: bool) -> Div {
         self.screening

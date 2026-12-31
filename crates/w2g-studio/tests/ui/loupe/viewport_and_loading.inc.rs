@@ -10,7 +10,15 @@ fn loupe_image_is_bounded_by_the_actual_rectangular_viewport(cx: &mut TestAppCon
     for (width, height) in [(960., 560.), (1440., 900.)] {
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
-        for (source_width, source_height) in [(48, 96), (96, 48)] {
+        for (source_width, source_height) in [
+            (48, 96),
+            (96, 48),
+            (48, 120),
+            (17, 120),
+            (120, 17),
+            (1, 1280),
+            (1280, 1),
+        ] {
             let image = Arc::new(RenderImage::new([Frame::new(RgbaImage::from_pixel(
                 source_width,
                 source_height,
@@ -20,30 +28,56 @@ fn loupe_image_is_bounded_by_the_actual_rectangular_viewport(cx: &mut TestAppCon
                 pane.loupe.preview = Some(Ok(image));
                 cx.notify();
             });
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            let well = cx
-                .debug_bounds(LOUPE_WELL_SELECTOR)
-                .expect("rendered portrait/landscape well");
-            let image = cx
-                .debug_bounds(LOUPE_IMAGE_SELECTOR)
-                .expect("actual loaded image footprint");
-            assert_ne!(well.size.width, well.size.height);
-            assert_eq!(
-                well.intersect(&image),
-                image,
-                "{width}×{height}: image {image:?}, well {well:?}"
-            );
-            assert!(
-                well.size.width - image.size.width <= px(2.)
-                    || well.size.height - image.size.height <= px(2.)
-            );
-            assert!((image.center().x - well.center().x).abs() <= px(0.5));
-            assert!((image.center().y - well.center().y).abs() <= px(0.5));
-            assert!(
-                (image.size.width / image.size.height - source_width as f32 / source_height as f32)
-                    .abs()
-                    < 0.02
-            );
+            for scale in [1., 1.25, 1.5, 2.] {
+                cx.simulate_scale_factor_change(scale);
+                cx.run_until_parked();
+                assert_eq!(cx.update(|window, _| window.scale_factor()), scale);
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let well = cx
+                    .debug_bounds(LOUPE_WELL_SELECTOR)
+                    .expect("rendered portrait/landscape well");
+                let image = cx
+                    .debug_bounds(LOUPE_IMAGE_SELECTOR)
+                    .expect("actual loaded image footprint");
+                assert_ne!(well.size.width, well.size.height);
+                if scale == 2. {
+                    // Retain the original exact logical bounds check at the fixture's default scale.
+                    assert_eq!(well.intersect(&image), image);
+                    assert!((image.center().x - well.center().x).abs() <= px(0.5));
+                    assert!((image.center().y - well.center().y).abs() <= px(0.5));
+                    if source_width == 48 && source_height == 96
+                        || source_width == 96 && source_height == 48
+                    {
+                        assert!(
+                            (image.size.width / image.size.height
+                                - source_width as f32 / source_height as f32)
+                                .abs()
+                                < 0.02
+                        );
+                    }
+                }
+                // Compare integer device edges at fractional scales, avoiding
+                // floating-point subtraction artefacts without tolerating any clipping.
+                let edges = |bounds: gpui::Bounds<gpui::Pixels>| {
+                    [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
+                        .map(|edge| (f32::from(edge) * scale).round() as i64)
+                };
+                let [left, top, right, bottom] = edges(well);
+                let [il, it, ir, ib] = edges(image);
+                assert!(
+                    left <= il && top <= it && right >= ir && bottom >= ib,
+                    "{width}×{height} at {scale}: {source_width}×{source_height} image {image:?}, well {well:?}"
+                );
+                assert!((il + ir - left - right).abs() <= 1);
+                assert!((it + ib - top - bottom).abs() <= 1);
+                assert!(right - left - (ir - il) <= 1 || bottom - top - (ib - it) <= 1);
+                assert!(ir > il && ib > it);
+                // At extreme ratios, one rounded device pixel matters more
+                // than a percentage tolerance. Bound each dimension's error.
+                let sw = i64::from(source_width);
+                let sh = i64::from(source_height);
+                assert!(((ir - il) * sh - (ib - it) * sw).abs() <= sw + sh);
+            }
         }
     }
 }
@@ -253,8 +287,9 @@ fn loupe_keeps_its_frame_in_place_while_loading_or_switching_photos(cx: &mut Tes
         let loading = "Loading photo details…";
         let has_loading_status = loupe_has_status(cx, "Status", loading);
         pane.update(cx, |pane, cx| {
-            pane.loupe.error =
-                Some("Synthetic detail failure with long wrapping text. ".repeat(45));
+            pane.loupe.error = Some(LoupeDetailError::Read(
+                "Synthetic detail failure with long wrapping text. ".repeat(45),
+            ));
             cx.notify();
         });
         assert_eq!(
@@ -436,4 +471,126 @@ fn assert_focus_after_reveal_frame(cx: &mut VisualTestContext, expected: &FocusH
         "a settled reveal must not request another frame"
     );
     cx.update(|window, app| assert_eq!(window.focused(app).as_ref(), Some(expected)));
+}
+
+#[gpui::test]
+fn loupe_readable_inspector_fits_compact_and_wide_and_discloses_technical_details(
+    cx: &mut TestAppContext,
+) {
+    use gpui::RenderImage;
+    use image::{Frame, Rgba, RgbaImage};
+    use w2g_studio_core::preferences::Style;
+    use w2g_studio_photos::test_support::{LOUPE_COPY_SELECTORS, LOUPE_IMAGE_SELECTOR};
+    let _locale = locale::lock_component_locale_for_test();
+    let (temp, studio, pane, cx) = fixture(cx, [960., 560.]).unwrap();
+    open_first_tile(cx).unwrap();
+    cx.run_until_parked();
+
+    cx.simulate_accessibility_activation();
+    // The fixture's actual library is empty: localized missing-record copy
+    // must follow the chosen UI locale, even after the asynchronous read.
+    let mut style = cx.update(|_, app| Style::current(app));
+    style.language = Language::Vi;
+    style.size = 18;
+    style.reduce_motion = true;
+    cx.update(|window, app| {
+        studio.update(app, |studio, cx| {
+            studio.change_style(style.clone(), window, cx)
+        })
+    });
+    cx.run_until_parked();
+    assert!(loupe_has_status(
+        cx,
+        "Alert",
+        "Không tìm thấy bản ghi của ảnh này trong cơ sở dữ liệu thư viện."
+    ));
+    load_fixture_detail(&temp, &pane, cx).unwrap();
+    let portrait = Arc::new(RenderImage::new([Frame::new(RgbaImage::from_pixel(
+        48,
+        120,
+        Rgba([80, 100, 130, 255]),
+    ))]));
+    pane.update(cx, |pane, cx| {
+        let detail = pane.loupe.detail.as_mut().unwrap();
+        detail.item.filename = Some("100_post_1.jpg".to_owned());
+        detail.item.final_bytes = Some(1_572_864);
+        detail.item.width = Some(480);
+        detail.item.height = Some(1200);
+        detail.phash = Some("0123456789abcdef".to_owned());
+        detail.post_content = Some("Synthetic post content".to_owned());
+        pane.loupe.preview = Some(Ok(portrait));
+        cx.notify();
+    });
+    cx.simulate_accessibility_activation();
+    for (width, height, language) in [(640., 480., Language::Vi), (1440., 900., Language::En)] {
+        style.language = language;
+        cx.update(|window, app| {
+            studio.update(app, |studio, cx| {
+                studio.change_style(style.clone(), window, cx)
+            })
+        });
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        let [close, well, rail] = loupe_layout(cx).unwrap();
+        let dialog = cx.debug_bounds("dialog-0").unwrap();
+        let previous = cx.debug_bounds("kbd:←").unwrap();
+        let next = cx.debug_bounds("kbd:→").unwrap();
+        let album = cx.debug_bounds("photos-loupe-album").unwrap();
+        assert!(
+            album.right() <= previous.left()
+                && previous.right() <= next.left()
+                && next.right() <= close.left()
+        );
+        assert!(close.right() <= dialog.right() && rail.right() <= dialog.right());
+        assert!(rail.left() >= well.right());
+        if width > 1000. {
+            assert!(rail.size.width >= px(380.));
+        }
+        let image = cx.debug_bounds(LOUPE_IMAGE_SELECTOR).unwrap();
+        assert_eq!(well.intersect(&image), image);
+        assert!((image.size.width / image.size.height - 0.4).abs() < 0.02);
+        assert!(
+            LOUPE_COPY_SELECTORS
+                .iter()
+                .all(|selector| cx.debug_bounds(selector).is_none())
+        );
+        let visible_text = |cx: &mut VisualTestContext, text: &str| {
+            cx.update(|window, _| window.debug_a11y_tree_json())
+                .and_then(|tree| serde_json::from_str::<serde_json::Value>(&tree).ok())
+                .is_some_and(|tree| {
+                    tree["nodes"].as_object().is_some_and(|nodes| {
+                        nodes.values().any(|node| {
+                            node["aria"]["value"].as_str() == Some(text)
+                                || node["aria"]["label"].as_str() == Some(text)
+                        })
+                    })
+                })
+        };
+        assert!(visible_text(cx, "100_post_1.jpg"));
+        assert!(visible_text(cx, "1.50 MiB"));
+        assert!(!visible_text(cx, "0123456789abcdef"));
+        let technical = pane.read_with(cx, |pane, _| pane.loupe_details_scroll.actions[2].clone());
+        cx.update(|window, app| technical.focus(window, app));
+        activate_focused_control(cx).unwrap();
+        assert!(visible_text(cx, "0123456789abcdef"));
+        assert!(visible_text(cx, "1,572,864"));
+        let copy = pane.read_with(cx, |pane, _| pane.loupe_details_scroll.copies[0].clone());
+        cx.update(|window, app| copy.focus(window, app));
+        activate_focused_control(cx).unwrap();
+        assert_eq!(
+            cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()))
+                .as_deref(),
+            Some("current-page")
+        );
+        assert_eq!(loupe_layout(cx), Some([close, well, rail]));
+        cx.update(|window, app| technical.focus(window, app));
+        activate_focused_control(cx).unwrap();
+        assert!(
+            LOUPE_COPY_SELECTORS
+                .iter()
+                .all(|selector| cx.debug_bounds(selector).is_none())
+        );
+    }
+    cx.simulate_keystrokes("escape");
+    assert!(!pane.read_with(cx, |pane, _| pane.loupe_is_open()));
 }

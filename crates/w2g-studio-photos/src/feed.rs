@@ -98,6 +98,7 @@ const MAX_BATCHES: usize = 4;
 pub(super) enum FeedFailure {
     Read,
     Changed,
+    Refresh,
 }
 
 #[derive(Clone, Copy)]
@@ -299,9 +300,12 @@ impl PhotosPane {
                 self.extend_gallery(window, cx);
                 cx.notify();
             }
-            Some(FeedFailure::Changed) => {
+            Some(FeedFailure::Changed | FeedFailure::Refresh) => {
                 // Counts, identities, or boundaries moved: reconcile from the current batch.
-                self.filters.page = self.viewport_page();
+                let displayed = self.viewport_page();
+                self.filters.page = self.page.as_ref().map_or(displayed, |page| {
+                    (displayed - 1).saturating_mul(page.per_page) / self.filters.per_page.max(1) + 1
+                });
                 self.refresh(window, cx);
             }
             None => {}

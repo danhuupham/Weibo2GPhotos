@@ -1,4 +1,4 @@
-use crate::{PhotoDialogChanged, PhotoKey, PhotosPane, ThumbResult, photo_key};
+use crate::{Filters, PhotoDialogChanged, PhotoKey, PhotosPane, ThumbResult, photo_key};
 use gpui::{
     AppContext as _, Context, FocusHandle, RenderImage, ScrollHandle, Subscription,
     WeakFocusHandle, Window,
@@ -13,6 +13,40 @@ use w2g_db::records::CoverSlotSnapshot;
 use w2g_studio_core::locale::{cover_apply_failed, message, tr};
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
+/// Local lookup errors remain semantic until paint so they follow the window locale.
+#[derive(Debug)]
+#[doc(hidden)]
+pub enum LoupeDetailError {
+    Missing,
+    LibraryUnavailable,
+    Read(String),
+}
+
+impl LoupeDetailError {
+    pub(super) fn text(&self) -> &str {
+        match self {
+            Self::Missing => tr("No record of this photo in the library database."),
+            Self::LibraryUnavailable => tr("Library database is unavailable."),
+            Self::Read(error) => error,
+        }
+    }
+}
+
+struct DetailRequest {
+    version: u64,
+    key: PhotoKey,
+}
+
+#[derive(Default)]
+pub(super) struct LoupeReads {
+    running: bool,
+    pending: Option<DetailRequest>,
+    #[cfg(test)]
+    pub(super) gate: Option<async_channel::Receiver<()>>,
+    #[cfg(test)]
+    pub(super) started: usize,
+}
+
 pub(super) enum LoupeStep {
     Photo(PhotoKey),
     Page(i64),
@@ -20,14 +54,15 @@ pub(super) enum LoupeStep {
 
 #[doc(hidden)]
 pub struct LoupeDetailsScroll {
+    pub(super) album: FocusHandle,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub handle: ScrollHandle,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(super) handle: ScrollHandle,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub actions: [FocusHandle; 2],
+    pub actions: [FocusHandle; 3],
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    pub(super) actions: [FocusHandle; 2],
+    pub(super) actions: [FocusHandle; 3],
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub copies: [FocusHandle; 3],
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
@@ -41,9 +76,11 @@ impl std::fmt::Debug for LoupeDetailsScroll {
 }
 
 impl LoupeDetailsScroll {
-    // The detail panel's children are heading, summary, actions, metadata, then copy rows.
+    // Direct scroll children: heading, summary, actions, basic metadata, post,
+    // disclosure, technical metadata, then the three copy rows.
     const ACTIONS_ROW: usize = 2;
-    const FIRST_COPY_ROW: usize = 4;
+    const TECHNICAL_ROW: usize = 5;
+    const FIRST_COPY_ROW: usize = 7;
 
     pub(super) fn new(
         window: &mut Window,
@@ -52,9 +89,14 @@ impl LoupeDetailsScroll {
     ) -> Self {
         let actions = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         let copies = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
-        for handle in &actions {
-            subscriptions.push(cx.on_focus(handle, window, |pane, window, cx| {
-                pane.reveal_loupe_details_row(Self::ACTIONS_ROW, window, cx);
+        for (index, handle) in actions.iter().enumerate() {
+            subscriptions.push(cx.on_focus(handle, window, move |pane, window, cx| {
+                let row = if index == 2 {
+                    Self::TECHNICAL_ROW
+                } else {
+                    Self::ACTIONS_ROW
+                };
+                pane.reveal_loupe_details_row(row, window, cx);
             }));
         }
         for (index, handle) in copies.iter().enumerate() {
@@ -63,6 +105,7 @@ impl LoupeDetailsScroll {
             }));
         }
         Self {
+            album: cx.focus_handle().tab_stop(true),
             handle: ScrollHandle::new(),
             actions,
             copies,
@@ -153,10 +196,13 @@ pub struct Loupe {
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(super) preview: Option<ThumbResult>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub error: Option<String>,
+    pub error: Option<LoupeDetailError>,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    pub(super) error: Option<String>,
+    pub(super) error: Option<LoupeDetailError>,
     tile_album: Option<String>,
+    pub(super) detail_refreshing: bool,
+    pub(super) action_revision: u64,
+    pub(super) technical_expanded: bool,
     pub(super) fade_preview: bool,
     pub(super) gif_preview: Option<Arc<RenderImage>>,
     pub(super) gif_requested: bool,
@@ -167,6 +213,8 @@ pub struct Loupe {
     pub(super) cover_busy: bool,
     // A turn belongs to this Loupe version, not to any one gallery read.
     pub(super) pending_offset: Option<i64>,
+    pub(super) turn_origin: Option<Filters>,
+    pub(super) turn_failed: bool,
     pub(super) version: u64,
     pub(super) step_epoch: u64,
     pub(super) step_direction: i8,
@@ -336,6 +384,7 @@ impl PhotosPane {
             return;
         }
         if let Some(step) = self.neighbour(delta) {
+            self.loupe.turn_failed = false;
             self.loupe.step_epoch = self.loupe.step_epoch.wrapping_add(1);
             self.loupe.step_direction = if delta < 0 { -1 } else { 1 };
             // The loaded controls unmount while the detail changes. Keep the key
@@ -353,14 +402,24 @@ impl PhotosPane {
             match step {
                 LoupeStep::Photo((uid, pid)) => self.load_loupe_photo(uid, pid, cx),
                 LoupeStep::Page(page) => {
+                    let Some(displayed) = &self.page else {
+                        return;
+                    };
+                    // The displayed page can have the old batch size after a
+                    // failed resize refresh. Resolve its absolute neighbor,
+                    // then read that row using the current viewport batch size.
                     let offset = if delta > 0 {
-                        (page - 1) * self.filters.per_page
+                        (page - 1) * displayed.per_page
                     } else {
-                        page * self.filters.per_page - 1
+                        page * displayed.per_page - 1
                     };
                     self.loupe.pending_offset = Some(offset);
+                    self.loupe.turn_origin = Some(self.filters.clone());
                     self.filters.resize_anchor = offset;
-                    self.set_page(page, window, cx);
+                    self.filters.page = offset / self.filters.per_page.max(1) + 1;
+                    // Do not reset the old gallery scroll until the new page and
+                    // requested photo are both available.
+                    self.load(false, window, cx);
                 }
             }
         }
@@ -383,55 +442,151 @@ impl PhotosPane {
             .iter()
             .find(|item| item.uid == uid && item.pid == pid)
             .and_then(|item| item.album_name.clone());
-        self.loupe.target = Some((uid.clone(), pid.clone()));
-        let version = self.loupe.version;
+        self.loupe.target = Some((uid, pid));
+        self.retained_loupe_refresh |= self.retaining_refresh;
+        self.loupe.technical_expanded = previous.technical_expanded;
+        self.loupe_details_scroll
+            .handle
+            .set_offset(gpui::Point::default());
+        self.refresh_loupe_detail(cx);
+        cx.notify();
+    }
+
+    pub(super) fn refresh_loupe_detail(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(key) = self.loupe.target.clone() else {
+            return;
+        };
+        self.loupe.detail_refreshing = self.loupe.detail.is_some();
+        self.loupe_reads.pending = Some(DetailRequest {
+            version: self.loupe.version,
+            key,
+        });
+        self.start_loupe_read(cx);
+    }
+
+    fn start_loupe_read(&mut self, cx: &mut Context<'_, Self>) {
+        if self.loupe_reads.running {
+            return;
+        }
+        let Some(request) = self.loupe_reads.pending.take() else {
+            return;
+        };
+        self.loupe_reads.running = true;
         let reader = self.loupe_reader.clone();
         let db_path = self.runtime.db_path().to_path_buf();
+        let version = request.version;
+        let (uid, pid) = request.key;
+        #[cfg(test)]
+        let gate = {
+            self.loupe_reads.started += 1;
+            self.loupe_reads.gate.take()
+        };
         let task = cx.background_spawn(async move {
-            if uid.is_empty() || pid.is_empty() || !db_path.is_file() {
-                return Ok(None);
+            #[cfg(test)]
+            if let Some(gate) = gate
+                && gate.recv().await.is_err()
+            {
+                return Err(LoupeDetailError::Read(
+                    "Fixture detail read failed".to_owned(),
+                ));
+            }
+            if uid.is_empty() || pid.is_empty() {
+                return Err(LoupeDetailError::Missing);
+            }
+            if !db_path
+                .try_exists()
+                .map_err(|err| LoupeDetailError::Read(err.to_string()))?
+            {
+                return Err(LoupeDetailError::LibraryUnavailable);
             }
             reader
                 .query_photo_detail_with_cover_slot(&uid, &pid)
-                .map_err(|err| err.to_string())
+                .map_err(|err| LoupeDetailError::Read(err.to_string()))?
+                .ok_or(LoupeDetailError::Missing)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.loupe.version != version {
-                    return;
-                }
-                match result {
-                    Ok(Some((detail, cover_slot))) => {
-                        this.loupe.detail = Some(detail);
-                        this.loupe.cover_slot = cover_slot;
-                        this.queue_nearby_previews(cx);
+                this.loupe_reads.running = false;
+                // A replaced request never paints, and only the newest pending
+                // selection may start another blocking SQLite read.
+                if this.loupe.version == version && this.loupe_reads.pending.is_none() {
+                    match result {
+                        Ok((detail, cover_slot)) => {
+                            // Retire only action identities when their exact data
+                            // changes. The image version and scroll stay stable.
+                            if this.loupe.cover_slot != cover_slot
+                                || this.loupe.detail.as_ref().is_none_or(|previous| {
+                                    previous.item.album_name != detail.item.album_name
+                                        || previous.item.post_id != detail.item.post_id
+                                        || previous.bid != detail.bid
+                                        || previous.media_key != detail.media_key
+                                        || previous.dedup_key != detail.dedup_key
+                                })
+                            {
+                                this.loupe.action_revision =
+                                    this.loupe.action_revision.wrapping_add(1);
+                            }
+                            if this
+                                .loupe
+                                .detail
+                                .as_ref()
+                                .is_some_and(|previous| previous.item.ext != detail.item.ext)
+                            {
+                                this.previews.cancel_selected_gif();
+                                if let Some(image) = this.loupe.gif_preview.take() {
+                                    cx.drop_image(image, None);
+                                }
+                                if let Some(Ok(image)) = this.loupe.preview.take() {
+                                    cx.drop_image(image, None);
+                                }
+                                this.loupe.version = this.loupe.version.wrapping_add(1);
+                                this.loupe.gif_requested = false;
+                                this.loupe.fade_preview = false;
+                                this.previews.pending_failures.clear();
+                            }
+                            this.loupe.detail = Some(detail);
+                            this.loupe.cover_slot = cover_slot;
+                            this.loupe.error = None;
+                            this.queue_nearby_previews(cx);
+                        }
+                        Err(error) => {
+                            // Keep previously displayed information and media,
+                            // but disable the cover action until details are current.
+                            this.loupe.action_revision = this.loupe.action_revision.wrapping_add(1);
+                            this.loupe.cover_slot = None;
+                            this.loupe.error = Some(error);
+                        }
                     }
-                    Ok(None) => {
-                        this.loupe.error =
-                            Some(tr("No record of this photo in the library database.").to_owned());
-                    }
-                    Err(error) => this.loupe.error = Some(error),
+                    // A newly inspected photo can finish its own read before
+                    // the retained gallery refresh. Its final detail still
+                    // needs reconciliation before the cover action is current.
+                    this.loupe.detail_refreshing =
+                        this.retained_loupe_refresh && this.loupe.detail.is_some();
+                    cx.notify();
                 }
-                cx.notify();
+                this.start_loupe_read(cx);
             });
         })
         .detach();
-        cx.notify();
     }
 
     fn take_loupe_photo(&mut self, cx: &mut Context<'_, Self>) -> Loupe {
+        self.loupe_reads.pending = None;
         self.previews.cancel_selected_gif();
         // A leaving dialog carries only the still; stop animating and release every atlas frame.
         if let Some(animated) = self.loupe.gif_preview.take() {
             cx.drop_image(animated, None);
         }
         self.previews.nearby.clear();
+        self.previews.pending_failures.clear();
         let version = self.loupe.version.wrapping_add(1);
+        let action_revision = self.loupe.action_revision.wrapping_add(1);
         std::mem::replace(
             &mut self.loupe,
             Loupe {
                 version,
+                action_revision,
                 ..Loupe::default()
             },
         )
@@ -448,6 +603,15 @@ impl PhotosPane {
         let Some(surface) = self.loupe_surface.take() else {
             return;
         };
+        if let Some(origin) = self.loupe.turn_origin.take() {
+            self.filters = origin;
+            self.query_id = self.query_id.wrapping_add(1);
+            self.loading = false;
+            self.retaining_refresh = false;
+            self.retained_loupe_refresh = false;
+            self.prefetched_query = None;
+            self.prepare_thumbnails(cx);
+        }
         let opener = self.loupe_opener.take();
         let owned_focus = window.active_dialog(cx) == Some(surface.id)
             && (self.loupe_focus.contains_focused(window, cx)
@@ -524,15 +688,27 @@ impl PhotosPane {
         let Some(expected_album) = detail.item.album_name.clone() else {
             return;
         };
-        if self.loupe.cover_busy {
+        if self.cover_in_flight
+            || self.loupe.cover_busy
+            || self.loupe.detail_refreshing
+            || self.loupe.error.is_some()
+            || self.loupe.pending_offset.is_some()
+        {
             return;
         }
+        self.cover_in_flight = true;
         self.loupe.cover_busy = true;
         self.loupe.cover_result = None;
         let version = self.loupe.version;
         let (uid, pid) = photo_key(&detail.item);
         let runtime = self.runtime.clone();
+        #[cfg(test)]
+        let gate = self.cover_gate.take();
         let task = cx.background_spawn(async move {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.recv().await;
+            }
             let target = match runtime.picker().pick_cover_target_if_current_blocking(
                 &uid,
                 &pid,
@@ -574,11 +750,12 @@ impl PhotosPane {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                this.cover_in_flight = false;
+                this.loupe.cover_busy = false;
                 if this.loupe.version == version {
-                    this.loupe.cover_busy = false;
                     this.loupe.cover_result = Some(result);
-                    cx.notify();
                 }
+                cx.notify();
             });
         })
         .detach();

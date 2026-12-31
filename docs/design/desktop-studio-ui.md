@@ -131,6 +131,7 @@ or physical mixed-DPI monitor configuration.
 | `←` / `→`, `Esc` | Inspect neighboring photos across pages or close the viewer |
 | `↑` / `↓`, `Enter`, `←` / `→`, `Esc` | Select an Album Status row, open details, pan columns or close details |
 | `F5` | Refresh Album Status or retry unavailable Photos picker choices |
+| `F11` | Enter or exit fullscreen Photos browsing |
 | `Shift+F10` | Request the focused text field's edit menu at the caret |
 | `Page Up` / `Page Down` | Scroll focused review, lookup, feedback or notice content |
 
@@ -576,10 +577,25 @@ GPU cache and preloads the first row of the next page after the visible grid.
 Photo Loupe keeps up to eight decoded previews in memory, not on disk. After
 the current preview loads, it requests up to two photos in the direction of
 travel and one in the opposite direction, one at a time. It can reuse the
-next page's first row. If a page turn fails, the current photo stays open and
-can still display a preview that finished during the turn. Navigating replaces
-queued work; closing the viewer stops further requests. Failed previews are
-not cached. The
+next page's first row. If a page turn fails or its requested row no longer
+exists, the current photo and coherent gallery stay open; navigation can
+retry without discarding the previous preview. A failed gallery refresh also
+retains its displayed batch and exposes Retry while the viewer stays open;
+subsequent navigation resolves offsets from the actual displayed batch size.
+A speculative preview that
+becomes the selected photo delivers its exact failure rather than silently
+retrying it. Navigating replaces queued work; the details reader permits one
+blocking lookup and one latest pending request. A retained gallery refresh
+re-reads the open photo's local record and eligible cover slot without
+replacing its image. Displayed detail errors remain semantic for localization;
+a failed refresh keeps the former snapshot clearly marked and disables cover
+picks. Only one local cover selection and job handoff can be pending, even
+when the user changes photos. Closing the viewer stops further preview
+requests. Failed previews are not cached. The details rail shows the stored
+archive filename (not a verified remote filename), dimensions, readable file
+size and times above the Weibo post. Technical details start collapsed;
+expanding reveals the recorded diagnostics, exact byte count and copy actions.
+The wider rail on a large window does not crop the preview image. The
 [shared loader](../../crates/w2g-studio-core/src/thumbnails.rs)
 uses the [Sina CDN sizes](../reference/sina-cdn.md#where-the-sizes-are-set).
 

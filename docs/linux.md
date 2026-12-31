@@ -68,7 +68,7 @@ fi
 
 ### Set up Linux sync
 
-[Portrait mode](cli-and-automation.md#choose-a-photo-screening-mode) requires
+[Faces only mode](cli-and-automation.md#choose-a-photo-screening-mode) requires
 the pinned YuNet model. New x86_64 device-picker builds already link ONNX
 Runtime and ship Dawn in `lib/libwebgpu_dawn.so`. Keep that library beside
 the executable in its `lib/` subdirectory when installing. Source builds

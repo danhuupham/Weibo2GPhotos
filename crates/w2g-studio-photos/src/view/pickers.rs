@@ -448,8 +448,78 @@ impl PhotosPane {
                     .child(self.sort_select_control(compact, modal_inert))
                     .child(self.reset_filters_button(modal_inert, cx))
                     .child(self.picker_retry_control(modal_inert, cx))
-                    .child(self.query_tools(cx)),
+                    .child(self.query_tools(cx))
+                    .child(self.fullscreen_button(window, modal_inert, compact, cx)),
             )
+    }
+
+    fn fullscreen_button(
+        &self,
+        window: &Window,
+        disabled: bool,
+        compact: bool,
+        cx: &Context<'_, Self>,
+    ) -> Button {
+        let native = window.is_fullscreen();
+        let request = self.fullscreen_request;
+        let desired = self.fullscreen_desired(window);
+        let wanted = !desired;
+        let generation = self.workspace_generation;
+        let waiting = self.waiting_to_exit_fullscreen(window);
+        let unconfirmed = self.fullscreen_change_unconfirmed();
+        let inactive = !native && !desired && unconfirmed;
+        let (label, icon) = if inactive || (waiting && unconfirmed) {
+            (
+                tr("Fullscreen change not confirmed"),
+                IconName::WindowRestore,
+            )
+        } else if waiting {
+            (tr("Waiting to exit fullscreen"), IconName::WindowRestore)
+        } else if !native && desired {
+            (tr("Cancel fullscreen request"), IconName::WindowRestore)
+        } else if native {
+            (tr("Exit fullscreen"), IconName::WindowRestore)
+        } else {
+            (tr("Fullscreen"), IconName::WindowMaximize)
+        };
+        // Kit remembers pending presses by element identity across paints. A
+        // replacement route or target must not inherit an old button press; the
+        // explicit focus handle still retains keyboard focus through a toggle.
+        Button::new(format!(
+            "photos-fullscreen-{generation}-{}-{native}-{desired}",
+            self.fullscreen_epoch
+        ))
+        .track_focus(&self.fullscreen_focus)
+        .small()
+        .h_8()
+        .accessibility_label(label)
+        .when_else(
+            waiting || unconfirmed,
+            |button| {
+                button.icon_tooltip(if unconfirmed {
+                    tr("Fullscreen change not confirmed")
+                } else {
+                    label
+                })
+            },
+            |button| shortcut_tooltip(button, "F11", label),
+        )
+        .debug_selector(|| "photos-fullscreen".to_owned())
+        .disabled(disabled || waiting || inactive || self.marquee.tracking())
+        .when(!compact, |button| button.label(label))
+        .icon(icon)
+        .on_click(cx.listener(move |pane, _, window, cx| {
+            if !waiting
+                && !inactive
+                && pane.accepts_rendered_action(generation, window, cx)
+                && window.is_fullscreen() == native
+                && pane.fullscreen_request == request
+                && !pane.pickers.contains_popup_focus(window, cx)
+                && !pane.marquee.tracking()
+            {
+                pane.request_gallery_fullscreen(wanted, window, cx);
+            }
+        }))
     }
 
     fn status_select_control(&self, compact: bool, disabled: bool) -> Div {

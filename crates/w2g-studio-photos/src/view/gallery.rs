@@ -66,8 +66,10 @@ fn loading_photo_grid(columns: usize, card_width: f32, cx: &App) -> Stateful<Div
         .children(squares)
 }
 
-pub(super) fn gallery_width(viewport_width: f32, rem_size: f32) -> f32 {
-    let rail = if viewport_width < COMPACT_RAIL_BREAKPOINT {
+pub(super) fn gallery_width(viewport_width: f32, rem_size: f32, fullscreen: bool) -> f32 {
+    let rail = if fullscreen {
+        0.
+    } else if viewport_width < COMPACT_RAIL_BREAKPOINT {
         f32::from(gpui_component::sidebar::COLLAPSED_WIDTH)
     } else {
         STUDIO_RAIL_WIDTH
@@ -81,14 +83,29 @@ pub fn gallery_metrics(
     viewport_height: f32,
     rem_size: f32,
 ) -> (i64, i64, f32, bool) {
-    let width = gallery_width(viewport_width, rem_size);
+    gallery_metrics_for(viewport_width, viewport_height, rem_size, false)
+}
+
+pub(crate) fn gallery_metrics_for(
+    viewport_width: f32,
+    viewport_height: f32,
+    rem_size: f32,
+    fullscreen: bool,
+) -> (i64, i64, f32, bool) {
+    let width = gallery_width(viewport_width, rem_size, fullscreen);
     // The SQL batch is only an estimate of one screen. Item heights do not
     // participate in query sizing, so decoding images cannot trigger a reload.
     let compact = width < 992. || viewport_height < 660.;
-    let columns = ((width / (rem_size * 11.)).floor() as i64).clamp(2, 5);
+    // Hiding the rail gives each existing column more room; do not squeeze
+    // in an extra column that could shrink photos on the same-size display.
+    let normal_width = gallery_width(viewport_width, rem_size, false);
+    let columns = ((normal_width / (rem_size * 11.)).floor() as i64).clamp(2, 5);
     let tile = ((width + rem_size * 0.25) / columns as f32 - rem_size * 0.25).floor();
-    let rows =
-        (((viewport_height - 11. * rem_size) / (tile + rem_size * 2.5)).ceil() as i64).clamp(2, 6);
+    // Fullscreen removes the Studio header and status bar (about 5 rem).
+    let chrome_rem = if fullscreen { 6. } else { 11. };
+    let rows = (((viewport_height - chrome_rem * rem_size) / (tile + rem_size * 2.5)).ceil()
+        as i64)
+        .clamp(2, 6);
     (columns, rows, tile, compact)
 }
 

@@ -39,7 +39,7 @@
   [Check your account](docs/user-guide.md#does-google-photos-count-uploads-against-my-storage).
 - **Organize by artist.** Group multiple Weibo accounts into one Google Photos
   album, choose covers and [split large albums by year](docs/design/uploading-and-albums.md#year-sharded-overflow-albums).
-- **Keep the best photos.** Import all supported photos or screen for portraits,
+- **Keep the best photos.** Import all supported photos or screen for faces,
   prefer better copies of visual duplicates, preserve Live Photos as motion
   photos and choose between Original metadata and Weibo metadata.
 - **Sync automatically.** Keep Studio running for schedules and Live Feed Watch.
@@ -54,7 +54,7 @@
 | Album and filename | In the confirmed **Aster Vale** album: `u1000000001-p1234567890-i02.jpg` (account UID, post ID, image number). |
 | Quality and motion | The app requests Original quality. A compatible still and video clip become one JPEG Motion Photo with the clip embedded. |
 | **Original metadata** | Keeps the JPEG camera date if present; sends post time as a fallback. No automatic caption or favorite. |
-| **Weibo metadata** | Clears the JPEG camera date and sends Weibo post time as the upload timestamp. Eligible items get the post text and, when available, device, post time and source link. Qualifying portraits can be starred. |
+| **Weibo metadata** | Clears the JPEG camera date and sends Weibo post time as the upload timestamp. Eligible items get the post text and, when available, device, post time and source link. With **Faces only**, high-scoring photos can be starred. |
 
 Neither metadata mode is a byte-for-byte backup. Google Photos decides which
 date to display.

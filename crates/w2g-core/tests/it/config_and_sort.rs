@@ -130,7 +130,7 @@ fn test_shipped_config_toml_loading() {
     let doc = load_config_doc(&example_path)
         .unwrap_or_else(|e| panic!("config.example.toml parses: {e}"));
     let mut expected = ConfigDocument::default();
-    assert_eq!(expected.screening.mode, ScreeningMode::Portrait);
+    assert_eq!(expected.screening.mode, ScreeningMode::Faces);
     expected.screening.mode = ScreeningMode::AllPhotos;
     expected.metadata.mode = MetadataMode::Original;
     assert_eq!(

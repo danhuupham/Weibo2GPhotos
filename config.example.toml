@@ -4,7 +4,7 @@
 # Structured TOML configuration:
 #   [runtime]      download, upload, and CPU worker pools
 #   [discovery]    wall pacing and fast-feed trigger discovery
-#   [screening]    photo selection mode and portrait filters
+#   [screening]    photo selection mode and face filters
 #   [phash]        perceptual deduplication thresholds and UID overrides
 #   [favorites]    aesthetic scoring thresholds
 #   [metadata]     Original metadata or Weibo metadata
@@ -21,7 +21,7 @@
 download_ceiling = 0 # 0 = auto ceiling (12); > 0 = max download concurrency ceiling for auto-balancer
 upload_ceiling = 0 # 0 = auto ceiling (8); > 0 = max upload concurrency ceiling for auto-balancer
 cpu_threads = 0 # 0 = auto (available_parallelism / 8, clamped 2..=3)
-inference_device = "auto" # Portrait inference: auto, cpu, or the gpu:<adapter-key> saved by Studio
+inference_device = "auto" # Face inference: auto, cpu, or the gpu:<adapter-key> saved by Studio
 ready_pool_mb = 1024 # In-memory byte cap (MiB) for upload-ready screened photos (0 = default 1024)
 
 [discovery]
@@ -31,7 +31,8 @@ feed_group_id = ""
 
 [screening]
 # New setup: accept all supported still photos without face or aspect-ratio selection.
-# Use "portrait" for YuNet and ratio filters. Omitting mode keeps legacy portrait behavior.
+# Faces only uses "portrait", keeping existing files and CLI output compatible.
+# Omitting mode selects Faces only (YuNet and the configured ratio filter).
 mode = "all_photos"
 face_confidence_threshold = 0.80
 min_face_ratio = 0.05
@@ -48,7 +49,7 @@ cross_uid_threshold = 6
 # Group UIDs by the same-UID threshold they use instead of same_uid_threshold, e.g. 6 = ["1234567890"]
 
 [favorites]
-best_photos = true # Used in portrait mode only
+best_photos = true # Used with Faces only
 min_score = 75.0
 
 [metadata]

@@ -22,16 +22,14 @@ fn loupe_keyboard_reveals_clipped_copy_buttons_without_scrolling_visible_rows(
     let panel = cx
         .debug_bounds(LOUPE_DETAILS_SELECTOR)
         .expect("compact scroll viewport");
-    let first = cx
-        .debug_bounds(LOUPE_COPY_SELECTORS[0])
-        .expect("PID copy row");
     assert!(
-        first.bottom() > panel.bottom(),
-        "fixture must have a clipped copy row"
+        cx.debug_bounds(LOUPE_COPY_SELECTORS[0]).is_none(),
+        "collapsed by default"
     );
-    let (action, copies) = pane.read_with(cx, |pane, _| {
+    let (action, technical, copies) = pane.read_with(cx, |pane, _| {
         (
             pane.loupe_details_scroll.actions[1].clone(),
+            pane.loupe_details_scroll.actions[2].clone(),
             pane.loupe_details_scroll.copies.clone(),
         )
     });
@@ -45,6 +43,16 @@ fn loupe_keyboard_reveals_clipped_copy_buttons_without_scrolling_visible_rows(
         scroll.offset(),
         initial_offset,
         "already visible: do not scroll"
+    );
+    cx.simulate_keystrokes("tab");
+    assert_focus_after_reveal_frame(cx, &technical);
+    activate_focused_control(cx).unwrap();
+    let first = cx
+        .debug_bounds(LOUPE_COPY_SELECTORS[0])
+        .expect("expanded PID copy row");
+    assert!(
+        first.bottom() > panel.bottom(),
+        "fixture must have a clipped copy row"
     );
     for (selector, expected) in LOUPE_COPY_SELECTORS.into_iter().zip(&copies) {
         cx.simulate_keystrokes("tab");
@@ -60,6 +68,8 @@ fn loupe_keyboard_reveals_clipped_copy_buttons_without_scrolling_visible_rows(
         assert_focus_after_reveal_frame(cx, expected);
         assert_detail_visible(cx, selector).expect("rendered detail control");
     }
+    cx.simulate_keystrokes("shift-tab");
+    assert_focus_after_reveal_frame(cx, &technical);
     cx.simulate_keystrokes("shift-tab");
     assert_focus_after_reveal_frame(cx, &action);
     assert_detail_visible(cx, LOUPE_DETAILS_ACTIONS_SELECTOR).expect("rendered detail control");
@@ -88,8 +98,10 @@ fn loupe_step_from_copy_keeps_escape_live_when_new_detail_is_missing(cx: &mut Te
         .map(|id| cx.debug_bounds(id).expect("compact Loupe navigation"));
     assert!(previous.right() < next.left() && next.right() < close.left());
     assert_eq!(previous.top(), next.top());
-    // View album, Next, Close, Open on Weibo, then all three real Copy controls.
-    cx.simulate_keystrokes("tab tab tab tab tab tab tab");
+    // View album, Next, Close, Open on Weibo, Technical details, then all three Copy controls.
+    cx.simulate_keystrokes("tab tab tab tab tab");
+    activate_focused_control(cx).unwrap();
+    cx.simulate_keystrokes("tab tab tab");
     assert_eq!(focused(cx).as_ref(), Some(&media_key));
     assert_detail_visible(cx, LOUPE_COPY_SELECTORS[2]).expect("rendered detail control");
     cx.simulate_keystrokes("left");

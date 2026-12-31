@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn screening_mode_is_explicit_and_preserves_legacy_defaults() {
         let legacy: ConfigDocument = toml::from_str("[screening]\nsolo_only = false").unwrap();
-        assert_eq!(legacy.screening.mode, ScreeningMode::Portrait);
+        assert_eq!(legacy.screening.mode, ScreeningMode::Faces);
         assert!(legacy.screening.uses_face_screening());
         assert!(!legacy.screening.solo_only);
         let mut general: ConfigDocument =
@@ -123,8 +123,39 @@ mod tests {
         assert_eq!(general.screening.mode, ScreeningMode::AllPhotos);
         assert!(!general.screening.uses_face_screening());
         assert!(validate_config_doc(&general).is_ok());
-        general.screening.mode = ScreeningMode::Portrait;
+        general.screening.mode = ScreeningMode::Faces;
         assert!(validate_config_doc(&general).is_err());
+    }
+
+    #[test]
+    fn faces_mode_keeps_the_established_wire_token_and_filter_policy() {
+        let mut doc: ConfigDocument = toml::from_str(
+            "[screening]\nmode = 'portrait'\nsolo_only = false\nenable_aspect_ratio_filter = true",
+        )
+        .unwrap();
+        assert_eq!(doc.screening.mode, ScreeningMode::Faces);
+        assert!(!doc.screening.solo_only);
+        assert!(doc.screening.uses_face_screening());
+        assert!(doc.screening.uses_aspect_ratio_filter());
+        for mode in [ScreeningMode::Faces, ScreeningMode::AllPhotos] {
+            doc.screening.mode = mode;
+            let expected = if mode == ScreeningMode::Faces {
+                "portrait"
+            } else {
+                "all_photos"
+            };
+            let rendered = crate::config::render_config_toml(&doc).unwrap();
+            let table: toml::Table = toml::from_str(&rendered).unwrap();
+            assert_eq!(table["screening"]["mode"].as_str(), Some(expected));
+            assert_eq!(crate::config::parse_config_doc_str(&rendered).unwrap(), doc);
+            assert_eq!(
+                serde_json::to_value(&doc).unwrap()["screening"]["mode"],
+                expected
+            );
+        }
+        assert!(!doc.screening.uses_face_screening());
+        assert!(!doc.screening.uses_aspect_ratio_filter());
+        assert!(toml::from_str::<ConfigDocument>("[screening]\nmode = 'faces'").is_err());
     }
 
     #[test]
