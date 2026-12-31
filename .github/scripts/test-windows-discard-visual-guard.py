@@ -2,6 +2,7 @@
 """Stand-ins for the owned discard-visual guards; never use native input/capture."""
 
 import importlib.util
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -347,10 +348,163 @@ class VisualGuardTests(unittest.TestCase):
                 visual.bounded_capture(home, {}, 123, 456, (0, 0, 1280, 720), time.monotonic() + 25, "../outside")
             worker.assert_not_called()
 
+    def test_readme_display_observes_physical_primary_work_area(self):
+        def monitor_info(_, pointer):
+            info = pointer._obj
+            info.flags = 1
+            info.screen.right, info.screen.bottom = 1024, 768
+            info.work.right, info.work.bottom = 1024, 728
+            return True
+
+        metrics = {0: 1024, 1: 768, 80: 1}
+        geo = SimpleNamespace(MonitorFromPoint=lambda *_: 1, GetMonitorInfoW=monitor_info,
+                              GetSystemMetrics=lambda n: metrics[n], GetDpiForSystem=lambda: 96)
+        api = SimpleNamespace(geometry=geo)
+        with patch.object(visual.probe, "active_session"):
+            original = visual.observe_readme_display(api)
+            self.assertEqual(original, ((1024, 768), (0, 0, 1024, 728), 96))
+            self.assertFalse(visual.readme_fits(original))
+            self.assertTrue(visual.readme_fits(((1920, 1080), (0, 0, 1920, 1040), 96)))
+            self.assertFalse(visual.readme_fits(((1920, 1080), (0, 0, 1920, 1040), 120)))
+            for index, wrong in ((80, 2), (0, 1280)):
+                saved = metrics[index]
+                metrics[index] = wrong
+                with self.assertRaises(RuntimeError):
+                    visual.observe_readme_display(api)
+                metrics[index] = saved
+
+    def test_readme_display_preflight_and_capture_restore_original_on_failure(self):
+        original = ((1024, 768), (0, 0, 1024, 728), 96)
+        large = ((1920, 1080), (0, 0, 1920, 1040), 96)
+        gates = dict(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                     RUNNER_OS="Windows", GITHUB_REPOSITORY="danhuupham/Weibo2GPhotos",
+                     GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main")
+        for condition in ("success", "capture failed", "set failed", "restore failed", "mismatch", "unsupported",
+                          "original display changed before adjustment"):
+            state, calls = [original], []
+
+            def servercore(_, _env, size=None):
+                calls.append(size)
+                if size is None:
+                    if condition == "unsupported":
+                        raise RuntimeError("unsupported")
+                    if condition == "original display changed before adjustment":
+                        state[0] = large
+                        return original[0]
+                    return (1280, 720) if condition == "mismatch" else state[0][0]
+                if size == large[0]:
+                    state[0] = large
+                    if condition == "set failed":
+                        raise RuntimeError("set failed")
+                elif condition == "restore failed":
+                    raise RuntimeError("restore failed")
+                else:
+                    self.assertEqual(size, original[0])
+                    state[0] = original
+
+            with self.subTest(condition=condition), patch.dict(os.environ, gates), \
+                    patch.object(visual, "hosted_readme", return_value=True), \
+                    patch.object(visual.c, "WinDLL", create=True), patch.object(visual.probe, "bind"), \
+                    patch.object(visual.probe, "active_session"), \
+                    patch.object(visual, "observe_readme_display", side_effect=lambda _: state[0]), \
+                    patch.object(visual, "servercore_display", side_effect=servercore):
+                def journey():
+                    with visual.readme_display(SimpleNamespace(geometry=object())):
+                        self.assertEqual(state[0], large)
+                        if condition == "capture failed":
+                            raise RuntimeError("capture failed")
+                if condition == "success":
+                    journey()
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "original display disagrees" if condition == "mismatch" else condition):
+                        journey()
+                if condition in ("mismatch", "unsupported", "original display changed before adjustment"):
+                    self.assertEqual(calls, [None])
+                    self.assertEqual(state[0], large if condition == "original display changed before adjustment" else original)
+                else:
+                    self.assertEqual(calls[1], large[0])
+                    self.assertIn(original[0], calls[2:])
+                    if condition != "restore failed":
+                        self.assertEqual(state[0], original)
+        with patch.object(visual, "hosted_readme", return_value=False), \
+                patch.object(visual.c, "WinDLL", create=True) as native:
+            with self.assertRaisesRegex(RuntimeError, "trusted manual main"):
+                with visual.readme_display(None):
+                    self.fail("untrusted display preflight ran")
+            native.assert_not_called()
+
+    def test_readme_display_skips_set_when_already_fitting_and_rejects_wrong_dpi(self):
+        for dpi in (96, 120):
+            original = ((1920, 1080), (0, 0, 1920, 1040), dpi)
+            with patch.object(visual, "hosted_readme", return_value=True), \
+                    patch.object(visual.c, "WinDLL", create=True), patch.object(visual.probe, "bind"), \
+                    patch.object(visual, "observe_readme_display", return_value=original), \
+                    patch.object(visual, "servercore_display") as command:
+                api = SimpleNamespace(geometry=object())
+                if dpi == 96:
+                    with visual.readme_display(api):
+                        pass
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "require 96 DPI"):
+                        with visual.readme_display(api):
+                            self.fail("unexpected DPI reached capture")
+                command.assert_not_called()
+
+    def test_readme_display_poll_requires_observed_mode_before_deadline(self):
+        original = ((1024, 768), (0, 0, 1024, 728), 96)
+        large = ((1920, 1080), (0, 0, 1920, 1040), 96)
+        with patch.object(visual, "observe_readme_display", side_effect=[original, large]) as observe, \
+                patch.object(visual.time, "monotonic", side_effect=[0., 1.]), \
+                patch.object(visual.time, "sleep") as sleep:
+            self.assertEqual(visual.wait_readme_display(None, lambda state: state == large, "not fitting"), large)
+            self.assertEqual(observe.call_count, 2)
+            sleep.assert_called_once_with(0.1)
+        with patch.object(visual, "observe_readme_display", return_value=original), \
+                patch.object(visual.time, "monotonic", side_effect=[0., 7.]), \
+                patch.object(visual.time, "sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "not fitting"):
+                visual.wait_readme_display(None, lambda state: state == large, "not fitting")
+            sleep.assert_not_called()
+
+    def test_servercore_display_command_is_bounded_and_accepts_only_fixed_output(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(visual, "hosted_readme", return_value=True), \
+                patch.object(visual.subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                patch.object(visual.subprocess, "run") as invoke:
+            home, env = Path(directory), {"SystemRoot": directory}
+            invoke.return_value = SimpleNamespace(returncode=0, stdout=b"W2G_DISPLAY=1024x768\r\n")
+            self.assertEqual(visual.servercore_display(home, env), (1024, 768))
+            self.assertLessEqual(invoke.call_args.kwargs["timeout"], 12)
+            for output in (b"W2G_DISPLAY=1024x768\nextra", b"W2G_DISPLAY=1024xcmd", b"W2G_DISPLAY=0x768"):
+                invoke.return_value.stdout = output
+                with self.assertRaises(RuntimeError):
+                    visual.servercore_display(home, env)
+            invoke.return_value.stdout = b"W2G_DISPLAY_SET_OK\r\n"
+            visual.servercore_display(home, env, (1920, 1080))
+            self.assertEqual(invoke.call_args.args[0][-6:], ["-Mode", "Set", "-Width", "1920", "-Height", "1080"])
+            self.assertNotIn("-ExecutionPolicy", invoke.call_args.args[0])
+            invoke.side_effect = subprocess.TimeoutExpired("stand-in", 12)
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                visual.servercore_display(home, env, (1920, 1080))
+
+    def test_readme_artifact_is_not_staged_if_display_restore_fails(self):
+        @contextmanager
+        def unrestored(_):
+            yield
+            raise RuntimeError("restore failed")
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"RUNNER_TEMP": directory}), \
+                patch.object(visual, "hosted_readme", return_value=True), \
+                patch.object(visual.uia, "uia_preflight"), patch.object(visual, "native_api"), \
+                patch.object(visual, "readme_display", unrestored), \
+                patch.object(visual.stage, "run_demo", side_effect=[b"image one", b"image two"]):
+            with self.assertRaisesRegex(RuntimeError, "restore failed"):
+                visual.run_dashboard(Path("synthetic-studio-demo.exe"))
+            self.assertFalse((Path(directory) / "w2g-readme-dashboard").exists())
+
     def test_readme_upload_pair_is_not_created_from_one_success(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"RUNNER_TEMP": directory}), \
                 patch.object(visual, "hosted_readme", return_value=True), \
                 patch.object(visual.uia, "uia_preflight"), patch.object(visual, "native_api"), \
+                patch.object(visual, "readme_display", return_value=nullcontext()), \
                 patch.object(visual.stage, "run_demo", side_effect=[b"image one", RuntimeError("second failed")]) as journey:
             with self.assertRaisesRegex(RuntimeError, "second failed"):
                 visual.run_dashboard(Path("synthetic-studio-demo.exe"))
@@ -373,6 +527,7 @@ class VisualGuardTests(unittest.TestCase):
                     patch.dict(os.environ, {"RUNNER_TEMP": directory}), \
                     patch.object(visual, "hosted_readme", return_value=True), \
                     patch.object(visual.uia, "uia_preflight"), patch.object(visual, "native_api"), \
+                    patch.object(visual, "readme_display", return_value=nullcontext()), \
                     patch.object(visual.stage, "run_demo", side_effect=pair):
                 output = Path(directory) / "w2g-readme-dashboard"
                 if error is None:

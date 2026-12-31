@@ -14,6 +14,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 
@@ -266,6 +267,120 @@ def hosted_readme():
             and os.environ.get("GITHUB_REF") == "refs/heads/main")
 
 
+def observe_readme_display(api):
+    """Observe one primary, input-desktop monitor in physical pixels."""
+    probe.active_session(api, os.getpid())
+    geo = api.geometry
+    monitor = uia.MonitorInfo()
+    monitor.size = c.sizeof(monitor)
+    primary = geo.MonitorFromPoint(uia.w.POINT(0, 0), 1)  # MONITOR_DEFAULTTOPRIMARY
+    require(geo.GetSystemMetrics(80) == 1 and primary
+            and geo.GetMonitorInfoW(primary, c.byref(monitor)) and monitor.flags & 1,
+            "one primary hosted display required for README capture")
+    screen, work = monitor.screen, monitor.work
+    size = (screen.right - screen.left, screen.bottom - screen.top)
+    extent = (work.left, work.top, work.right, work.bottom)
+    dpi = geo.GetDpiForSystem()
+    require((screen.left, screen.top) == (0, 0) and min(size) > 0
+            and size == (geo.GetSystemMetrics(0), geo.GetSystemMetrics(1))
+            and 0 <= work.left < work.right <= size[0]
+            and 0 <= work.top < work.bottom <= size[1] and dpi > 0,
+            "hosted physical display geometry unavailable")
+    return size, extent, dpi
+
+
+def readme_fits(observed):
+    _, (left, top, right, bottom), dpi = observed
+    # Reserve frame/title-bar space as well as the full native client. The
+    # later exact HWND geometry remains authoritative; no cropping or scaling.
+    return dpi == 96 and right - left >= README_SIZE[0] + 16 and bottom - top >= README_SIZE[1] + 48
+
+
+def servercore_display(home, env, size=None):
+    require(hosted_readme(), "README display operation requires trusted manual main run")
+    powershell = str(Path(env["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe")
+    script = Path(__file__).with_name("windows-readme-display.ps1").resolve(strict=True)
+    args = [powershell, "-NoProfile", "-NonInteractive", "-File", str(script)]
+    if size is not None:
+        require(len(size) == 2 and all(type(n) is int and 320 <= n <= 8192 for n in size),
+                "unexpected hosted display dimensions")
+        args += ["-Mode", "Set", "-Width", str(size[0]), "-Height", str(size[1])]
+    try:
+        response = subprocess.run(args, env=env, cwd=home, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  creationflags=subprocess.CREATE_NO_WINDOW, timeout=12, check=False)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("ServerCore display command timed out") from None
+    require(response.returncode == 0, "ServerCore display command unavailable or unsuccessful")
+    lines = response.stdout.decode("utf-8-sig").splitlines()
+    if size is not None:
+        require(lines and lines[-1] == "W2G_DISPLAY_SET_OK", "ServerCore display set was not acknowledged")
+        return None
+    require(len(lines) == 1 and lines[0].startswith("W2G_DISPLAY="), "unexpected ServerCore display query")
+    dimensions = lines[0].removeprefix("W2G_DISPLAY=").split("x")
+    require(len(dimensions) == 2 and all(s.isascii() and s.isdecimal() and 1 <= len(s) <= 4 for s in dimensions),
+            "unexpected ServerCore display dimensions")
+    result = tuple(map(int, dimensions))
+    require(all(320 <= n <= 8192 for n in result), "unexpected ServerCore display dimensions")
+    return result
+
+
+def wait_readme_display(api, predicate, description):
+    deadline = time.monotonic() + 6
+    while True:
+        observed = observe_readme_display(api)
+        if predicate(observed):
+            return observed
+        require(time.monotonic() < deadline, description)
+        time.sleep(0.1)
+
+
+@contextmanager
+def readme_display(api):
+    require(hosted_readme(), "README display operation requires trusted manual main run")
+    # These bindings are used only by the opt-in capture, never the ordinary
+    # hosted discard/profile tests or a developer desktop.
+    geo = api.geometry
+    user = c.WinDLL("user32", use_last_error=True)
+    probe.bind(geo, user, "MonitorFromPoint", probe.HANDLE, uia.w.POINT, probe.DWORD)
+    probe.bind(geo, user, "GetSystemMetrics", c.c_int, c.c_int)
+    probe.bind(geo, user, "GetDpiForSystem", probe.DWORD)
+    original = observe_readme_display(api)
+    print(f"Hosted original display {original}", flush=True)
+    require(original[2] == 96, "README exact native PNG pixels require 96 DPI")
+    if readme_fits(original):
+        yield
+        require(observe_readme_display(api) == original, "hosted display changed during README capture")
+        return
+    # GitHub-hosted Windows Server supports its built-in ServerCore display
+    # cmdlets where the video driver offers the requested mode. Require a
+    # matching original query before attempting a temporary, reversible change.
+    with tempfile.TemporaryDirectory(prefix="w2g-readme-display-") as temp:
+        home = Path(temp).resolve()
+        env = uia.fixture_environment(home)
+        env.update({key: os.environ[key] for key in ("GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "RUNNER_OS",
+                                                   "GITHUB_REPOSITORY", "GITHUB_EVENT_NAME", "GITHUB_REF")})
+        require(servercore_display(home, env) == original[0], "ServerCore original display disagrees with Win32")
+        require(observe_readme_display(api) == original, "hosted original display changed before adjustment")
+        try:
+            probe.active_session(api, os.getpid())
+            servercore_display(home, env, (1920, 1080))
+            observed = wait_readme_display(api, lambda state: state[0] == (1920, 1080) and readme_fits(state),
+                                           "hosted display did not provide a fitting 1920x1080 mode")
+            require(servercore_display(home, env) == observed[0], "ServerCore requested display disagrees with Win32")
+            print(f"Hosted temporary README display {observed}", flush=True)
+            yield
+            require(observe_readme_display(api) == observed, "hosted display changed during README capture")
+        finally:
+            # Even a failed or timed-out set can have changed the display.
+            # Restore the measured original mode, never a guessed default.
+            probe.active_session(api, os.getpid())
+            servercore_display(home, env, original[0])
+            restored = wait_readme_display(api, lambda state: state == original, "hosted original display was not restored")
+            require(servercore_display(home, env) == restored[0], "ServerCore restored display disagrees with Win32")
+            print(f"Hosted original display restored {restored}", flush=True)
+
+
 def capture_name(theme):
     require(theme in (None, "light", "dark"), "unknown demo appearance")
     return CAPTURE if theme is None else f"studio-{theme}.png"
@@ -469,8 +584,9 @@ def run_dashboard(binary):
     require(hosted_readme(), "README capture requires trusted manual main run")
     uia.uia_preflight()
     api = native_api()
-    images = {theme: stage.run_demo(binary, api, partial(DashboardJourney, theme=theme), README_PREFIX,
-                                   readme_theme=theme) for theme in ("light", "dark")}
+    with readme_display(api):
+        images = {theme: stage.run_demo(binary, api, partial(DashboardJourney, theme=theme), README_PREFIX,
+                                       readme_theme=theme) for theme in ("light", "dark")}
     require(images["light"][16:24] == images["dark"][16:24] and images["light"] != images["dark"],
             "Dashboard images must be distinct and share the same dimensions")
     # Logical client geometry may be DPI-scaled. Only the requested physical
@@ -503,7 +619,10 @@ if __name__ == "__main__":
     if not hosted():
         raise SystemExit("Refusing discard visual proof outside the trusted GitHub-hosted Windows runner")
     try:
-        if sys.argv[1:2] == ["--capture-owned"]:
+        if sys.argv[1:] == ["--readme-display-preflight"]:
+            with readme_display(native_api()):
+                print("Hosted README display preflight passed; restoring before build.", flush=True)
+        elif sys.argv[1:2] == ["--capture-owned"]:
             capture_worker(sys.argv[2:])
         elif sys.argv[1:2] == ["--capture-dashboard-owned"]:
             require(len(sys.argv) == 9 and sys.argv[2] in ("light", "dark"), "expected Dashboard capture arguments")

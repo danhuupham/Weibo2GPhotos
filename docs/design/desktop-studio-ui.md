@@ -682,8 +682,12 @@ on `main` with `readme_dashboard` enabled. This uses two disposable Normal demo
 windows (500 photos, 20 albums), explicit English light/dark preferences and
 the Large (1600×900) logical viewport. Only bounded, owner-checked client PNGs
 with exactly 1600×900 physical pixels are uploaded after both journeys succeed.
-A different native pixel size fails the capture without resizing. Inspect the
-pixels before replacing the README assets. Routine runs do not capture them.
+A screenshot-only preflight checks the hosted monitor at 96 DPI before the
+build. If needed, the built-in ServerCore display cmdlets must support a
+verified temporary 1920×1080 mode; both the preflight and capture restore the
+observed original mode. Unavailable display modes or different native pixel
+sizes fail without uploading or resizing. Inspect the pixels before replacing
+the README assets. Routine runs do not capture them or change display mode.
 
 The job logs the actual window DPI and client size. These checks test offline
 Studio workspaces, not the production shell, tray Open/Quit or active jobs; a
