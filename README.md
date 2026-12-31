@@ -61,10 +61,18 @@ date to display.
 
 ### Measuring peak upload rates
 
-In December 2026, one Windows library tracked **1.71 million uploaded photos**
-and averaged **12.5 completed photos/s** in its fastest minute. This is local
-batch history, not network bandwidth or a promised speed.
-[Counts, size peaks and measurement method](docs/design/operations.md#measuring-peak-upload-rates).
+In December 2026, one Windows library recorded **1,710,720 uploaded photos
+(6.04 TB)**, including **150,843 Live Photos**.
+
+| Rolling window | Completed uploads | Average rate |
+| --- | ---: | ---: |
+| Fastest minute by count | 750 photos | **12.5 photos/s** |
+| Fastest 5 minutes by count | 2,400 photos | 8.0 photos/s |
+| Fastest hour by count | 12,840 photos | 3.57 photos/s |
+| Fastest minute by size (different window) | 3.65 GB across 539 photos | 60.8 MB/s |
+
+These are completed batches in local upload history, not network bandwidth,
+storage quota or a promised speed. [How the peaks were measured](docs/design/operations.md#measuring-peak-upload-rates).
 
 > [!IMPORTANT]
 > This independent app uses unofficial Weibo and Google Photos interfaces.

@@ -5,6 +5,8 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
+import stat
 import tarfile
 import tempfile
 import tomllib
@@ -69,9 +71,7 @@ class PromotionTest(unittest.TestCase):
         return archive
 
     def gh(self, *args):
-        if args[:2] == ("run", "download"):
-            self.download(args[args.index("--name") + 1], Path(args[-1]))
-        elif args[:3] == ("api", "--paginate", "--slurp"):
+        if args[:3] == ("api", "--paginate", "--slurp"):
             return json.dumps([self.releases])
         elif args[:2] == ("release", "create"):
             self.assertIn("--draft", args)
@@ -96,30 +96,39 @@ class PromotionTest(unittest.TestCase):
             self.fail(f"Unexpected GitHub call: {args}")
 
     def promote(self):
-        with patch.object(promote, "gh", self.gh):
-            promote.publish(self.root, TAG, COMMIT, RUN, source=self.source)
+        # The existing inner-package and draft tests isolate transport; the
+        # pinned carrier transport has separate real ZIP and race tests below.
+        def materialize(directory, *_):
+            for package in promote.PACKAGES:
+                self.download(package, directory / package)
 
-    def test_only_exact_accepted_main_snapshots_with_live_artifacts_are_reusable(self):
+        with patch.object(promote, "gh", self.gh), patch.object(promote, "materialize", materialize):
+            promote.publish(self.root, TAG, COMMIT, {"run": int(RUN)}, source=self.source)
+
+    def test_only_stable_first_attempt_main_snapshots_with_live_pins_are_reusable(self):
         manual = {"id": 17, "head_repository": {"full_name": REPO}, "path": ".github/workflows/snapshot.yml",
-                  "head_sha": COMMIT, "head_branch": "main", "event": "workflow_dispatch",
+                  "head_sha": COMMIT, "head_branch": "main", "event": "workflow_dispatch", "run_attempt": 1,
                   "status": "completed", "conclusion": "success"}
         automatic = manual | {"id": 18, "path": ".github/workflows/main-snapshot.yml", "event": "push"}
         run_data = {"snapshot.yml": [manual], "main-snapshot.yml": [automatic]}
+        current = {17: manual, 18: automatic}
 
         def job(run, name):
-            return {"name": name, "status": "completed", "conclusion": "success",
-                    "run_id": run["id"], "head_sha": COMMIT}
+            return {"id": run["id"] * 10, "name": name, "status": "completed", "conclusion": "success",
+                    "run_id": run["id"], "run_attempt": 1, "head_sha": COMMIT, "completed_at": "2026-01-02T00:00:00Z"}
 
         def artifacts(run):
-            return [{"name": name, "expired": False, "expires_at": "2999-01-01T00:00:00Z", "size_in_bytes": 100,
+            return [{"id": run["id"] * 10 + i, "digest": f"sha256:{i:064x}", "name": name, "expired": False,
+                     "created_at": "2026-01-01T00:00:00Z", "expires_at": "2999-01-01T00:00:00Z", "size_in_bytes": 100,
                      "workflow_run": {"id": run["id"], "head_sha": COMMIT, "head_branch": "main"}}
-                    for name in promote.PACKAGES]
+                    for i, name in enumerate(promote.PACKAGES, 1)]
 
         manual_acceptance = job(manual, "Accept main distribution snapshot")
         automatic_acceptance = job(automatic, "snapshot / Accept main distribution snapshot")
-        wrapper_acceptance = job(automatic, "Accept main validation")
+        wrapper_acceptance = job(automatic, "Accept main validation") | {"id": 189}
         jobs = {17: [manual_acceptance], 18: [wrapper_acceptance, automatic_acceptance]}
         carriers = {17: artifacts(manual), 18: artifacts(automatic)}
+        race = False
 
         def api(*args):
             self.assertEqual(args[:3], ("api", "--method", "GET"))
@@ -129,69 +138,284 @@ class PromotionTest(unittest.TestCase):
                 event = "workflow_dispatch" if workflow == "snapshot.yml" else "push"
                 self.assertEqual(args[4:], ("-f", "branch=main", "-f", f"event={event}", "-f", f"head_sha={COMMIT}", "-F", "per_page=1"))
                 return json.dumps({"workflow_runs": run_data[workflow]})
-            rid = int(route.split("/")[-2])
             if route.endswith("/jobs"):
-                self.assertEqual(args[4:], ("-f", "filter=latest", "-F", "per_page=100"))
-                return json.dumps({"jobs": jobs[rid]})
-            self.assertTrue(route.endswith("/artifacts"))
-            self.assertEqual(args[4:], ("-F", "per_page=100"))
-            return json.dumps({"artifacts": carriers[rid]})
+                self.assertEqual(route.split("/")[-3:], ["attempts", "1", "jobs"])
+                self.assertEqual(args[4:], ("-F", "per_page=100"))
+                rid = int(route.split("/")[-4])
+                response = json.dumps({"jobs": jobs[rid]})
+                if race and rid == 18:
+                    # A later attempt can replace same-name carriers after
+                    # the first attempt's job response, without changing SHA/run ID.
+                    current[18] = automatic | {"run_attempt": 2, "status": "in_progress"}
+                    carriers[18] = [item | {"id": item["id"] + 500} for item in artifacts(automatic)]
+                return response
+            if route.endswith("/artifacts"):
+                self.assertEqual(args[4:], ("-F", "per_page=100"))
+                return json.dumps({"artifacts": carriers[int(route.split("/")[-2])]})
+            return json.dumps(current[int(route.split("/")[-1])])
+
+        def expect_run(run):
+            result = promote.find_snapshot(COMMIT)
+            if run is None:
+                self.assertIsNone(result)
+            else:
+                self.assertEqual(result["run"], run)
+                self.assertEqual(result["attempt"], 1)
+                self.assertEqual(result["commit"], COMMIT)
+                self.assertEqual(result["artifacts"], {item["name"]: {"id": item["id"], "digest": item["digest"]} for item in carriers[run]})
 
         with patch.object(promote, "gh", side_effect=api):
-            self.assertEqual(promote.find_snapshot(COMMIT), "17")
+            expect_run(17)
             self.assertTrue(promote.main_covered(COMMIT))
             for field, wrong in (("path", ".github/workflows/ci.yml"), ("head_repository", {"full_name": "fork/r"}),
-                                 ("head_branch", "feature"), ("event", "pull_request"), ("head_sha", "b" * 40), ("id", False)):
+                                 ("head_branch", "feature"), ("event", "pull_request"), ("head_sha", "b" * 40), ("id", False), ("run_attempt", False)):
                 run_data["snapshot.yml"] = [manual | {field: wrong}]
                 with self.subTest(field=field, wrong=wrong), self.assertRaises(ValueError):
                     promote.find_snapshot(COMMIT)
-            # An unfinished/failed/cancelled manual preflight cannot block a
-            # valid automatic snapshot or the tag's own complete candidate.
             for patch_run in ({"status": "in_progress"}, {"conclusion": "failure"}, {"conclusion": "cancelled"}):
                 run_data["snapshot.yml"] = [manual | patch_run]
-                self.assertEqual(promote.find_snapshot(COMMIT), "18")
+                expect_run(18)
                 run_data["main-snapshot.yml"] = [automatic | patch_run]
                 self.assertFalse(promote.main_covered(COMMIT))
-                self.assertEqual(promote.find_snapshot(COMMIT), "")
+                expect_run(None)
                 run_data["main-snapshot.yml"] = [automatic]
+            run_data["snapshot.yml"] = [manual | {"run_attempt": 2}]
+            expect_run(18)
+            run_data["main-snapshot.yml"] = [automatic | {"run_attempt": 2}]
+            expect_run(None)
             run_data["snapshot.yml"] = []
-            self.assertEqual(promote.find_snapshot(COMMIT), "18")
-            # A successful docs-only wrapper proves coverage carry-forward,
-            # but cannot supply release packages for its distinct commit.
+            run_data["main-snapshot.yml"] = [automatic]
+            # A successful docs-only wrapper proves coverage carry-forward but
+            # cannot supply release packages for its distinct commit.
             jobs[18] = [wrapper_acceptance]
             self.assertTrue(promote.main_covered(COMMIT))
-            self.assertEqual(promote.find_snapshot(COMMIT), "")
+            expect_run(None)
             for invalid in ([], [wrapper_acceptance | {"conclusion": "failure"}],
                             [wrapper_acceptance | {"head_sha": "b" * 40}],
-                            [wrapper_acceptance, wrapper_acceptance]):
+                            [wrapper_acceptance | {"run_attempt": 2}], [wrapper_acceptance, wrapper_acceptance]):
                 jobs[18] = invalid + [automatic_acceptance]
                 self.assertFalse(promote.main_covered(COMMIT))
-                self.assertEqual(promote.find_snapshot(COMMIT), "")
-            for invalid in ({"conclusion": "skipped"}, {"conclusion": "failure"}, {"head_sha": "b" * 40}, {"run_id": 17}):
+                expect_run(None)
+            for invalid in ({"conclusion": "skipped"}, {"conclusion": "failure"}, {"head_sha": "b" * 40},
+                            {"run_id": 17}, {"run_attempt": 2}):
                 jobs[18] = [wrapper_acceptance, automatic_acceptance | invalid]
                 self.assertTrue(promote.main_covered(COMMIT))
-                self.assertEqual(promote.find_snapshot(COMMIT), "")
+                expect_run(None)
             jobs[18] = [wrapper_acceptance, automatic_acceptance]
             intact = artifacts(automatic)
             for invalid in ([*intact[1:]], [*intact, intact[0]],
                             *([intact[0] | wrong, *intact[1:]] for wrong in (
                                 {"expired": True}, {"expires_at": "2000-01-01T00:00:00Z"}, {"size_in_bytes": 0},
+                                {"created_at": "2026-01-03T00:00:00Z"}, {"digest": "sha256:bad"}, {"id": intact[1]["id"]}, {"size_in_bytes": True},
                                 {"workflow_run": intact[0]["workflow_run"] | {"head_sha": "b" * 40}},
                                 {"workflow_run": intact[0]["workflow_run"] | {"id": 17}},
+                                {"workflow_run": intact[0]["workflow_run"] | {"head_branch": "feature"}},
                             ))):
                 carriers[18] = invalid
-                self.assertEqual(promote.find_snapshot(COMMIT), "")
-                self.assertTrue(promote.main_covered(COMMIT))  # tests still valid, archives unavailable
+                expect_run(None)
+                self.assertTrue(promote.main_covered(COMMIT))
             carriers[18] = intact
-            self.assertEqual(promote.find_snapshot(COMMIT), "18")
+            expect_run(18)
+            race = True
+            expect_run(None)  # exact regression: same run/SHA, substituted IDs after job response
+            race = False
+            current[18] = automatic
+            carriers[18] = intact
+            expect_run(18)
             run_data["snapshot.yml"] = [manual]
             carriers[17] = []
-            self.assertEqual(promote.find_snapshot(COMMIT), "18")
-            # A successful run with missing acceptance must still be rebuilt.
+            expect_run(18)
             run_data["main-snapshot.yml"] = []
             jobs[17] = []
             self.assertFalse(promote.main_covered(COMMIT))
-            self.assertEqual(promote.find_snapshot(COMMIT), "")
+            expect_run(None)
+
+    def test_fresh_candidate_pins_all_actual_upload_outputs(self):
+        needs = {}
+        for i, (job, prefix) in enumerate(promote.CARRIER_OUTPUTS.values(), 1):
+            entry = needs.setdefault(job, {"result": "success", "outputs": {}})
+            entry["outputs"].update({f"{prefix}_id": str(i), f"{prefix}_digest": f"{i:064x}"})
+        evidence = promote.pin_candidate(COMMIT, needs, int(RUN), 2, "tag")
+        self.assertEqual(evidence["run"], int(RUN))
+        self.assertEqual(evidence["attempt"], 2)
+        self.assertEqual(evidence["artifacts"][promote.MODERN], {"id": 1, "digest": f"sha256:{1:064x}"})
+        for wrong in ("", "0", "bad"):
+            needs["release"]["outputs"]["modern_id"] = wrong
+            with self.assertRaises(ValueError):
+                promote.pin_candidate(COMMIT, needs, int(RUN), 2, "tag")
+        needs["release"]["outputs"]["modern_id"] = "2"
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            promote.pin_candidate(COMMIT, needs, int(RUN), 2, "tag")
+        needs["release"]["outputs"]["modern_id"] = "1"
+        needs["release"]["outputs"]["modern_digest"] = "bad"
+        with self.assertRaises(ValueError):
+            promote.pin_candidate(COMMIT, needs, int(RUN), 2, "tag")
+        needs["release"]["outputs"]["modern_digest"] = f"{1:064x}"
+        needs["release"]["result"] = "failure"
+        with self.assertRaises(ValueError):
+            promote.pin_candidate(COMMIT, needs, int(RUN), 2, "tag")
+
+    def carrier_fixture(self, *, kind="manual"):
+        carriers = self.root / "carriers"
+        carriers.mkdir()
+        branch = TAG if kind == "tag" else "main"
+        run = {"id": int(RUN), "head_repository": {"full_name": REPO},
+               "path": ".github/workflows/release.yml" if kind == "tag" else ".github/workflows/snapshot.yml",
+               "head_sha": COMMIT, "head_branch": branch, "event": "push" if kind == "tag" else "workflow_dispatch",
+               "run_attempt": 1, "status": "in_progress" if kind == "tag" else "completed",
+               "conclusion": None if kind == "tag" else "success"}
+        evidence = {"kind": kind, "run": int(RUN), "attempt": 1, "commit": COMMIT, "artifacts": {}}
+        job = {"id": 456, "name": "candidate / Accept main distribution snapshot" if kind == "tag" else "Accept main distribution snapshot",
+               "status": "completed", "conclusion": "success", "run_id": int(RUN), "run_attempt": 1,
+               "head_sha": COMMIT, "completed_at": "2026-01-02T00:00:00Z"}
+        records, paths = {}, {}
+        for i, package in enumerate(promote.PACKAGES, 1):
+            folder = carriers / package
+            self.download(package, folder)
+            outer = carriers / f"{i}.zip"
+            with zipfile.ZipFile(outer, "w") as writer:
+                for member in folder.iterdir():
+                    writer.write(member, member.name)
+            digest = f"sha256:{promote.sha256(outer)}"
+            pin = {"id": i, "digest": digest}
+            evidence["artifacts"][package] = pin
+            records[i] = pin | {"name": package, "expired": False, "created_at": "2026-01-01T00:00:00Z",
+                               "expires_at": "2999-01-01T00:00:00Z", "size_in_bytes": outer.stat().st_size,
+                               "workflow_run": {"id": int(RUN), "head_sha": COMMIT, "head_branch": branch}}
+            paths[i] = outer
+
+        return run, evidence, job, records, paths
+
+    def test_real_pinned_carrier_download_and_promotion(self):
+        run, evidence, job, records, paths = self.carrier_fixture()
+        downloaded = []
+        reads = []
+
+        def api(route, *_):
+            reads.append(route)
+            if route == f"actions/runs/{RUN}":
+                return run
+            if route == f"actions/runs/{RUN}/attempts/1/jobs":
+                return {"jobs": [job]}
+            return records[int(route.split("/")[-1])]
+
+        def download(artifact_id, target):
+            downloaded.append(artifact_id)
+            shutil.copyfile(paths[artifact_id], target)
+
+        with patch.object(promote, "api", api), patch.object(promote, "download_artifact", download), patch.object(promote, "gh", self.gh):
+            promote.publish(self.root, TAG, COMMIT, evidence, source=self.source)
+        self.assertEqual(downloaded, [pin["id"] for pin in evidence["artifacts"].values()])
+        self.assertEqual(reads.count(f"actions/runs/{RUN}"), 2)
+        self.assertEqual(reads.count(f"actions/runs/{RUN}/attempts/1/jobs"), 2)
+        for artifact_id in downloaded:
+            self.assertEqual(reads.count(f"actions/artifacts/{artifact_id}"), 2)
+        self.assertEqual(len(self.remote), 8)
+        self.assertEqual(self.publications, ["make_latest=true"])
+
+    def test_publish_refuses_rerun_or_digest_substitution_before_draft(self):
+        run, evidence, job, records, paths = self.carrier_fixture()
+        for kind in ("rerun-before", "rerun-during", "metadata-during", "wrong-bytes", "wrong-acceptance"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                state = dict(run)
+                current = {i: dict(record) for i, record in records.items()}
+                accepted = dict(job)
+                calls = []
+                if kind == "rerun-before":
+                    state.update(run_attempt=2, status="in_progress")
+                if kind == "wrong-acceptance":
+                    accepted["run_attempt"] = 2
+
+                def api(route, *_):
+                    if route == f"actions/runs/{RUN}":
+                        return state
+                    if route == f"actions/runs/{RUN}/attempts/1/jobs":
+                        return {"jobs": [accepted]}
+                    return current[int(route.split("/")[-1])]
+
+                def download(artifact_id, target):
+                    calls.append(artifact_id)
+                    shutil.copyfile(paths[artifact_id], target)
+                    if kind == "rerun-during":
+                        state.update(run_attempt=2, status="in_progress")
+                    elif kind == "metadata-during":
+                        current[artifact_id]["digest"] = "sha256:" + "0" * 64
+                    elif kind == "wrong-bytes":
+                        with target.open("ab") as stream:
+                            stream.write(b"substituted")
+
+                with patch.object(promote, "api", api), patch.object(promote, "download_artifact", download), patch.object(promote, "gh", side_effect=AssertionError("publication started")):
+                    with self.assertRaises(ValueError):
+                        promote.publish(Path(tmp), TAG, COMMIT, evidence, source=self.source)
+                self.assertEqual(self.releases, [])
+                self.assertEqual(self.publications, [])
+                if kind in {"rerun-before", "wrong-acceptance"}:
+                    self.assertFalse(calls)
+                else:
+                    self.assertTrue(calls)
+
+    def test_active_tag_candidate_uses_accepted_attempt_pins_not_run_names(self):
+        run, evidence, job, records, _ = self.carrier_fixture(kind="tag")
+
+        def api(route, *_):
+            if route == f"actions/runs/{RUN}":
+                return run
+            if route == f"actions/runs/{RUN}/attempts/1/jobs":
+                return {"jobs": [job]}
+            return records[int(route.split("/")[-1])]
+
+        with patch.object(promote, "api", api), patch.dict(os.environ, {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}):
+            self.assertEqual(promote.revalidate_evidence(evidence, TAG, COMMIT)[0], 1)
+            # A failed publisher can be rerun while retaining the previous
+            # successful candidate outputs; IDs remain bound to attempt 1.
+            run["run_attempt"] = 2
+            with self.assertRaises(ValueError):
+                promote.revalidate_evidence(evidence, TAG, COMMIT)
+            with patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "2"}):
+                self.assertEqual(promote.revalidate_evidence(evidence, TAG, COMMIT)[0], 2)
+                job["run_attempt"] = 2
+                with self.assertRaises(ValueError):
+                    promote.revalidate_evidence(evidence, TAG, COMMIT)
+
+    def test_download_artifact_requests_exact_binary_id(self):
+        target = self.root / "download.zip"
+        payload = b"PK\x03\x04\xff\x00"
+
+        def command(args, *, stdout, check):
+            self.assertEqual(args, ["gh", "api", "--method", "GET", f"repos/{REPO}/actions/artifacts/42/zip"])
+            self.assertTrue(check)
+            stdout.write(payload)
+
+        with patch.object(promote.subprocess, "run", command):
+            promote.download_artifact(42, target)
+        self.assertEqual(target.read_bytes(), payload)
+
+    def test_carrier_rejects_unsafe_members_even_with_matching_digest(self):
+        package = promote.MODERN
+        archive = package + promote.PACKAGES[package]
+        for kind in ("extra", "traversal", "symlink", "duplicate", "empty"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                source = Path(tmp) / "source.zip"
+                folder = Path(tmp) / "extracted"
+                with zipfile.ZipFile(source, "w") as writer, warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    if kind == "symlink":
+                        link = zipfile.ZipInfo(archive)
+                        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+                        writer.writestr(link, "../outside")
+                    else:
+                        writer.writestr(archive, b"" if kind == "empty" else b"fixture")
+                    writer.writestr(archive + ".sha256", b"checksum")
+                    if kind == "extra":
+                        writer.writestr("unexpected", b"data")
+                    elif kind == "traversal":
+                        writer.writestr("../outside", b"data")
+                    elif kind == "duplicate":
+                        writer.writestr(archive, b"other")
+                with self.assertRaises(ValueError):
+                    promote.extract_carrier(source, folder, package, f"sha256:{promote.sha256(source)}")
+                self.assertFalse(folder.exists())
+                self.assertFalse((Path(tmp) / "outside").exists())
 
     def test_stable_tag_publishes_all_eight_verified_assets(self):
         self.promote()

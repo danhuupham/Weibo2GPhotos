@@ -36,6 +36,17 @@ grep -Fq 'inputs.snapshot && github.run_id || github.event_name' "$here/../workf
 reject grep -Fq 'main-distribution-snapshot' "$here/../workflows/release.yml"
 reject grep -Eq '^  (push|pull_request[^:]*):' "$here/../workflows/snapshot.yml"
 grep -Fxq "    if: needs.provenance.outputs.snapshot == ''" "$here/../workflows/release.yml"
+# Both reused and freshly accepted candidates deliver pinned carrier identities,
+# not a mutable run/name selector, to the privileged publisher.
+grep -Fxq '        value: ${{ jobs.acceptance.outputs.evidence }}' "$here/../workflows/snapshot.yml"
+grep -Fxq '      evidence: ${{ steps.pin.outputs.evidence }}' "$here/../workflows/snapshot.yml"
+grep -Fxq '          SOURCE_EVIDENCE: ${{ needs.provenance.outputs.snapshot || needs.candidate.outputs.evidence }}' "$here/../workflows/release.yml"
+for carrier in modern legacy cli studio; do
+  grep -Fxq "      ${carrier}_id: \${{ steps.${carrier}.outputs.artifact-id }}" "$here/../workflows/snapshot.yml"
+  grep -Fxq "      ${carrier}_digest: \${{ steps.${carrier}.outputs.artifact-digest }}" "$here/../workflows/snapshot.yml"
+  grep -Fxq "        id: $carrier" "$here/../workflows/snapshot.yml"
+done
+reject grep -Fq '          SOURCE_RUN:' "$here/../workflows/release.yml"
 
 cd -- "$repo"
 git init -q -b main --template=''
@@ -139,6 +150,22 @@ for lane in "${lanes[@]}"; do
 done
 reject env RESULTS='{}' bash "$guard" acceptance
 reject env RESULTS=invalid bash "$guard" acceptance
+# The actual accepted candidate job exports upload outputs as an immutable
+# evidence manifest. This runs only in the disposable Git fixture, with no
+# checkout, remote connection or publication.
+(
+  export GITHUB_SHA GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=1
+  GITHUB_SHA=$(git rev-parse HEAD)
+  export GITHUB_OUTPUT="$repo/acceptance-output"
+  acceptance_run=$(awk '/^  acceptance:$/ {active=1; next} /^  [a-z]+:$/ {active=0} active && /^        run: \|$/ {body=1; next} active && body && sub(/^          /, "") {print; next} {body=0}' "$here/../workflows/snapshot.yml")
+  digest=$(printf '%064d' 1)
+  RESULTS=$(jq -c --arg digest "$digest" '.release.outputs = {modern_id:"1",modern_digest:$digest,legacy_id:"2",legacy_digest:$digest} | .["linux-release"].outputs={studio_id:"3",studio_digest:$digest} | .["linux-cli"].outputs={cli_id:"4",cli_digest:$digest}' <<< "$RESULTS")
+  bash -c "$acceptance_run"
+  sed -n 's/^evidence=//p' "$GITHUB_OUTPUT" | jq -e --arg commit "$GITHUB_SHA" '.kind=="automatic" and .run==123 and .attempt==1 and .commit==$commit and (.artifacts|length)==4 and .artifacts["weibo2gphotos-windows-x86_64"].id==1'
+  : > "$GITHUB_OUTPUT"
+  reject env RESULTS="$(jq -c 'del(.release.outputs.modern_id)' <<< "$RESULTS")" bash -c "$acceptance_run"
+  test ! -s "$GITHUB_OUTPUT"
+)
 for full in true false; do
   expected=skipped
   if [[ $full == true ]]; then expected=success; fi

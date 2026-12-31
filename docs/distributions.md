@@ -228,9 +228,10 @@ weekly scan of main does not replace release evidence.
 A failed scan or High/Critical security finding blocks publication. A green scan
 is not proof that CodeQL modeled all source files or found every vulnerability.
 
-The tag workflow reuses a completed, accepted automatic or manual snapshot
-for the **same main commit** only if all four release artifact carriers are
-present and unexpired. A successful docs-only wrapper, ordinary CI/PR run,
+The tag workflow reuses a completed, accepted first-attempt automatic or
+manual snapshot for the **same main commit** only if all four release artifact
+carriers are present and unexpired. Each carrier is pinned by immutable ID
+and SHA-256 digest, checked before and after downloading. A successful docs-only wrapper, ordinary CI/PR run,
 unfinished, cancelled, failed or expired snapshot is not release evidence;
 the tag automatically runs the complete matrix instead. All four distributions'
 embedded versions, commit, changelog and checksums are verified. For modern Windows it

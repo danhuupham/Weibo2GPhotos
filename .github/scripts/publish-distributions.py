@@ -22,6 +22,19 @@ PACKAGES = {
     "weibo2gphotos-studio-linux-x86_64": ".tar.gz",
     "weibo2gphotos-linux-x86_64": ".tar.gz",
 }
+# Carrier upload outputs come directly from the packaging jobs. GitHub's
+# immutable artifact IDs, not mutable run/name queries, identify the bytes.
+CARRIER_OUTPUTS = {
+    MODERN: ("release", "modern"),
+    "weibo2gphotos-windows-legacy-x86_64": ("release", "legacy"),
+    "weibo2gphotos-studio-linux-x86_64": ("linux-release", "studio"),
+    "weibo2gphotos-linux-x86_64": ("linux-cli", "cli"),
+}
+MAIN_SOURCES = {
+    "manual": ("snapshot.yml", "workflow_dispatch", "Accept main distribution snapshot"),
+    "automatic": ("main-snapshot.yml", "push", "snapshot / Accept main distribution snapshot"),
+}
+ARTIFACT_LIMIT = 2 * 1024**3
 STABLE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 SECTION = re.compile(r"^## \[(Unreleased|(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))\](?: - [0-9]{4}-[0-9]{2}-[0-9]{2})?$")
 CHANGELOG_LIMIT = 1024 * 1024
@@ -156,25 +169,56 @@ def gh(*args):
     return subprocess.check_output(["gh", *args], text=True).strip()
 
 
+def api(route, *args):
+    repo = os.environ["GITHUB_REPOSITORY"]
+    return json.loads(gh("api", "--method", "GET", f"repos/{repo}/{route}", *args))
+
+
+def positive_int(value):
+    return type(value) is int and value > 0
+
+
+def valid_digest(value):
+    return isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", value) is not None
+
+
+def validate_evidence(evidence, commit):
+    if (set(evidence) != {"kind", "run", "attempt", "commit", "artifacts"}
+            or evidence["kind"] not in {*MAIN_SOURCES, "tag"}
+            or not positive_int(evidence["run"]) or not positive_int(evidence["attempt"])
+            or evidence["commit"] != commit or not re.fullmatch(r"[0-9a-f]{40}", commit)
+            or set(evidence["artifacts"]) != set(PACKAGES)):
+        raise ValueError("Invalid pinned snapshot evidence")
+    ids = []
+    for pin in evidence["artifacts"].values():
+        if set(pin) != {"id", "digest"} or not positive_int(pin["id"]) or not valid_digest(pin["digest"]):
+            raise ValueError("Invalid pinned artifact identity")
+        ids.append(pin["id"])
+    if len(set(ids)) != len(ids):
+        raise ValueError("Duplicate pinned artifact identity")
+    return evidence
+
+
+def trusted_run(run, workflow, event, branch, commit, *, run_id=None):
+    return (run["path"] == f".github/workflows/{workflow}" and run["event"] == event
+            and run["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
+            and run["head_branch"] == branch and run["head_sha"] == commit
+            and positive_int(run["id"]) and (run_id is None or run["id"] == run_id)
+            and positive_int(run["run_attempt"]))
+
+
 def latest_main_run(commit, workflow, event):
     """Look up only a trusted workflow on the exact first-party main commit."""
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Invalid snapshot commit")
-    repo = os.environ["GITHUB_REPOSITORY"]
-    response = json.loads(gh(
-        "api", "--method", "GET", f"repos/{repo}/actions/workflows/{workflow}/runs",
-        "-f", "branch=main", "-f", f"event={event}", "-f", f"head_sha={commit}", "-F", "per_page=1",
-    ))
-    runs = response["workflow_runs"]
+    runs = api(f"actions/workflows/{workflow}/runs", "-f", "branch=main", "-f", f"event={event}",
+               "-f", f"head_sha={commit}", "-F", "per_page=1")["workflow_runs"]
     if not isinstance(runs, list) or len(runs) > 1:
         raise ValueError("Invalid snapshot response")
     if not runs:
         return None
     [run] = runs
-    rid = run["id"]
-    if (run["path"] != f".github/workflows/{workflow}" or run["event"] != event
-            or run["head_repository"]["full_name"] != repo or run["head_branch"] != "main"
-            or run["head_sha"] != commit or type(rid) is not int or rid <= 0):
+    if not trusted_run(run, workflow, event, "main", commit):
         raise ValueError("Refusing snapshot with unverified provenance")
     return run
 
@@ -183,64 +227,186 @@ def successful(run):
     return run is not None and run["status"] == "completed" and run["conclusion"] == "success"
 
 
-def accepted_job(run, name):
-    repo = os.environ["GITHUB_REPOSITORY"]
-    jobs = json.loads(gh("api", "--method", "GET", f"repos/{repo}/actions/runs/{run['id']}/jobs",
-                         "-f", "filter=latest", "-F", "per_page=100"))["jobs"]
+def timestamp(value):
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("Expected an explicit timezone")
+    return parsed
+
+
+def accepted_job(run, name, attempt):
+    jobs = api(f"actions/runs/{run['id']}/attempts/{attempt}/jobs", "-F", "per_page=100")["jobs"]
     matches = [job for job in jobs if job["name"] == name]
-    return (len(matches) == 1 and successful(matches[0]) and matches[0]["run_id"] == run["id"]
-            and matches[0]["head_sha"] == run["head_sha"])
+    if len(matches) != 1:
+        return None
+    [job] = matches
+    if (not successful(job) or job["run_id"] != run["id"] or not positive_int(job["run_attempt"])
+            or job["run_attempt"] != attempt
+            or job["head_sha"] != run["head_sha"] or not positive_int(job["id"])):
+        return None
+    timestamp(job["completed_at"])
+    return job
 
 
 def main_covered(commit):
     """A docs-only push may inherit completed validation, never cancel it away."""
     run = latest_main_run(commit, "main-snapshot.yml", "push")
-    return successful(run) and accepted_job(run, "Accept main validation")
+    return successful(run) and accepted_job(run, "Accept main validation", run["run_attempt"]) is not None
 
 
-def artifacts_available(run):
-    repo = os.environ["GITHUB_REPOSITORY"]
-    artifacts = json.loads(gh("api", "--method", "GET", f"repos/{repo}/actions/runs/{run['id']}/artifacts",
-                              "-F", "per_page=100"))["artifacts"]
-    now = datetime.now(timezone.utc)
+def artifact_pin(item, run, name, accepted_at):
+    try:
+        source = item["workflow_run"]
+        if (item["name"] != name or not positive_int(item["id"]) or not valid_digest(item["digest"])
+                or item["expired"] is not False or not positive_int(item["size_in_bytes"])
+                or item["size_in_bytes"] > ARTIFACT_LIMIT
+                or timestamp(item["expires_at"]) <= datetime.now(timezone.utc)
+                # The carrier must have been uploaded BEFORE the accepting job
+                # finished. Later uploads cannot belong to that accepted attempt.
+                or timestamp(item["created_at"]) >= timestamp(accepted_at)
+                or source["id"] != run["id"] or source["head_sha"] != run["head_sha"]
+                or source["head_branch"] != run["head_branch"]):
+            return None
+        return {"id": item["id"], "digest": item["digest"]}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def pin_artifacts(run, accepted_at):
+    artifacts = api(f"actions/runs/{run['id']}/artifacts", "-F", "per_page=100")["artifacts"]
+    pins = {}
     for name in PACKAGES:
         matches = [item for item in artifacts if item["name"] == name]
         if len(matches) != 1:
-            return False
-        [item] = matches
-        source = item["workflow_run"]
-        if (item["expired"] is not False or item["size_in_bytes"] <= 0
-                or datetime.fromisoformat(item["expires_at"]) <= now
-                or source["id"] != run["id"] or source["head_sha"] != run["head_sha"]
-                or source["head_branch"] != "main"):
-            return False
-    return True
+            return None
+        pinned = artifact_pin(matches[0], run, name, accepted_at)
+        if pinned is None:
+            return None
+        pins[name] = pinned
+    return pins if len({pin["id"] for pin in pins.values()}) == len(pins) else None
 
 
 def find_snapshot(commit):
-    """Reuse a complete, accepted main snapshot, otherwise build on the tag."""
-    for workflow, event, acceptance in (
-        ("snapshot.yml", "workflow_dispatch", "Accept main distribution snapshot"),
-        ("main-snapshot.yml", "push", "snapshot / Accept main distribution snapshot"),
-    ):
+    """Pin one accepted first attempt, or return no evidence so the tag builds."""
+    for kind, (workflow, event, acceptance) in MAIN_SOURCES.items():
         run = latest_main_run(commit, workflow, event)
-        # Pending, failed, cancelled or expired preflights are not release
-        # evidence. The tag workflow automatically runs its own full matrix.
-        if not successful(run):
+        if not successful(run) or run["run_attempt"] != 1:
             continue
-        if event == "push" and not accepted_job(run, "Accept main validation"):
+        if kind == "automatic" and accepted_job(run, "Accept main validation", 1) is None:
             continue
         # A green docs-only wrapper does not produce a distribution snapshot.
-        if accepted_job(run, acceptance) and artifacts_available(run):
-            return str(run["id"])
-    return ""
+        job = accepted_job(run, acceptance, 1)
+        if job is None:
+            continue
+        pins = pin_artifacts(run, job["completed_at"])
+        if pins is None:
+            continue
+        # Listing by run ID alone is not attempt-specific. A rerun can start
+        # after the acceptance query and replace names with new artifact IDs.
+        current = api(f"actions/runs/{run['id']}")
+        if (not trusted_run(current, workflow, event, "main", commit, run_id=run["id"])
+                or current["run_attempt"] != 1 or not successful(current)):
+            continue
+        return validate_evidence({"kind": kind, "run": run["id"], "attempt": 1,
+                                  "commit": commit, "artifacts": pins}, commit)
+    return None
 
 
-def publish(directory, tag, commit, run, *, source=ROOT):
+def pin_candidate(commit, needs, run, attempt, kind):
+    """Bind the accepted candidate to the output identities of its upload jobs."""
+    pins = {}
+    for name, (job, prefix) in CARRIER_OUTPUTS.items():
+        if needs[job]["result"] != "success":
+            raise ValueError("Cannot pin an unsuccessful package job")
+        outputs = needs[job]["outputs"]
+        artifact_id = outputs[f"{prefix}_id"]
+        digest = outputs[f"{prefix}_digest"]
+        if not isinstance(artifact_id, str) or not re.fullmatch(r"[1-9][0-9]*", artifact_id):
+            raise ValueError("Missing upload artifact ID")
+        if not isinstance(digest, str):
+            raise ValueError("Missing upload artifact digest")
+        pins[name] = {"id": int(artifact_id), "digest": digest if digest.startswith("sha256:") else f"sha256:{digest}"}
+    return validate_evidence({"kind": kind, "run": run, "attempt": attempt, "commit": commit, "artifacts": pins}, commit)
+
+
+def revalidate_evidence(evidence, tag, commit):
+    validate_evidence(evidence, commit)
+    kind, attempt = evidence["kind"], evidence["attempt"]
+    run = api(f"actions/runs/{evidence['run']}")
+    if kind in MAIN_SOURCES:
+        workflow, event, acceptance = MAIN_SOURCES[kind]
+        if (attempt != 1 or run["run_attempt"] != attempt or not successful(run)
+                or not trusted_run(run, workflow, event, "main", commit, run_id=evidence["run"])):
+            raise ValueError("Accepted main snapshot attempt changed")
+        if kind == "automatic" and accepted_job(run, "Accept main validation", attempt) is None:
+            raise ValueError("Automatic main wrapper no longer has acceptance evidence")
+    else:
+        # The publisher is part of this active tag run; the top-level run
+        # cannot yet be successful. A rerun of only the publisher may retain
+        # the original accepted candidate's immutable upload outputs.
+        active_attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+        if (evidence["run"] != int(os.environ["GITHUB_RUN_ID"]) or attempt > active_attempt
+                or run["run_attempt"] != active_attempt or run["status"] != "in_progress"
+                or not trusted_run(run, "release.yml", "push", tag, commit, run_id=evidence["run"])):
+            raise ValueError("Accepted tag candidate is not part of this active run")
+        acceptance = "candidate / Accept main distribution snapshot"
+    job = accepted_job(run, acceptance, attempt)
+    if job is None:
+        raise ValueError("Missing exact candidate acceptance job")
+    for name, pin in evidence["artifacts"].items():
+        item = api(f"actions/artifacts/{pin['id']}")
+        if artifact_pin(item, run, name, job["completed_at"]) != pin:
+            raise ValueError(f"Pinned artifact changed or expired: {name}")
+    return (run["run_attempt"], job["id"], job["completed_at"])
+
+
+def download_artifact(artifact_id, path):
+    # The REST download endpoint redirects to the signed ZIP for this exact
+    # immutable ID. gh follows redirects; keep response bytes binary.
+    repo = os.environ["GITHUB_REPOSITORY"]
+    with path.open("xb") as target:
+        subprocess.run(["gh", "api", "--method", "GET", f"repos/{repo}/actions/artifacts/{artifact_id}/zip"],
+                       stdout=target, check=True)
+
+
+def extract_carrier(path, folder, package, digest):
+    if not 0 < path.stat().st_size <= ARTIFACT_LIMIT or f"sha256:{sha256(path)}" != digest:
+        raise ValueError(f"Incorrect pinned artifact digest: {package}")
+    archive = package + PACKAGES[package]
+    expected = {archive: ARTIFACT_LIMIT, archive + ".sha256": 256}
+    with zipfile.ZipFile(path) as carrier:
+        members = carrier.infolist()
+        if len(members) != len(expected) or {info.filename for info in members} != set(expected):
+            raise ValueError(f"Unexpected members in artifact: {package}")
+        for info in members:
+            mode = stat.S_IFMT(info.external_attr >> 16)
+            if (info.is_dir() or mode not in {0, stat.S_IFREG}
+                    or not 0 < info.file_size <= expected[info.filename]):
+                raise ValueError(f"Invalid artifact member: {package}")
+        folder.mkdir()
+        for info in members:
+            # No extractall or archive-controlled paths: only the two exact
+            # flat names admitted above are written, and CRC is checked at EOF.
+            with carrier.open(info) as incoming, (folder / info.filename).open("xb") as target:
+                shutil.copyfileobj(incoming, target)
+
+
+def materialize(directory, evidence, tag, commit):
+    accepted = revalidate_evidence(evidence, tag, commit)
+    for package, pin in evidence["artifacts"].items():
+        with tempfile.TemporaryDirectory(dir=directory) as download:
+            carrier = Path(download) / "carrier.zip"
+            download_artifact(pin["id"], carrier)
+            extract_carrier(carrier, directory / package, package, pin["digest"])
+    if revalidate_evidence(evidence, tag, commit) != accepted:
+        raise ValueError("Accepted snapshot changed while downloading")
+
+
+def publish(directory, tag, commit, evidence, *, source=ROOT):
     changelog, notes = release_metadata(source, tag)
     repo = os.environ["GITHUB_REPOSITORY"]
-    for package in PACKAGES:
-        gh("run", "download", run, "--repo", repo, "--name", package, "--dir", str(directory / package))
+    materialize(directory, evidence, tag, commit)
+    run = evidence["run"]
     files = verify(directory, tag, commit, changelog)
     expected = {path.name: digest for path, digest in files.items()}
     note = f"{notes}\n\n---\n\nPrebuilt distributions from main commit {commit}.\n\nCI: https://github.com/{repo}/actions/runs/{run}"
@@ -282,11 +448,26 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--validate-notes"]:
         release_metadata(ROOT, os.environ["GITHUB_REF_NAME"])
     elif len(sys.argv) == 3 and sys.argv[1] == "--find-snapshot":
-        print(find_snapshot(sys.argv[2]))
+        evidence = find_snapshot(sys.argv[2])
+        if evidence is not None:
+            print(json.dumps(evidence, separators=(",", ":")))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--pin-candidate":
+        event, ref = os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"]
+        if event == "workflow_dispatch" and ref == "refs/heads/main":
+            kind = "manual"
+        elif event == "push" and ref == "refs/heads/main":
+            kind = "automatic"
+        elif event == "push" and ref.startswith("refs/tags/v"):
+            kind = "tag"
+        else:
+            raise ValueError("Unexpected candidate source")
+        evidence = pin_candidate(sys.argv[2], json.loads(os.environ["RESULTS"]),
+                                 int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"]), kind)
+        print(json.dumps(evidence, separators=(",", ":")))
     elif len(sys.argv) == 3 and sys.argv[1] == "--main-covered":
         print(str(main_covered(sys.argv[2])).lower())
     elif not sys.argv[1:]:
         with tempfile.TemporaryDirectory() as temporary:
-            publish(Path(temporary), os.environ["GITHUB_REF_NAME"], os.environ["SOURCE_COMMIT"], os.environ["SOURCE_RUN"])
+            publish(Path(temporary), os.environ["GITHUB_REF_NAME"], os.environ["SOURCE_COMMIT"], json.loads(os.environ["SOURCE_EVIDENCE"]))
     else:
-        raise SystemExit("Usage: publish-distributions.py [--validate-notes | --find-snapshot COMMIT | --main-covered COMMIT]")
+        raise SystemExit("Usage: publish-distributions.py [--validate-notes | --find-snapshot COMMIT | --main-covered COMMIT | --pin-candidate COMMIT]")
