@@ -28,10 +28,13 @@ For example, when asked to add an album:
    source with `find-uid`. Apply the user's naming preferences and check
    `album list --filter` for both the title and each UID. If the user only
    requested research, stop before writing.
-2. For an approved new profile, use `album set` with the complete ordered
-   UID list. Verify the saved membership and inspect `remote_rename`. Updating
-   a bound profile can also change Google Photos titles. If the profile was
-   already saved, **skip `album set`** unless an edit is requested.
+2. For an approved new profile, use `album set --create-only` with the complete
+   ordered UID list. This local write rejects an existing name or owned UID,
+   including history hidden from `album list`. If the flag is unavailable or
+   creation fails, stop. Never retry with plain `album set`: it can replace
+   sources and reuse an old destination. Verify the saved membership with
+   `album list`. Skip the save for an existing profile unless an edit was
+   requested. For edits and renames, inspect `remote_rename` for title changes.
 3. Preview `album bind --name "Aster Vale" --json`. Keep a valid saved ID,
    ask about ambiguous matches and verify any chosen ID before binding. Use
    `--create --apply` only for authorized creation when there is no saved ID
@@ -147,8 +150,9 @@ These limits apply to MCP tools. They are not extra steps for a CLI workflow.
   session nor its visitor credentials. Use `{"query":"Aster Vale"}` or
   `{"target":{"kind":"name","name":"Aster Vale"}}`. Name searches retry
   transient transport and selected server errors at most twice, not login or
-  rate limits. If `provider_unavailable` names `weibo`, an independently
-  authorized CLI lookup can use the configured session:
+  rate limits. A throttle or `Retry-After` on the first endpoint stops the
+  search before HTML fallback. If `provider_unavailable` names `weibo`, an
+  independently authorized CLI lookup can use the configured session:
   `weibo2gphotos find-uid "Aster Vale" --toon` or
   `weibo2gphotos find-uid --uid 1002 --toon`. Stop if verification is required.
   Exact screen names rank first but do not prove identity. Use `--org` to
@@ -176,6 +180,8 @@ all excluded UIDs. Pass `exclusions_next_offset` as `exclusions_offset` with
 the same scope until null. `exclusions_limit` accepts 1–100. Each call reads
 current state. The CLI plan retains the full list.
 
-For a forward `sino_vietnamese` lookup, `text` is the raw reading and
-`suggested_title` is a title-cased suggestion, or `null` for an incomplete
-reading. Verify the name and characters separately; never infer `--han`.
+For a forward `sino_vietnamese` lookup, `text` is the raw reading. The
+`suggested_title` field contains a title-cased suggestion only when the
+tokens cover the input in order (ignoring whitespace) and supply nonblank
+readings. Otherwise it is `null`. Verify the name and characters separately;
+never infer `--han`.

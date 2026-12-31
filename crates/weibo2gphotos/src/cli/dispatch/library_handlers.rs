@@ -87,14 +87,17 @@ pub(super) fn dispatch_album_command(
             io.out,
         ),
         AlbumSubcommand::Set(set) => {
-            let gp_auth_data = load_gp_auth_data()
-                .ok()
-                .filter(|value| !value.trim().is_empty());
+            let gp_auth_data = if set.create_only {
+                None
+            } else {
+                load_gp_auth_data().ok()
+            };
             cmd_album_set(
                 AlbumSetParams {
                     app_home,
                     config_path,
                     db_path,
+                    create_only: set.create_only,
                     rename_from: set.rename_from.as_deref(),
                     name: &set.name,
                     han: set.han.as_deref(),

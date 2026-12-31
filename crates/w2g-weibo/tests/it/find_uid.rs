@@ -189,6 +189,33 @@ fn name_retries_are_bounded_and_never_replay_auth_or_rate_limits() {
 }
 
 #[test]
+fn side_search_throttling_stops_before_html_can_mask_it_and_trigger_a_retry() {
+    for response in [
+        MockResponse::status(429, "Too Many Requests"),
+        MockResponse::status(418, "Throttled"),
+        MockResponse::status(503, "Unavailable").with_header("Retry-After", "30"),
+    ] {
+        let server =
+            MockHttpServer::from_queue(vec![response, MockResponse::status(503, "Unavailable")]);
+        let client = WeiboClient::builder()
+            .load_cookies(false)
+            .base_urls(server.base_url(), server.base_url())
+            .build()
+            .unwrap();
+        let req = FindUidRequest {
+            queries: vec!["Fixture".into()],
+            org_only: false,
+            ..Default::default()
+        };
+        let outcome = lookup_find_uid(&client, &req, &mut |_| panic!("unexpected retry"));
+        assert!(outcome.has_failures());
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/ajax/side/search");
+    }
+}
+
+#[test]
 fn lookup_find_uid_org_flag_and_limit() {
     let org_html = r#"
         <div class="card card-user-b">

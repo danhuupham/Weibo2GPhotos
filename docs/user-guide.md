@@ -399,9 +399,9 @@ Never include cookies or credentials in prompts.
 1. Use `find-uid` to find candidates and verify the source and UID against
    the requested account. Optional Hán–Việt lookup and `--han` can help with
    names; they are not needed to add an album.
-2. Use `album set` to save the local title and sources. Setting an existing
-   title replaces the source list, so review existing sources before changing
-   it.
+2. Use `album set --create-only` for a new local profile. If a name or UID
+   is reserved by an existing or removed album, stop and check its identity.
+   Use plain `album set` only for deliberate edits: it replaces the source list.
 3. Inspect and
    [explicitly bind](cli-and-automation.md#bind-a-google-photos-destination)
    the chosen Google Photos destination with `album bind`.

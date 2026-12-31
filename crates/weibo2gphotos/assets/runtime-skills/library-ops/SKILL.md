@@ -19,10 +19,14 @@ parsing. Stop before writing if the request is for research only.
 2. **Check ownership.** Use `album list --filter TEXT --limit 20 --json` for
    the title and each UID. Keep UIDs as strings. Stop for an ownership conflict
    or an ambiguous identity. Never replace an existing source list by accident.
-3. **Save and verify.** For a new profile use `album set --name NAME --uids UIDS`.
-   For a requested rename include `--rename-from OLD` and the complete ordered
-   UID list. Even a source edit can reconcile bound remote titles. Check
-   `remote_rename`, warnings and the saved title and UIDs with `album list`.
+3. **Save and verify.** For a new profile use
+   `album set --create-only --name NAME --uids UIDS`. This rejects names and
+   UIDs reserved even by historical albums hidden from `album list`. On a
+   conflict or missing flag, stop; never fall back to plain `album set`.
+   For an authorized edit, use `album set` with the complete ordered UID list
+   and `--rename-from OLD` only for a rename. Edits can reconcile bound remote
+   titles. Check `remote_rename` and warnings. Verify the saved title and
+   ordered UIDs with `album list`.
 4. **Check the destination.** With permission to read Google Photos, run
    `album bind --name NAME --json`. Verify a saved or explicitly chosen ID with
    `album bind --name NAME --id ID` before applying. Keep a valid binding.

@@ -92,6 +92,7 @@ fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
         "No remote album creation",
         "No follow tool",
         "weibo-follow --uid",
+        "album set --create-only",
         "find-uid ",
         "exclusions_next_offset",
         "--personal-workflow",
@@ -112,7 +113,7 @@ fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
             for step in [
                 "find-uid",
                 "album list",
-                "album set",
+                "album set --create-only",
                 "album bind",
                 "--create --apply",
                 "sync --plan",

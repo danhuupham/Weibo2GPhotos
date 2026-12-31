@@ -92,10 +92,12 @@ verify the ID and title, then confirm.
 
 **In the CLI**, [set up your shell](#run-the-examples). If you need a new local
 profile, [look up the UID](user-guide.md#i-cant-find-an-account) and save it first.
-Skip this command for an existing profile: it replaces the entire source list.
+`--create-only` rejects existing titles and owned UIDs, including historical
+profiles that no longer appear in `album list`. Do not drop the flag to work
+around a conflict: plain `album set` can replace sources and reuse a binding.
 
 ```powershell
-& $w2g album set --name "Aster Vale" --uids 1000000001
+& $w2g album set --create-only --name "Aster Vale" --uids 1000000001
 ```
 
 For the saved profile:

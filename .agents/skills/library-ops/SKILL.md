@@ -62,7 +62,11 @@ Supply the complete UID list when editing or renaming an album. Saving an
 existing title replaces its source list; keep existing sources unless the user
 requests a change, and ask before dropping any unrequested source.
 
-Use the `album` CLI to manage albums in `state.sqlite3`. Renames also update
+For a new profile use `album set --create-only`. It rejects existing titles
+and owned UIDs, including history hidden from `album list`. If the flag is
+unavailable or creation fails, stop; do not retry without it.
+
+Use plain `album set` only for intended edits. Renames also update
 `[search_trash]` references in `config.toml`. Check `remote_rename` for Google
 Photos title changes and repeat `album set` to retry mismatches.
 
@@ -74,7 +78,7 @@ Photos title changes and repeat `album set` to retry mismatches.
 
 ```powershell
 cargo run --release -p weibo2gphotos -- album list --toon --filter "<name>"
-cargo run --release -p weibo2gphotos -- album set --name "<name>" --uids "<uids>" --toon
+cargo run --release -p weibo2gphotos -- album set --create-only --name "<name>" --uids "<uids>" --toon
 cargo run --release -p weibo2gphotos -- album set --name "<new name>" --rename-from "<old name>" --uids "<uids>" --toon
 cargo run --release -p weibo2gphotos -- album remove --name "<name>" --toon
 ```

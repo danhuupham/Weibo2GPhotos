@@ -351,6 +351,12 @@ impl WeiboClient {
             Err(err @ (WeiboError::LoginRequired { .. } | WeiboError::Aborted { .. })) => {
                 return Err(err);
             }
+            // An HTML failure must not hide a throttle and cause both requests to replay.
+            Err(err)
+                if matches!(err.status_code(), Some(418 | 429)) || err.retry_after().is_some() =>
+            {
+                return Err(err);
+            }
             Ok(_) | Err(_) => Vec::new(),
         };
 

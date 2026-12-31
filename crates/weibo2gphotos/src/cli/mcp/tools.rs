@@ -451,8 +451,21 @@ fn dictionary_unavailable() -> ToolFailure {
 
 fn forward_reading(reading: &HanTranscriptResult) -> Value {
     let mut result = json!(reading);
-    // The dictionary omits unmatched characters from text; never suggest a partial title.
-    let title = (reading.unmatched.is_empty() && !reading.text.trim().is_empty()).then(|| {
+    // `unmatched` only covers tokens the dictionary returned. It can omit entire characters.
+    let visible = |c: &char| !c.is_whitespace();
+    let complete = reading.unmatched.is_empty()
+        && !reading.text.trim().is_empty()
+        && reading.result.iter().all(|token| {
+            let first = token.readings.first().map_or("", |s| s.trim());
+            token.input.trim().is_empty() == first.is_empty()
+        })
+        && reading
+            .result
+            .iter()
+            .flat_map(|token| token.input.chars())
+            .filter(visible)
+            .eq(reading.input.chars().filter(visible));
+    let title = complete.then(|| {
         reading
             .text
             .split_whitespace()
@@ -575,21 +588,40 @@ mod tests {
 
     #[test]
     fn suggest_a_unicode_title_only_for_complete_readings_without_guessing_han() {
-        let mut reading = HanTranscriptResult {
-            input: "示例".into(),
-            result: vec![],
-            text: "đỗ   ánh".into(),
-            unmatched: vec![],
+        use w2g_desktop::services::sino_vietnamese::build_han_result_from_payload;
+
+        let lookup = |input: &str, tokens: Value| {
+            let payload = json!({"message":"OK", "result":tokens});
+            let reading = build_han_result_from_payload(input, &payload.to_string()).unwrap();
+            forward_reading(&reading)
         };
-        let result = forward_reading(&reading);
-        assert_eq!(result["text"], "đỗ   ánh");
+        let result = lookup(
+            " 杜　映 ",
+            json!([
+                {"t":3,"i":"杜","o":["đỗ"]}, {"t":0,"i":" "}, {"t":3,"i":"映","o":["ánh"]}
+            ]),
+        );
+        assert_eq!(result["text"], "đỗ ánh");
         assert_eq!(result["suggested_title"], "Đỗ Ánh");
         assert!(result.get("han").is_none());
-        reading.unmatched.push("?".into());
-        assert!(forward_reading(&reading)["suggested_title"].is_null());
-        reading.unmatched.clear();
-        reading.text.clear();
-        assert!(forward_reading(&reading)["suggested_title"].is_null());
+
+        let first = json!({"t":3,"i":"示","o":["thị"]});
+        let last = json!({"t":3,"i":"例","o":["lệ"]});
+        let partial = lookup("示例", json!([first]));
+        assert_eq!(partial["text"], "thị");
+        assert_eq!(partial["result"][0]["input"], "示");
+        assert_eq!(partial["unmatched"], json!([]));
+        assert_eq!(partial.get("suggested_title"), Some(&Value::Null));
+        for tokens in [
+            json!([]),
+            json!([last, first]),
+            json!([first, first, last]),
+            json!([first, {"t":0,"i":"例"}]),
+            json!([first, {"t":3,"i":"例","o":[" ","lệ"]}]),
+            json!([first, {"t":3,"i":"","o":["extra"]}, last]),
+        ] {
+            assert!(lookup("示例", tokens)["suggested_title"].is_null());
+        }
     }
 
     #[test]

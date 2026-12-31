@@ -397,6 +397,12 @@ pub struct AlbumSetArgs {
         help = "Weibo UID(s) (comma-separated or repeatable)"
     )]
     pub uids: Vec<String>,
+    #[arg(
+        long,
+        conflicts_with = "rename_from",
+        help = "Create a new local profile only; reject existing names or owned UIDs, including historical albums"
+    )]
+    pub create_only: bool,
     #[arg(long, help = "Existing album name to rename from")]
     pub rename_from: Option<String>,
     #[command(flatten)]
