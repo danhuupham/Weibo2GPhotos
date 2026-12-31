@@ -32,10 +32,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Do not execute anything from the tag until its commit is verified.
+          commit=$(git rev-parse --verify HEAD)
+          [[ "$commit" == "$(git rev-parse --verify "$GITHUB_SHA^{commit}")" ]]
+          [[ "$commit" == "$(git rev-parse --verify "$GITHUB_REF^{commit}")" ]]
+          git merge-base --is-ancestor "$commit" refs/remotes/origin/main
           python3 -I -B .github/scripts/publish-distributions.py --validate-notes
-          commit=$(git rev-parse "$GITHUB_REF^{commit}")
-          [[ "$commit" == "$(git rev-parse HEAD)" ]]
-          git merge-base --is-ancestor "$commit" origin/main
           snapshot=$(python3 -I -B .github/scripts/publish-distributions.py --find-snapshot "$commit")
           printf 'commit=%s\nsnapshot=%s\n' "$commit" "$snapshot" >> "$GITHUB_OUTPUT"
 
@@ -62,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.provenance.outputs.commit }}
+          # Use the event checkout; provenance is an assertion, not a ref selector.
           # Cone-mode sparse checkout includes the root Cargo files and CHANGELOG.md.
           sparse-checkout: .github/scripts
           persist-credentials: false
@@ -71,4 +73,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_COMMIT: ${{ needs.provenance.outputs.commit }}
           SOURCE_RUN: ${{ needs.provenance.outputs.snapshot || github.run_id }}
-        run: python3 -I -B .github/scripts/publish-distributions.py
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse --verify HEAD)
+          [[ "$commit" == "$SOURCE_COMMIT" ]]
+          python3 -I -B .github/scripts/publish-distributions.py
