@@ -8082,7 +8082,7 @@ dependencies = [
 
 [[package]]
 name = "w2g-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "jiff 1.1.1",
@@ -8613,7 +8613,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "weibo2gphotos"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "image",
