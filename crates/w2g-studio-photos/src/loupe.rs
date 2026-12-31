@@ -158,6 +158,8 @@ pub struct Loupe {
     pub(super) error: Option<String>,
     tile_album: Option<String>,
     pub(super) fade_preview: bool,
+    pub(super) gif_preview: Option<Arc<RenderImage>>,
+    pub(super) gif_requested: bool,
     pub(super) cover_result: Option<CoverPickResult>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub cover_busy: bool,
@@ -365,7 +367,7 @@ impl PhotosPane {
         pid: String,
         cx: &mut Context<'_, Self>,
     ) {
-        let previous = self.take_loupe_photo();
+        let previous = self.take_loupe_photo(cx);
         if let Some(Ok(image)) = previous.preview {
             cx.drop_image(image, None);
         }
@@ -413,7 +415,12 @@ impl PhotosPane {
         cx.notify();
     }
 
-    fn take_loupe_photo(&mut self) -> Loupe {
+    fn take_loupe_photo(&mut self, cx: &mut Context<'_, Self>) -> Loupe {
+        self.previews.cancel_selected_gif();
+        // A leaving dialog carries only the still; stop animating and release every atlas frame.
+        if let Some(animated) = self.loupe.gif_preview.take() {
+            cx.drop_image(animated, None);
+        }
         self.previews.nearby.clear();
         let version = self.loupe.version.wrapping_add(1);
         std::mem::replace(
@@ -445,7 +452,7 @@ impl PhotosPane {
                     .is_some_and(|host| host.is_focused(window)));
         let id = surface.id;
         let thumbnail = self.loupe_thumbnail().cloned();
-        let photo = self.take_loupe_photo();
+        let photo = self.take_loupe_photo(cx);
         if let Some(snapshot) = surface.exit_snapshot.upgrade() {
             *snapshot.borrow_mut() = Some(LoupeSnapshot {
                 photo,

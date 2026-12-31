@@ -11,6 +11,9 @@ copying the full commit log.
 - Studio Photos now scrolls continuously through a masonry gallery. The
   default light and dark palettes use blue accents, and the six workspaces
   share simpler navigation and controls.
+- The Photos gallery shows whole images in up to five columns, requests sharper
+  previews, and includes a Back to top action. Open a GIF to watch it in the
+  inspector; the gallery and reduced-motion mode show a still image.
 - Photo cleanup applies to eligible selected photos across the feed, not
   just the current screen. A confirmation defaults to Cancel when eligible
   selections are offscreen.

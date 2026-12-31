@@ -23,9 +23,22 @@ fn aspect(width: Option<i64>, height: Option<i64>) -> f32 {
 }
 
 impl Masonry {
-    pub fn fit(&mut self, items: &[PhotoItem], columns: usize, width: Pixels, gap: Pixels) {
+    pub fn fit(
+        &mut self,
+        items: &[PhotoItem],
+        columns: usize,
+        width: Pixels,
+        gap: Pixels,
+        at_origin: bool,
+    ) {
         if (self.columns, self.width, self.gap, self.tiles.len())
             == (columns, width, gap, items.len())
+            // Reverse packing preserves the visible tiles but can leave leading
+            // space in some columns. Only at the physical start of the first
+            // batch, restore the same first row as a freshly opened gallery.
+            && (!at_origin || self.tiles.iter().take(columns).enumerate().all(|(i, tile)| {
+                tile.origin == point((width + gap) * i as f32, px(0.))
+            }))
         {
             return;
         }

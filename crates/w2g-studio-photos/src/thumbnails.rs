@@ -1,13 +1,13 @@
-use crate::{PhotosPane, faces, photo_key};
+use crate::{PhotosPane, photo_key};
 use gpui::{AppContext as _, Context};
 use std::collections::HashSet;
 use std::sync::Arc;
-use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_studio_core::locale::tr;
-use w2g_studio_core::thumbnails::load_thumbnail;
+use w2g_studio_core::thumbnails::load_gallery_thumbnail;
 
 pub(super) const THUMB_WORKERS: usize = 4;
-pub(super) const MAX_THUMB_CACHE: usize = 256;
+// Four batches of at most 5 columns × 6 rows plus one prefetched row fit without churn.
+pub(super) const MAX_THUMB_CACHE: usize = 128;
 
 impl PhotosPane {
     fn prune_thumbnails(&mut self, keep: &HashSet<crate::PhotoKey>, cx: &mut Context<'_, Self>) {
@@ -27,7 +27,6 @@ impl PhotosPane {
         if self.thumbnails.len() + missing >= MAX_THUMB_CACHE {
             self.prune_thumbnails(&window, cx);
         }
-        self.face_attempted.retain(|key| window.contains(key));
         self.queue = self
             .page_items()
             .iter()
@@ -35,7 +34,6 @@ impl PhotosPane {
             .filter(|(key, _)| !self.fetching.contains(key) && !self.thumbnails.contains_key(key))
             .collect();
         self.load_next_thumbnails(cx);
-        self.backfill_faces(cx);
         self.prefetch_first_row(cx);
     }
 
@@ -61,7 +59,7 @@ impl PhotosPane {
                 if stop.is_set() {
                     return Err(tr("Thumbnail request cancelled").to_owned());
                 }
-                load_thumbnail(&data, &remote, Some(&ext), ThumbSize::Grid)
+                load_gallery_thumbnail(&data, &remote, Some(&ext))
             });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
@@ -87,7 +85,6 @@ impl PhotosPane {
                         this.thumbnails.insert(key, result);
                     }
                     this.load_next_thumbnails(cx);
-                    this.backfill_faces(cx);
                     this.prefetch_first_row(cx);
                     cx.notify();
                 });
@@ -141,64 +138,6 @@ impl PhotosPane {
                 );
                 this.load_next_thumbnails(cx);
                 this.queue_nearby_previews(cx);
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn backfill_faces(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.workspace_active || self.face_busy || self.loading {
-            return;
-        }
-        let work: Vec<_> = self
-            .page_items()
-            .iter()
-            .filter_map(|photo| {
-                if !photo.has_faces || photo.face_box_norm.is_some() {
-                    return None;
-                }
-                let key = photo_key(photo);
-                if self.face_attempted.contains(&key) {
-                    return None;
-                }
-                let image = Arc::clone(self.thumbnails.get(&key)?.as_ref().ok()?);
-                Some(faces::FacePreview {
-                    key,
-                    album: photo.album_name.clone(),
-                    image,
-                })
-            })
-            .take(8)
-            .collect();
-        if work.is_empty() {
-            return;
-        }
-        self.face_attempted
-            .extend(work.iter().map(|item| item.key.clone()));
-        self.face_busy = true;
-        let runtime = self.runtime.clone();
-        let stop = Arc::clone(&self.stop);
-        let task =
-            cx.background_spawn(async move { faces::backfill_existing(&runtime, work, &stop) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.face_busy = false;
-                if let Ok(saved) = result
-                    && let Some(page) = &mut this.page
-                {
-                    for face in saved {
-                        if let Some(photo) = page
-                            .items
-                            .iter_mut()
-                            .find(|photo| photo.uid == face.uid && photo.pid == face.pid)
-                        {
-                            photo.face_box_norm = Some(face.bounds);
-                        }
-                    }
-                }
-                this.backfill_faces(cx);
-                cx.notify();
             });
         })
         .detach();

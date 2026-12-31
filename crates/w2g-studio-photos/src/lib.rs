@@ -4,7 +4,6 @@
 #![cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 
 mod cleanup;
-mod faces;
 mod feed;
 mod loupe;
 mod masonry;
@@ -184,8 +183,6 @@ pub struct PhotosPane {
     pub fetching: HashSet<PhotoKey>,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     fetching: HashSet<PhotoKey>,
-    face_attempted: HashSet<PhotoKey>,
-    face_busy: bool,
     stop: Arc<StopEvent>,
     _subscriptions: Vec<Subscription>,
 }

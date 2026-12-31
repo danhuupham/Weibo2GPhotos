@@ -10,6 +10,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 pub mod appearance;
 pub mod assets;
 pub mod diagnostics;
+pub mod gif_preview;
 pub mod input;
 pub mod locale;
 pub mod motion;

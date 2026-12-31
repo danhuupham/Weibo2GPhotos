@@ -7,16 +7,24 @@ and cleanup limited to the current page. The Albums cover pager is unchanged.
 
 ## Browse the photo wall
 
-Photos uses a continuous wall instead of pages. Columns have equal widths;
+Photos uses a continuous wall instead of pages. Up to five columns share the available width;
 each photo’s stored dimensions determine its height before its thumbnail
 arrives. Missing dimensions produce a square. Extreme aspect ratios are
-bounded so the selection control remains reachable. Hover or keyboard-focus a
+bounded so the selection control remains reachable. The whole image fits inside
+its tile without cropping, even for a panorama or long portrait. Studio requests
+a sharper preview rendition and falls back to a smaller thumbnail when needed.
+Browsing does not run face detection or update stored face metadata. Hover or keyboard-focus a
 tile for its caption; **Highest score** also shows the score on the image.
 
-Scroll the gallery or press Page Up/Down to move by a viewport. Left/Right
+Scroll the gallery or press Page Up/Down to move by a viewport. Use **Back to
+top** (↑ in the footer) after scrolling, or press Home outside an input, to
+return to the first matching photo without changing filters or selection. Left/Right
 moves by a batch when not editing an input. Click or activate a tile to
 inspect it; inside the preview, the arrows move one photo at a time, and
-Escape closes it. **Albums → Cover** has a separate pager for ranked cover
+Escape closes it. Gallery tiles and prefetched previews stay still.
+An opened GIF loops while selected unless reduced motion is on. If the original
+is unavailable or exceeds the preview limits (12 MiB input, 180 frames, or
+48 MiB of retained pixels), Studio keeps showing the still preview. **Albums → Cover** has a separate pager for ranked cover
 candidates. Photos has no page-number field or **Select page** command.
 
 Studio loads neighboring batches as needed rather than reading the entire

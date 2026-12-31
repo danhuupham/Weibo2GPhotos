@@ -99,8 +99,6 @@ impl PhotosPane {
             thumbnails: HashMap::new(),
             queue: VecDeque::new(),
             fetching: HashSet::new(),
-            face_attempted: HashSet::new(),
-            face_busy: false,
             stop: Arc::new(StopEvent::new()),
             _subscriptions: subscriptions,
         }
@@ -153,6 +151,41 @@ impl PhotosPane {
     fn reset_scroll(&mut self) {
         self.viewport_anchor = None;
         self.gallery_scroll.set_offset(gpui::Point::default());
+    }
+
+    pub(super) fn show_back_to_top(&self) -> bool {
+        self.page.as_ref().is_some_and(|page| {
+            page.page > 1
+                || -self.gallery_scroll.offset().y
+                    >= (self.gallery_scroll.bounds().size.height * 0.5).max(gpui::px(48.))
+        })
+    }
+
+    pub(super) fn back_to_top(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(page) = &self.page else { return };
+        if !self.workspace_active
+            || self.busy
+            || self.results_loading(cx)
+            || self.dialog_is_open()
+            || w2g_studio_core::input::modal_open(window, cx)
+            || page.items.is_empty()
+        {
+            return;
+        }
+        let evicted = page.page > 1;
+        self.filters.page = 1;
+        self.filters.resize_anchor = 0;
+        self.reset_scroll();
+        self.focus.focus(window, cx);
+        if evicted {
+            // One bounded read of the current query, not a series of prepends.
+            // load advances query_id, so an older neighbor cannot replace this jump.
+            self.page = None;
+            self.layout = Default::default();
+            self.load(false, window, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn note_pending(&self, cx: &Context<'_, Self>) -> bool {
@@ -407,7 +440,6 @@ impl PhotosPane {
         if !self.workspace_active {
             self.workspace_active = true;
             self.load_next_thumbnails(cx);
-            self.backfill_faces(cx);
             self.prefetch_first_row(cx);
         }
     }

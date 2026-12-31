@@ -28,7 +28,7 @@ use w2g_studio_core::theme::{
 // Match the Studio toolbar's px_5 (1.25 rem), at every base text size.
 pub(super) const PHOTO_GUTTER_REM: f32 = 1.25;
 pub(super) const PHOTO_BOTTOM_INSET: f32 = 12.;
-pub(super) const GRID_IMAGE_FIT: ObjectFit = ObjectFit::Cover;
+pub(super) const GRID_IMAGE_FIT: ObjectFit = ObjectFit::Contain;
 
 fn loading_photo_grid(columns: usize, card_width: f32, cx: &App) -> Stateful<Div> {
     let background = cx.theme().skeleton;
@@ -77,7 +77,7 @@ pub fn gallery_metrics(
     // The SQL batch is only an estimate of one screen. Item heights do not
     // participate in query sizing, so decoding images cannot trigger a reload.
     let compact = width < 992. || viewport_height < 660.;
-    let columns = ((width / (rem_size * 11.)).floor() as i64).clamp(2, 10);
+    let columns = ((width / (rem_size * 11.)).floor() as i64).clamp(2, 5);
     let tile = ((width + rem_size * 0.25) / columns as f32 - rem_size * 0.25).floor();
     let rows =
         (((viewport_height - 11. * rem_size) / (tile + rem_size * 2.5)).ceil() as i64).clamp(2, 6);
@@ -299,7 +299,7 @@ impl PhotosPane {
             Some(Ok(render)) => {
                 let opacity =
                     motion::thumb_fade_opacity((tile_id.clone(), "thumbnail"), window, cx);
-                (thumbnail(render, size, photo, opacity, index), None)
+                (thumbnail(render, size, opacity, index), None)
             }
             Some(Err(_)) => {
                 let label = tr("Thumbnail unavailable");
@@ -590,6 +590,8 @@ impl PhotosPane {
             summary.clone()
         };
         let placeholder = pending && !retaining;
+        let generation = self.workspace_generation;
+        let query = self.query_id;
         h_flex()
             .debug_selector(|| "photos-footer".to_owned())
             .gap_2()
@@ -683,6 +685,28 @@ impl PhotosPane {
                         )
                     }),
             )
+            .when(
+                self.show_back_to_top() && !pending && !self.busy,
+                |footer| {
+                    let label = tr("Back to top");
+                    footer.child(
+                        Button::new("photos-back-to-top")
+                            .debug_selector(|| "photos-back-to-top".to_owned())
+                            .small()
+                            .ghost()
+                            .accessibility_label(label)
+                            .icon_tooltip(format!("{label} (Home)"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.query_id == query
+                                    && this.accepts_rendered_action(generation, window, cx)
+                                {
+                                    this.back_to_top(window, cx);
+                                }
+                            }))
+                            .hover_icon(IconName::ArrowUp),
+                    )
+                },
+            )
     }
 }
 
@@ -703,61 +727,29 @@ fn thumbnail_message(label: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn thumbnail(
+fn thumbnail(
     render: &Arc<gpui::RenderImage>,
     viewport: (f32, f32),
-    photo: &PhotoItem,
     opacity: f32,
     index: usize,
 ) -> AnyElement {
-    let source = render.size(0);
-    let source_dimensions = (source.width.0 as f32, source.height.0 as f32);
-    let Some((left, top, width, height)) = photo
-        .face_box_norm
-        .and_then(|focus| crate::faces::cover_geometry(source_dimensions, viewport, focus))
-    else {
-        return img(Arc::clone(render))
-            .opacity(opacity)
-            .debug_selector(|| {
-                let phase = if opacity == 0. {
-                    "start"
-                } else if opacity < 1. {
-                    "fading"
-                } else {
-                    "visible"
-                };
-                format!("photos-thumb-{index}-{phase}")
-            })
-            .size_full()
-            .object_fit(GRID_IMAGE_FIT)
-            .into_any_element();
-    };
-    // When the stored aspect is missing or extreme, keep the face in the visible crop.
-    let render = Arc::clone(render);
-    let crop = gpui::canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let image = gpui::Bounds::new(
-                bounds.origin + gpui::point(px(left), px(top)),
-                gpui::size(px(width), px(height)),
-            );
-            if let Err(error) =
-                window.paint_image(bounds, image, gpui::Corners::default(), render, 0, false)
-            {
-                w2g_core::logging::log_error(
-                    "desktop.window",
-                    Some("thumbnail_paint_failed"),
-                    &[],
-                    &error.to_string(),
-                );
-            }
-        },
-    )
-    .size_full();
-    // Canvas does not apply style opacity to its custom paint callback.
-    div()
-        .size_full()
+    // Layout uses stored dimensions; the actual oriented image may be quite different.
+    // Contain keeps both ends visible even with missing metadata or a detected face.
+    img(Arc::clone(render))
         .opacity(opacity)
-        .child(crop)
+        .debug_selector(|| {
+            let phase = if opacity == 0. {
+                "start"
+            } else if opacity < 1. {
+                "fading"
+            } else {
+                "visible"
+            };
+            format!("photos-thumb-{index}-{phase}")
+        })
+        .size_full()
+        // GPUI otherwise sizes this element to the intrinsic image ratio, before fitting.
+        .aspect_ratio(viewport.0 / viewport.1)
+        .object_fit(GRID_IMAGE_FIT)
         .into_any_element()
 }

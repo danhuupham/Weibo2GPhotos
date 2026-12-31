@@ -77,6 +77,7 @@ impl PhotosPane {
             let plain = event.keystroke.modifiers == gpui::Modifiers::none() && outside_input;
             match key {
                 "f" if ctrl => self.focus_search(window, cx),
+                "home" if plain && !event.is_held => self.back_to_top(window, cx),
                 "pageup" | "pagedown" if plain => {
                     let height = self.gallery_scroll.bounds().size.height;
                     let delta = if key == "pageup" { height } else { -height };
@@ -142,7 +143,10 @@ impl Render for PhotosPane {
         // Keep the old result and its geometry together while a resize read is
         // outstanding. New geometry is installed with its matching rows, once.
         if !self.loading || self.viewport_anchor.is_none() {
-            self.layout.fit(items, columns, tile_width, gap);
+            let at_origin = self.page.as_ref().is_some_and(|page| page.page == 1)
+                && self.gallery_scroll.offset().y >= px(0.)
+                && self.viewport_anchor.is_none();
+            self.layout.fit(items, columns, tile_width, gap, at_origin);
         }
         if !self.loading {
             self.restore_viewport();

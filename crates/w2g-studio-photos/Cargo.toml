@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "GPUI Studio Photos workspace: virtual gallery, filter pickers, loupe inspector, face backfill, and selection actions"
+description = "GPUI Studio Photos workspace: virtual gallery, filter pickers, loupe inspector, and selection actions"
 
 [features]
 # Linux headless builds disable the Studio library and its normal dependencies.

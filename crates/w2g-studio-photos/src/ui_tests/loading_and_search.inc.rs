@@ -51,7 +51,9 @@ fn loupe_preloads_nearby_images_across_pages_and_evicts_old_previews(cx: &mut Te
     let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
     cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
     cx.run_until_parked();
-    assert!(cdn.previews.lock().unwrap().is_empty());
+    assert_eq!(pane.read_with(cx, |pane, _| pane.previews.cached_len()), 0);
+    // Both gallery and Loupe now fetch mw1024. Count Loupe reads after the wall settles.
+    cdn.previews.lock().unwrap().clear();
     let expected = pane.update_in(cx, |pane, window, cx| {
         let items = pane.page_items();
         let last = items.len() - 1;
@@ -74,7 +76,7 @@ fn loupe_preloads_nearby_images_across_pages_and_evicts_old_previews(cx: &mut Te
         assert!(matches!(pane.loupe.preview, Some(Ok(_))));
     });
     assert_eq!(
-        cdn.previews.lock().unwrap().len(),
+        pane.read_with(cx, |pane, _| pane.previews.cached_len()),
         5,
         "only one new neighbor"
     );
@@ -101,6 +103,7 @@ fn loupe_shows_the_completed_preview_when_a_page_turn_fails(cx: &mut TestAppCont
     let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
     cx.simulate_resize(gpui::size(gpui::px(860.), gpui::px(760.)));
     cx.run_until_parked();
+    cdn.previews.lock().unwrap().clear();
     let (release_preview, preview_gate) = async_channel::bounded(1);
     let (fail_page, page_gate) = async_channel::bounded(1);
     let current = pane.update_in(cx, |pane, window, cx| {
@@ -153,7 +156,7 @@ fn thumbnail_workers_pause_after_leaving_photos_and_resume_on_return(cx: &mut Te
     cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
     cx.run_until_parked();
     let evicted = pane.update_in(cx, |pane, window, cx| {
-        let items = (0..18)
+        let items = (0..12)
             .map(|i| {
                 let mut item = item.clone();
                 item.pid = format!("sample-{i}");
@@ -161,10 +164,10 @@ fn thumbnail_workers_pause_after_leaving_photos_and_resume_on_return(cx: &mut Te
                 item
             })
             .collect();
-        assert!(pane.filters.per_page >= 18);
+        assert!(pane.filters.per_page >= 12);
         pane.page = Some(PhotosPage {
             items,
-            total: 18,
+            total: 12,
             page: 1,
             per_page: pane.filters.per_page,
             pages: 1,
@@ -201,7 +204,7 @@ fn thumbnail_workers_pause_after_leaving_photos_and_resume_on_return(cx: &mut Te
     cx.run_until_parked();
     assert_eq!(
         (cdn.requests.load(Ordering::SeqCst), retained(cx)),
-        (18, 17 * bytes_per_thumb),
+        (12, 11 * bytes_per_thumb),
         "returning resumes queued work, without retaining the evicted image"
     );
 }

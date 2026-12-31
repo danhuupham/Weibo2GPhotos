@@ -280,6 +280,7 @@ impl PhotosPane {
             )
         };
         let (loading_label, preview_error) = match (&photo.detail, &photo.preview) {
+            _ if photo.gif_preview.is_some() => (None, None),
             (None, _) if photo.error.is_none() => (Some(tr("Loading photo details…")), None),
             (Some(_), None) => (Some(tr("Loading preview…")), None),
             (Some(_), Some(Err(_))) => (None, Some(tr("Full preview unavailable from Sina CDN"))),
@@ -486,10 +487,12 @@ fn loupe_media_well(
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let preview = photo
-        .preview
-        .as_ref()
-        .and_then(|result| result.as_ref().ok());
+    let preview = photo.gif_preview.as_ref().or_else(|| {
+        photo
+            .preview
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+    });
     let version = photo.version;
     let opacity = if photo.fade_preview && preview.is_some() {
         motion::thumb_fade_opacity(gpui::ElementId::from(("loupe-hi-res", version)), window, cx)
@@ -540,7 +543,10 @@ fn loupe_media_well(
                             )
                         })
                         .child(
+                            // GPUI advances timed frames only for a keyed image in an active
+                            // window with effective Reduce Motion off. Reset on each selection.
                             img(image)
+                                .id(("photos-loupe-media", version))
                                 .size_full()
                                 .aspect_ratio(ratio)
                                 .object_fit(ObjectFit::Fill)

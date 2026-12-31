@@ -33,7 +33,8 @@ fn motion_gallery(
     let cdn = Arc::new(CountedThumbnails::default());
     runtime.fixture_cdn = Some(cdn.clone());
     let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
-    cx.simulate_resize(size(px(1920.), px(1200.)));
+    // Keep the fifth row (tile 21) in the painted viewport with five large columns.
+    cx.simulate_resize(size(px(1280.), px(1600.)));
     cx.run_until_parked();
     cx.simulate_keystrokes("2");
     settle_gallery_layout(cx);

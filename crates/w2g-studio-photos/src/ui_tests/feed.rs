@@ -15,7 +15,7 @@ fn feed_scrolls_both_ways_with_bounded_batches_and_an_evicted_range_anchor(
 ) {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("state.sqlite3");
-    let keys = seed_cleanup_pages(&path, 239).unwrap();
+    let keys = seed_cleanup_pages_with_faces(&path, 239, true).unwrap();
     let version = w2g_db::db_version_token(&path);
     let (runtime, _) = synthetic_thumbnails(&home);
     cx.update(gpui_component::init);
@@ -23,6 +23,13 @@ fn feed_scrolls_both_ways_with_bounded_batches_and_an_evicted_range_anchor(
     cx.simulate_resize(size(px(960.), px(560.)));
     cx.run_until_parked();
     let first = pane.read_with(cx, |pane, _| photo_key(&pane.page_items()[0]));
+    pane.read_with(cx, |pane, _| {
+        assert!(
+            pane.page_items()
+                .iter()
+                .all(|p| p.has_faces && p.face_box_norm.is_none())
+        );
+    });
     let select = cx.debug_bounds("photos-select-0").unwrap();
     cx.simulate_click(select.center(), Modifiers::none());
     pane.update_in(cx, |pane, window, cx| pane.focus.focus(window, cx));
@@ -96,7 +103,11 @@ fn feed_scrolls_both_ways_with_bounded_batches_and_an_evicted_range_anchor(
         assert_eq!(pane.selection.selected.len(), 2);
         assert_eq!(pane.page.as_ref().unwrap().total as usize, keys.len());
     });
-    assert_eq!(w2g_db::db_version_token(&path), version);
+    assert_eq!(
+        w2g_db::db_version_token(&path),
+        version,
+        "scrolling photos, including legacy face metadata without boxes, must never write the library"
+    );
 }
 
 #[gpui::test]
@@ -360,4 +371,213 @@ fn held_failed_cleanup_receipt_preserves_the_latest_deep_viewport_and_selection(
         );
     });
     assert_eq!(w2g_db::db_version_token(&path), version);
+}
+
+#[gpui::test]
+fn back_to_top_returns_to_the_filtered_origin_even_with_an_evicted_first_batch(
+    cx: &mut TestAppContext,
+) {
+    use w2g_studio_core::{locale, preferences::Language};
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("state.sqlite3");
+    seed_cleanup_pages(&path, 299).unwrap();
+    let notes = (0..300)
+        .step_by(2)
+        .map(|n| (format!("dedup-{n}"), "stage portrait".into()))
+        .collect();
+    let db = w2g_db::SyncDatabase::open(&path).unwrap();
+    assert_eq!(
+        db.photos.mark_archived_notes_by_dedup_keys(&notes).unwrap(),
+        150
+    );
+    drop(db);
+    let version = w2g_db::db_version_token(&path);
+    let (runtime, _) = synthetic_thumbnails(&home);
+    let _locale = locale::lock_component_locale_for_test();
+    cx.update(gpui_component::init);
+    let (pane, cx) = mount_photos(cx, |window, cx| {
+        let mut pane = PhotosPane::new(offline_runtime(runtime), window, cx);
+        pane.filters.album = "Album A".into();
+        pane.filters.uid = "100".into();
+        pane.filters.status = "uploaded".into();
+        pane.filters.order = w2g_db::queries::PhotoSortOrder::Oldest;
+        pane.filters.note = "stage".into();
+        pane.note
+            .update(cx, |field, cx| field.set_value("stage", window, cx));
+        pane.change_filter(window, cx);
+        pane
+    })
+    .unwrap();
+    cx.simulate_resize(size(px(960.), px(560.)));
+    cx.simulate_accessibility_activation();
+    draw(cx);
+    assert!(cx.debug_bounds("photos-back-to-top").is_none());
+    let (filters, first) = pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.page.as_ref().unwrap().total, 150);
+        (pane.filters.clone(), photo_key(&pane.page_items()[0]))
+    });
+    let select = cx.debug_bounds("photos-select-0").unwrap();
+    cx.simulate_click(select.center(), Modifiers::none());
+    pane.update_in(cx, |pane, window, cx| pane.focus.focus(window, cx));
+    for _ in 0..28 {
+        cx.simulate_keystrokes("pagedown");
+        draw(cx);
+        if pane.read_with(cx, |pane, _| pane.page.as_ref().unwrap().page > 1) {
+            break;
+        }
+    }
+    assert!(pane.read_with(cx, |pane, _| {
+        !pane.page_items().iter().any(|p| photo_key(p) == first)
+    }));
+
+    // A pending append launched from the old end cannot repopulate this new window.
+    let (hold, gate) = async_channel::bounded(1);
+    pane.update(cx, |pane, _| pane.page_gate = Some(gate));
+    for _ in 0..8 {
+        cx.simulate_keystrokes("pagedown");
+        draw(cx);
+        if pane.read_with(cx, |pane, _| pane.extending.is_some()) {
+            break;
+        }
+    }
+    let deep_query = pane.read_with(cx, |pane, _| {
+        assert!(pane.extending.is_some());
+        pane.query_id
+    });
+    pane.update_in(cx, |pane, window, cx| pane.focus_search(window, cx));
+    cx.simulate_keystrokes("home");
+    draw(cx);
+    assert!(pane.read_with(cx, |pane, _| pane.page.as_ref().unwrap().page > 1));
+    for (language, label) in [
+        (Language::En, "Back to top"),
+        (Language::Vi, "Lên đầu danh sách"),
+    ] {
+        let tree = photo_accessibility(cx, language).unwrap();
+        assert!(
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == label)
+        );
+    }
+    let button = cx.debug_bounds("photos-back-to-top").unwrap();
+    cx.simulate_click(button.center(), Modifiers::none());
+    draw(cx);
+    hold.try_send(()).unwrap();
+    draw(cx);
+    let top_query = pane.read_with(cx, |pane, _| {
+        assert_ne!(pane.query_id, deep_query);
+        assert_eq!(pane.filters, filters);
+        assert_eq!(photo_key(&pane.page_items()[0]), first);
+        assert_eq!(pane.gallery_scroll.offset().y, px(0.));
+        assert!(pane.selection.selected.contains_key(&first));
+        assert!(!pane.dialog_is_open());
+        pane.query_id
+    });
+    assert!(cx.debug_bounds("photos-back-to-top").is_none());
+    assert!(cx.update(|window, app| pane.read(app).focus.is_focused(window)));
+
+    // When the first batch is retained the keyboard path moves in-place.
+    cx.simulate_keystrokes("pagedown");
+    draw(cx);
+    assert!(pane.read_with(cx, |pane, _| pane.gallery_scroll.offset().y < px(0.)));
+    cx.simulate_keystrokes("home");
+    draw(cx);
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(
+            pane.query_id, top_query,
+            "no reread for a retained first batch"
+        );
+        assert_eq!(pane.gallery_scroll.offset().y, px(0.));
+        assert_eq!(photo_key(&pane.page_items()[0]), first);
+        assert!(pane.selection.selected.contains_key(&first));
+    });
+    assert_eq!(w2g_db::db_version_token(&path), version);
+}
+
+#[gpui::test]
+fn manual_scroll_back_to_the_first_photos_restores_the_original_aligned_columns(
+    cx: &mut TestAppContext,
+) {
+    use w2g_core::models::PhotoStatus;
+    use w2g_db::records::{PhotoRecord, PostRecord};
+    let home = tempfile::tempdir().unwrap();
+    let db = w2g_db::SyncDatabase::open(&home.path().join("state.sqlite3")).unwrap();
+    let widths = [175, 50, 100, 200, 75, 125, 60];
+    let photos = (0..300)
+        .map(|i| {
+            let mut p = PhotoRecord::new(format!("concert-{i:03}"), "stage", PhotoStatus::Pending);
+            p.width = Some(widths[i % widths.len()]);
+            p.height = Some(100);
+            p
+        })
+        .collect::<Vec<_>>();
+    db.photos
+        .record_batch_sync(
+            "100",
+            1,
+            &["stage"],
+            &photos,
+            None,
+            &[PostRecord::new("stage")],
+        )
+        .unwrap();
+    drop(db);
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(gpui_component::init);
+    let (pane, cx) = mount_photos(cx, |window, cx| {
+        PhotosPane::new(offline_runtime(runtime), window, cx)
+    })
+    .unwrap();
+    cx.simulate_resize(size(px(960.), px(560.)));
+    draw(cx);
+    let origin = pane.update_in(cx, |pane, window, cx| {
+        pane.focus.focus(window, cx);
+        let cols = pane.visible_columns;
+        assert!(cols > 1);
+        assert!(pane.layout.tiles[..cols].iter().all(|t| t.top() == px(0.)));
+        pane.layout.tiles[..cols].to_vec()
+    });
+    let gallery = cx.debug_bounds("photos-gallery").unwrap();
+    let wheel = |cx: &mut gpui::VisualTestContext, direction: f32| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gallery.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), gallery.size.height * direction)),
+            ..Default::default()
+        });
+    };
+    cx.simulate_mouse_move(gallery.center(), None, Modifiers::none());
+    for _ in 0..48 {
+        wheel(cx, -0.8);
+        draw(cx);
+        if pane.read_with(cx, |pane, _| pane.page.as_ref().unwrap().page >= 4) {
+            break;
+        }
+    }
+    assert!(pane.read_with(cx, |pane, _| pane.page.as_ref().unwrap().page >= 4));
+    let query = pane.read_with(cx, |pane, _| pane.query_id);
+    // Ordinary reverse scrolling, never Home, a page jump, or the footer button.
+    for _ in 0..64 {
+        wheel(cx, 0.8);
+        draw(cx);
+        if pane.read_with(cx, |pane, _| {
+            pane.page.as_ref().unwrap().page == 1 && pane.gallery_scroll.offset().y == px(0.)
+        }) {
+            break;
+        }
+    }
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.page.as_ref().unwrap().page, 1);
+        assert_eq!(pane.gallery_scroll.offset().y, px(0.));
+        assert_eq!(
+            pane.query_id, query,
+            "manual return does not reload the feed"
+        );
+        assert_eq!(
+            pane.layout.tiles[..origin.len()],
+            origin,
+            "all first-row photos start at their original zero-height line"
+        );
+    });
 }

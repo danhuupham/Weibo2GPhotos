@@ -144,3 +144,5 @@ include!("photos/restore_notice.inc.rs");
 mod scope_picker_tests;
 
 include!("photos/feed_anchor.inc.rs");
+
+mod preview_paint;

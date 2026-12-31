@@ -30,6 +30,7 @@ fn mount_photos(
 }
 
 mod feed;
+mod gif;
 mod motion;
 
 include!("ui_tests/loading_and_search.inc.rs");
