@@ -602,7 +602,10 @@ pub fn lookup_find_uid(
                 Err(WeiboError::Aborted { .. }) => break,
                 Err(exc) => outcome.search_entries.push(FindUidSearchEntry::Error {
                     query: query.clone(),
-                    error: exc.to_string(),
+                    error: match exc.retry_after() {
+                        Some(seconds) => format!("{exc} (Retry-After: {seconds}s)"),
+                        None => exc.to_string(),
+                    },
                     login_required: false,
                 }),
             }

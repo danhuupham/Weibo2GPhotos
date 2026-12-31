@@ -342,6 +342,9 @@ impl WeiboClient {
             return Ok(parse_user_search_html(&html));
         }
 
+        let is_throttle = |err: &WeiboError| {
+            matches!(err.status_code(), Some(418 | 429)) || err.retry_after().is_some()
+        };
         let side_url = format!("{}/ajax/side/search", self.weibo_base_url);
         let side_endpoint = format!("user search (query={query:?})");
         let mut side_restriction = None;
@@ -357,12 +360,7 @@ impl WeiboClient {
                 side_restriction = Some(err);
                 Vec::new()
             }
-            // An HTML failure must not hide a throttle and cause both requests to replay.
-            Err(err)
-                if matches!(err.status_code(), Some(418 | 429)) || err.retry_after().is_some() =>
-            {
-                return Err(err);
-            }
+            Err(err) if is_throttle(&err) => return Err(err),
             Ok(_) | Err(_) => Vec::new(),
         };
 
@@ -377,6 +375,8 @@ impl WeiboClient {
                 return Err(err);
             }
             Err(_) if !side_users.is_empty() => return Ok(side_users),
+            // Explicit server backoff takes precedence over a visitor login hint.
+            Err(err) if is_throttle(&err) => return Err(err),
             Err(err) => return Err(side_restriction.unwrap_or(err)),
         };
 

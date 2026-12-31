@@ -215,15 +215,14 @@ fn side_search_throttling_stops_before_html_can_mask_it_and_trigger_a_retry() {
     }
 }
 
-#[test]
-fn visitor_restriction_survives_html_failure_without_replaying_search() {
+fn with_restricted_side_search(html: MockResponse, check: impl FnOnce(&WeiboClient)) {
     let home = tempfile::tempdir().unwrap();
     let server = MockHttpServer::from_queue(vec![
         MockResponse::html(
             r#"visitor_gray_callback({"retcode":20000000,"data":{"sub":"_2AkFixture","subp":"0033Fixture"}});"#,
         ),
         MockResponse::json(json!({"ok": -100})),
-        MockResponse::status(503, "Unavailable"),
+        html,
     ]);
     let client = WeiboClient::builder()
         .app_home(home.path())
@@ -232,26 +231,46 @@ fn visitor_restriction_survives_html_failure_without_replaying_search() {
         .base_urls(server.base_url(), server.base_url())
         .build()
         .unwrap();
-    let req = FindUidRequest {
-        queries: vec!["Fixture".into()],
-        ..Default::default()
-    };
-    let outcome = lookup_find_uid(&client, &req, &mut |_| {
-        panic!("retried a restricted search")
-    });
-    assert!(matches!(
-        outcome.search_entries.as_slice(),
-        [FindUidSearchEntry::Error {
-            login_required: true,
-            ..
-        }]
-    ));
-    assert!(!outcome.aborted_login);
+    check(&client);
     let requests = server.requests();
     assert_eq!(
         requests.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
         ["/visitor/genvisitor2", "/ajax/side/search", "/user"]
     );
+}
+
+#[test]
+fn visitor_restriction_survives_html_failure_without_replaying_search() {
+    with_restricted_side_search(MockResponse::status(503, "Unavailable"), |client| {
+        let req = FindUidRequest {
+            queries: vec!["Fixture".into()],
+            ..Default::default()
+        };
+        let outcome = lookup_find_uid(client, &req, &mut |_| panic!("retried a restricted search"));
+        assert!(matches!(
+            outcome.search_entries.as_slice(),
+            [FindUidSearchEntry::Error {
+                login_required: true,
+                ..
+            }]
+        ));
+        assert!(!outcome.aborted_login);
+    });
+}
+
+#[test]
+fn html_throttle_preserves_status_and_delay_over_side_visitor_restriction() {
+    for (status, delay) in [(418, None), (429, None), (429, Some(30)), (503, Some(30))] {
+        let mut html = MockResponse::status(status, "Throttled");
+        if let Some(seconds) = delay {
+            html = html.with_header("Retry-After", seconds.to_string());
+        }
+        with_restricted_side_search(html, |client| {
+            let err = client.search_users("Fixture", false).unwrap_err();
+            assert_eq!(err.status_code(), Some(status), "{err}");
+            assert_eq!(err.retry_after(), delay.map(f64::from));
+        });
+    }
 }
 
 #[test]
