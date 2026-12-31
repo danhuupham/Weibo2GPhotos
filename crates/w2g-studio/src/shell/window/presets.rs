@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{App, Bounds, Context, Pixels, Size, Window, WindowBounds, point, px, size};
 use gpui_component::Root;
-use w2g_studio_core::preferences::{Style, WindowSizeAvailability, WindowSizePreset};
+use w2g_studio_core::preferences::{Style, WindowSizePreset};
 
 #[cfg(windows)]
 use super::native_handle;
@@ -49,12 +49,11 @@ fn fitted(preferred: WindowSizePreset, budget: Option<Size<Pixels>>) -> Size<Pix
             WindowSizePreset::Standard,
         ],
     };
-    let availability = WindowSizeAvailability::from_client_budget(Some(budget));
     candidates
         .iter()
         .copied()
-        .find(|&candidate| availability.fits(candidate))
         .map(logical)
+        .find(|candidate| candidate.width <= budget.width && candidate.height <= budget.height)
         // A system-only temporary fallback. Never write this back or install
         // a bigger native minimum; fit each axis on exceptionally small screens.
         .unwrap_or_else(|| SCREEN_FALLBACK.min(&budget))
@@ -78,10 +77,7 @@ pub(super) fn startup_bounds(
 struct Layout {
     preferred: WindowSizePreset,
     work: Option<Bounds<Pixels>>,
-    // The estimated budget may preserve best-effort auto-sizing, but only
-    // verified normal-frame measurements are allowed to advertise exact fit.
     budget: Option<Size<Pixels>>,
-    availability: WindowSizeAvailability,
     scale: f32,
 }
 
@@ -133,42 +129,19 @@ impl Layout {
                 work,
                 scale,
                 budget,
-                availability: WindowSizeAvailability::from_client_budget(budget),
             };
         }
-        // GPUI's current Linux display backends expose screen bounds rather
-        // than measured usable monitor area. Windows fallback lacks the
-        // normal frame measurement. Keep best-effort fitting, but never turn
-        // an estimated budget into a confirmed dropdown choice.
+        // On platforms without usable normal-frame metrics, keep the existing
+        // best-effort display fit. The compositor can choose a different size.
         let work = window.display(cx).map(|display| display.visible_bounds());
         #[cfg(all(test, feature = "gpui-ui-test"))]
-        let measured = cx.try_global::<TestWorkArea>().map(|area| area.0);
-        #[cfg(all(test, feature = "gpui-ui-test"))]
-        let work = measured.or(work);
-        #[cfg(all(test, feature = "gpui-ui-test"))]
-        let availability = if window.is_fullscreen() || window.is_maximized() {
-            WindowSizeAvailability::Unknown
-        } else {
-            WindowSizeAvailability::from_client_budget(
-                measured.map(|area| client_budget(area.size, FRAME_ALLOWANCE)),
-            )
-        };
-        #[cfg(not(all(test, feature = "gpui-ui-test")))]
-        let availability = WindowSizeAvailability::Unknown;
+        let work = cx.try_global::<TestWorkArea>().map(|area| area.0).or(work);
         Self {
             preferred,
             work,
             scale: window.scale_factor(),
             budget: work.map(|a| client_budget(a.size, FRAME_ALLOWANCE)),
-            availability,
         }
-    }
-}
-
-fn publish_availability(layout: Layout, cx: &mut App) {
-    let next = layout.availability;
-    if cx.try_global::<WindowSizeAvailability>().copied() != Some(next) {
-        cx.set_global(next);
     }
 }
 
@@ -188,14 +161,10 @@ struct Controller {
 
 impl Controller {
     fn apply(self: &Rc<Self>, window: &mut Window, cx: &mut Context<'_, Root>) {
-        if !window.is_visible() {
+        if !window.is_visible() || window.is_fullscreen() || window.is_maximized() {
             return;
         }
         let layout = Layout::read(window, cx);
-        publish_availability(layout, cx);
-        if window.is_fullscreen() || window.is_maximized() {
-            return;
-        }
         let previous = self.last.replace(Some(layout));
         if previous == Some(layout)
             || (self.reflow == Reflow::CompositorManaged
@@ -273,9 +242,7 @@ fn observe_with_reflow(
     } else {
         // Startup already requested its fitted bounds; if Wayland configured
         // a different tile, accept it. Also honor explicit demo viewports.
-        let layout = Layout::read(window, cx);
-        publish_availability(layout, cx);
-        controller.last.set(Some(layout));
+        controller.last.set(Some(Layout::read(window, cx)));
     }
     #[cfg(any(windows, all(test, feature = "gpui-ui-test")))]
     {

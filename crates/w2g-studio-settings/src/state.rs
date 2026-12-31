@@ -359,11 +359,6 @@ impl SettingsPane {
             cx.notify();
         }));
         let pickers = AppearancePickers::new(window, cx, &mut subscriptions);
-        subscriptions.push(
-            cx.observe_global::<w2g_studio_core::preferences::WindowSizeAvailability>(|_, cx| {
-                cx.notify()
-            }),
-        );
         let library_pickers =
             crate::library::selectors::LibraryPickers::new(window, cx, &mut subscriptions);
         let (cleanup_mode_select, cleanup_mode_language) =

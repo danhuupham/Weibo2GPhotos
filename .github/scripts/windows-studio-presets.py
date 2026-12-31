@@ -10,9 +10,8 @@ import time
 # All commands have fixed names, roles and values. No action or arbitrary data
 # from an accessibility provider is interpreted as a command.
 ACTIONS = ("settings", "appearance", "expand", "check-standard-option",
-           "check-large-option", "check-no-large", "check-extra-large-option",
-           "check-no-extra-large", "dismiss", "large", "extra-large",
-           "check-large", "check-extra-large", "cancel", "check-standard",
+           "check-large-option", "check-extra-large-option", "check-no-small",
+           "extra-large", "check-extra-large", "cancel", "check-standard",
            "dashboard", "minimize", "close")
 UIA_ACTION = r"""
 Mark-Stage 'from_handle'
@@ -60,7 +59,7 @@ function Assert-Option-Absent([string]$name) {
         $P::new($A::NameProperty, $name),
         $P::new($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem))
     if ((Owned-Root).FindAll($scope, $match).Count -ne 0) {
-        throw 'Unavailable preset is still offered'
+        throw 'Removed Small preset is still offered'
     }
 }
 function Pattern($node, $kind) {
@@ -87,6 +86,7 @@ function Check-Value($target, [string]$expected) {
     if ($value.Current.Value -cne $expected) { throw 'Unexpected preset value' }
 }
 $CT = [System.Windows.Automation.ControlType]
+$small = 'Small (960 ' + [char]0x00D7 + ' 560)'
 $large = 'Large (1600 ' + [char]0x00D7 + ' 900)'
 $extraLarge = 'Extra Large (1920 ' + [char]0x00D7 + ' 1080)'
 $standard = 'Standard (1280 ' + [char]0x00D7 + ' 720)'
@@ -105,18 +105,9 @@ switch ($env:W2G_UIA_PRESET_STEP) {
     }
     'check-standard-option' { $null = Find-Target $standard $CT::ListItem }
     'check-large-option' { $null = Find-Target $large $CT::ListItem }
-    'check-no-large' { Assert-Option-Absent $large }
     'check-extra-large-option' { $null = Find-Target $extraLarge $CT::ListItem }
-    'check-no-extra-large' { Assert-Option-Absent $extraLarge }
-    'dismiss' {
-        $target = Find-Target 'Window size' $CT::ComboBox
-        $pattern = Pattern $target ([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-        $null = Owned-Root
-        $pattern.Collapse()
-    }
-    'large' { Select-Target $large $CT::ListItem }
+    'check-no-small' { Assert-Option-Absent $small }
     'extra-large' { Select-Target $extraLarge $CT::ListItem }
-    'check-large' { Check-Value (Find-Target 'Window size' $CT::ComboBox) $large }
     'check-extra-large' { Check-Value (Find-Target 'Window size' $CT::ComboBox) $extraLarge }
     'check-standard' { Check-Value (Find-Target 'Window size' $CT::ComboBox) $standard }
     'cancel' { Invoke-Button 'Cancel preview' }
@@ -196,33 +187,25 @@ def verify(api, hwnd, assert_owned, smoke, home, env, client):
             require(time.monotonic() < deadline, "native client did not change to the selected preset")
             time.sleep(0.1)
 
-    for step in ("settings", "appearance", "expand", "check-standard-option"):
+    # All three preferences are offered regardless of monitor geometry. The
+    # largest preference must still request its best-fitting effective size.
+    for step in ("settings", "appearance", "expand", "check-standard-option",
+                 "check-large-option", "check-extra-large-option", "check-no-small", "extra-large"):
         action(step)
-    action("check-large-option" if fits_large else "check-no-large")
-    action("check-extra-large-option" if fits_extra_large else "check-no-extra-large")
-    if not fits_large:
-        action("dismiss")
-        action("check-standard")
-        action("dashboard")
-        return False
-
-    # Exercise the largest actually available choice, then return to Standard.
-    choice = "extra-large" if fits_extra_large else "large"
-    logical_size = (1920, 1080) if fits_extra_large else (1600, 900)
-    action(choice)
+    logical_size = (1920, 1080) if fits_extra_large else (1600, 900) if fits_large else (1280, 720)
     wait_size(logical_size)
-    action(f"check-{choice}")
+    action("check-extra-large")
     preview = smoke.client_box(api, hwnd)
     result = smoke.uia_client(home, env, smoke.READ_UIA, 20.)
     assert_owned()
     require(result.returncode == 0 and smoke.navigation_ready(
         smoke.parse_uia_rows(result.stdout), preview, "Settings") and smoke.client_box(api, hwnd) == preview,
-        "native larger preset preview did not retain six visible enabled Settings navigation rows")
+        "native Extra Large preview did not retain six visible enabled Settings navigation rows")
     action("cancel")
     wait_size((1280, 720))
     action("check-standard")
     action("dashboard")
-    print(f"Verified actual native preset preview at {logical_size[0]}x{logical_size[1]} logical pixels.", flush=True)
+    print(f"Verified Extra Large preference with actual {logical_size[0]}x{logical_size[1]} logical client size.", flush=True)
     return True
 
 

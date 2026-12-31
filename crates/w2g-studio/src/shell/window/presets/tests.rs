@@ -68,9 +68,9 @@ fn actual_frame_is_subtracted_in_physical_pixels_before_fractional_dpi_rounding(
                 from_physical(height + frame + dy, frame, dpi),
             ))
         };
-        assert!(WindowSizeAvailability::from_client_budget(budget(0, 0)).fits(ExtraLarge));
-        assert!(!WindowSizeAvailability::from_client_budget(budget(-1, 0)).offers(ExtraLarge));
-        assert!(!WindowSizeAvailability::from_client_budget(budget(0, -1)).offers(ExtraLarge));
+        assert_eq!(fitted(ExtraLarge, budget(0, 0)), logical(ExtraLarge));
+        assert_eq!(fitted(ExtraLarge, budget(-1, 0)), logical(Large));
+        assert_eq!(fitted(ExtraLarge, budget(0, -1)), logical(Large));
     }
 }
 
@@ -174,27 +174,11 @@ fn active_previews_and_tray_restore_reapply_the_preference_without_claiming_free
     });
     visual.run_until_parked();
     assert_eq!(actual(visual), logical(ExtraLarge));
-    for (work, expected, available) in [
-        (
-            bounds(1920., 1040.),
-            logical(Large),
-            WindowSizeAvailability::Fits(Large),
-        ),
-        (
-            bounds(1600., 900.),
-            logical(Standard),
-            WindowSizeAvailability::Fits(Standard),
-        ),
-        (
-            bounds(1024., 768.),
-            SCREEN_FALLBACK,
-            WindowSizeAvailability::BelowStandard,
-        ),
-        (
-            bounds(2560., 1440.),
-            logical(ExtraLarge),
-            WindowSizeAvailability::Fits(ExtraLarge),
-        ),
+    for (work, expected) in [
+        (bounds(1920., 1040.), logical(Large)),
+        (bounds(1600., 900.), logical(Standard)),
+        (bounds(1024., 768.), SCREEN_FALLBACK),
+        (bounds(2560., 1440.), logical(ExtraLarge)),
     ] {
         visual.update(|_, app| {
             app.set_global(TestWorkArea(work));
@@ -205,10 +189,6 @@ fn active_previews_and_tray_restore_reapply_the_preference_without_claiming_free
         assert_eq!(
             visual.update(|_, app| Style::current(app).window_size),
             ExtraLarge
-        );
-        assert_eq!(
-            visual.update(|_, app| WindowSizeAvailability::current(app)),
-            available
         );
     }
     assert_eq!(
@@ -221,17 +201,14 @@ fn active_previews_and_tray_restore_reapply_the_preference_without_claiming_free
         visual.update(|_, app| Style::current(app).window_size),
         ExtraLarge
     );
-    // Losing the measured work area must not advertise fit from an estimated
-    // GPUI display. The user's preferred size is still unchanged.
+    // Without the synthetic work area, the GPUI test display is 1920 × 1080.
+    // Fit the next smaller size without changing the saved intention.
     visual.update(|_, app| {
         app.remove_global::<TestWorkArea>();
         notify_work_area_changed(app);
     });
     visual.run_until_parked();
-    assert_eq!(
-        visual.update(|_, app| WindowSizeAvailability::current(app)),
-        WindowSizeAvailability::Unknown
-    );
+    assert_eq!(actual(visual), logical(Large));
     assert_eq!(
         visual.update(|_, app| Style::current(app).window_size),
         ExtraLarge
@@ -298,10 +275,6 @@ fn compositor_geometry_is_authoritative_until_the_user_changes_the_preset(
         Standard
     );
 
-    assert_eq!(
-        visual.update(|_, app| WindowSizeAvailability::current(app)),
-        WindowSizeAvailability::Fits(ExtraLarge)
-    );
     for preference in [ExtraLarge, Large, Standard] {
         visual.update(|_, app| {
             let mut style = Style::current(app);

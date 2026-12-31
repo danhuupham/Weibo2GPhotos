@@ -271,27 +271,19 @@ def preset_preview_self_test(presets):
         def action(step, *_):
             steps.append(step)
             if step == "extra-large":
-                client[2:] = [1920, 1080]
-            elif step == "large":
-                client[2:] = [1600, 900]
+                client[2:] = [1920, 1080] if fits_extra_large else [1600, 900] if fits_large else [1280, 720]
             elif step == "cancel":
                 client[2:] = [1280, 720]
 
         with patch.object(presets, "client_can_fit", side_effect=[True, fits_large, fits_extra_large]), \
                 patch.object(presets, "perform_action", side_effect=action), patch("builtins.print"):
             changed = presets.verify(api, 123, Mock(), smoke, None, {}, tuple(client))
-        expected = ["settings", "appearance", "expand", "check-standard-option",
-                    "check-large-option" if fits_large else "check-no-large",
-                    "check-extra-large-option" if fits_extra_large else "check-no-extra-large"]
-        if fits_large:
-            choice = "extra-large" if fits_extra_large else "large"
-            expected.extend([choice, f"check-{choice}", "cancel"])
-        else:
-            expected.append("dismiss")
-        expected.extend(["check-standard", "dashboard"])
-        require(changed is fits_large and client[2:] == [1280, 720] and steps == expected and
-                smoke.verify_fixed_native_frame.call_count == (2 if fits_large else 0),
-                "preview/cancel did not preserve intended choice, available options and actual geometry")
+        expected = ["settings", "appearance", "expand", "check-standard-option", "check-large-option",
+                    "check-extra-large-option", "check-no-small", "extra-large", "check-extra-large",
+                    "cancel", "check-standard", "dashboard"]
+        require(changed is True and client[2:] == [1280, 720] and steps == expected and
+                smoke.verify_fixed_native_frame.call_count == 2,
+                "preview/cancel did not preserve all size choices, automatic fallback and actual geometry")
 
     with patch.object(presets, "client_can_fit", return_value=False), \
             patch.object(presets, "perform_action") as action, patch("builtins.print"):
@@ -328,7 +320,7 @@ def self_test():
     fits, candidates = presets.display_mode_candidates(
         [*modes, display_mode(2560, 1440)], display_mode(1920, 1080), (1920, 1040), 96, (1920, 1080))
     require(not fits and [(mode.width, mode.height) for mode in candidates] == [(2560, 1440)],
-            "Full HD work area must not offer Extra Large")
+            "Full HD work area cannot fit an Extra Large client")
     require(presets.fits_client((1536, 832), (16, 48), 96, (1280, 720))
             and not presets.fits_client((1280, 693), (16, 48), 96, (1280, 720))
             and not presets.fits_client((1536, 832), (16, 48), 120, (1280, 720))
@@ -796,12 +788,8 @@ def run(binary, presets, launcher=None):
                 require(after.returncode == 0 and navigation_ready(parse_uia_rows(after.stdout), final_client)
                         and not api.IsZoomed(hwnd) and presets.matches_client(final_client, dpi, (1280, 720)),
                         "native preset cancellation did not restore Standard and Dashboard navigation")
-                if changed:
-                    print("Native Settings preset transition PASS: Standard → larger available preset → Cancel → Standard, "
-                          "same HWND/DPI, all six navigation rows preserved at 18px.", flush=True)
-                else:
-                    print("Native Settings picker PASS: unavailable larger presets hidden at the observed DPI "
-                          "(resize not tested).", flush=True)
+                print("Native Settings preset transition PASS: Standard → Extra Large preference (fitted client) → "
+                      "Cancel → Standard, same HWND/DPI, all six navigation rows preserved at 18px.", flush=True)
             print("Phase: invoke caption buttons through Windows UI Automation", flush=True)
 
             def wait_for_window(visible, iconic):

@@ -159,17 +159,13 @@ fn reveal_appearance_control(cx: &mut gpui::VisualTestContext, selector: &'stati
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn window_preset_picker_previews_cancels_and_saves_in_both_languages(cx: &mut TestAppContext) {
-    use preferences::{Language, Style, WindowSizeAvailability, WindowSizePreset};
+    use preferences::{Language, Style, WindowSizePreset};
     let _locale = locale::lock_component_locale_for_test();
     cx.update(|app| {
         let mut style = Style::default().with_language(Language::En);
         style.size = 18;
         style.window_size = WindowSizePreset::Standard;
         app.set_global(style);
-        app.set_global(WindowSizeAvailability::from_client_budget(Some(size(
-            px(1904.),
-            px(992.),
-        ))));
     });
     let temp = tempfile::tempdir().unwrap();
     let runtime = fixture_runtime(temp.path());
@@ -192,7 +188,7 @@ fn window_preset_picker_previews_cancels_and_saves_in_both_languages(cx: &mut Te
     assert!(cx.debug_bounds("style-option-Small (960 × 560)").is_none());
     assert!(
         cx.debug_bounds("style-option-Extra Large (1920 × 1080)")
-            .is_none()
+            .is_some()
     );
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
@@ -211,70 +207,40 @@ fn window_preset_picker_previews_cancels_and_saves_in_both_languages(cx: &mut Te
     // A narrow monitor still shows all six navigation items and the action
     // footer at 18px even though the old Small choice no longer exists.
     cx.simulate_resize(size(px(960.), px(560.)));
-    cx.update(|_, app| app.set_global(WindowSizeAvailability::BelowStandard));
     cx.run_until_parked();
     assert_eq!(
         cx.update(|_, app| Style::current(app).window_size),
         WindowSizePreset::Large
     );
-    let tree = screen(cx).expect("render unavailable preferred size");
+    let tree = screen(cx).expect("render preferred size");
     assert!(tree.contains("Large (1600 × 900)"));
-    assert!(tree.contains("This preferred size does not fit the measured work area"));
     reveal_appearance_control(cx, "style-window-size-picker");
     click(cx, "style-window-size-picker");
     assert!(
         cx.debug_bounds("style-option-Standard (1280 × 720)")
             .is_some()
     );
-    assert!(cx.debug_bounds("style-option-Large (1600 × 900)").is_none());
+    assert!(cx.debug_bounds("style-option-Large (1600 × 900)").is_some());
     assert!(
         cx.debug_bounds("style-option-Extra Large (1920 × 1080)")
-            .is_none()
+            .is_some()
     );
-    // While the menu is open, a move to a roomier monitor refreshes choices.
-    cx.update(|_, app| {
-        app.set_global(WindowSizeAvailability::from_client_budget(Some(size(
-            px(2544.),
-            px(1352.),
-        ))));
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("style-option-Large (1600 × 900)").is_some());
-    let xl = cx
-        .debug_bounds("style-option-Extra Large (1920 × 1080)")
-        .expect("available Extra Large");
-    // A monitor change can invalidate a pressed but not released row. Reject the
-    // stale selection without overwriting the already-previewed Large preference.
-    cx.update(|window, app| {
-        let position = xl.center();
-        window.dispatch_event(
-            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                button: gpui::MouseButton::Left,
-                position,
-                modifiers: gpui::Modifiers::none(),
-                click_count: 1,
-                first_mouse: false,
-            }),
-            app,
-        );
-        app.set_global(WindowSizeAvailability::BelowStandard);
-        window.dispatch_event(
-            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                button: gpui::MouseButton::Left,
-                position,
-                modifiers: gpui::Modifiers::none(),
-                click_count: 1,
-            }),
-            app,
-        );
-    });
-    cx.run_until_parked();
-    assert_eq!(
-        cx.update(|_, app| Style::current(app).window_size),
-        WindowSizePreset::Large
-    );
+    // On the compact viewport all three choices are still available; use the
+    // largest preference without requiring access to native monitor metrics.
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
+    pick_appearance_by_keyboard(
+        cx,
+        "style-window-size-picker",
+        "Search options",
+        "1920",
+        "style-option-Extra Large (1920 × 1080)",
+        "style-option-Standard (1280 × 720)",
+    );
+    assert_eq!(
+        cx.update(|_, app| Style::current(app).window_size),
+        WindowSizePreset::ExtraLarge
+    );
     for selector in [
         "kbd:1",
         "kbd:2",
@@ -302,13 +268,6 @@ fn window_preset_picker_previews_cancels_and_saves_in_both_languages(cx: &mut Te
     );
     assert!(!path.exists(), "cancel must not write the preview");
 
-    cx.update(|_, app| {
-        app.set_global(WindowSizeAvailability::from_client_budget(Some(size(
-            px(2544.),
-            px(1352.),
-        ))));
-    });
-    cx.run_until_parked();
     reveal_appearance_control(cx, "style-language-picker");
     click(cx, "style-language-picker");
     click(cx, "style-option-Tiếng Việt");
@@ -337,30 +296,23 @@ fn window_preset_picker_previews_cancels_and_saves_in_both_languages(cx: &mut Te
     assert_eq!(saved.language, Language::Vi);
     assert_eq!(saved.window_size, WindowSizePreset::ExtraLarge);
     let bytes = std::fs::read(&path).unwrap();
-    cx.update(|_, app| app.set_global(WindowSizeAvailability::BelowStandard));
     cx.run_until_parked();
     assert_eq!(
         cx.update(|_, app| Style::current(app).window_size),
         WindowSizePreset::ExtraLarge
     );
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    let tree = screen(cx).expect("render saved unavailable preferred size");
-    assert!(tree.contains("Rất lớn (1920 × 1080)"));
-    assert!(tree.contains("Kích thước ưu tiên này không vừa vùng hiển thị khả dụng"));
-    // An unverified work area must not advertise Extra Large, but regular
-    // choices remain available to restore the new default on Linux.
-    cx.update(|_, app| app.set_global(WindowSizeAvailability::Unknown));
+    cx.simulate_resize(size(px(1600.), px(900.)));
     cx.run_until_parked();
-    let tree = screen(cx).expect("show unverified fit");
+    let tree = screen(cx).expect("render saved preferred size after resize");
     assert!(tree.contains("Rất lớn (1920 × 1080)"));
-    assert!(tree.contains("Chưa xác minh được kích thước phù hợp"));
     reveal_appearance_control(cx, "style-window-size-picker");
     click(cx, "style-window-size-picker");
     assert!(cx.debug_bounds("style-option-Chuẩn (1280 × 720)").is_some());
     assert!(cx.debug_bounds("style-option-Lớn (1600 × 900)").is_some());
     assert!(
         cx.debug_bounds("style-option-Rất lớn (1920 × 1080)")
-            .is_none()
+            .is_some()
     );
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }

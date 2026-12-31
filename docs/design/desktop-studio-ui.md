@@ -34,16 +34,13 @@ preset on launch and when the user changes or cancels a size preview. It
 does not attempt to override the compositor's configured size when the
 window is tiled, moved between outputs, or remapped at the same preference.
 
-Studio offers Extra Large only when the actual normal client can fit in the
-active display's measured work area, accounting for frame and DPI. With a
-known budget, the picker omits larger sizes that do not fit. If measurement
-is unavailable (including current Linux display backends), Standard and
-Large remain preferred-size choices without a fit claim; Extra Large is
-omitted. If a preferred size does not fit, its label stays visible and Studio
-requests the next smaller fitting size. If Standard cannot fit, Studio automatically
-requests up to 960 × 560 (or less when necessary); this is not a selectable
-preset. A previously saved
-`compact` preference reads as Standard without rewriting the file. A
+All three preferred sizes remain selectable. Studio fits the chosen size to
+its display's available client budget, using measured normal-window metrics
+on Windows and best-effort bounds on Linux. When there is insufficient room,
+Studio requests the next smaller fitting size. If Standard cannot fit, Studio
+automatically requests up to 960 × 560 (or less when necessary); this is not a
+selectable preset. A previously saved `compact` preference reads as Standard
+without rewriting the file. A
 temporary fallback does not change the preference: the preferred size can
 be used again on a larger display.
 Wayland may require a different size selection or reopening Studio to request a new fitted client size. The
@@ -104,15 +101,14 @@ then sends a title-bar double-click only to the verified Studio window and
 confirms it stays at the preset with the same navigation. It also invokes
 Minimize and Close via UI Automation, checks for a minimized or tray-hidden
 window respectively, and restores the same window after each action. On a
-monitor fitting Standard the smoke also checks the Settings picker offers
-only fitting larger sizes, previews the largest available size when possible,
-confirms all six visible navigation rows at 18px, cancels the preview, and
-confirms Standard and Dashboard navigation return. A disposable
-hosted Windows runner may temporarily use an enumerated supported mode
-selected against DPI, work area and an estimated frame, restored on exit.
-The actual HWND verifies the fit with its measured frame and DPI. If only
-Standard fits, the smoke verifies unavailable choices are absent without
-claiming a native resize pass. If Standard cannot fit, the transition is
+monitor fitting Standard the smoke verifies the Settings picker offers all
+three choices and no Small option. It previews Extra Large, verifies the
+actual fitted client (Extra Large, Large, or Standard), confirms all six
+visible navigation rows at 18px, cancels the preview, and confirms Standard
+and Dashboard navigation return. A disposable hosted Windows runner may
+temporarily use an enumerated supported mode selected against DPI, work area
+and an estimated frame, restored on exit. The actual HWND verifies the fit
+with its measured frame and DPI. If Standard cannot fit, the transition is
 reported as unsupported. This does not test global Snap
 shortcuts or desktop drag gestures.
 The X11 smoke compares a Large client on a 1920 × 1080 display with its
@@ -691,8 +687,12 @@ on `main` with `readme_dashboard` enabled. This uses two disposable Normal demo
 windows (500 photos, 20 albums), explicit English light/dark preferences and
 the Large (1600×900) logical viewport. Only bounded, owner-checked client PNGs
 with exactly 1600×900 physical pixels are uploaded after both journeys succeed.
-A different native pixel size fails the capture without resizing. Inspect the
-pixels before replacing the README assets. Routine runs do not capture them.
+A screenshot-only preflight checks the hosted monitor at 96 DPI before the
+build. If needed, the built-in ServerCore display cmdlets must support a
+verified temporary 1920×1080 mode; both the preflight and capture restore the
+observed original mode. Unavailable display modes or different native pixel
+sizes fail without uploading or resizing. Inspect the pixels before replacing
+the README assets. Routine runs do not capture them or change display mode.
 
 The job logs the actual window DPI and client size. These checks test offline
 Studio workspaces, not the production shell, tray Open/Quit or active jobs; a

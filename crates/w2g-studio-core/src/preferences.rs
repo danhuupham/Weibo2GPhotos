@@ -3,7 +3,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use gpui::{App, Global, Pixels, SharedString, Size, px};
+use gpui::{App, Global, SharedString};
 use serde::{Deserialize, Serialize};
 use w2g_core::lock_mutex;
 use w2g_core::paths::write_json_atomic;
@@ -200,60 +200,6 @@ impl WindowSizePreset {
             Self::Large => "Large (1600 × 900)",
             Self::ExtraLarge => "Extra Large (1920 × 1080)",
         }
-    }
-}
-
-/// Screen-local availability, not a saved choice. The shell publishes this
-/// from its actual client budget (work area minus native frame, at active DPI).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum WindowSizeAvailability {
-    #[default]
-    Unknown,
-    BelowStandard,
-    Fits(WindowSizePreset),
-}
-
-impl Global for WindowSizeAvailability {}
-
-impl WindowSizeAvailability {
-    #[must_use]
-    pub fn from_client_budget(budget: Option<Size<Pixels>>) -> Self {
-        let Some(budget) = budget else {
-            return Self::Unknown;
-        };
-        WindowSizePreset::ALL
-            .into_iter()
-            .rev()
-            .find(|preset| {
-                let (width, height) = preset.dimensions();
-                px(f32::from(width)) <= budget.width && px(f32::from(height)) <= budget.height
-            })
-            .map_or(Self::BelowStandard, Self::Fits)
-    }
-
-    #[must_use]
-    pub fn current(cx: &App) -> Self {
-        cx.try_global::<Self>().copied().unwrap_or_default()
-    }
-
-    #[must_use]
-    pub fn fits(self, preset: WindowSizePreset) -> bool {
-        let Self::Fits(largest) = self else {
-            return false;
-        };
-        let (width, height) = preset.dimensions();
-        let (maximum_width, maximum_height) = largest.dimensions();
-        width <= maximum_width && height <= maximum_height
-    }
-
-    /// On an unmeasured display, keep the ordinary Standard/Large choices as
-    /// preferences, not fit claims. Extra Large requires a verified budget.
-    /// Standard remains selectable even on a display too small for any preset.
-    #[must_use]
-    pub fn offers(self, preset: WindowSizePreset) -> bool {
-        preset == WindowSizePreset::Standard
-            || (self == Self::Unknown && preset == WindowSizePreset::Large)
-            || self.fits(preset)
     }
 }
 
@@ -487,60 +433,6 @@ mod tests {
             Style::parse(&serde_json::to_vec(&without_size).unwrap()),
             Some(expected)
         );
-    }
-
-    #[test]
-    fn measured_client_budget_offers_only_sizes_that_fit_both_axes() {
-        use WindowSizePreset::{ExtraLarge, Large, Standard};
-        use gpui::size;
-
-        for (budget, expected) in [
-            (None, WindowSizeAvailability::Unknown),
-            (
-                Some(size(px(960.), px(560.))),
-                WindowSizeAvailability::BelowStandard,
-            ),
-            (
-                Some(size(px(1280.), px(720.))),
-                WindowSizeAvailability::Fits(Standard),
-            ),
-            (
-                Some(size(px(1904.), px(992.))),
-                WindowSizeAvailability::Fits(Large),
-            ),
-            (
-                Some(size(px(1919.), px(1080.))),
-                WindowSizeAvailability::Fits(Large),
-            ),
-            (
-                Some(size(px(1920.), px(1079.))),
-                WindowSizeAvailability::Fits(Large),
-            ),
-            (
-                Some(size(px(1920.), px(1080.))),
-                WindowSizeAvailability::Fits(ExtraLarge),
-            ),
-            (
-                Some(size(px(2544.), px(1352.))),
-                WindowSizeAvailability::Fits(ExtraLarge),
-            ),
-        ] {
-            let availability = WindowSizeAvailability::from_client_budget(budget);
-            assert_eq!(availability, expected);
-            assert!(availability.offers(Standard));
-            assert_eq!(
-                availability.offers(Large),
-                matches!(
-                    expected,
-                    WindowSizeAvailability::Unknown
-                        | WindowSizeAvailability::Fits(Large | ExtraLarge)
-                )
-            );
-            assert_eq!(
-                availability.offers(ExtraLarge),
-                expected == WindowSizeAvailability::Fits(ExtraLarge)
-            );
-        }
     }
 
     #[test]

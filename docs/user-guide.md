@@ -203,12 +203,11 @@ operating system's reduced-motion preference.
 **Window size** previews the size of the app without changing text size:
 Standard (1280 × 720), Large (1600 × 900, the default), or Extra Large
 (1920 × 1080). All are 16:9 client sizes in logical pixels. Extra Large is
-offered only when the display's usable area is verified to fit it, including
-the window frame and display scaling. If fit cannot be verified, Standard and
-Large are still available as preferences. Studio requests a smaller window
-on a smaller display without overwriting your preference. Windows allows moving and minimizing,
-but not free resizing or maximizing. On Linux, the window manager
-can still resize or tile Studio.
+always available to choose. Studio requests the preferred client size or a
+smaller size to suit the display, without overwriting your preference.
+Windows accounts for its native frame and display scaling and allows moving
+and minimizing, but not free resizing or maximizing. On Linux the window
+manager can still resize or tile Studio.
 
 **Apply appearance and language** saves all pending appearance and language
 previews in `studio-preferences.json` in the app home. **Cancel preview**
