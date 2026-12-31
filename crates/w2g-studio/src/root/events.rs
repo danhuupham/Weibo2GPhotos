@@ -62,13 +62,27 @@ impl StudioRoot {
         self.refresh_status(window, cx);
     }
 
-    /// Coalescable notification from the scheduler/runtime, dispatched by the shell.
+    /// Refresh requested by the user (or when the window is shown).
     #[doc(hidden)]
     pub fn refresh_status(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.refresh_workspaces(window, cx, true);
+    }
+
+    pub(crate) fn on_runtime_changed(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.refresh_workspaces(window, cx, false);
+    }
+
+    fn refresh_workspaces(&self, window: &mut Window, cx: &mut Context<'_, Self>, immediate: bool) {
         if !self.hydration_started {
             return;
         }
-        self.dashboard.update(cx, DashboardPane::refresh);
+        self.dashboard.update(cx, |pane, cx| {
+            if immediate {
+                pane.refresh_now(cx);
+            } else {
+                pane.refresh(cx);
+            }
+        });
         match self.page {
             Workspace::Dashboard => {}
             Workspace::Issues => refresh(self.issues.as_ref(), cx, IssuesPane::refresh),

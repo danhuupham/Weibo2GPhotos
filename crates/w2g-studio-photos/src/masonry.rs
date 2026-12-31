@@ -14,10 +14,14 @@ pub(super) struct Masonry {
     gap: Pixels,
 }
 
+pub(super) const MAX_TILE_ASPECT: f32 = 2.;
+
 fn aspect(width: Option<i64>, height: Option<i64>) -> f32 {
     match (width, height) {
         // Extremely thin strips still need room for a reachable selection control.
-        (Some(w), Some(h)) if w > 0 && h > 0 => (w as f32 / h as f32).clamp(0.5, 2.),
+        (Some(w), Some(h)) if w > 0 && h > 0 => {
+            (w as f32 / h as f32).clamp(1. / MAX_TILE_ASPECT, MAX_TILE_ASPECT)
+        }
         _ => 1.,
     }
 }

@@ -54,8 +54,9 @@ rejected by the solo filter. The `photos` columns `face_x`, `face_y`, `face_w`
 and `face_h` store the left edge, top edge, width and height as fractions of the
 full frame. Requeueing a photo clears all four values.
 
-The [Photos gallery](studio-photo-wall.md) and Loupe fit the full frame without
-using face bounds to crop it. Browsing does not run face detection or backfill
+The [Photos gallery](studio-photo-wall.md) preserves full portraits and normal
+landscapes, center-cropping only ultra-wide photos. Loupe fits the full frame.
+Neither uses face bounds to crop. Browsing does not run face detection or backfill
 missing coordinates, and does not change the database or screening results.
 Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 

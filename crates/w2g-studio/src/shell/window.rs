@@ -415,7 +415,7 @@ impl NativeLaunch {
                         show_window(window);
                         studio.update(cx, |studio, cx| studio.on_window_shown(window, cx));
                     } else {
-                        studio.update(cx, |studio, cx| studio.refresh_status(window, cx));
+                        studio.update(cx, |studio, cx| studio.on_runtime_changed(window, cx));
                     }
                 })
                 .is_err()

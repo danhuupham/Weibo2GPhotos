@@ -1,6 +1,5 @@
 use super::controls::{can_force, can_start, stop_request};
 use super::metrics::{backlog_eta, daily_rate, storage_size, upload_tick_count};
-use super::overview::overview_due;
 use super::*;
 use w2g_desktop::types::{ActiveJobDto, JobKind};
 use w2g_desktop::types::{AuthStatusDto, JobProgressDto, LiveWatchStatusDto, ScheduleDto};
@@ -235,15 +234,6 @@ fn daily_throughput_groups_after_rounding_to_tenths() {
     assert_eq!(daily_rate(0.), "0.0");
     assert_eq!(daily_rate(999.97), "1,000.0");
     assert_eq!(daily_rate(1_977.9), "1,977.9");
-}
-
-#[test]
-fn overview_reloads_when_idle_but_not_during_a_job() {
-    assert!(overview_due(true, true, false));
-    assert!(overview_due(true, false, true));
-    assert!(overview_due(false, true, true));
-    assert!(!overview_due(false, true, false));
-    assert!(!overview_due(false, false, true));
 }
 
 #[test]

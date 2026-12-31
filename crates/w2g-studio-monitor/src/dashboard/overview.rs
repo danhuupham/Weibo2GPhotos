@@ -3,15 +3,28 @@ use super::{DashboardPane, ForceTrigger, OverviewRead};
 use gpui::Context;
 use gpui::prelude::*;
 use std::sync::Arc;
+use std::time::Duration;
 use w2g_core::net::sina_cdn::CdnClient;
 use w2g_db::queries::{OverviewPayload, UploadSeries, upload_window_minutes};
 use w2g_desktop::dashboard_cache::{DashboardState, cached_overview, remember_overview};
 use w2g_desktop::types::AppStateDto;
 
+// Batch committed revisions during a job rather than scanning a large library on each progress tick.
+const ACTIVE_OVERVIEW_INTERVAL: Duration = Duration::from_secs(15);
+
 impl DashboardPane {
     pub fn refresh(&mut self, cx: &mut Context<'_, Self>) {
+        self.refresh_snapshot(false, cx);
+    }
+
+    /// An explicit Refresh reads a changed library immediately, including during a sync.
+    pub fn refresh_now(&mut self, cx: &mut Context<'_, Self>) {
+        self.refresh_snapshot(true, cx);
+    }
+
+    fn refresh_snapshot(&mut self, immediate: bool, cx: &mut Context<'_, Self>) {
         if self.state_task.is_some() {
-            self.state_pending = true;
+            self.queued_snapshot = Some(immediate || self.queued_snapshot == Some(true));
             return;
         }
         if self.app.is_none() {
@@ -23,17 +36,23 @@ impl DashboardPane {
         let task = cx.background_spawn(async move { runtime.app_state_sync() });
         self.state_task = Some(cx.spawn(async move |this, cx| {
             let snapshot = task.await;
-            let _ = this.update(cx, |pane, cx| pane.apply_snapshot(snapshot, cx));
+            let _ = this.update(cx, |pane, cx| pane.apply_snapshot(snapshot, immediate, cx));
         }));
     }
 
-    pub(super) fn apply_snapshot(&mut self, snapshot: AppStateDto, cx: &mut Context<'_, Self>) {
+    pub(super) fn apply_snapshot(
+        &mut self,
+        snapshot: AppStateDto,
+        immediate: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         let outcome_changed = self
             .app
             .as_ref()
             .is_some_and(|previous| previous.last_outcome != snapshot.last_outcome);
         let db_changed = self.overview_db_version.as_deref() != Some(snapshot.db_version.as_str());
-        let idle = snapshot.active_job.is_none() && snapshot.maintenance_job.is_none();
+        let idle = snapshot.activity_jobs().next().is_none();
+        let forced = outcome_changed || (immediate && self.overview_error.is_some());
         let abandoned_review = self
             .force_review
             .take_if(|review| !can_force(&snapshot, review.job_id));
@@ -52,11 +71,19 @@ impl DashboardPane {
         }
         self.app = Some(snapshot);
         self.state_task = None;
-        if overview_due(outcome_changed, db_changed, idle) {
-            self.load_overview(outcome_changed, cx);
+        if forced || (db_changed && (idle || immediate)) {
+            self.load_overview(forced, cx);
+        } else if db_changed && self.active_overview_delay.is_none() {
+            // Do not reset this timer on new commits: a continuous stream of writes
+            // must never starve the Pending KPI. Read all metrics in the same snapshot.
+            let timer = cx.background_executor().timer(ACTIVE_OVERVIEW_INTERVAL);
+            self.active_overview_delay = Some(cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |pane, cx| pane.load_overview(false, cx));
+            }));
         }
-        if std::mem::take(&mut self.state_pending) {
-            self.refresh(cx);
+        if let Some(immediate) = self.queued_snapshot.take() {
+            self.refresh_snapshot(immediate, cx);
         }
         cx.notify();
     }
@@ -80,6 +107,7 @@ impl DashboardPane {
     }
 
     pub(super) fn load_overview(&mut self, force: bool, cx: &mut Context<'_, Self>) {
+        self.active_overview_delay = None;
         if self.overview_task.is_some() {
             self.pending_overview = Some(force || self.pending_overview == Some(true));
             return;
@@ -154,11 +182,4 @@ impl DashboardPane {
         self.overview_error.is_none()
             && (self.overview_task.is_some() || (self.app.is_none() && self.state_task.is_some()))
     }
-}
-
-/// Reload the overview after a job outcome, or once an idle snapshot shows the
-/// database changed - never while a job keeps rewriting it. The first load is
-/// started in parallel by `DashboardPane::refresh`.
-pub(super) const fn overview_due(outcome_changed: bool, db_changed: bool, idle: bool) -> bool {
-    outcome_changed || (db_changed && idle)
 }

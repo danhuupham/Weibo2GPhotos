@@ -28,7 +28,14 @@ use w2g_studio_core::theme::{
 // Match the Studio toolbar's px_5 (1.25 rem), at every base text size.
 pub(super) const PHOTO_GUTTER_REM: f32 = 1.25;
 pub(super) const PHOTO_BOTTOM_INSET: f32 = 12.;
-pub(super) const GRID_IMAGE_FIT: ObjectFit = ObjectFit::Contain;
+pub(super) fn gallery_image_fit(source: gpui::Size<gpui::DevicePixels>) -> ObjectFit {
+    // Use the decoded, oriented aspect instead of potentially absent or stale database metadata.
+    if source.width.0 as f32 > source.height.0 as f32 * crate::masonry::MAX_TILE_ASPECT {
+        ObjectFit::Cover
+    } else {
+        ObjectFit::Contain
+    }
+}
 
 fn loading_photo_grid(columns: usize, card_width: f32, cx: &App) -> Stateful<Div> {
     let background = cx.theme().skeleton;
@@ -734,7 +741,7 @@ fn thumbnail(
     index: usize,
 ) -> AnyElement {
     // Layout uses stored dimensions; the actual oriented image may be quite different.
-    // Contain keeps both ends visible even with missing metadata or a detected face.
+    // Keep the full portrait; only ultra-wide panoramas use a centered gallery crop.
     img(Arc::clone(render))
         .opacity(opacity)
         .debug_selector(|| {
@@ -750,6 +757,6 @@ fn thumbnail(
         .size_full()
         // GPUI otherwise sizes this element to the intrinsic image ratio, before fitting.
         .aspect_ratio(viewport.0 / viewport.1)
-        .object_fit(GRID_IMAGE_FIT)
+        .object_fit(gallery_image_fit(render.size(0)))
         .into_any_element()
 }

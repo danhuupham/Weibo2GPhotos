@@ -10,8 +10,9 @@ and cleanup limited to the current page. The Albums cover pager is unchanged.
 Photos uses a continuous wall instead of pages. Up to five columns share the available width;
 each photo’s stored dimensions determine its height before its thumbnail
 arrives. Missing dimensions produce a square. Extreme aspect ratios are
-bounded so the selection control remains reachable. The whole image fits inside
-its tile without cropping, even for a panorama or long portrait. Studio requests
+bounded so the selection control remains reachable. Long portraits and normal
+landscapes fit without cropping. Ultra-wide photos (wider than 2:1) use centered
+gallery crops; open a photo in the Loupe to see the full frame. Studio requests
 a sharper preview rendition and falls back to a smaller thumbnail when needed.
 Browsing does not run face detection or update stored face metadata. Hover or keyboard-focus a
 tile for its caption; **Highest score** also shows the score on the image.
@@ -62,6 +63,9 @@ navigation pill instead of a rail stripe. The existing six Alt+number routes
 and compact icon navigation still work.
 
 - **Dashboard:** one band of four metrics, followed by upload and status charts.
+  Pending counts all photos queued in the local database, including retries.
+  During a job, Studio batches database changes for 15 seconds rather than
+  rescanning on every progress event. Refresh reads changes immediately.
 - **Photos:** a masonry wall with contextual captions and a persistent footer.
 - **Albums:** cover imagery stays prominent; its ranked picker is distinct from Photos.
 - **Issues** and **History:** rows use separators instead of individual card frames.

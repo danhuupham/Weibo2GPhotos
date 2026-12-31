@@ -40,7 +40,8 @@ https://wx1.sinaimg.cn/<size>/<pid><ext>
 | `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`), **Photos** gallery and **Photo Loupe** still preview |
 | `large` | Untouched original | Download, fallback screening (`large_url`), `pic_ids` expansion fallback and explicitly opened GIF animation |
 
-[Photos gallery previews](../design/studio-photo-wall.md) fit the full frame.
+[Photos gallery previews](../design/studio-photo-wall.md) fit full portraits and
+normal landscapes, cropping ultra-wide photos only in the gallery.
 Gallery decoding limits retained pixels; GIF animation has separate limits and
 is requested only for the opened photo with motion enabled.
 
