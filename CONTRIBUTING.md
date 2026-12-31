@@ -108,6 +108,7 @@ also requires the [change-selected suites](.github/workflows/ci.yml):
 | --- | --- |
 | Ordinary documentation-only Markdown | None |
 | Tested/embedded docs (README, CLI guide, RPC limits, agent guide) | Headless tests, plus Studio for CLI contract docs |
+| Windows-embedded third-party notices and font licenses | All three suites |
 | Rust code, dependencies or build inputs | Headless Linux workspace Clippy and tests |
 | Studio, CLI and their runtime dependencies | Linux Studio feature Clippy, synthetic GPUI tests and CLI integration with Studio enabled |
 | Windows/native or updater code | Windows workspace tests, DirectML fixture, production-feature host build, isolated updater controls and the Windows GPUI suite when Studio is affected |

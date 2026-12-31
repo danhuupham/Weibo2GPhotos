@@ -56,6 +56,9 @@ class Checks(unittest.TestCase):
                 ("docs/cli-and-automation.md", "CLI contract", ("headless", "studio")),
                 ("docs/reference/gphotos-rpc.md", "RPC contract", ("headless",)),
                 ("docs/agent-integration.md", "embedded guide", ("headless",)),
+                ("THIRD_PARTY_NOTICES.md", "embedded notices", ("headless", "studio", "windows")),
+                ("crates/w2g-studio-core/assets/fonts/OFL.txt", "embedded font license", ("headless", "studio", "windows")),
+                ("crates/w2g-studio-core/assets/fonts/BeVietnamPro-OFL.txt", "embedded family license", ("headless", "studio", "windows")),
                 ("crates/xtask/src/test.rs", "fn test() {}", ("headless",)),
                 ("crates/weibo2gphotos/tests/it/main.rs", "mod linux_cli;", ("headless", "studio")),
                 ("crates/weibo2gphotos/tests/it/linux_cli.rs", "#[cfg(feature = \"gpui-studio\")]\nfn test() {}", ("headless", "studio")),
@@ -99,6 +102,25 @@ class Checks(unittest.TestCase):
             removed_unix_cfg = commit()
             verify(deleted, removed_unix_cfg, ("headless", "studio", "windows"))
             prev = removed_unix_cfg
+            # Both notices and font licenses are Windows build inputs. A
+            # rename out of the embedded source location still counts.
+            for path, archive in [
+                ("THIRD_PARTY_NOTICES.md", "docs/archived-notices.md"),
+                ("crates/w2g-studio-core/assets/fonts/OFL.txt", "docs/archived-font-license.md"),
+                ("crates/w2g-studio-core/assets/fonts/BeVietnamPro-OFL.txt", "docs/archived-family-license.md"),
+            ]:
+                put(path, "updated license")
+                edited = commit()
+                verify(prev, edited, ("headless", "studio", "windows"))
+                git("mv", path, archive)
+                renamed = commit()
+                verify(edited, renamed, ("headless", "studio", "windows"))
+                git("mv", archive, path)
+                restored = commit()
+                verify(renamed, restored, ("headless", "studio", "windows"))
+                (root / path).unlink()
+                prev = commit()
+                verify(restored, prev, ("headless", "studio", "windows"))
             conditional = "crates/w2g-studio-core/src/adapter.rs"
             put(conditional, "#[cfg(windows)]\nfn f() {}")
             win = commit()

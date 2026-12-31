@@ -43,6 +43,13 @@ def classify(paths, native_sources):
     for name in paths:
         p = PurePosixPath(name)
         parts = p.parts
+        # The Windows host embeds these repository inputs via build.rs, not
+        # just the Markdown docs or fonts in the release archive.
+        if (name == "THIRD_PARTY_NOTICES.md"
+                or (p.parent.as_posix() == "crates/w2g-studio-core/assets/fonts"
+                    and p.name.endswith("OFL.txt"))):
+            result.update(dict.fromkeys(LANES, True))
+            continue
         if name in CLI_CONTRACT_DOCS:
             result["headless"] = result["studio"] = True
             continue
