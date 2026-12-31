@@ -6,6 +6,15 @@ copying the full commit log.
 
 ## [Unreleased]
 
+## [0.3.1]
+
+### Changed
+
+- Studio uses consistent dropdowns for portrait device, screening, metadata,
+  and per-album screening and favorite overrides.
+  Distinct GPU models have plain names; the session status reports the actual
+  device when available, independently of the saved preference.
+
 ## [0.3.0]
 
 ### Added

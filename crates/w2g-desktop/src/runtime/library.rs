@@ -22,6 +22,12 @@ use w2g_weibo::find_uid::{FindUidRequest, lookup_find_uid};
 const MAX_FIND_UID_LIMIT: usize = 50;
 
 impl DesktopRuntime {
+    /// Nonblocking snapshot of the cached portrait session, never a prediction from the saved preference.
+    #[must_use]
+    pub fn cached_inference_device(&self) -> Option<String> {
+        self.inner.jobs.cached_inference_device()
+    }
+
     /// List selectable portrait inference adapters. Discovery can initialize GPU
     /// drivers; call off the Studio UI thread. A successful explicit refresh
     /// also lets later jobs retry their saved accelerator preference.

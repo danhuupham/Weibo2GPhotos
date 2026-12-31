@@ -7,5 +7,6 @@
 "No GPU can be selected individually. Automatic and CPU are still available.": "Không có GPU nào có thể chọn riêng. Bạn vẫn có thể chọn Tự động hoặc CPU."
 "Refresh GPU list": "Làm mới danh sách GPU"
 "Portrait screening device": "Thiết bị lọc ảnh chân dung"
-"A saved GPU identifies a model at its system-reported location, not a physical serial number. A same-model replacement there may be recognized as the same GPU. Compatible GPUs without a stable location can only be used in Automatic mode.": "GPU đã lưu được nhận diện theo mẫu và vị trí do hệ thống báo cáo, không theo số sê-ri vật lý. GPU cùng mẫu thay vào vị trí đó có thể được nhận diện như GPU cũ. GPU tương thích không có vị trí ổn định chỉ dùng được ở chế độ Tự động."
 "Automatic prefers a compatible GPU. Screening tries CPU if the GPU cannot be used.": "Chế độ tự động ưu tiên GPU tương thích. Nếu không dùng được GPU, bộ lọc sẽ thử dùng CPU."
+"Detector session: {}": "Thiết bị của phiên lọc ảnh: {}"
+"Detector session: not reported": "Chưa có thông tin về thiết bị của phiên lọc ảnh"

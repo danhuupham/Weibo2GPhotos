@@ -237,6 +237,7 @@ pub struct AlbumsPane {
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     draft: AlbumDraft,
     screening_open: bool,
+    profile_pickers: Option<view::OverridePickers>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub covers: CoverSheet,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]

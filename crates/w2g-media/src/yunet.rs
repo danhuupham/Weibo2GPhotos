@@ -298,6 +298,11 @@ pub fn box_iou(b1: (f32, f32, f32, f32), b2: (f32, f32, f32, f32)) -> f32 {
 
 /// Backend trait for running `YuNet` inference (allows ONNX Runtime or mock backends in tests).
 pub trait YunetDetector: Send + Sync {
+    /// Observed provider of an existing session. Never start a session or block inference for diagnostics.
+    fn session_device(&self) -> Option<String> {
+        None
+    }
+
     /// Detect faces in a tightly packed RGB8 image.
     fn detect_rgb(
         &self,
@@ -614,6 +619,20 @@ struct OrtSessionState {
 }
 
 impl OrtSessionState {
+    fn device_label(&self) -> String {
+        match self.backend {
+            YunetBackend::Cpu => "CPU".into(),
+            YunetBackend::DirectMl => "DirectML".into(),
+            YunetBackend::WebGpu => {
+                #[cfg(feature = "native-webgpu")]
+                if let Some(device) = self.device.as_ref() {
+                    return format!("WebGPU · {}", device.name());
+                }
+                "WebGPU".into()
+            }
+        }
+    }
+
     fn new(session: Session, backend: YunetBackend) -> Self {
         Self {
             session,
@@ -632,6 +651,8 @@ pub struct OrtYunetDetector {
     model_path: PathBuf,
     // Only retain model bytes for hardware sessions which may need to retry on CPU.
     recovery_model: Option<Box<[u8]>>,
+    // Short-lived snapshot lock, independent of tensor preparation and ONNX execution.
+    device_label: Mutex<String>,
     state: Mutex<OrtSessionState>,
 }
 
@@ -654,6 +675,7 @@ impl OrtYunetDetector {
         Ok(Self {
             model_path: verified,
             recovery_model: (state.backend != YunetBackend::Cpu).then(|| bytes.into_boxed_slice()),
+            device_label: Mutex::new(state.device_label()),
             state: Mutex::new(state),
         })
     }
@@ -792,6 +814,10 @@ fn run_and_decode_yunet(
 }
 
 impl YunetDetector for OrtYunetDetector {
+    fn session_device(&self) -> Option<String> {
+        Some(lock_mutex(&self.device_label).clone())
+    }
+
     fn detect_rgb(
         &self,
         rgb: &[u8],
@@ -881,6 +907,7 @@ impl YunetDetector for OrtYunetDetector {
         *session = build_cpu_session(&ort_environment()?, model)
             .map_err(|e| FaceFilterError::Onnx(format!("rebuild YuNet CPU session: {e}")))?;
         *backend = YunetBackend::Cpu;
+        *lock_mutex(&self.device_label) = "CPU".into();
         #[cfg(all(windows, feature = "legacy-directml"))]
         {
             *fixed = None;

@@ -49,6 +49,9 @@ fn a_successful_gpu_refresh_rebuilds_the_cached_fallback_for_later_jobs_only() {
     // back to CPU, which is precisely the cached state under test.
     struct FixtureAnalyzer(usize);
     impl FaceAnalyzer for FixtureAnalyzer {
+        fn session_device(&self) -> Option<String> {
+            Some(if self.0 == 1 { "CPU" } else { "Fixture GPU" }.into())
+        }
         fn analyze_rgb(&self, _: &[u8], _: u32, _: u32, _: FacePolicy) -> FaceAnalysis {
             FaceAnalysis {
                 face_count: self.0,
@@ -76,6 +79,7 @@ fn a_successful_gpu_refresh_rebuilds_the_cached_fallback_for_later_jobs_only() {
                 .unwrap()
                 .is_empty()
         );
+        assert_eq!(runner.cached_inference_device(), None);
         let active = runner
             .face_filter_with_builder(&settings, || Ok(Arc::clone(&fallback)))
             .unwrap()
@@ -86,6 +90,7 @@ fn a_successful_gpu_refresh_rebuilds_the_cached_fallback_for_later_jobs_only() {
                 .unwrap()
                 .unwrap()
         };
+        assert_eq!(runner.cached_inference_device().as_deref(), Some("CPU"));
         assert!(Arc::ptr_eq(&active, &cached()));
 
         // Initial discovery (e.g. entering Settings) is informational.
@@ -115,6 +120,9 @@ fn a_successful_gpu_refresh_rebuilds_the_cached_fallback_for_later_jobs_only() {
                 .unwrap(),
             inventory
         );
+        if preference != InferenceDevice::Cpu {
+            assert_eq!(runner.cached_inference_device(), None);
+        }
         let later = runner
             .face_filter_with_builder(&settings, || Ok(Arc::clone(&detected)))
             .unwrap()
