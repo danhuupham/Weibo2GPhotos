@@ -6,12 +6,11 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use w2g_studio_core::locale::{message, tr};
 
-use gpui::{App, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px, rems};
+use gpui::{App, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, rems};
 use gpui_component::{
     ActiveTheme, Disableable, IconName, Sizable,
     alert::Alert,
     button::{Button, ButtonVariants},
-    group_box::{GroupBox, GroupBoxVariants},
     h_flex,
     scroll::ScrollableElement,
     skeleton::Skeleton,
@@ -25,7 +24,7 @@ use w2g_desktop::types::{ActiveJobDto, AppStateDto, JobKind};
 use w2g_studio_core::{
     motion::{self, HoverIconExt as _},
     route::StudioRoute,
-    theme::{card_surface, empty_state as themed_empty_state, paint_scope},
+    theme::{empty_state as themed_empty_state, numeric_font_in, paint_scope},
 };
 
 const REFRESH_DURING_JOB: Duration = Duration::from_secs(5);
@@ -150,14 +149,17 @@ impl IssuesPane {
         cx.notify();
     }
 
-    fn failure_groups(&self, entity: &Entity<Self>, window: &mut Window, cx: &mut App) -> GroupBox {
-        let mut column = GroupBox::new()
+    fn failure_groups(
+        &self,
+        entity: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Stateful<Div> {
+        let mut column = v_flex()
             .id("issues-failure-groups")
-            .content_style(gpui::StyleRefinement::default().gap_2())
-            .title_style(gpui::StyleRefinement::default().text_color(cx.theme().foreground))
             .min_w_0()
             .w_full()
-            .title(section_heading(tr("Photos needing attention")));
+            .child(section_heading("issues-heading", tr("Photos needing attention")).pb_2());
         let Some(failures) = self
             .report
             .as_ref()
@@ -196,22 +198,24 @@ impl IssuesPane {
         column = column.child(
             h_flex()
                 .flex_wrap()
-                .gap_2()
-                .pb_1()
+                .gap_x_3()
+                .gap_y_1()
+                .pb_4()
                 .child(
                     note(tr("Open a group for source errors and photo examples."))
                         .text_color(cx.theme().muted_foreground),
                 )
-                .child(div().flex_1())
-                .child(
+                .child(numeric_font_in(
                     note(message(
                         "{} retrying · {} failed",
                         &[&failures.retrying_total, &failures.dead_total],
                     ))
+                    .ml_auto()
                     .font_weight(gpui::FontWeight::SEMIBOLD),
-                )
+                    cx,
+                ))
                 .when(failures.truncated, |row| {
-                    row.child(note(tr("Showing a sample")))
+                    row.child(note(tr("Showing a sample")).text_color(cx.theme().muted_foreground))
                 }),
         );
         column.children(failures.classes.iter().enumerate().map(|(ix, group)| {
@@ -235,8 +239,9 @@ impl IssuesPane {
         let on_toggle = entity.clone();
         let category = div()
             .min_w_0()
-            .flex_1()
-            .text_sm()
+            .flex_grow_1()
+            .flex_basis(rems(12.))
+            .text_base()
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(group.class.clone());
         let category = if open {
@@ -250,11 +255,9 @@ impl IssuesPane {
             .id(format!("issue-category-{}", group.class))
             .debug_selector(|| format!("issue-category-{}", group.class))
             .min_w_0()
-            .p_1()
-            .rounded_lg()
-            .border_1()
+            .py_1p5()
+            .border_t_1()
             .border_color(border)
-            .bg(card_surface(cx))
             .child(
                 Button::new(selector.clone())
                     .ghost()
@@ -262,8 +265,24 @@ impl IssuesPane {
                     .accessibility_id(selector.clone())
                     .accessibility_label(label)
                     .w_full()
-                    .child(category)
-                    .child(note(counts).flex_none().whitespace_nowrap())
+                    .h_auto()
+                    .min_h_9()
+                    .px_2()
+                    .py_2()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .flex_wrap()
+                            .whitespace_normal()
+                            .gap_x_3()
+                            .gap_y_1()
+                            .child(category)
+                            .child(numeric_font_in(
+                                note(counts).min_w_0().text_color(muted),
+                                cx,
+                            )),
+                    )
                     .debug_selector(move || selector)
                     .on_click(move |_, _, cx| {
                         on_toggle.update(cx, |pane, cx| {
@@ -284,9 +303,11 @@ impl IssuesPane {
                     v_flex()
                         .id("failure-photo-examples")
                         .min_w_0()
-                        .px_3()
-                        .py_2()
-                        .gap_2()
+                        .pl_8()
+                        .pr_2()
+                        .pt_2()
+                        .pb_3()
+                        .gap_3()
                         .child(
                             div()
                                 .text_xs()
@@ -465,7 +486,7 @@ impl IssuesPane {
             .gap_y_2()
             .border_t_1()
             .border_color(border)
-            .pt_2()
+            .pt_3()
             .child(details)
             .child(actions)
     }
@@ -562,23 +583,17 @@ impl Render for IssuesPane {
     }
 }
 
-fn section_heading(text: &'static str) -> gpui::Stateful<Div> {
+fn section_heading(id: &'static str, text: &'static str) -> gpui::Stateful<Div> {
     div()
-        .id(text)
+        .id(id)
         .role(Role::Heading)
+        .aria_label(text)
         .text_lg()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(gpui::text!(text))
 }
 
 fn report_placeholder(id: &'static str, label: &'static str, cx: &App) -> gpui::Stateful<Div> {
-    let row = || {
-        div()
-            .w_full()
-            .h(px(30.))
-            .rounded_md()
-            .bg(cx.theme().skeleton)
-    };
     v_flex()
         .id(id)
         .debug_selector(move || id.to_owned())
@@ -586,8 +601,8 @@ fn report_placeholder(id: &'static str, label: &'static str, cx: &App) -> gpui::
         .aria_label(label)
         .w_full()
         .gap_2()
-        .child(Skeleton::new().h(px(30.)).rounded_md())
-        .child(row())
+        .child(Skeleton::new().h_8().rounded_md())
+        .child(div().w_full().h_8().rounded_md().bg(cx.theme().skeleton))
 }
 
 fn note(text: impl IntoElement) -> Div {
@@ -626,16 +641,19 @@ fn toggle<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, value: T) {
     }
 }
 
-fn live_sync(job: &ActiveJobDto) -> GroupBox {
+fn live_sync(job: &ActiveJobDto) -> gpui::Stateful<Div> {
     let phase = crate::dashboard::job_phase(job);
-    GroupBox::new()
-        .outline()
+    v_flex()
         .id("issues-live-sync")
-        .title(section_heading(if job.dry_run {
-            tr("Sync preview")
-        } else {
-            tr("Current sync")
-        }))
+        .gap_1()
+        .child(section_heading(
+            "issues-sync-heading",
+            if job.dry_run {
+                tr("Sync preview")
+            } else {
+                tr("Current sync")
+            },
+        ))
         .child(note(gpui::text!(message(
             if job.progress.photos_failed == 1 {
                 "{} · {} filtered · {} error"
@@ -662,6 +680,8 @@ fn local_db_stamp(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "gpui-ui-test")]
+    use gpui::px;
     use w2g_core::models::PhotoStatus;
     use w2g_db::{PhotoRecord, SyncDatabase};
 
@@ -858,6 +878,7 @@ mod tests {
         cx.run_until_parked();
 
         for width in [1600., 420.] {
+            cx.update(|window, _| window.set_rem_size(px(18.)));
             cx.simulate_resize(gpui::size(px(width), px(900.)));
             cx.run_until_parked();
             let details = cx

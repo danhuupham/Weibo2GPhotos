@@ -51,7 +51,9 @@ fn loupe_preloads_nearby_images_across_pages_and_evicts_old_previews(cx: &mut Te
     let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
     cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
     cx.run_until_parked();
-    assert!(cdn.previews.lock().unwrap().is_empty());
+    assert_eq!(pane.read_with(cx, |pane, _| pane.previews.cached_len()), 0);
+    // Both gallery and Loupe now fetch mw1024. Count Loupe reads after the wall settles.
+    cdn.previews.lock().unwrap().clear();
     let expected = pane.update_in(cx, |pane, window, cx| {
         let items = pane.page_items();
         let last = items.len() - 1;
@@ -74,7 +76,7 @@ fn loupe_preloads_nearby_images_across_pages_and_evicts_old_previews(cx: &mut Te
         assert!(matches!(pane.loupe.preview, Some(Ok(_))));
     });
     assert_eq!(
-        cdn.previews.lock().unwrap().len(),
+        pane.read_with(cx, |pane, _| pane.previews.cached_len()),
         5,
         "only one new neighbor"
     );
@@ -101,6 +103,7 @@ fn loupe_shows_the_completed_preview_when_a_page_turn_fails(cx: &mut TestAppCont
     let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
     cx.simulate_resize(gpui::size(gpui::px(860.), gpui::px(760.)));
     cx.run_until_parked();
+    cdn.previews.lock().unwrap().clear();
     let (release_preview, preview_gate) = async_channel::bounded(1);
     let (fail_page, page_gate) = async_channel::bounded(1);
     let current = pane.update_in(cx, |pane, window, cx| {
@@ -144,41 +147,66 @@ fn thumbnail_workers_pause_after_leaving_photos_and_resume_on_return(cx: &mut Te
     let home = tempfile::tempdir().expect("synthetic cache home");
     drop(w2g_db::SyncDatabase::open(home.path().join("state.sqlite3")).unwrap());
     let (runtime, cdn) = synthetic_thumbnails(&home);
+    let item = make_cleanup_detail_fixture(&home.path().join("fixture.sqlite3"))
+        .unwrap()
+        .item;
     cx.update(gpui_component::init);
     let (pane, cx) =
         mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).expect("mount Photos");
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
     cx.run_until_parked();
-    cx.update(|window, app| {
-        pane.update(app, |pane, cx| {
-            pane.queue = (0..18)
-                .map(|i| {
-                    (
-                        ("fixture".to_owned(), format!("sample-{i}")),
-                        ".png".to_owned(),
-                    )
-                })
-                .collect();
-            pane.load_next_thumbnails(cx);
-            assert_eq!(pane.fetching.len(), THUMB_WORKERS);
-            pane.leave_workspace(window, cx);
+    let evicted = pane.update_in(cx, |pane, window, cx| {
+        let items = (0..12)
+            .map(|i| {
+                let mut item = item.clone();
+                item.pid = format!("sample-{i}");
+                item.ext = ".png".to_owned();
+                item
+            })
+            .collect();
+        assert!(pane.filters.per_page >= 12);
+        pane.page = Some(PhotosPage {
+            items,
+            total: 12,
+            page: 1,
+            per_page: pane.filters.per_page,
+            pages: 1,
         });
+        pane.prepare_thumbnails(cx);
+        assert_eq!(pane.fetching.len(), THUMB_WORKERS);
+        // Simulate replacing a previously requested photo before its result arrives.
+        // Only the remaining photos in the retained window should occupy the cache.
+        let page = pane.page.as_mut().unwrap();
+        let evicted = photo_key(&page.items.remove(0));
+        page.total -= 1;
+        assert!(pane.fetching.contains(&evicted));
+        pane.leave_workspace(window, cx);
+        evicted
     });
     cx.run_until_parked();
-    let retained: usize = pane.read_with(cx, |pane, _| {
-        pane.thumbnails
-            .values()
-            .filter_map(|image| image.as_ref().ok()?.as_bytes(0))
-            .map(<[u8]>::len)
-            .sum()
-    });
+    let retained = |cx: &mut gpui::VisualTestContext| {
+        pane.read_with(cx, |pane, _| {
+            assert!(!pane.thumbnails.contains_key(&evicted));
+            pane.thumbnails
+                .values()
+                .filter_map(|image| image.as_ref().ok()?.as_bytes(0))
+                .map(<[u8]>::len)
+                .sum::<usize>()
+        })
+    };
+    let bytes_per_thumb = 360 * 360 * 4;
     assert_eq!(
-        (cdn.requests.load(Ordering::SeqCst), retained),
-        (THUMB_WORKERS, THUMB_WORKERS * 360 * 360 * 4),
-        "only already-dispatched work may finish while Photos is hidden"
+        (cdn.requests.load(Ordering::SeqCst), retained(cx)),
+        (THUMB_WORKERS, (THUMB_WORKERS - 1) * bytes_per_thumb),
+        "only already-dispatched, still-retained photos may populate the cache while hidden"
     );
     pane.update(cx, PhotosPane::enter_workspace);
     cx.run_until_parked();
-    assert_eq!(cdn.requests.load(Ordering::SeqCst), 18);
+    assert_eq!(
+        (cdn.requests.load(Ordering::SeqCst), retained(cx)),
+        (12, 11 * bytes_per_thumb),
+        "returning resumes queued work, without retaining the evicted image"
+    );
 }
 
 #[gpui::test]
@@ -260,10 +288,7 @@ fn note_search_status(
             .map(str::to_owned)
             .ok_or_else(|| format!("Photos Status node {id} has no accessible label"))
     };
-    let labels = [
-        read_label("photos-state")?,
-        read_label("photos-page-summary")?,
-    ];
+    let labels = [read_label("photos-state")?, read_label("photos-summary")?];
     let pending = labels[0] == "Loading photos";
     let square = cx.debug_bounds("photos-loading-square");
     if pending != square.is_some() || pending != cx.debug_bounds("photos-pending-summary").is_some()
@@ -354,7 +379,7 @@ fn compact_note_search_keeps_no_results_pending_until_the_latest_edit_settles(
         note_search_status(cx).expect("read Photos Status labels")
     };
     let settled = (
-        ["No photos match these filters", "0 photos · Page 1 of 1"].map(str::to_owned),
+        ["No photos match these filters", "Total photos: 0"].map(str::to_owned),
         true,
     );
     let pending = (

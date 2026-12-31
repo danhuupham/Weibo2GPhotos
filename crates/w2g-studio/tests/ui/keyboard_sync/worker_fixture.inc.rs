@@ -265,3 +265,92 @@ fn fixture_wall_gate_disconnects_before_request() -> TestResult {
     calls?;
     Ok(())
 }
+
+#[gpui::test]
+fn dashboard_explicit_refresh_coalesces_a_queued_request_during_sync(cx: &mut TestAppContext) {
+    let result = explicit_refresh_during_held_sync(cx);
+    assert!(result.is_ok(), "{result:?}");
+}
+
+fn explicit_refresh_during_held_sync(cx: &mut TestAppContext) -> TestResult {
+    use w2g_studio_monitor::dashboard::DashboardPane;
+
+    let _locale = locale::lock_component_locale_for_test();
+    let fixture = JourneyFixture::new()?;
+    let (job_id, _) = start_held_fixture_worker(&fixture)?;
+    let clock = cx.executor();
+    let (root, cx) = cx.add_window_view(|window, cx| {
+        StudioRoot::in_kit(fixture.runtime.clone(), true, window, cx)
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
+    cx.update(|window, app| {
+        let mut style = Style::current(app);
+        style.language = Language::En;
+        style.reduce_motion = true;
+        theme::update(app, style, window.appearance());
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let studio = root
+        .read_with(cx, |root, _| StudioRoot::entity(root))
+        .ok_or("Studio root must be mounted")?;
+    let dashboard = studio.read_with(cx, |studio, _| studio.dashboard.clone());
+    let pending_label = |cx: &mut VisualTestContext, count| -> TestResult {
+        require(
+            tree(cx)?
+                .to_string()
+                .contains(&format!("Pending: {count}.")),
+            "Dashboard pending count did not match committed rows",
+        )?;
+        require(
+            dashboard.read_with(cx, |pane, _| {
+                pane.app
+                    .as_ref()
+                    .is_some_and(|app| app.activity_jobs().any(|job| job.id == job_id))
+            }),
+            "The real mock-backed sync must remain active",
+        )?;
+        Ok(())
+    };
+    pending_label(cx, 0)?;
+    let writer = rusqlite::Connection::open(fixture.runtime.db_path())?;
+    let add_pending = |pid| -> TestResult {
+        writer.execute(
+            "INSERT INTO photos(uid,pid,post_id,status) VALUES(?1,?2,'fixture-pending','pending')",
+            rusqlite::params![PEER_SOURCE, pid],
+        )?;
+        Ok(())
+    };
+    add_pending("1")?;
+    dashboard.update(cx, DashboardPane::refresh);
+    while clock.tick() {}
+    pending_label(cx, 0)?;
+
+    // Coalesce an explicit user refresh while an automatic status request
+    // already owns the snapshot task. The worker stays held at the mock wall.
+    add_pending("2")?;
+    let before = clock.now();
+    cx.update(|window, app| {
+        dashboard.update(app, DashboardPane::refresh);
+        assert!(dashboard.read(app).state_task.is_some());
+        let key = if cfg!(target_os = "macos") {
+            "cmd-r"
+        } else {
+            "ctrl-r"
+        };
+        assert!(window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), app));
+    });
+    while clock.tick() {}
+    require_equal(&clock.now(), &before)?;
+    pending_label(cx, 2)?;
+
+    // A cancelled deferred refresh must not read data when its old timer
+    // reaches the deadline. No status notification was delivered for this row.
+    add_pending("3")?;
+    clock.advance_clock(Duration::from_secs(15));
+    while clock.tick() {}
+    pending_label(cx, 2)?;
+    studio.update_in(cx, |studio, window, cx| studio.refresh_status(window, cx));
+    while clock.tick() {}
+    pending_label(cx, 3)
+}

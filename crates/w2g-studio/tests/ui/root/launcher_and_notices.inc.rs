@@ -28,7 +28,14 @@ fn theme_control_toggles_and_saves_the_active_palette(cx: &mut TestAppContext) {
                 kit.tokens.background.color, kit_default.tokens.background.color,
                 "{expected:?}"
             );
-            assert_eq!(kit.button_primary, kit_default.button_primary);
+            // The Studio defaults keep Kit surfaces but use the same blue
+            // accent for primary actions and keyboard focus after each toggle.
+            assert_ne!(
+                kit.button_primary, kit_default.button_primary,
+                "{expected:?}"
+            );
+            assert_eq!(kit.button_primary, kit.primary);
+            assert_eq!(kit.ring, kit.primary);
             assert_eq!(Theme::global(cx).mode, mode);
         });
     }

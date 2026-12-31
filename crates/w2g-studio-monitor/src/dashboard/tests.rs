@@ -1,10 +1,26 @@
 use super::controls::{can_force, can_start, stop_request};
 use super::metrics::{backlog_eta, daily_rate, storage_size, upload_tick_count};
-use super::overview::overview_due;
 use super::*;
 use w2g_desktop::types::{ActiveJobDto, JobKind};
 use w2g_desktop::types::{AuthStatusDto, JobProgressDto, LiveWatchStatusDto, ScheduleDto};
 use w2g_studio_core::input::number;
+
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+fn fixture_overview(home: &std::path::Path) -> OverviewPayload {
+    use w2g_db::{ReadOnlyDb, SyncDatabase};
+
+    let path = home.join("fixture.sqlite3");
+    SyncDatabase::open(&path).unwrap().close();
+    let db = ReadOnlyDb::open(&path).unwrap();
+    OverviewPayload {
+        summary: db.query_overview_summary().unwrap(),
+        series: db
+            .query_upload_series(DEFAULT_RANGE.1, DEFAULT_RANGE.2)
+            .unwrap(),
+        db_path: String::new(),
+        db_size_bytes: None,
+    }
+}
 
 #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
 #[gpui::test]
@@ -12,21 +28,10 @@ fn dashboard_hydrates_once_and_replays_only_bars_for_a_new_range(cx: &mut gpui::
     use crate::ui_tests::{runtime, tick};
     use gpui::VisualTestContext;
     use gpui_component::ActiveTheme as _;
-    use w2g_db::{ReadOnlyDb, SyncDatabase};
 
     let home = tempfile::tempdir().unwrap();
     let runtime = runtime(home.path());
-    let path = home.path().join("fixture.sqlite3");
-    SyncDatabase::open(&path).unwrap().close();
-    let db = ReadOnlyDb::open(&path).unwrap();
-    let mut data = OverviewPayload {
-        summary: db.query_overview_summary().unwrap(),
-        series: db
-            .query_upload_series(DEFAULT_RANGE.1, DEFAULT_RANGE.2)
-            .unwrap(),
-        db_path: String::new(),
-        db_size_bytes: None,
-    };
+    let mut data = fixture_overview(home.path());
     data.summary.photos_total = 12;
     data.summary.photos_by_status.insert("uploaded".into(), 12);
     data.series.uploads_per_day[0].count = 12;
@@ -43,7 +48,7 @@ fn dashboard_hydrates_once_and_replays_only_bars_for_a_new_range(cx: &mut gpui::
                 .iter()
                 .filter(|q| {
                     plot.contains(&q.bounds.center())
-                        && q.background.as_solid() == Some(app.theme().blue)
+                        && q.background.as_solid() == Some(app.theme().primary)
                 })
                 .map(|q| q.bounds.size.height.0)
                 .fold(0., f32::max)
@@ -114,6 +119,105 @@ fn dashboard_hydrates_once_and_replays_only_bars_for_a_new_range(cx: &mut gpui::
     assert_eq!(tick(cx, 500), 0);
 }
 
+#[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+#[gpui::test]
+fn dashboard_strip_reflows_at_large_text_without_losing_counts(cx: &mut gpui::TestAppContext) {
+    use gpui_component::ActiveTheme as _;
+    use w2g_studio_core::{
+        locale,
+        preferences::{Language, Style},
+        theme,
+    };
+
+    let home = tempfile::tempdir().unwrap();
+    let runtime = crate::ui_tests::runtime(home.path());
+    let mut data = fixture_overview(home.path());
+    for &(key, _) in &w2g_studio_core::route::PHOTO_STATUSES[1..] {
+        data.summary.photos_by_status.insert(key.into(), 1);
+    }
+    data.summary.photos_total = 1_624_113;
+    data.summary
+        .photos_by_status
+        .insert("uploaded".into(), 1_624_105);
+    data.summary.uploaded_bytes = 6_120_000_000_000;
+    data.series.uploads_per_day[0].count = 12;
+    let _locale = locale::lock_component_locale_for_test();
+    cx.update(theme::init_kit);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let mut style = Style::current(cx);
+        style.size = 18;
+        style.language = Language::Vi;
+        style.reduce_motion = true;
+        theme::update(cx, style, window.appearance());
+        window.set_rem_size(cx.theme().font_size);
+        let mut pane = DashboardPane::new(runtime, cx);
+        pane.hydrate(Arc::new(data));
+        pane
+    });
+    cx.simulate_accessibility_activation();
+    for (width, height, columns) in [(1440., 900., 4), (912., 480., 4), (592., 400., 2)] {
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        cx.run_until_parked();
+        let metrics = [
+            "dashboard-metric-0",
+            "dashboard-metric-1",
+            "dashboard-metric-2",
+            "dashboard-metric-3",
+        ]
+        .map(|id| cx.debug_bounds(id).unwrap());
+        for row in metrics.chunks(columns) {
+            assert!(row[0].left() >= px(0.) && row[columns - 1].right() <= px(width));
+            for pair in row.windows(2) {
+                assert_eq!(pair[0].right(), pair[1].left());
+                assert_eq!(pair[0].top(), pair[1].top());
+                assert_eq!(pair[0].bottom(), pair[1].bottom());
+            }
+        }
+        let activity = cx.debug_bounds("dashboard-upload-activity").unwrap();
+        let status = cx.debug_bounds("dashboard-photo-status").unwrap();
+        assert!(metrics[3].bottom() < activity.top());
+        if columns == 2 {
+            assert!(metrics[0].bottom() < metrics[2].top());
+            assert!(activity.bottom() < status.top());
+        } else {
+            assert_eq!(activity.top(), status.top());
+            assert_eq!(activity.bottom(), status.bottom());
+            assert!(
+                status.bottom() <= px(height),
+                "{status:?} at {width}x{height}"
+            );
+        }
+        cx.update(|window, app| {
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("1,624,105") && tree.contains("6.12 TB"));
+            let quads = window.painted_quads();
+            let scale = window.scale_factor();
+            // GPUI splits an opaque plain border into filled strips before it
+            // enters the scene. Inspect the actual 1px separator pixels.
+            let rules = quads
+                .iter()
+                .filter(|q| {
+                    q.background.as_solid() == Some(app.theme().border)
+                        && q.bounds.size.width == px(1.).scale(scale)
+                })
+                .map(|q| q.bounds)
+                .collect::<Vec<_>>();
+            for metric in &metrics[1..columns] {
+                let metric = metric.scale(scale);
+                assert!(
+                    rules.iter().any(|rule| {
+                        (rule.left().0 - metric.left().0).abs() <= 1.
+                            && rule.top() > metric.top()
+                            && rule.bottom() < metric.bottom()
+                            && rule.size.height.0 > metric.size.height.0 * 0.65
+                    }),
+                    "missing separator in {metric:?}; painted rules: {rules:?}"
+                );
+            }
+        });
+    }
+}
+
 #[test]
 fn library_figures_keep_grouping_and_scale_to_terabytes() {
     assert_eq!(backlog_eta(0.0001), "ETA 1 min");
@@ -130,15 +234,6 @@ fn daily_throughput_groups_after_rounding_to_tenths() {
     assert_eq!(daily_rate(0.), "0.0");
     assert_eq!(daily_rate(999.97), "1,000.0");
     assert_eq!(daily_rate(1_977.9), "1,977.9");
-}
-
-#[test]
-fn overview_reloads_when_idle_but_not_during_a_job() {
-    assert!(overview_due(true, true, false));
-    assert!(overview_due(true, false, true));
-    assert!(overview_due(false, true, true));
-    assert!(!overview_due(false, true, false));
-    assert!(!overview_due(false, false, true));
 }
 
 #[test]

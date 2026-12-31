@@ -164,9 +164,11 @@ fn dispatch_latest_note_match(
     )?;
     click_cleanup_control(cx, tr("Trash"))?;
     pane.read_with(cx, |pane, _| {
-        assert!(pane.busy && !pane.dialog_is_open());
-        assert_eq!(pane.selection.page_counts(pane.page_items()), (1, 1));
+        assert!(!pane.busy && pane.dialog_is_open());
+        assert_eq!(pane.selection.targets(PhotoActionKind::Trash).count(), 2);
     });
+    click_cleanup_control(cx, "photos-cleanup-confirm")?;
+    assert!(pane.read_with(cx, |pane, _| pane.busy && !pane.dialog_is_open()));
     settle.try_send(())?;
     cx.run_until_parked();
     assert!(!pane.read_with(cx, |pane, _| pane.busy));
@@ -285,6 +287,14 @@ pub(crate) fn seed_cleanup_pages(
     path: &std::path::Path,
     per_page: i64,
 ) -> Result<Vec<PhotoKey>, Box<dyn std::error::Error>> {
+    seed_cleanup_pages_with_faces(path, per_page, false)
+}
+
+fn seed_cleanup_pages_with_faces(
+    path: &std::path::Path,
+    per_page: i64,
+    legacy_faces: bool,
+) -> Result<Vec<PhotoKey>, Box<dyn std::error::Error>> {
     use w2g_core::config_profiles::AlbumEntry;
     use w2g_core::models::PhotoStatus;
     use w2g_db::records::{PhotoRecord, PostRecord};
@@ -296,6 +306,7 @@ pub(crate) fn seed_cleanup_pages(
     let photos: Vec<_> = (0..=per_page)
         .map(|n| {
             let mut photo = PhotoRecord::new(format!("fixture-{n}"), "post", PhotoStatus::Uploaded);
+            photo.face_count = legacy_faces.then_some(1);
             photo.dedup_key = Some(format!("dedup-{n}"));
             photo.media_key = Some(format!("media-{n}"));
             photo

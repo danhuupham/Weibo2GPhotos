@@ -2,7 +2,9 @@
 
 use super::*;
 use gpui::{Focusable, Pixels};
-use gpui_component::{ActiveTheme as _, WindowExt as _};
+use gpui_component::ActiveTheme as _;
+#[cfg(windows)]
+use gpui_component::WindowExt as _;
 use std::time::Duration;
 use w2g_desktop::types::LiveWatchState;
 
@@ -29,7 +31,7 @@ fn top(cx: &mut VisualTestContext, id: &'static str) -> Pixels {
         .top()
 }
 
-fn rail_quads(cx: &mut VisualTestContext) -> (gpui::Quad, gpui::Quad) {
+fn active_sidebar_row(cx: &mut VisualTestContext) -> gpui::Quad {
     cx.update(|window, app| {
         let scale = window.scale_factor();
         let rem = window.rem_size().scale(scale).0;
@@ -42,26 +44,32 @@ fn rail_quads(cx: &mut VisualTestContext) -> (gpui::Quad, gpui::Quad) {
                     && q.bounds.size.height.0 > rem
             })
             .expect("Kit active item fill");
-        let pill = quads
-            .iter()
-            .find(|q| {
+        // GPUI paints rounded fills as a square interior plus masked corner
+        // strips with identical bounds and color. Scene order is not stable
+        // across renderers, so inspect all fragments of this exact row.
+        assert!(
+            quads.iter().any(|fragment| {
+                fragment.bounds == row.bounds
+                    && fragment.background == row.background
+                    && fragment.corner_radii.top_left.0 > 0.
+            }),
+            "selected Settings item must paint a rounded edge"
+        );
+        assert!(
+            !quads.iter().any(|q| {
                 q.background.as_solid() == Some(app.theme().primary)
-                    && q.bounds.left().0 < row.bounds.left().0 + rem * 0.5
+                    && q.bounds.left() < row.bounds.left()
                     && q.bounds.size.width.0 <= rem * 0.25
                     && q.bounds.size.height.0 > rem * 0.5
-            })
-            .expect("settings-rail-indicator");
-        (*row, *pill)
+            }),
+            "selection belongs to the row, not the sidebar edge"
+        );
+        *row
     })
 }
 
-fn rail(cx: &mut VisualTestContext) -> (f32, f32) {
-    let (row, pill) = rail_quads(cx);
-    (row.bounds.center().y.0, pill.bounds.center().y.0)
-}
-
 #[gpui::test]
-fn settings_rail_search_counts_description_matches(cx: &mut TestAppContext) {
+fn settings_sidebar_selection_follows_description_matches(cx: &mut TestAppContext) {
     let (pane, cx, _temp) = mount_settings_host(cx, Arc::default()).unwrap();
     let focus = pane.read_with(cx, |pane, app| pane.settings.focus_handle(app));
     cx.update(|window, app| focus.focus(window, app));
@@ -72,14 +80,14 @@ fn settings_rail_search_counts_description_matches(cx: &mut TestAppContext) {
     // Only the Window size description matches on Appearance ("does not fit").
     assert_eq!(visible(cx), Some(Section::Appearance));
     let photos = Section::Library(w2g_desktop::config_service::ConfigGroup::Photos);
+    let mut previous = active_sidebar_row(cx).bounds;
     for (keys, page) in [("tab down enter", photos), ("down enter", Section::Storage)] {
         cx.simulate_keystrokes(keys);
         redraw(cx);
         assert_eq!(visible(cx), Some(page));
-        let (row, pill) = rail_quads(cx);
-        assert!(pill.bounds.top() >= row.bounds.top());
-        assert!(pill.bounds.bottom() <= row.bounds.bottom());
-        assert!((pill.bounds.center().y.0 - row.bounds.center().y.0).abs() <= 1.);
+        let row = active_sidebar_row(cx).bounds;
+        assert!(row.top() > previous.bottom());
+        previous = row;
     }
     // Kit trims the query and keeps matches on both sides of Appearance.
     pane.update_in(cx, |pane, window, cx| {
@@ -95,15 +103,14 @@ fn settings_rail_search_counts_description_matches(cx: &mut TestAppContext) {
         cx.simulate_keystrokes(keys);
         redraw(cx);
         assert_eq!(visible(cx), Some(page));
-        let (row, pill) = rail(cx);
-        assert!((row - pill).abs() <= 1.);
+        active_sidebar_row(cx);
     }
 }
 
 #[gpui::test]
-fn settings_rail_clips_to_scrolled_sidebar(cx: &mut TestAppContext) {
+fn settings_selection_clips_to_scrolled_sidebar(cx: &mut TestAppContext) {
     let (_pane, cx, _temp) = mount_settings_host(cx, Arc::default()).unwrap();
-    let (row, _) = rail_quads(cx);
+    let row = active_sidebar_row(cx);
     let (scale, rem) = cx.update(|window, _| (window.scale_factor(), window.rem_size()));
     let center = row.bounds.center().y.0 / scale;
     let height = center - 12.;
@@ -125,57 +132,53 @@ fn settings_rail_clips_to_scrolled_sidebar(cx: &mut TestAppContext) {
         });
         offset = next;
         redraw(cx);
-        let (row, pill) = rail_quads(cx);
-        let left = cx.debug_bounds("settings-form-viewport").unwrap().left();
-        assert_eq!(pill.bounds.left(), (left + rem * 0.125).scale(scale));
+        let row = active_sidebar_row(cx);
         let edge = px(if target > height { height } else { header }).scale(scale);
-        assert!(pill.bounds.top() < edge && edge < pill.bounds.bottom());
+        assert!(row.bounds.top() < edge && edge < row.bounds.bottom());
         // GPUI splits each rounded fill into an interior and masked edge strips.
-        let quads = cx.update(|window, _| window.painted_quads());
-        for fill in [row, pill] {
-            let visible = quads
-                .iter()
-                .filter(|q| q.bounds == fill.bounds && q.background == fill.background)
-                .map(|q| q.content_mask.bounds)
-                .reduce(|a, b| a.union(&b))
-                .unwrap();
-            assert_eq!(
-                if target > height {
-                    visible.bottom()
-                } else {
-                    visible.top()
-                },
-                edge
-            );
-        }
+        let visible = cx
+            .update(|window, _| window.painted_quads())
+            .iter()
+            .filter(|q| q.bounds == row.bounds && q.background == row.background)
+            .map(|q| q.content_mask.bounds)
+            .reduce(|a, b| a.union(&b))
+            .unwrap();
+        assert_eq!(
+            if target > height {
+                visible.bottom()
+            } else {
+                visible.top()
+            },
+            edge
+        );
     }
 }
 
 #[gpui::test]
-fn settings_rail_tracks_keyboard_selection_and_direction_then_stops(cx: &mut TestAppContext) {
+fn settings_selection_is_immediate_while_content_slides_then_stops(cx: &mut TestAppContext) {
     let (pane, cx, _temp) = mount_settings_host(cx, Arc::default()).unwrap();
     reduced(cx, false);
-    let (row, start) = rail(cx);
-    assert!((row - start).abs() <= 1.);
+    let start = active_sidebar_row(cx).bounds;
     let focus = pane.read_with(cx, |pane, app| pane.settings.focus_handle(app));
     cx.update(|window, app| focus.focus(window, app));
     cx.simulate_keystrokes("tab end enter");
     redraw(cx);
-    let (target, first) = rail(cx);
-    assert!(target > row && first == start);
+    let target = active_sidebar_row(cx).bounds;
+    assert!(target.top() > start.bottom());
     let down = top(cx, "settings-storage-content");
     assert!(tick(cx, 45) > 0);
-    let (_, moving) = rail(cx);
-    assert!(moving > start && moving < target);
+    assert_eq!(active_sidebar_row(cx).bounds, target);
     assert!(tick(cx, 600) > 0);
-    assert!((rail(cx).1 - target).abs() <= 1.);
+    assert_eq!(active_sidebar_row(cx).bounds, target);
     assert!(down > top(cx, "settings-storage-content"));
     assert_eq!(tick(cx, 500), 0);
     cx.simulate_keystrokes("home enter");
     redraw(cx);
-    let up = top(cx, "settings-at-login");
+    let first = active_sidebar_row(cx).bounds;
+    assert!(first.bottom() < start.top());
+    let up = top(cx, "settings-general-content");
     assert!(tick(cx, 600) > 0);
-    assert!(up < top(cx, "settings-at-login"));
+    assert!(up < top(cx, "settings-general-content"));
     assert_eq!(tick(cx, 500), 0);
     pane.update_in(cx, |pane, window, cx| {
         pane.settings
@@ -183,15 +186,13 @@ fn settings_rail_tracks_keyboard_selection_and_direction_then_stops(cx: &mut Tes
     });
     redraw(cx);
     assert_eq!(pane.read_with(cx, |pane, _| pane.section_epoch), 2);
-    let (filtered, indicator) = rail(cx);
-    assert!((filtered - indicator).abs() <= 1.);
+    assert_eq!(active_sidebar_row(cx).bounds, first);
     reduced(cx, true);
     pane.update_in(cx, |pane, window, cx| {
         pane.open_section(Section::Schedule, window, cx)
     });
     redraw(cx);
-    let (row, pill) = rail(cx);
-    assert!((row - pill).abs() <= 1.);
+    assert!(active_sidebar_row(cx).bounds.top() > start.bottom());
     assert_eq!(tick(cx, 500), 0);
 }
 
@@ -233,6 +234,8 @@ fn preview_actions_enter_once_and_unmount_on_cancel(cx: &mut TestAppContext) {
     assert_eq!(tick(cx, 500), 0);
 }
 
+// The General startup configuration feedback is only rendered on Windows.
+#[cfg(windows)]
 #[gpui::test]
 fn feedback_unmounts_without_an_exit_frame(cx: &mut TestAppContext) {
     let (pane, cx, _temp) = mount_settings_host(cx, Arc::default()).unwrap();
@@ -424,6 +427,7 @@ fn auth_and_watch_halos_only_run_while_active(cx: &mut TestAppContext) {
     assert_eq!(tick(cx, 500), 0);
 }
 
+#[cfg(windows)]
 fn assert_slide(cx: &mut VisualTestContext) {
     let start = top(cx, "dialog-0");
     assert!(tick(cx, 220) > 0);
@@ -434,6 +438,7 @@ fn assert_slide(cx: &mut VisualTestContext) {
     );
 }
 
+#[cfg(windows)]
 fn assert_phase(cx: &mut VisualTestContext, body: &'static str) {
     let start = top(cx, body) - top(cx, "dialog-0");
     assert!(tick(cx, 160) > 0);
@@ -441,6 +446,7 @@ fn assert_phase(cx: &mut VisualTestContext, body: &'static str) {
     assert!(start > end && start - end <= cx.update(|w, _| w.rem_size() * 0.3));
 }
 
+#[cfg(windows)]
 #[gpui::test]
 fn qr_motion_tracks_scan_and_drops_live_halo_during_exit(cx: &mut TestAppContext) {
     use image::{ImageFormat, RgbaImage};
@@ -470,6 +476,7 @@ fn qr_motion_tracks_scan_and_drops_live_halo_during_exit(cx: &mut TestAppContext
     assert!(cx.debug_bounds("weibo-qr-dialog-body").is_none());
 }
 
+#[cfg(windows)]
 #[gpui::test]
 fn google_motion_tracks_verification_and_stops_at_confirmation(cx: &mut TestAppContext) {
     use google_test_driver::{StepBehavior, StubGoogleDriver, sample_gp_cred};

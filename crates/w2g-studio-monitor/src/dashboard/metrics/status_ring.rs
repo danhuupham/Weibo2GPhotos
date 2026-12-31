@@ -146,7 +146,7 @@ mod tests {
                 let slice = StatusSlice {
                     count: 1,
                     name: "Uploaded".into(),
-                    color: cx.theme().blue,
+                    color: cx.theme().primary,
                 };
                 div()
                     .size_full()

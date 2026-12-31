@@ -408,7 +408,6 @@ impl SettingsPane {
             section_epoch: 0,
             section_direction: 0,
             section_slide: Default::default(),
-            sidebar_slots: Default::default(),
             original: None,
             runtime,
             app: None,

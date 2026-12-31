@@ -12,6 +12,19 @@ copying the full commit log.
   keeping the same EXE path and library. Installation requires an explicit
   confirmation; other distributions keep the verified manual download option.
 
+### Changed
+
+- Studio Photos now scrolls continuously through a masonry gallery. The
+  default light and dark palettes use blue accents, and the six workspaces
+  share simpler navigation and controls.
+- The Photos gallery shows uncropped portraits and center-cropped ultra-wide
+  previews in up to five columns, requests sharper
+  previews, and includes a Back to top action. Open a GIF to watch it in the
+  inspector; the gallery and reduced-motion mode show a still image.
+- Photo cleanup applies to eligible selected photos across the feed, not
+  just the current screen. A confirmation defaults to Cancel when eligible
+  selections are offscreen.
+
 ## [0.2.0]
 
 ### Added

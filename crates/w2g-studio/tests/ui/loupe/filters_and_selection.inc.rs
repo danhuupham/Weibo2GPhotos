@@ -31,14 +31,6 @@ fn activate_focused_control(cx: &mut VisualTestContext) -> Result<(), Box<dyn st
     Ok(())
 }
 
-fn activate_pager_button(
-    cx: &mut VisualTestContext,
-    label: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    focus_named_control(cx, "Button", label)?;
-    activate_focused_control(cx)
-}
-
 #[gpui::test]
 fn loupe_view_album_opens_its_photos_and_returns_focus_to_the_gallery(cx: &mut TestAppContext) {
     let _locale = locale::lock_component_locale_for_test();
@@ -193,7 +185,7 @@ fn loupe_keeps_the_requested_photo_when_resize_replaces_a_pending_page(cx: &mut 
 }
 
 #[gpui::test]
-fn kit_filters_and_pager_preserve_page_scoped_selection(cx: &mut TestAppContext) {
+fn kit_filters_and_gallery_shortcuts_preserve_selection(cx: &mut TestAppContext) {
     use w2g_db::queries::PhotoSortOrder;
     use w2g_studio_core::{
         locale,
@@ -281,11 +273,11 @@ fn kit_filters_and_pager_preserve_page_scoped_selection(cx: &mut TestAppContext)
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     pane.read_with(cx, |pane, _| assert_eq!(pane.filters.status, "uploaded"));
-    check_page_selection(cx, &pane).unwrap();
+    check_gallery_selection(cx, &pane).unwrap();
     assert_eq!(w2g_db::db_version_token(&db_path), before);
 }
 
-fn check_page_selection(
+fn check_gallery_selection(
     cx: &mut VisualTestContext,
     pane: &Entity<PhotosPane>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -320,32 +312,34 @@ fn check_page_selection(
     for viewport in [[1440., 900.], COMPACT_VIEWPORT] {
         cx.simulate_resize(size(px(viewport[0]), px(viewport[1])));
         cx.run_until_parked();
-        let previous_page = pane
-            .read_with(cx, |pane, _| {
-                pane.page
-                    .as_ref()
-                    .filter(|page| page.pages > pane.filters.page)
-                    .map(|_| pane.filters.page)
-            })
-            .ok_or("expected another page")?;
-        activate_pager_button(cx, "Next")?;
+        let gallery = cx
+            .debug_bounds("photos-gallery")
+            .ok_or("gallery viewport")?;
+        let scroll = pane.read_with(cx, |pane, _| pane.gallery_scroll.clone());
+        cx.update(|window, app| {
+            let focus = pane.read(app).focus.clone();
+            focus.focus(window, app);
+        });
+        // Exercise an actual wheel input over the gallery, not the removed pager buttons.
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gallery.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), -gallery.size.height)),
+            modifiers: Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+        require(scroll.offset().y < px(0.), "wheel scrolls the gallery")?;
         pane.read_with(cx, |pane, _| {
-            require_equal(&pane.filters.page, &(previous_page + 1))?;
             require(
                 pane.selection.selected.contains_key(&key),
-                "Next keeps the selection",
-            )?;
-            require(
-                !pane.page_items().iter().any(|item| photo_key(item) == key),
-                "selection is off page",
+                "scroll keeps selection",
             )?;
             require_equal(&pane.filters.status, "uploaded")
         })?;
-        activate_pager_button(cx, "Previous")?;
-        require_equal(
-            &pane.read_with(cx, |pane, _| pane.filters.page),
-            &previous_page,
-        )?;
+        cx.simulate_keystrokes("pageup");
+        cx.run_until_parked();
+        require(scroll.offset().y == px(0.), "Page Up returns to the top")?;
     }
     // Both buttons unmount on activation. Keyboard focus must stay on Photos.
     for (selector, status) in [("photos-clear", "uploaded"), ("photos-reset-filters", "")] {

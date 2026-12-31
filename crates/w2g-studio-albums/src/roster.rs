@@ -11,6 +11,7 @@ use super::{AlbumsPane, ROSTER_ROW_REM, source_count};
 use std::time::{Duration, Instant};
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::motion;
+use w2g_studio_core::theme::muted_on_tint;
 
 const ROSTER_STEP: Duration = Duration::from_millis(18);
 
@@ -186,6 +187,7 @@ impl ListDelegate for AlbumRoster {
         let _palette = super::paint_scope(cx);
         let entry = self.entry(ix)?.clone();
         let active = self.snapshot.active.as_ref() == Some(&entry.name);
+        let height = window.pixel_snap(window.rem_size() * ROSTER_ROW_REM);
         let title = entry.name.clone();
         let generation = self.snapshot.workspace_generation;
         let label = Self::label(&entry);
@@ -235,11 +237,11 @@ impl ListDelegate for AlbumRoster {
                             }
                         }))
                 })
-                .h(window.pixel_snap(window.rem_size() * ROSTER_ROW_REM))
+                .h(height)
                 .w_full()
                 .min_w_0()
-                .rounded_md()
-                .px_1p5()
+                .rounded(cx.theme().radius_full())
+                .p_0()
                 // With no check icon, confirmed only suppresses Kit's instant hover fill.
                 // Kit still owns keyboard highlighting and the actual selected index.
                 .confirmed(active || animate)
@@ -257,6 +259,7 @@ impl ListDelegate for AlbumRoster {
                     div()
                         .debug_selector(move || format!("album-roster-content-{index}"))
                         .flex()
+                        .flex_1()
                         .items_center()
                         .min_w_0()
                         .gap_2()
@@ -285,7 +288,11 @@ impl ListDelegate for AlbumRoster {
                                         .gap_1()
                                         .min_w_0()
                                         .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
+                                        .text_color(if active {
+                                            muted_on_tint(cx)
+                                        } else {
+                                            cx.theme().muted_foreground
+                                        })
                                         .when_some(entry.cover_needs, |line, needs_cover| {
                                             line.child(
                                                 div().size_1p5().flex_none().rounded_full().bg(
@@ -301,11 +308,18 @@ impl ListDelegate for AlbumRoster {
                                 ),
                         )
                         .map(|body| {
-                            if enter.settled {
-                                body.into_any_element()
-                            } else {
-                                motion::MotionOffset::new(body, enter.offset).into_any_element()
-                            }
+                            // Kit paints the keyboard cursor on ListItem, independently of the open album.
+                            div()
+                                .flex()
+                                .items_center()
+                                .h(height)
+                                .px_2()
+                                .when(active, |row| {
+                                    row.rounded(cx.theme().radius_full())
+                                        .bg(cx.theme().sidebar_accent)
+                                        .text_color(cx.theme().sidebar_accent_foreground)
+                                })
+                                .child(motion::MotionOffset::new(body, enter.offset))
                         }),
                 ),
         )

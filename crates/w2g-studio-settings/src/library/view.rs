@@ -172,6 +172,10 @@ impl SettingsPane {
                     Part::Permissions => pane.trash_schedule(draft, disabled, window, cx),
                     _ => draft.render_part(part, disabled, window, cx),
                 }
+                .when(
+                    matches!(part, Part::More | Part::Inference | Part::Permissions),
+                    Styled::pt_2,
+                )
             };
             items = items.item(self.custom_item(Section::Library(group), id, render, cx));
         }
@@ -341,7 +345,7 @@ impl Draft {
                     tr("Mark high-scoring photos as favorites")
                 ))
                 .child(fields(4..5, window, cx))
-                .child(title(tr("Metadata")))
+                .child(title(tr("Metadata")).mt_3())
                 .child(
                     RadioGroup::new("metadata-mode")
                         .child(

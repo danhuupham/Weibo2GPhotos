@@ -2,12 +2,8 @@
 
 use gpui::{App, Context, Div, Focusable, FontWeight, Render, Role, Window, div, prelude::*, px};
 use gpui_component::{
-    ActiveTheme, IconName, Sizable,
-    alert::Alert,
-    button::Button,
-    group_box::{GroupBox, GroupBoxVariants},
-    skeleton::Skeleton,
-    table::DataTable,
+    ActiveTheme, IconName, Sizable, alert::Alert, button::Button, group_box::GroupBox,
+    skeleton::Skeleton, table::DataTable,
 };
 use w2g_studio_core::{
     locale::{message, tr},
@@ -31,15 +27,12 @@ fn loading_roster(cx: &App) -> Div {
         .min_h_0()
         .min_w_0()
         .overflow_hidden()
-        .rounded_md()
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .id("status-roster-loading-header")
                 .flex()
                 .items_center()
-                .h_8()
+                .h(px(ROW_H))
                 .px_3()
                 .border_b_1()
                 .border_color(cx.theme().border)
@@ -118,8 +111,12 @@ impl AlbumStatusPane {
             )
         };
         GroupBox::new()
-            .outline()
             .id("album-status-empty")
+            .content_style(
+                gpui::StyleRefinement::default()
+                    .gap_0()
+                    .text_color(cx.theme().foreground),
+            )
             .child(theme::empty_state(
                 if self.error.is_some() {
                     IconName::TriangleAlert
@@ -196,7 +193,11 @@ impl AlbumStatusPane {
                         .min_w_0()
                         .truncate()
                         .text_sm()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(if matches!(self.detail, Detail::Error(_)) {
+                            cx.theme().danger
+                        } else {
+                            cx.theme().muted_foreground
+                        })
                         .child(text),
                 )
             });
@@ -204,13 +205,14 @@ impl AlbumStatusPane {
         let photos_name = row.name.clone();
         Some(
             GroupBox::new()
-                .outline()
                 .id("saved-destination")
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .pt_3()
                 .content_style(
                     gpui::StyleRefinement::default()
-                        .bg(theme::card_surface(cx))
-                        .rounded_lg()
-                        .gap_2(),
+                        .text_color(cx.theme().foreground)
+                        .gap_1(),
                 )
                 .min_w_0()
                 .flex_none()
@@ -224,7 +226,8 @@ impl AlbumStatusPane {
                         .min_w_0()
                         .child(
                             with_tooltip(div().id("status-destination-album"), name.clone())
-                                .flex_1()
+                                .flex_grow_1()
+                                .flex_basis(gpui::rems(9.))
                                 .min_w_0()
                                 .truncate()
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -284,9 +287,13 @@ impl Render for AlbumStatusPane {
             .min_w_0()
             .min_h_0()
             .px_5()
-            .pt_3()
+            .pt_4()
             .pb_5()
             .gap_4()
+            .when(
+                window.viewport_size().height < window.rem_size() * 36.,
+                |pane| pane.py_2().gap_2(),
+            )
             .flex()
             .flex_col()
             .bg(cx.theme().background)
@@ -346,6 +353,7 @@ impl Render for AlbumStatusPane {
                             .min_h_0()
                             .child(
                                 DataTable::new(&self.table)
+                                    .bordered(false)
                                     .with_size(TABLE_SIZE)
                                     .accessibility_label(tr(
                                         "Album Status: discovery, uploads, and saved destinations",

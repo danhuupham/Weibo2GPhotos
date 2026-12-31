@@ -5,22 +5,11 @@ use gpui::prelude::*;
 use gpui::{Context, Div, Window, div, rems};
 use gpui_component::accordion::Accordion;
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::group_box::{GroupBox, GroupBoxVariants as _};
-use gpui_component::{ActiveTheme as _, IconName};
+use gpui_component::{ActiveTheme as _, IconName, v_flex};
 use w2g_studio_core::input::studio_input;
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::motion::HoverIconExt as _;
-use w2g_studio_core::theme::{card_hover_surface, card_surface, empty_state, section_title};
-
-fn profile_section(id: &'static str, cx: &gpui::App) -> GroupBox {
-    GroupBox::new().id(id).outline().content_style(
-        gpui::StyleRefinement::default()
-            .bg(card_surface(cx))
-            .rounded_lg()
-            .p_3()
-            .gap_3(),
-    )
-}
+use w2g_studio_core::theme::{empty_state, section_title};
 
 impl AlbumsPane {
     pub(crate) fn render_profile(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
@@ -40,7 +29,9 @@ impl AlbumsPane {
         let name_han = fields(&[Field::Name, Field::Han], window, cx);
         let uids = self.field(Field::Uids, window, cx);
         let binding = (self.selected.is_some() && !self.creating).then(|| {
-            profile_section("album-profile-destination", cx).child(self.render_binding(window, cx))
+            self.render_binding(window, cx)
+                .id("album-profile-destination")
+                .px_1()
         });
         let screening_open = self.screening_open;
         let screening_title = if !screening_open && self.draft.has_screening_overrides() {
@@ -48,12 +39,16 @@ impl AlbumsPane {
         } else {
             tr("Screening and favorites")
         };
-        let profile = profile_section("album-profile-local", cx)
+        // Match the accordion's inset and leave room for focus rings in the scroll viewport.
+        let profile = v_flex()
+            .id("album-profile-local")
+            .px_1()
+            .gap_3()
             .child(section_title(if self.creating {
                 tr("Create album profile")
             } else {
                 tr("Edit album profile")
-            }))
+            }).text_base())
             .child(
                 div()
                     .text_sm()
@@ -67,18 +62,21 @@ impl AlbumsPane {
             .child(name_han)
             .child(uids);
         let screening = Accordion::new("album-profile-screening")
+            .bordered(false)
             .h_auto()
             .flex_none()
             .item(|item| {
                 let item = item
-                    .bg(card_surface(cx))
-                    .hover(|style| style.bg(card_hover_surface(cx)))
+                    .bg(cx.theme().transparent)
+                    .title_style(gpui::StyleRefinement::default().px_1().rounded_md())
+                    .hover(|style| style.bg(cx.theme().list_hover))
                     .open(screening_open)
                     .accessibility_id("profile-toggle-screening")
                     .accessibility_label(screening_title)
                     .title(
                         div()
                             .debug_selector(|| "profile-toggle-screening".into())
+                            .text_base()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(screening_title),
                     );
@@ -93,6 +91,7 @@ impl AlbumsPane {
                         .flex()
                         .flex_col()
                         .gap_3()
+                        .px_1()
                         .pb_3(),
                 )
                 .child(
@@ -122,10 +121,8 @@ impl AlbumsPane {
                 pane.screening_open = !open.is_empty();
                 cx.notify();
             }));
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
+        v_flex()
+            .gap_6()
             .when(can_edit, |this| {
                 this.track_focus(&self.save_focus.profile_fields)
                     .child(profile)

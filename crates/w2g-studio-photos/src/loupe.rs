@@ -158,6 +158,8 @@ pub struct Loupe {
     pub(super) error: Option<String>,
     tile_album: Option<String>,
     pub(super) fade_preview: bool,
+    pub(super) gif_preview: Option<Arc<RenderImage>>,
+    pub(super) gif_requested: bool,
     pub(super) cover_result: Option<CoverPickResult>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub cover_busy: bool,
@@ -201,7 +203,7 @@ impl PhotosPane {
 
     #[must_use]
     pub const fn dialog_is_open(&self) -> bool {
-        self.loupe_is_open()
+        self.loupe_is_open() || self.cleanup_dialog.is_some()
     }
 
     #[must_use]
@@ -216,6 +218,7 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.dismiss_cleanup(window, cx);
         // A first-entry deep link also needs a gallery behind its dialog.
         if self.query_id == 0 {
             self.refresh(window, cx);
@@ -364,7 +367,7 @@ impl PhotosPane {
         pid: String,
         cx: &mut Context<'_, Self>,
     ) {
-        let previous = self.take_loupe_photo();
+        let previous = self.take_loupe_photo(cx);
         if let Some(Ok(image)) = previous.preview {
             cx.drop_image(image, None);
         }
@@ -412,7 +415,12 @@ impl PhotosPane {
         cx.notify();
     }
 
-    fn take_loupe_photo(&mut self) -> Loupe {
+    fn take_loupe_photo(&mut self, cx: &mut Context<'_, Self>) -> Loupe {
+        self.previews.cancel_selected_gif();
+        // A leaving dialog carries only the still; stop animating and release every atlas frame.
+        if let Some(animated) = self.loupe.gif_preview.take() {
+            cx.drop_image(animated, None);
+        }
         self.previews.nearby.clear();
         let version = self.loupe.version.wrapping_add(1);
         std::mem::replace(
@@ -444,7 +452,7 @@ impl PhotosPane {
                     .is_some_and(|host| host.is_focused(window)));
         let id = surface.id;
         let thumbnail = self.loupe_thumbnail().cloned();
-        let photo = self.take_loupe_photo();
+        let photo = self.take_loupe_photo(cx);
         if let Some(snapshot) = surface.exit_snapshot.upgrade() {
             *snapshot.borrow_mut() = Some(LoupeSnapshot {
                 photo,
@@ -492,7 +500,11 @@ impl PhotosPane {
         {
             return Some(LoupeStep::Photo(photo_key(photo)));
         }
-        let next = page.page.checked_add(delta as i64)?;
+        let next = if delta > 0 {
+            crate::feed::last_page(page).checked_add(1)?
+        } else {
+            page.page.checked_sub(1)?
+        };
         (1..=page.pages)
             .contains(&next)
             .then_some(LoupeStep::Page(next))

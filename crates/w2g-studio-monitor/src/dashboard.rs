@@ -113,7 +113,8 @@ pub struct DashboardPane {
     pub state_task: Option<Task<()>>,
     #[cfg(not(all(debug_assertions, feature = "gpui-ui-test")))]
     state_task: Option<Task<()>>,
-    state_pending: bool,
+    queued_snapshot: Option<bool>,
+    active_overview_delay: Option<Task<()>>,
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
     pub overview_task: Option<Task<()>>,
     #[cfg(not(all(debug_assertions, feature = "gpui-ui-test")))]
@@ -165,7 +166,8 @@ impl DashboardPane {
             overview: None,
             overview_error: None,
             state_task: None,
-            state_pending: false,
+            queued_snapshot: None,
+            active_overview_delay: None,
             overview_task: None,
             pending_overview: None,
             overview_db_version: None,
@@ -187,7 +189,7 @@ impl DashboardPane {
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
     pub fn apply_snapshot_for_test(&mut self, snapshot: AppStateDto, cx: &mut Context<'_, Self>) {
-        self.apply_snapshot(snapshot, cx);
+        self.apply_snapshot(snapshot, false, cx);
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]

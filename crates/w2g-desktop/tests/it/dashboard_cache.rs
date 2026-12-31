@@ -429,10 +429,14 @@ fn dashboard_blocking_methods_cache_invalidate_and_resolve_thumbs() {
             .resolve_thumb_url_with_ext_blocking("../bad", None, ThumbSize::Small)
             .is_err()
     );
-    assert!(
+    assert_eq!(
         state
             .resolve_thumb_url_with_ext_blocking("gif400", None, ThumbSize::Small)
-            .is_err()
+            .unwrap(),
+        Some((
+            "https://wx1.sinaimg.cn/thumb300/gif400.gif".into(),
+            ".gif".into()
+        ))
     );
 
     let db = SyncDatabase::open(&db_path).expect("open db");
@@ -558,9 +562,15 @@ fn photos_page_cursor_search_caches_and_ext_fast_path() {
         .expect("some url");
     assert!(fast_url.ends_with("/thumb300/unindexed_pid_fast.webp"));
     assert_eq!(fast_ext, ".webp");
+    let (gif, ext) = state
+        .resolve_thumb_url_with_ext_blocking("pid_01", Some("GIF"), ThumbSize::Small)
+        .unwrap()
+        .unwrap();
+    assert_eq!(gif, "https://wx1.sinaimg.cn/thumb300/pid_01.gif");
+    assert_eq!(ext, ".gif");
     assert!(
         state
-            .resolve_thumb_url_with_ext_blocking("pid_01", Some(".gif"), ThumbSize::Small)
+            .resolve_thumb_url_with_ext_blocking("pid_01", Some(".svg"), ThumbSize::Small)
             .is_err()
     );
 }

@@ -2,6 +2,7 @@
 
 use std::io::Read;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub use crate::sina_cdn::{
@@ -21,6 +22,37 @@ pub const CDN_ATTEMPTS: usize = 4;
 
 /// Maximum thumbnail body size accepted by [`CdnClient`] (2 MiB).
 pub const CDN_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+/// Compressed-byte limit for the original of an explicitly opened GIF (never for thumbnails).
+pub const GIF_PREVIEW_MAX_BYTES: usize = 12 * 1024 * 1024;
+
+/// A canonical, validated original URL for an explicitly selected GIF record.
+pub struct SelectedGifSource(String);
+
+impl SelectedGifSource {
+    /// Some GIFs retain a JPEG suffix; use screening evidence or the Sina media tag as well.
+    #[must_use]
+    pub fn from_record(pid: &str, ext: &str, status: &str) -> Option<Self> {
+        let ext = ext.trim();
+        let ext = ext.strip_prefix('.').unwrap_or(ext);
+        if !is_safe_path_segment(pid)
+            || !(ext.eq_ignore_ascii_case("gif")
+                || ((status == crate::models::PhotoStatus::Gif.as_str()
+                    || crate::sina_cdn::is_sina_gif_pid(pid))
+                    && ["jpg", "jpeg", "png", "webp"]
+                        .iter()
+                        .any(|s| ext.eq_ignore_ascii_case(s))))
+        {
+            return None;
+        }
+        Some(Self(sina_url(pid, &ext.to_ascii_lowercase(), "large")))
+    }
+
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.0
+    }
+}
 
 /// Maximum number of HTTP redirects followed on Sina CDN requests.
 pub const CDN_MAX_REDIRECTS: usize = 5;
@@ -96,15 +128,16 @@ fn validate_response_head(
     status: reqwest::StatusCode,
     headers: &HeaderMap,
     content_length: Option<u64>,
+    limit: usize,
 ) -> Result<String, CdnError> {
     if status != reqwest::StatusCode::OK {
         return Err(CdnError::Fetch(format!("HTTP {}", status.as_u16())));
     }
     if let Some(declared) = content_length
-        && declared > CDN_MAX_BYTES as u64
+        && declared > limit as u64
     {
         return Err(CdnError::Oversized(format!(
-            "CDN response declares {declared} bytes, exceeds {CDN_MAX_BYTES}-byte cap"
+            "CDN response declares {declared} bytes, exceeds {limit}-byte cap"
         )));
     }
     let content_type = headers
@@ -115,10 +148,10 @@ fn validate_response_head(
     Ok(content_type)
 }
 
-fn validate_image_body(buf: &[u8], content_type: &str) -> Result<(), CdnError> {
-    if buf.len() > CDN_MAX_BYTES {
+fn validate_image_body(buf: &[u8], content_type: &str, limit: usize) -> Result<(), CdnError> {
+    if buf.len() > limit {
         return Err(CdnError::Oversized(format!(
-            "CDN response exceeds {CDN_MAX_BYTES}-byte cap"
+            "CDN response exceeds {limit}-byte cap"
         )));
     }
     if buf.is_empty() {
@@ -175,6 +208,24 @@ impl CdnClient {
     /// invalid image payloads, [`CdnError::Oversized`] if the payload exceeds [`CDN_MAX_BYTES`],
     /// or [`CdnError::Transport`] on network transport failures.
     pub fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError> {
+        self.fetch_bounded(url, CDN_MAX_BYTES, None)
+    }
+
+    /// Load the bounded original of an explicitly opened GIF; never accept a caller-provided URL.
+    pub fn fetch_selected_gif(
+        &self,
+        source: &SelectedGifSource,
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<u8>, CdnError> {
+        self.fetch_bounded(source.url(), GIF_PREVIEW_MAX_BYTES, Some(cancelled))
+    }
+
+    fn fetch_bounded(
+        &self,
+        url: &str,
+        limit: usize,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<Vec<u8>, CdnError> {
         if !crate::sina_cdn::is_weibo_media_url(url) {
             return Err(CdnError::Fetch(format!(
                 "disallowed non-Weibo media URL: {url}"
@@ -183,8 +234,11 @@ impl CdnClient {
         let base = next_sina_url(url);
         let mut last_error: Option<CdnError> = None;
         for attempt in 0..CDN_ATTEMPTS {
+            if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return Err(CdnError::Fetch("preview dismissed".to_owned()));
+            }
             let current = rotate_sina_host(&base, attempt);
-            match self.fetch_once(&current) {
+            match self.fetch_once(&current, limit) {
                 Ok(bytes) => return Ok(bytes),
                 Err(err @ CdnError::Oversized(_)) => return Err(err),
                 Err(err) => last_error = Some(err),
@@ -193,7 +247,7 @@ impl CdnClient {
         Err(last_error.unwrap_or_else(|| CdnError::Fetch("CDN fetch failed".to_owned())))
     }
 
-    fn fetch_once(&self, url: &str) -> Result<Vec<u8>, CdnError> {
+    fn fetch_once(&self, url: &str, limit: usize) -> Result<Vec<u8>, CdnError> {
         let resp = self
             .client
             .get(url)
@@ -203,22 +257,22 @@ impl CdnClient {
                 source,
             })?;
         let content_type =
-            validate_response_head(resp.status(), resp.headers(), resp.content_length())?;
+            validate_response_head(resp.status(), resp.headers(), resp.content_length(), limit)?;
 
         let initial_cap = resp
             .content_length()
             .and_then(|n| usize::try_from(n).ok())
-            .map_or(0, |n| n.min(CDN_MAX_BYTES));
+            .map_or(0, |n| n.min(limit));
         let mut buf = Vec::with_capacity(initial_cap);
-        resp.take((CDN_MAX_BYTES + 1) as u64)
+        resp.take((limit + 1) as u64)
             .read_to_end(&mut buf)
             .map_err(|err| CdnError::Fetch(format!("CDN stream read failed: {err}")))?;
-        if buf.len() > CDN_MAX_BYTES {
+        if buf.len() > limit {
             return Err(CdnError::Oversized(format!(
-                "CDN response exceeds {CDN_MAX_BYTES}-byte cap"
+                "CDN response exceeds {limit}-byte cap"
             )));
         }
-        validate_image_body(&buf, &content_type)?;
+        validate_image_body(&buf, &content_type, limit)?;
         Ok(buf)
     }
 }
@@ -228,12 +282,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn originals_are_confined_to_opened_gif_identities_and_have_separate_transport_limits() {
+        let tagged = "001SyntheticPidExamplg20u01hcq00";
+        for (pid, ext, status) in [
+            ("singer", ".GIF", "uploaded"),
+            (tagged, ".jpg", "uploaded"),
+            ("scanned", "png", "gif"),
+        ] {
+            let source = SelectedGifSource::from_record(pid, ext, status).unwrap();
+            assert_eq!(
+                source.url(),
+                format!(
+                    "https://wx1.sinaimg.cn/large/{pid}.{}",
+                    ext.trim_start_matches('.').to_lowercase()
+                )
+            );
+        }
+        for (pid, ext, status) in [
+            ("../escape", "gif", "gif"),
+            ("plain", "jpg", "uploaded"),
+            ("plain", "../gif", "gif"),
+            ("plain", "svg", "gif"),
+        ] {
+            assert!(SelectedGifSource::from_record(pid, ext, status).is_none());
+        }
+        let headers = HeaderMap::new();
+        let status = reqwest::StatusCode::OK;
+        assert!(
+            validate_response_head(
+                status,
+                &headers,
+                Some(CDN_MAX_BYTES as u64 + 1),
+                CDN_MAX_BYTES
+            )
+            .is_err()
+        );
+        assert!(
+            validate_response_head(
+                status,
+                &headers,
+                Some(CDN_MAX_BYTES as u64 + 1),
+                GIF_PREVIEW_MAX_BYTES
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_response_head(
+                status,
+                &headers,
+                Some(GIF_PREVIEW_MAX_BYTES as u64 + 1),
+                GIF_PREVIEW_MAX_BYTES
+            )
+            .is_err()
+        );
+        assert!(matches!(
+            validate_image_body(b"GIF89a", "image/gif", 5),
+            Err(CdnError::Oversized(_))
+        ));
+    }
+
+    #[test]
     fn validate_image_body_checks_magic_bytes_as_well_as_content_type() {
         let valid_jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF";
-        assert!(validate_image_body(valid_jpeg, "image/jpeg").is_ok());
+        assert!(validate_image_body(valid_jpeg, "image/jpeg", CDN_MAX_BYTES).is_ok());
 
         let html_disguised_as_jpeg = b"<html><body>blocked</body></html>";
-        let err = validate_image_body(html_disguised_as_jpeg, "image/jpeg")
+        let err = validate_image_body(html_disguised_as_jpeg, "image/jpeg", CDN_MAX_BYTES)
             .expect_err("non-image magic bytes must be rejected");
         assert!(matches!(err, CdnError::Fetch(msg) if msg.contains("magic-byte")));
     }
@@ -283,7 +397,7 @@ mod tests {
 
         let client = CdnClient::try_new().expect("build CDN client");
         let err = client
-            .fetch_once(&format!("http://{addr}/photo.jpg"))
+            .fetch_once(&format!("http://{addr}/photo.jpg"), CDN_MAX_BYTES)
             .expect_err("redirect to a non-Weibo host must be rejected");
         let mut chain = Vec::new();
         let mut source = std::error::Error::source(&err);

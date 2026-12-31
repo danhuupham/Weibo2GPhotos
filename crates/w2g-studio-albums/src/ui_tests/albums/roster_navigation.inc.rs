@@ -1,6 +1,7 @@
 #[gpui::test]
 fn roster_keyboard_highlight_and_confirmation_keep_the_dirty_profile(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);
+    cx.update(|app| app.set_reduce_motion(true));
     let (_home, runtime) =
         preview_test_runtime(&[("A synthetic", "123456"), ("B synthetic", "987654")])
             .expect("offline fixture");
@@ -49,6 +50,28 @@ fn roster_keyboard_highlight_and_confirmation_keep_the_dirty_profile(cx: &mut Te
     assert!(pane.read_with(cx, |pane, _| pane.selected.as_deref()
         == Some("A synthetic")
         && pane.is_dirty()));
+    cx.update(|window, app| {
+        window.refresh();
+        window.draw(app).clear(app);
+        let active = row.scale(window.scale_factor());
+        let tint = gpui_component::Theme::global(app).sidebar_accent;
+        // GPUI splits a rounded fill into a square interior and corner strips
+        // sharing the same bounds and color. Check the painted edge, not the
+        // first matching quad (which can be the square interior).
+        let shape = gpui_component::Theme::global(app).radius_full();
+        assert!(
+            window.painted_quads().iter().any(|quad| {
+                quad.bounds == active
+                    && quad.background.as_solid() == Some(tint)
+                    && if shape == px(0.) {
+                        quad.corner_radii.top_left.0 == 0.
+                    } else {
+                        quad.corner_radii.top_left.0 >= active.size.height.0 / 2.
+                    }
+            }),
+            "the open album must retain its theme-shaped tint when the keyboard cursor moves"
+        );
+    });
     press_keyboard_key(cx, "enter").expect("review roster selection");
     assert!(pane.read_with(cx, |pane, _| matches!(
         pane.confirmation,

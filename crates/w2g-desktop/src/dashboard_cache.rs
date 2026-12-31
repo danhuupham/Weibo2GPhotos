@@ -16,10 +16,12 @@ use w2g_db::queries::{
 };
 use w2g_db::{DbError, ReadOnlyPool, db_version_token};
 
-use w2g_core::net::sina_cdn::{CdnClient, CdnError, ThumbSize, is_safe_path_segment, sina_url};
+use w2g_core::net::sina_cdn::{
+    CdnClient, CdnError, SelectedGifSource, ThumbSize, is_safe_path_segment, sina_url,
+};
 
 const OVERVIEW_CACHE_TTL: Duration = Duration::from_secs(60);
-const ALLOWED_THUMB_EXTS: &[&str] = &[".jpg", ".jpeg", ".png", ".webp"];
+const ALLOWED_THUMB_EXTS: &[&str] = &[".jpg", ".jpeg", ".png", ".webp", ".gif"];
 const MAX_EXT_CACHE_ENTRIES: usize = 65_536;
 const MAX_PHOTO_COUNT_CACHE_ENTRIES: usize = 1_024;
 const MAX_PHOTOS_PAGE_CACHE_ENTRIES: usize = 256;
@@ -28,11 +30,27 @@ const MAX_PHOTOS_CURSOR_CACHE_ENTRIES: usize = 256;
 /// Abstraction over synchronous Sina CDN fetches so tests can inject deterministic mock responses.
 pub trait CdnFetcher: Send + Sync {
     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError>;
+
+    fn fetch_selected_gif(
+        &self,
+        source: &SelectedGifSource,
+        _cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<u8>, CdnError> {
+        self.fetch_bytes(source.url())
+    }
 }
 
 impl CdnFetcher for CdnClient {
     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError> {
         Self::fetch_bytes(self, url)
+    }
+
+    fn fetch_selected_gif(
+        &self,
+        source: &SelectedGifSource,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<u8>, CdnError> {
+        Self::fetch_selected_gif(self, source, cancelled)
     }
 }
 

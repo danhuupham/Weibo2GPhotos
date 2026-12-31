@@ -65,9 +65,10 @@ impl AlbumsPane {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(w2g_studio_core::theme::section_title(tr(
-                        "Google Photos destination",
-                    )))
+                    .child(
+                        w2g_studio_core::theme::section_title(tr("Google Photos destination"))
+                            .text_base(),
+                    )
                     .when_some(self.selected.clone(), |row, name| {
                         row.child(
                             button(

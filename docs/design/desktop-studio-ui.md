@@ -235,8 +235,9 @@ Studio keeps the last overview for each chart range in
 `studio-dashboard-cache.json` in the app home. It stores aggregate counts, chart
 buckets, and the database path and size, never individual run records or their
 errors. Studio paints that placeholder at launch and replaces it when the fresh
-query finishes. The overview is not reloaded while a sync or maintenance job is
-active; it refreshes once the job goes idle.
+query finishes. During sync or maintenance, Studio batches committed changes
+into overview updates at most once every 15 seconds. An explicit refresh or a
+return to idle shows pending changes without waiting for the timer.
 On first run, Studio shows three setup steps. An initialized library without
 albums or photos keeps these steps above compact totals and charts.
 **Connect accounts** is complete when Google Photos is configured and Weibo
@@ -278,80 +279,23 @@ reported `run_id`. Until the worker has a run ID, older unfinished rows stay
 
 #### Photos
 
-Browse photos collected from Weibo. Search by note or filter by album or
-account. A pending note search shows a loading state instead of the previous
-empty result. **Clear note search** removes only the note filter. Refreshing the
-same query keeps the settled gallery (including an empty result) and page count
-visible while the local read completes. A small indicator and the accessible
-page summary announce loading without replacing the saved count.
-Note search reads one page of matching photos instead of collecting all matches.
-Studio reuses the exact result count for the same filters and database version.
-Global **Oldest taken** note searches read the dated section of the note index
-in reverse, then the undated section forward, using the same order as browsing.
-The single filter bar holds note search, searchable album and account pickers,
-status and sort dropdowns, **Reset filters** when a filter or non-default sort
-is active, and **Select page**. The filter menus use compact rows and scale
-with text size without shrinking the toolbar controls. Album and account
-menus open below their controls. Long labels wrap in short lists; large rosters
-keep virtualized, single-line rows. An open menu keeps its rows stable during
-a roster refresh.
-In status and sort menus, type to highlight a choice and press Enter to apply
-it. Press Escape to close a menu and keep the current filter. Use
-the round control in the top-right corner of a photo or **Select page** to
-show actions beside the pager without moving or resizing the grid. Click the
-rest of the photo to inspect it, Ctrl/Cmd-click to toggle it, or Shift-click
-to extend a selection across the page. **Clear selection** and **Reset filters** return
-keyboard focus to Photos. If you open Activity, open Quick Launcher, or leave
-Photos before releasing the mouse button, Studio cancels the click.
-By default each tile shows the album name when available. When sorting by
-score, the footer prioritizes status and score. Narrow tiles show the number
-before the score label so that an ellipsis cannot hide a digit. Open the photo
-for its full frame, identifiers and metadata. **Copy PID**,
-**Copy Post ID** and **Copy Media key** copy the complete value even if
-the preview is truncated.
-Grid thumbnails are 1:1 visual crops, centered on a known face when available.
-A keyboard-focused photo has a wider two-tone inset frame separate from the
-selection border; its tile and controls keep the same size.
-The Photo Loupe header shows the album name without a hover tooltip. **View
-album** closes the viewer and opens the first page of that album in Photos,
-clearing other filters and the selection. For an unassigned photo, the heading
-is **Photo preview** and the button is disabled. The dialog's recessed image
-area sits beside a scrollable metadata panel with
-independent Copy commands. The thumbnail and full preview share the same
-centered frame when only raster rounding differs. A newly downloaded preview
-fades in over the thumbnail; a cached preview appears immediately.
-Left/Right and the viewer's Previous/Next buttons slide
-the photo and details in the direction of travel without resizing the dialog.
-They continue across page boundaries and stop at the ends
-of the filtered results. If a resize changes the page size mid-turn, the
-viewer keeps the requested photo's position in the filtered results. Closing
-or replacing the viewer or changing filters cancels the pending turn.
-Escape or a backdrop click returns to the original tile, or to the Photos
-pane if that tile is no longer visible.
-Neither view changes the source file. Standard desktop windows size each page
-to complete rows that fit the visible gallery without scrolling; narrow or
-short windows wrap the filter controls cleanly and scroll results inside the
-pane. The Kit pager offers page buttons and ellipsis menus when space allows.
-Compact layouts keep previous/next controls and the page field for direct
-navigation. Selection commands switch to labeled icons with tooltips when
-there is not enough room for text. In the viewer, **Set as
-cover** saves the selection in the library and requests an update to its exact
-Google Photos destination. In **Albums** → **Library** → **Cover**, selecting
-a photo saves the choice without starting that update.
+See [the Studio photo wall](studio-photo-wall.md) for browsing, keyboard
+controls, selection and the viewer. The wall scrolls continuously. Note search
+reads a batch at a time; refreshing the same query keeps settled results
+visible while the new read completes. The viewer shows the full frame and
+offers **Copy PID**, **Copy Post ID** and **Copy Media key**. Left and Right
+step through the filtered results. Escape returns focus to the original tile,
+or to Photos if it is no longer loaded. **Set as cover** requests an update to
+the saved Google Photos destination; choosing a candidate in **Albums → Cover**
+only saves the choice.
 
-**Unarchive** and **Restore** act on eligible selections across pages. Their
-counts include eligible photos on other pages. Use **Open trash** in Activity
-to open the Photos workspace filtered to trashed entries for recovery.
-
-**Archive** and **Trash** act immediately on selected uploads on the current
-page. They change the Google Photos library item, not just its album. Hidden
-selections are retained but excluded. Studio checks tracked owners and saved
-destinations in the background and rechecks them under the maintenance locks.
-Two selected entries for the same remote photo produce one remote operation.
-An unselected or hidden alias, a conflicting saved destination, or a changed
-binding blocks the affected action. Studio cannot detect albums added outside
-the app. Actions return focus to Photos at dispatch, disable repeat submission,
-and keep skipped or failed entries selected. The receipt reports the outcome.
+**Archive**, **Trash**, **Unarchive** and **Restore** include eligible selected
+items outside the current view. Archive and Trash affect the library item,
+not just its album. If eligible items are offscreen, Studio shows their count
+before submitting any action. Cancel is focused by default; Escape cancels.
+Studio rechecks tracked owners and saved destinations before applying the
+action; it cannot detect every change made outside the app. **Open trash** in
+Activity opens the trashed entries for recovery.
 
 #### Albums
 

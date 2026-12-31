@@ -101,7 +101,7 @@ fn photos_refresh_summary(
         })
         .ok_or("render Photos")?;
     let tree: serde_json::Value = serde_json::from_str(&tree)?;
-    let id = format!("{:?}", gpui::ElementId::from("photos-page-summary"));
+    let id = format!("{:?}", gpui::ElementId::from("photos-summary"));
     let nodes = tree["nodes"]
         .as_object()
         .ok_or("find the accessibility node map")?;
@@ -160,22 +160,22 @@ fn studio_refresh_keeps_settled_empty_and_populated_photos_visible(cx: &mut Test
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
         let settled = note_search_status(cx).expect("render the settled empty Photos view");
-        assert_eq!(settled.0, ["No photos yet", "0 photos · Page 1 of 1"]);
+        assert_eq!(settled.0, ["No photos yet", "Total photos: 0"]);
         let gallery = cx.debug_bounds("photos-gallery").unwrap();
-        let footer = cx.debug_bounds("photos-pagination").unwrap();
+        let footer = cx.debug_bounds("photos-footer").unwrap();
         check_photos_refresh_interval(&pane, cx, &clock, &refresh_key, |cx, pending| {
             let labels = note_search_status(cx).expect("keep the settled empty Photos view");
             assert_eq!(labels.0[0], "No photos yet");
             assert_eq!(
                 labels.0[1],
                 if pending {
-                    "0 photos · Page 1 of 1 · Loading photos…"
+                    "Total photos: 0 · Loading photos…"
                 } else {
-                    "0 photos · Page 1 of 1"
+                    "Total photos: 0"
                 }
             );
             assert_eq!(cx.debug_bounds("photos-gallery"), Some(gallery));
-            assert_eq!(cx.debug_bounds("photos-pagination"), Some(footer));
+            assert_eq!(cx.debug_bounds("photos-footer"), Some(footer));
         });
     }
 
@@ -194,12 +194,12 @@ fn studio_refresh_keeps_settled_empty_and_populated_photos_visible(cx: &mut Test
                 .expect("the previous empty page remains until the new DB read settles");
             assert_eq!(
                 labels.0,
-                ["No photos yet", "0 photos · Page 1 of 1 · Loading photos…"]
+                ["No photos yet", "Total photos: 0 · Loading photos…"]
             );
         } else {
             assert_eq!(
                 photos_refresh_summary(cx).expect("retain the rendered page summary"),
-                "1 photo · Page 1 of 1"
+                "Total photos: 1"
             );
             assert!(cx.debug_bounds("photos-media-0").is_some());
         }
@@ -211,21 +211,21 @@ fn studio_refresh_keeps_settled_empty_and_populated_photos_visible(cx: &mut Test
         cx.run_until_parked();
         assert_eq!(
             photos_refresh_summary(cx).expect("retain the rendered page summary"),
-            "1 photo · Page 1 of 1"
+            "Total photos: 1"
         );
         let media = cx.debug_bounds("photos-media-0").unwrap();
-        let footer = cx.debug_bounds("photos-pagination").unwrap();
+        let footer = cx.debug_bounds("photos-footer").unwrap();
         check_photos_refresh_interval(&pane, cx, &clock, &refresh_key, |cx, pending| {
             assert_eq!(
                 photos_refresh_summary(cx).expect("retain the rendered page summary"),
                 if pending {
-                    "1 photo · Page 1 of 1 · Loading photos…"
+                    "Total photos: 1 · Loading photos…"
                 } else {
-                    "1 photo · Page 1 of 1"
+                    "Total photos: 1"
                 }
             );
             assert_eq!(cx.debug_bounds("photos-media-0"), Some(media));
-            assert_eq!(cx.debug_bounds("photos-pagination"), Some(footer));
+            assert_eq!(cx.debug_bounds("photos-footer"), Some(footer));
             pane.read_with(cx, |pane, _| {
                 assert_eq!(pane.page_items().first().map(photo_key), Some(key.clone()));
                 assert!(pane.selection.selected.contains_key(&key));
