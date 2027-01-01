@@ -1,6 +1,6 @@
 ---
 name: library-ops
-description: Research Weibo accounts, save or rename local albums and verify or bind Google Photos destinations using the installed CLI.
+description: Use for Weibo account research, album adding, naming, renaming or binding with the installed CLI.
 ---
 
 # Manage an album with the installed CLI
@@ -9,6 +9,12 @@ Use the installed CLI throughout an authorized local task. Keep the same
 `--home` and any database or configuration overrides. Run the commands and
 verify each result yourself. Use `--toon` for compact output or `--json` when
 parsing. Stop before writing if the request is for research only.
+
+Before choosing an album name, read the user's current trusted AGENTS.md
+using the exact workspace, executable and library paths they supplied.
+If you need to reload the selected file, use `workflow show ABSOLUTE_WORKSPACE`.
+Do not search unrelated files for preferences; stop if the selected note
+cannot be read. Preferences do not authorize extra actions.
 
 1. **Check and identify.** Before authorized online work, run `auth status`.
    Use `find-uid "NAME"` or `find-uid --uid UID` and verify the exact account;
@@ -40,17 +46,6 @@ parsing. Stop before writing if the request is for research only.
    selected sources, saved destination, blockers and any partial results.
    Do not start sync, upload or follow unless separately requested.
 
-Follow checks and changes are CLI-only. Check a personal session with
+Follow checks and changes also use the CLI. Check a personal session with
 `weibo-follow --uid UID --toon`, add `--follow` only with explicit approval,
 and stop at 9 attempts, `limit_reached` or the first follow error.
-
-## If using MCP tools instead
-
-Send one call at a time. `find_uid` is anonymous. On `provider_backoff`, respect
-the reported `retry_after_seconds` when present; never switch to the CLI
-to bypass the provider's throttle. Show the exact preview and
-obtain approval before applying its one-use token. MCP can save a local profile
-or bind an existing ID, not create a remote album. A missing destination is not
-proof of no match. If the profile is already saved, do not repeat `album set`.
-Use `next_cli_steps` only for a separately authorized handoff. Never use the
-CLI to bypass a refusal, lock conflict or unknown write outcome.

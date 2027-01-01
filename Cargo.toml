@@ -72,8 +72,6 @@ prost = "0.14"
 rand = "0.10"
 regex = "1"
 reqwest = { version = "0.13", default-features = false }
-rmcp = { version = "3.17.1", default-features = false, features = ["server", "transport-io"] }
-schemars = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 # Studio must keep Kit SVGs when run outside the account that built it.
 rust-embed = { version = "8.14", features = ["debug-embed"] }

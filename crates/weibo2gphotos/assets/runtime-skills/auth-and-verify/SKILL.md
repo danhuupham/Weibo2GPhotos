@@ -14,7 +14,7 @@ On Windows, ask the operator to open Studio → Settings → Accounts to connect
 Google Photos or sign in to Weibo. On Linux, the operator configures their
 authorized credentials through the application's protected credential files.
 Never request cookie contents, tokens, or credential files in a conversation,
-tool argument or MCP client configuration. Do not clear or replace credentials
+tool argument or agent instructions. Do not clear or replace credentials
 to diagnose a read failure.
 
 When a live check is specifically needed, select the intended provider and

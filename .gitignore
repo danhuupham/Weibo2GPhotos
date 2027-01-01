@@ -21,3 +21,6 @@ studio-dashboard-cache.json
 personal-workflow.md
 .personal-workflow.md.lock
 .personal-workflow.md.*.tmp
+
+# Private agent workspace instructions.
+**/agent/AGENTS.md

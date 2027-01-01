@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from threading import Timer
 import tomllib
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -44,8 +43,6 @@ def stage(root, binaries, folder, kind, commit, version):
         raise ValueError("invalid release commit/version")
     windows = kind.startswith("windows")
     files = [(root / name, Path(name), False) for name in ("LICENSE", "CHANGELOG.md", "config.example.toml")]
-    sdk_notice = Path("licenses/runtime/rmcp/LICENSE.txt")
-    files.append((root / sdk_notice, sdk_notice, False))
     entries = ["weibo2gphotos.exe" if windows else "weibo2gphotos"]
     if kind == "windows-legacy":
         entries.append("weibo2gphotos-studio.exe")
@@ -175,56 +172,71 @@ def smoke_inference(run, home, model, kind):
     return bool(devices) or auto_backend == "webgpu"
 
 
-def smoke_mcp(command, home, env, version, *, timeout=30):
-    """Verify the relocated host as a real, offline, newline-delimited stdio server."""
-    library = Path(home) / "uninitialized-mcp-library"
-    protocol = "2025-11-25"
-    with subprocess.Popen([*command, "--home", str(library), "mcp"], cwd=home, env=env,
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          encoding="utf-8") as child:
-        # Windows pipes cannot be polled with selectors. Bound the entire session,
-        # including a host which never replies or never exits when stdin closes.
-        deadline = Timer(timeout, child.kill)
-        deadline.start()
+def smoke_workflow(run, home):
+    """Exercise the packaged CLI without opening a library or sharing private data."""
+    home = Path(home).resolve()
+    initial = set(home.iterdir())
+    library = home / "workflow fixture"
+    workspace = home / "agent instructions"
+    default = library / "agent"
+    marker = "W2G_PRIVATE_WORKFLOW_SMOKE_MARKER"
+    latest = f"# Synthetic private workflow\n{marker} explicit workspace\n"
+    default_latest = f"# Synthetic private workflow\n{marker} default workspace\n"
 
-        def send(message):
-            child.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
-            child.stdin.flush()
+    def request(command, directory=None):
+        args = ["--home", str(library), "workflow", command]
+        if directory is not None:
+            args.append(str(directory))
+        return run(*args, "--json")
 
-        def request(seq, method, params):
-            send({"id": seq, "method": method, "params": params})
-            line = child.stdout.readline(262144)
-            if not line.endswith("\n"):
-                raise ValueError(f"packaged MCP did not complete the {method} response")
-            reply = json.loads(line)
-            if (not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0" or reply.get("id") != seq
-                    or "error" in reply or not isinstance(reply.get("result"), dict)):
-                raise ValueError(f"packaged MCP returned an invalid response to {method}")
-            return reply["result"]
+    def response(result):
+        if result.returncode:
+            raise ValueError("packaged workflow command failed")
+        return json.loads(result.stdout)
 
-        try:
-            hello = request(1, "initialize", {"protocolVersion": protocol, "capabilities": {},
-                                              "clientInfo": {"name": "package-smoke", "version": "1"}})
-            info = hello.get("serverInfo", {})
-            if hello.get("protocolVersion") != protocol or info.get("name") != "weibo2gphotos" or info.get("version") != version:
-                raise ValueError("packaged MCP negotiated the wrong server, version or protocol")
-            send({"method": "notifications/initialized"})
-            listed = request(2, "tools/list", {})
-            if sorted(item["name"] for item in listed["tools"]) != [
-                    "library_status", "list_albums", "preview_album_change", "read_skill", "sync_plan"]:
-                raise ValueError("packaged MCP did not advertise the offline tool set")
-            result = request(3, "tools/call", {"name": "library_status", "arguments": {}})
-            if result.get("isError") or result.get("structuredContent", {}).get("initialized") is not False:
-                raise ValueError("packaged MCP did not report an uninitialized library")
-            child.stdin.close()
-            if child.stdout.read(1) or child.wait() != 0 or library.exists():
-                raise ValueError("packaged MCP did not exit cleanly or changed the synthetic library")
-        finally:
-            deadline.cancel()
-            if child.poll() is None:
-                child.kill()
-            child.wait()
-            deadline.join()
+    def setup(directory, selected, created):
+        result = request("setup", directory)
+        if (response(result) != {"ok": True, "created": created, "directory": str(selected),
+                                 "instructions": str(selected / "AGENTS.md")}
+                or marker in result.stderr):
+            raise ValueError("packaged workflow returned an invalid setup receipt")
+
+    def current(directory, selected, expected):
+        result = request("show", directory)
+        if (response(result) != {"ok": True, "markdown": expected}
+                or (selected / "AGENTS.md").read_bytes() != expected.encode("utf-8")):
+            raise ValueError("packaged workflow did not return the latest unchanged instructions")
+
+    if request("show", workspace).returncode == 0 or workspace.exists() or library.exists():
+        raise ValueError("packaged workflow read created a workspace or library")
+    setup(workspace, workspace, True)
+    note = workspace / "AGENTS.md"
+    starter = note.read_text(encoding="utf-8")
+    if "workflow show" not in starter or "skills show library-ops" not in starter:
+        raise ValueError("packaged workflow did not install the operational instructions")
+    current(workspace, workspace, starter)
+    note.write_text(latest, encoding="utf-8", newline="\n")
+    setup(workspace, workspace, False)
+    current(workspace, workspace, latest)
+    if library.exists() or list(workspace.iterdir()) != [note]:
+        raise ValueError("packaged workflow touched the library or wrote unexpected files")
+
+    setup(None, default, True)
+    default_note = default / "AGENTS.md"
+    default_text = default_note.read_text(encoding="utf-8")
+    current(None, default, default_text)
+    if marker in default_text:
+        raise ValueError("packaged workflow copied a private note to another workspace")
+    default_note.write_text(default_latest, encoding="utf-8", newline="\n")
+    setup(None, default, False)
+    current(None, default, default_latest)
+    current(workspace, workspace, latest)
+    guide = run("--home", str(library), "skills", "guide")
+    if guide.returncode or marker in guide.stdout or marker in guide.stderr:
+        raise ValueError("packaged public guide leaked private instructions")
+    if (set(home.iterdir()) != initial | {library, workspace} or list(library.iterdir()) != [default]
+            or list(default.iterdir()) != [default_note] or list(workspace.iterdir()) != [note]):
+        raise ValueError("packaged workflow initialized library state or wrote unexpected files")
 
 
 def smoke(extracted, kind, version, model=None):
@@ -251,14 +263,16 @@ def smoke(extracted, kind, version, model=None):
         result = run("--version")
         if result.returncode != 0 or result.stdout.strip().split()[-1:] != [version]:
             raise ValueError("extracted CLI version disagrees with package version")
-        for args in (("--help",), ("watch", "--help"), ("app", "--help"), ("mcp", "--help"), ("skills", "guide")):
+        for args in (("--help",), ("watch", "--help"), ("app", "--help"), ("workflow", "--help")):
             if run(*args).returncode != 0:
                 raise ValueError(f"extracted CLI failed: {args}")
+        if run("mcp", "--help").returncode == 0:
+            raise ValueError("extracted CLI still exposes the removed MCP command")
+        smoke_workflow(run, home)
+        print("Packaged CLI: offline agent workspace setup and latest-note read passed.")
         physical = (smoke_inference(run, home, model, kind)
                     if model is not None and kind != "windows-legacy" else False)
         if kind == "windows":
-            smoke_mcp([binary], home, env, version)
-            print("Finalized single Windows EXE: offline MCP initialize/list/read/EOF passed.")
             # Verify actual text in the smoke-tested EXE without relying on any
             # relative notice paths or a developer checkout at runtime.
             result = run("--licenses")

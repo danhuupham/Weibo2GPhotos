@@ -16,7 +16,7 @@ Choose one flag per command.
 
 For local agents with terminal access, use the [installed CLI](../../../docs/agent-integration.md)
 from lookup to verification. Use the same executable and app home throughout;
-MCP is optional. The Cargo examples below are for source checkouts. An album in
+The Cargo examples below are for source checkouts. An album in
 `state.sqlite3` records the selected
 Weibo accounts and a separate Google Photos album ID. A source UID can belong to
 only one configured album. Global settings live in `config.toml` (see
@@ -25,7 +25,7 @@ only one configured album. Global settings live in `config.toml` (see
 ## Albums: titles and source accounts
 
 Use the title and accounts the user selected, including preferences from their
-own agent instructions or a private note they explicitly point to. Do not
+own trusted workspace AGENTS.md. Read its current note before choosing a name. Do not
 open unrelated files for rules or put cookies and credentials in instructions.
 Do not infer a personal name, change the title's spelling or language, or
 add related accounts without a request. Find and verify UIDs, save the local

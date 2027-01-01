@@ -76,9 +76,6 @@ impl SectionExt for Section {
             Self::Library(ConfigGroup::Search) => {
                 "search_trash search rules Trash rules cleanup thùng rác collections keywords include_albums exclude_albums search_allow_all_albums archive_allow_all_albums từ khóa bộ sưu tập loại trừ"
             }
-            Self::Assistant => {
-                "Markdown .md personal-workflow.md workflow show mcp --share-workflow"
-            }
             Self::Storage => {
                 "Storage local files paths database SQLite diagnostics photo history \
                  Advanced configuration file config.toml \
@@ -147,13 +144,6 @@ impl SectionExt for Section {
                 "Worker limits",
                 "Face screening device",
                 "Check the feed for new posts",
-            ],
-            Self::Assistant => &[
-                "Personal workflow",
-                "Import Markdown…",
-                "AI instructions",
-                "Personal note",
-                "Share workflow",
             ],
             Self::Storage => &[
                 "Library database",
