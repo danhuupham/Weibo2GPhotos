@@ -116,6 +116,43 @@ class OrtCacheRecovery(unittest.TestCase):
         self.run_recovery(True)
         self.assertFalse(directory.exists())
 
+    def test_check_mode_detects_stale_records_without_repairs(self):
+        cpu, gpu = self.library_path("cpu"), self.library_path("webgpu")
+        cpu.mkdir(parents=True)
+        gpu.mkdir(parents=True)
+        (cpu / "libonnxruntime.a").write_bytes(b"fixture")
+        (gpu / "libonnxruntime.a").write_bytes(b"incomplete")
+        self.output("debug/build/ort-sys-old/output", cpu)
+        self.output("release/build/ort-sys/new/run/stdout", gpu, webgpu=True)
+        before = {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        result = subprocess.run(["bash", str(SCRIPT), "--check"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no files changed", result.stdout)
+        after = {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        self.assertEqual(before, after)
+        self.assertFalse(self.calls.exists())
+        (gpu / "libwebgpu_dawn.so").write_bytes(b"fixture")
+        result = subprocess.run(["bash", str(SCRIPT), "--check"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.calls.exists())
+
+    def test_check_mode_rejects_linked_or_oversized_build_log(self):
+        outside = self.root / "outside"
+        outside.write_bytes(b"untouched")
+        record = self.target / "debug/build/ort-sys/abc/run/stdout"
+        record.parent.mkdir(parents=True)
+        record.symlink_to(outside)
+        result = subprocess.run(["bash", str(SCRIPT), "--check"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not inspected", result.stderr)
+        self.assertEqual(outside.read_bytes(), b"untouched")
+        record.unlink()
+        record.write_bytes(b"x" * (1024 * 1024 + 1))
+        result = subprocess.run(["bash", str(SCRIPT), "--check"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(record.stat().st_size, 1024 * 1024 + 1)
+        self.assertFalse(self.calls.exists())
+
     def test_symlink_escape_is_rejected(self):
         outside = self.root / "outside"
         outside.mkdir()

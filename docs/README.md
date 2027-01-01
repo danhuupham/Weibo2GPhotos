@@ -139,3 +139,7 @@ the source of truth rather than duplicating settings, commands or API
 contracts in multiple places. Put safety warnings before the actions
 they affect. Run `cargo check-docs` to check local Markdown links, anchors
 and explicit source paths; check fixture privacy with `cargo gate --docs-only`.
+
+Add an agent rule only to prevent a concrete, non-obvious, recurring mistake.
+Keep task-specific advice in its existing skill; do not duplicate maps or
+vendored guides, or add unrelated rules during feature work.
