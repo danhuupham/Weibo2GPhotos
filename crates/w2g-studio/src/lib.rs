@@ -6,6 +6,7 @@
 pub(crate) mod activity_sheet;
 #[cfg(feature = "studio-demo")]
 pub mod demo;
+mod icons;
 pub(crate) mod launcher;
 #[cfg(feature = "studio-demo")]
 pub(crate) mod native_typography;

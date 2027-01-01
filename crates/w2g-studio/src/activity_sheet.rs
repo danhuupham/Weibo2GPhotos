@@ -12,7 +12,7 @@ use w2g_studio_core::{
     diagnostics::{DIAGNOSTICS_DISCLOSURE, copy_diagnostics_button, diagnostics_clipboard},
     input::content_viewport,
     locale::tr,
-    motion::{self, HoverIconExt as _},
+    motion::{self, HoverIcon, HoverIconExt as _},
     route::{SettingsSection as Section, StudioRoute, Workspace},
     theme,
 };
@@ -22,12 +22,8 @@ use crate::root::{ReturnFocus, StudioRoot};
 
 /// The full Lucide catalog is not part of Kit's default asset bundle.
 pub(crate) fn activity_icon() -> Icon {
-    use gpui::AssetSource as _;
-    gpui_kit_assets::icon_assets!(ActivityAsset, [Activity]);
-    match ActivityAsset.load(&gpui_kit_assets::IconName::Activity.path()) {
-        Ok(Some(svg)) => Icon::empty().data(&svg),
-        _ => Icon::new(IconName::Bell),
-    }
+    crate::icons::embedded_icon(gpui_kit_assets::IconName::Activity)
+        .unwrap_or_else(|| Icon::new(IconName::Bell))
 }
 
 // The overlay is a retained view. Observe the Studio owner because dashboard
@@ -167,22 +163,23 @@ impl StudioRoot {
             let links = [
                 (
                     "History",
-                    IconName::FileText,
+                    Some(HoverIcon::from(IconName::FileText)),
                     StudioRoute::Workspace(Workspace::History),
                 ),
                 (
                     "Failed photos",
-                    IconName::CircleAlert,
+                    Some(HoverIcon::from(IconName::CircleAlert)),
                     StudioRoute::PhotosStatus("failed".into()),
                 ),
                 (
                     "Open trash",
-                    IconName::Delete,
+                    crate::icons::embedded_icon(gpui_kit_assets::IconName::Trash)
+                        .map(|icon| HoverIcon::tilt(icon, -8.)),
                     StudioRoute::PhotosStatus("trashed".into()),
                 ),
                 (
                     Section::Connections.label_key(),
-                    IconName::Network,
+                    Some(HoverIcon::from(IconName::Network)),
                     StudioRoute::Settings(Section::Connections),
                 ),
             ]
@@ -225,7 +222,7 @@ impl StudioRoot {
 
     pub(crate) fn activity_route_button(
         key: &'static str,
-        icon: IconName,
+        icon: Option<HoverIcon>,
         route: StudioRoute,
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
@@ -238,7 +235,10 @@ impl StudioRoot {
                 root.close_activity(window, cx);
                 root.navigate_from(route.clone(), previous, window, cx);
             }))
-            .hover_icon(icon)
+            .map(|button| match icon {
+                Some(icon) => button.hover_icon(icon),
+                None => button.into_any_element(),
+            })
     }
 
     fn activity_diagnostics(&self, cx: &Context<'_, Self>) -> Div {

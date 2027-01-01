@@ -3,7 +3,7 @@ use super::{note, title};
 use crate::search::SectionExt;
 use crate::{Section, SettingsPane};
 use gpui::{Context, Div, PathPromptOptions, Window, prelude::*};
-use gpui_component::{Disableable, button::Button, h_flex, v_flex};
+use gpui_component::{Disableable, IconName, button::Button, h_flex, v_flex};
 use std::path::PathBuf;
 use w2g_desktop::updates::{CURRENT_VERSION, Package, UpdateCheck, UpdateError};
 use w2g_studio_core::{
@@ -161,6 +161,7 @@ impl SettingsPane {
                             Button::new("studio-update-check")
                                 .debug_selector(|| "studio-update-check".into())
                                 .label(tr("Check for updates"))
+                                .icon(IconName::Search)
                                 .disabled(disabled)
                                 .on_click(
                                     cx.listener(|pane, _, window, cx| {
@@ -177,6 +178,7 @@ impl SettingsPane {
                             Button::new("studio-update-download")
                                 .debug_selector(|| "studio-update-download".into())
                                 .label(tr("Download update"))
+                                .icon(IconName::ArrowDown)
                                 .disabled(disabled)
                                 .on_click(cx.listener(|pane, _, window, cx| {
                                     pane.pick_update_folder(window, cx)
@@ -187,6 +189,7 @@ impl SettingsPane {
                         row.child(
                             Button::new("studio-update-reveal")
                                 .label(tr("Show downloaded package"))
+                                .icon(IconName::FolderOpen)
                                 .disabled(disabled)
                                 .on_click(cx.listener(|pane, _, window, cx| {
                                     if pane.update_controls_active(window, cx)

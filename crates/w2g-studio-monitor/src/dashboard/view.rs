@@ -234,6 +234,7 @@ impl Render for DashboardPane {
                         div().flex().child(
                             Button::new("retry-dashboard")
                                 .label(tr("Retry"))
+                                .icon(IconName::RefreshCw)
                                 .debug_selector(|| "dashboard-retry-overview".to_owned())
                                 .on_click(move |_, _, cx| {
                                     entity.update(cx, Self::reload);

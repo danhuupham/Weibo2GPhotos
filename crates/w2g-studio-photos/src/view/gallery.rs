@@ -218,6 +218,7 @@ impl PhotosPane {
                             row().child(
                                 Button::new("photos-retry-load")
                                     .label(tr("Retry loading"))
+                                    .icon(IconName::RefreshCw)
                                     .disabled(self.loading)
                                     .when(!self.loading, |el| {
                                         el.on_click(cx.listener(|this, _, window, cx| {

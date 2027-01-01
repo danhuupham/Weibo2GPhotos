@@ -357,7 +357,7 @@ impl StudioRoot {
                                                     .debug_selector(|| "studio-exit-gallery-fullscreen".into())
                                                     .disabled(waiting)
                                                     .when(!compact, |button| button.label(label))
-                                                    .icon(IconName::WindowRestore)
+                                                    .icon(IconName::Minimize)
                                                     .on_click(cx.listener(move |root, _, window, cx| {
                                                         if !waiting && root.workspace_epoch == epoch && root.page != Workspace::Photos
                                                             && window.is_fullscreen() && !modal_open(window, cx)

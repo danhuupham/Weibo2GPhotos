@@ -3,7 +3,7 @@ use super::{UpdateError, UpdateState, tr};
 use crate::SettingsPane;
 use gpui::{Context, Window, prelude::*};
 use gpui_component::{
-    Disableable as _, WindowExt as _,
+    Disableable as _, IconName, WindowExt as _,
     button::{Button, ButtonVariants as _},
 };
 use std::sync::Arc;
@@ -146,6 +146,7 @@ impl SettingsPane {
             .debug_selector(|| "studio-update-restart".into())
             .primary()
             .label(tr("Update & restart"))
+            .icon(IconName::RefreshCw)
             .disabled(disabled || self.restart_blocker().is_some())
             .on_click(cx.listener(|pane, _, window, cx| pane.start_one_click(window, cx)))
     }
