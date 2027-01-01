@@ -351,6 +351,7 @@ impl Notices {
                     .iter()
                     .find(|notice| {
                         notice.source.workspace() == Some(Workspace::Settings)
+                            && matches!(notice.level, NoticeLevel::Success)
                             && notice.mounted.is_some()
                     })
                     .map(|notice| notice.source)
@@ -359,9 +360,8 @@ impl Notices {
         self.workspace = workspace;
         self.suspended = suspended;
         self.reconcile(window, cx);
-        // Departing Settings consumes the displayed receipt, not undelivered
-        // queued or redacted completions. Capture it before reconcile unmounts
-        // the projection, so those completions still show on return.
+        // Consume only the displayed success on departure. Warnings, errors
+        // and undisplayed receipts must still be available on return.
         if let Some(source) = departed_receipt {
             self.active.retain(|notice| notice.source != source);
         }
@@ -1092,6 +1092,42 @@ mod ui_tests {
             notices.project(Workspace::Settings, false, window, cx);
         });
         assert!(!draw_receipts(cx).contains("Queued synthetic result"));
+    }
+
+    #[gpui::test]
+    fn settings_problems_survive_navigation_until_dismissed(cx: &mut TestAppContext) {
+        let (notices, cx) = mount(cx).expect("mount real Kit receipts");
+        for (level, text) in [
+            (NoticeLevel::Warning, "Synthetic settings warning"),
+            (NoticeLevel::Error, "Synthetic settings error"),
+        ] {
+            update_notices(&notices, cx, |notices, window, cx| {
+                notices.project(Workspace::Settings, false, window, cx);
+                notices.update(
+                    &NoticeEvent::Show(NoticeSource::Diagnostics, level, text.into()),
+                    window,
+                    cx,
+                );
+            });
+            assert!(advance_receipts(cx, 450).contains(text));
+            update_notices(&notices, cx, |notices, window, cx| {
+                notices.project(Workspace::Dashboard, false, window, cx);
+            });
+            assert!(!advance_receipts(cx, 450).contains(text));
+            update_notices(&notices, cx, |notices, window, cx| {
+                notices.project(Workspace::Settings, false, window, cx);
+            });
+            assert!(
+                advance_receipts(cx, 450).contains(text),
+                "{text} must remount"
+            );
+            let dismiss = cx
+                .debug_bounds("dismiss-studio-notice-diagnostics")
+                .unwrap();
+            cx.simulate_click(dismiss.center(), Modifiers::none());
+            assert!(!advance_receipts(cx, 450).contains(text));
+            notices.read_with(cx, |notices, _| assert!(notices.active.is_empty()));
+        }
     }
 
     #[gpui::test]
