@@ -38,6 +38,8 @@ struct AlbumListJson<'a> {
     db_path: String,
     total: usize,
     count: usize,
+    offset: usize,
+    next_offset: Option<usize>,
     albums: &'a [AlbumEntry],
 }
 
@@ -259,11 +261,12 @@ pub(crate) fn cmd_album_list(
     format: Option<OutputFormat>,
     filter: Option<&str>,
     limit: Option<usize>,
+    offset: usize,
     out: &mut dyn Write,
 ) -> Result<i32, AppError> {
     let needle = filter.map(vietnamese_fold);
     let albums = load_configured_albums_for_settings(db_path)?;
-    let mut albums: Vec<AlbumEntry> = albums
+    let albums: Vec<AlbumEntry> = albums
         .into_iter()
         .filter(|album| {
             needle.as_deref().is_none_or(|f| {
@@ -275,16 +278,23 @@ pub(crate) fn cmd_album_list(
         })
         .collect();
     let total = albums.len();
-    if let Some(n) = limit {
-        albums.truncate(n);
-    }
+    // Filtering preserves the database's stable sort (Vietnamese sort key,
+    // then original album_num order). Page only after computing the matched total.
+    let start = offset.min(total);
+    let count = limit.unwrap_or(total - start).min(total - start);
+    let end = start + count;
+    let albums = &albums[start..end];
+    // A zero-size request is a count-only query, not a continuation.
+    let next_offset = (count > 0 && end < total).then_some(end);
     if let Some(format) = format {
         let payload = AlbumListJson {
             ok: true,
             db_path: db_path.display().to_string(),
             total,
-            count: albums.len(),
-            albums: &albums,
+            count,
+            offset,
+            next_offset,
+            albums,
         };
         format.write(out, &payload)?;
     } else if total == 0 {
@@ -299,17 +309,16 @@ pub(crate) fn cmd_album_list(
             writeln!(
                 out,
                 "#{:>3}  {}{han_str}  uids=[{}]",
-                idx + 1,
+                start + idx + 1,
                 album.name,
                 album.uids.join(", ")
             )?;
         }
-        if albums.len() < total {
-            writeln!(
-                out,
-                "Showing {} of {total} albums; use --filter or increase --limit.",
-                albums.len()
-            )?;
+        if count < total {
+            writeln!(out, "Showing {count} of {total} albums (offset {offset}).")?;
+        }
+        if let Some(next) = next_offset {
+            writeln!(out, "Next page: --offset {next}")?;
         }
     }
     Ok(0)

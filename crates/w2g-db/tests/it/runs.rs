@@ -643,7 +643,7 @@ fn reset_accounts_validates_upfront_and_commits_in_one_transaction() {
             false,
         )
         .unwrap_err();
-    assert!(matches!(err, DbError::NotFound(msg) if msg.contains("missing")));
+    assert!(matches!(err, DbError::RecordNotFound(msg) if msg.contains("missing")));
     assert!(db.discovery.summarize_account("u1").unwrap().is_some());
     assert!(db.discovery.summarize_account("u2").unwrap().is_some());
 

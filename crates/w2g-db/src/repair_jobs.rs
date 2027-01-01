@@ -172,8 +172,9 @@ impl RepairJobsStore {
     pub fn enqueue(&self, album_name: &str, reason: &str) -> Result<AlbumRepairJob, DbError> {
         self.handle.with_write(|conn| {
             let now = now_utc_sql();
-            let album_num = album_num_for_name_tx(conn, album_name)?
-                .ok_or_else(|| DbError::NotFound(format!("album '{album_name}' not found")))?;
+            let album_num = album_num_for_name_tx(conn, album_name)?.ok_or_else(|| {
+                DbError::RecordNotFound(format!("album '{album_name}' not found"))
+            })?;
             conn.execute(
                 "INSERT INTO album_repair_jobs \
                  (album_num, album_name, reason, generation, handled_generation, state, \

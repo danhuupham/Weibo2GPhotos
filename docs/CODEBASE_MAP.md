@@ -73,6 +73,7 @@ when investigating behavior without Studio.
 | Task and design | Crates and entry points |
 | :--- | :--- |
 | **Check boundaries, versions, lints and CI**<br>[Architecture](design/architecture.md#rust-first-architecture) · [Version policy](design/architecture.md#technology-and-version-policy) · [Lint policy](design/architecture.md#strict-lint-governance) | `xtask` › [`xtask/main.rs`](../crates/xtask/src/main.rs) · [`check_docs.rs`](../crates/xtask/src/check_docs.rs)<br>Workspace › [`Cargo.toml`](../Cargo.toml) · [`clippy.toml`](../clippy.toml) · [`ci.yml`](../.github/workflows/ci.yml) |
+| **Change MCP tools or exported AI skills** · [Agent integration](agent-integration.md#install-or-read-the-public-skills) | `weibo2gphotos` › [tool contracts](../crates/weibo2gphotos/src/cli/mcp/tools.rs) · [MCP server](../crates/weibo2gphotos/src/cli/mcp.rs) · [skill export](../crates/weibo2gphotos/src/cli/agent_skills.rs) · [MCP client tests](../crates/weibo2gphotos/tests/standalone_mcp.rs) · [CLI skill tests](../crates/weibo2gphotos/tests/agent_skills_cli.rs) |
 | **Guard agent actions**<br>[Run safety](design/storage-and-run-safety.md#run-safety) | `w2g-guard-hook` › [`guard_hook.rs`](../crates/w2g-guard-hook/src/guard_hook.rs) · [`evaluate.rs`](../crates/w2g-guard-hook/src/guard_hook/evaluate.rs)<br>[`guard_command.ps1`](../.agents/hooks/guard_command.ps1) |
 
 Use each library crate's `lib.rs` as its public entry point (`xtask` is
@@ -98,7 +99,7 @@ offline check.
 [Upload slots](../crates/w2g-sync/src/scheduler/streaming_upload/slot_gate.rs)
 
 ```powershell
-cargo test -p w2g-sync --test it streaming_ready_pool::
+python -B .github/scripts/dev-check.py test w2g-sync streaming_ready_pool:: --test it
 ```
 
 ### Upload recovery
@@ -109,8 +110,8 @@ cargo test -p w2g-sync --test it streaming_ready_pool::
 [Batch persistence](../crates/w2g-sync/src/commit/batch/persist.rs)
 
 ```powershell
-cargo test -p w2g-sync --test it scheduler_rotation::tests::lost_commit_reply
-cargo test -p w2g-sync --test it batch_commit::
+python -B .github/scripts/dev-check.py test w2g-sync scheduler_rotation::tests::lost_commit_reply --test it
+python -B .github/scripts/dev-check.py test w2g-sync batch_commit:: --test it
 ```
 
 ### Album overrides
@@ -130,9 +131,9 @@ span the editor and persistence layers.
   [`face_filter.rs`](../crates/w2g-media/src/face_filter.rs)
 
 ```powershell
-cargo test -p w2g-core --test it config_and_sort::
-cargo test -p w2g-sync --test it album_screening::
-cargo test -p w2g-studio-albums --features gpui-studio --lib draft::
+python -B .github/scripts/dev-check.py test w2g-core config_and_sort:: --test it
+python -B .github/scripts/dev-check.py test w2g-sync album_screening:: --test it
+python -B .github/scripts/dev-check.py test w2g-studio-albums draft:: --lib --studio
 ```
 
 ### Shard repair
@@ -143,15 +144,17 @@ cargo test -p w2g-studio-albums --features gpui-studio --lib draft::
 [`repair_jobs.rs`](../crates/w2g-db/src/repair_jobs.rs)
 
 ```powershell
-cargo test -p w2g-sync --test it maintenance::tests::split_repair::album_repair
-cargo test -p w2g-sync --test it repair_fencing::
-cargo test -p w2g-db --test it repair_jobs
+python -B .github/scripts/dev-check.py test w2g-sync maintenance::tests::split_repair::album_repair --test it
+python -B .github/scripts/dev-check.py test w2g-sync repair_fencing:: --test it
+python -B .github/scripts/dev-check.py test w2g-db repair_jobs --test it
 ```
 
 ## Offline tests
 
-Run `cargo test --locked -p <crate>` or `cargo nextest run -p <crate>` from
-the repository root. Most integration tests live under `crates/<crate>/tests/`.
+Run the scoped helper from the repository root for filtered tests so a stale
+test name cannot silently pass. Run `cargo test --locked -p <crate>` or
+`cargo nextest run -p <crate>` for an entire headless package. Most integration tests live under
+`crates/<crate>/tests/`.
 For Studio, start with the matching cross-workspace test file in
 [`crates/w2g-studio/tests/ui/`](../crates/w2g-studio/tests/ui); e.g.,
 filter Dashboard tests with `python -B .github/scripts/dev-check.py studio dashboard::`.

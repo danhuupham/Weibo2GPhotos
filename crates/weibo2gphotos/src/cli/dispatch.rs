@@ -50,6 +50,8 @@ pub(crate) struct CliIo<'a> {
 struct JsonErrorEnvelope<'a> {
     ok: bool,
     error: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'static str>,
 }
 
 impl CliIo<'_> {
@@ -62,12 +64,17 @@ impl CliIo<'_> {
     }
 
     pub(crate) fn emit_failure(&mut self, msg: &str) {
+        self.emit_failure_with_code(msg, None);
+    }
+
+    fn emit_failure_with_code(&mut self, msg: &str, code: Option<&'static str>) {
         if let Some(format) = self.format {
             let _ = format.write(
                 self.out,
                 &JsonErrorEnvelope {
                     ok: false,
                     error: msg,
+                    code,
                 },
             );
         } else {
@@ -290,7 +297,12 @@ pub(super) fn dispatch_with_io(
     match res {
         Ok(code) => code,
         Err(app_err) => {
-            io.emit_error(&app_err.to_string());
+            let code = app_err.agent_code();
+            if io.format.is_some() {
+                io.emit_failure_with_code(&app_err.to_string(), code);
+            } else {
+                io.emit_error(&app_err.to_string());
+            }
             1
         }
     }

@@ -40,6 +40,32 @@ fn names(path: &Path) -> Vec<String> {
 }
 
 #[test]
+fn brief_guide_routes_tasks_without_reading_private_workflow() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path();
+    let home = cwd.join("unused-app-home");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("personal-workflow.md"), "Private fixture marker").unwrap();
+    let full = success(cli(cwd, &["guide"]));
+    let brief = success(cli(cwd, &["guide", "--brief"]));
+    let brief = std::str::from_utf8(&brief).unwrap();
+    assert!(brief.len() < full.len() / 4);
+    assert!(!brief.contains("Private fixture marker"));
+    for required in [
+        "--home",
+        "--toon",
+        "auth-and-verify",
+        "library-ops",
+        "sync-ops",
+        "workflow show",
+        "explicitly shares",
+    ] {
+        assert!(brief.contains(required), "missing guidance: {required}");
+    }
+    assert!(!home.join("state.sqlite3").exists());
+}
+
+#[test]
 fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path();
@@ -115,6 +141,8 @@ fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
             for step in [
                 "find-uid",
                 "album list",
+                "next_offset",
+                "--offset",
                 "album set --create-only",
                 "album bind",
                 "--create --apply",

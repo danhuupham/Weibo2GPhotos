@@ -28,6 +28,9 @@ class DevCheckTests(unittest.TestCase):
             (["test", "w2g-sync", "retry", "--test", "it"],
              ["cargo", "test", "--locked", "-p", "w2g-sync", "--color", "never",
               "--test", "it", "--", "retry", "--format", "pretty", "--color", "never"]),
+            (["test", "w2g-studio-albums", "draft::", "--lib", "--studio"],
+             ["cargo", "test", "--locked", "-p", "w2g-studio-albums", "--color", "never",
+              "--features", "gpui-ui-test,studio-demo", "--lib", "--", "draft::", "--format", "pretty", "--color", "never"]),
             (["test", "xtask", "gate", "--bin", "xtask"],
              ["cargo", "test", "--locked", "-p", "xtask", "--color", "never",
               "--bin", "xtask", "--", "gate", "--format", "pretty", "--color", "never"]),
@@ -48,7 +51,8 @@ class DevCheckTests(unittest.TestCase):
         for argv in (["test", "w2g-db", "query"], ["studio", ""], ["studio"],
                      ["studio", "--all", "ui_tests::"], ["studio", "ui_tests::", "--all"],
                      ["studio", "--", "--ignored"], ["check", "w2g-db", "--studio"],
-                     ["test", "w2g-db", "query", "--lib", "--test", "it"]):
+                     ["test", "w2g-db", "query", "--lib", "--test", "it"],
+                     ["test", "w2g-db", "query", "--lib", "--studio"]):
             with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 dev.parse_args(argv)
 
@@ -78,6 +82,9 @@ class DevCheckTests(unittest.TestCase):
         self.assertEqual(self.run_stand_in(case, summary + summary, 0, "Scoped tests passed: 2\n"), 0)
         self.assertEqual(self.run_stand_in(case, summary, 101), 101)
         self.assertEqual(self.run_stand_in(["check", "w2g-db"], "", 0), 0)
+        studio = ["test", "w2g-studio-albums", "draft::", "--lib", "--studio"]
+        self.assertEqual(self.run_stand_in(studio, summary, 0), 0)
+        self.assertEqual(self.run_stand_in(studio, empty, 0), 1)
 
     def test_studio_filtered_allows_zero_in_other_studio_crates(self):
         summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 20 filtered out\n"

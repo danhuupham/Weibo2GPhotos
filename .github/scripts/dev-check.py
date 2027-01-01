@@ -18,7 +18,7 @@ STUDIO_PACKAGES = (
     "w2g-studio-monitor",
     "w2g-studio",
 )
-STUDIO_CHECK_PACKAGES = (*STUDIO_PACKAGES, "weibo2gphotos")
+STUDIO_FEATURE_PACKAGES = (*STUDIO_PACKAGES, "weibo2gphotos")
 # Six Studio crate --lib targets plus the cross-workspace w2g-studio --test ui binary.
 STUDIO_ALL_TARGET_COUNT = len(STUDIO_PACKAGES) + 1
 SUMMARY = re.compile(r"^test result: ok\. (\d+) passed;")
@@ -48,6 +48,7 @@ def parse_args(argv):
     test = commands.add_parser("test", help="execute a filtered test in exactly one target")
     test.add_argument("package", type=cargo_name)
     test.add_argument("filter", type=test_filter)
+    test.add_argument("--studio", action="store_true", help="use Studio CI features for this test target")
     target = test.add_mutually_exclusive_group(required=True)
     target.add_argument("--lib", action="store_true")
     target.add_argument("--bin", type=cargo_name, metavar="NAME")
@@ -57,7 +58,7 @@ def parse_args(argv):
     scope.add_argument("filter", nargs="?", type=test_filter)
     scope.add_argument("--all", action="store_true", help="execute the entire Studio library and UI integration test suite")
     args = parser.parse_args(argv)
-    if args.mode == "check" and args.studio and args.package not in STUDIO_CHECK_PACKAGES:
+    if args.mode != "studio" and args.studio and args.package not in STUDIO_FEATURE_PACKAGES:
         parser.error("--studio requires a w2g-studio* crate or weibo2gphotos")
     return args
 
@@ -71,7 +72,7 @@ def cargo_command(args):
     else:
         command += ["-p", args.package]
     command += ["--color", "never"]
-    if args.mode == "studio" or (args.mode == "check" and args.studio):
+    if args.mode == "studio" or args.studio:
         command += ["--features", STUDIO]
     if args.mode == "check":
         if args.tests:

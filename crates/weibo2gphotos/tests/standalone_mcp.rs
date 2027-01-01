@@ -392,6 +392,157 @@ fn invalid_personal_workflows_fail_before_stdio_without_echoing_private_data() {
 }
 
 #[test]
+fn album_pages_match_the_cli_across_the_mcp_limit() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            timeout(TIMEOUT, async {
+                let work = tempfile::tempdir().unwrap();
+                let home = work.path().join("library");
+                std::fs::create_dir(&home).unwrap();
+                let db = w2g_db::SyncDatabase::open(home.join("state.sqlite3")).unwrap();
+                // Insert out of sort order, plus two equivalent Vietnamese sort keys
+                // spanning the page boundary. The database uses stable album_num ties.
+                let create = |name: String, uid: u32| {
+                    db.albums
+                        .create_album_with_unowned_uids(&w2g_core::config_profiles::AlbumEntry {
+                            name,
+                            uids: vec![uid.to_string()],
+                            han: None,
+                            overrides: Default::default(),
+                        })
+                        .unwrap();
+                };
+                for n in (0..=100).rev() {
+                    create(format!("Bảo Lam {n:03}"), 700000 + n);
+                }
+                create("Bao Lam 099".into(), 710000);
+                create("Aster Vale".into(), 710001);
+                drop(db);
+                let c = TestClient::connect(&home, &[]).await;
+                let cli = command(&home)
+                    .args(["album", "list", "--filter", "bao lam", "--json"])
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(cli.status.success());
+                assert!(cli.stderr.is_empty());
+                let full: Value = serde_json::from_slice(&cli.stdout).unwrap();
+                let albums = full["albums"].as_array().unwrap();
+                assert_eq!(full["total"], 102);
+                assert_eq!(full["count"], 102);
+                assert_eq!(full["offset"], 0);
+                assert!(full["next_offset"].is_null());
+                assert_eq!(albums[99]["name"], "Bảo Lam 099");
+                assert_eq!(albums[100]["name"], "Bao Lam 099");
+                let default = c
+                    .call("list_albums", json!({"filter":"bao lam"}))
+                    .await
+                    .unwrap();
+                assert_eq!(default["count"], 25);
+                assert_eq!(default["next_offset"], 25);
+                let mut all = Vec::new();
+                for (offset, expected_count, next) in [(0, 100, json!(100)), (100, 2, Value::Null)]
+                {
+                    let page = c
+                        .call(
+                            "list_albums",
+                            json!({"filter":"bao lam","offset":offset,"limit":100}),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(page["total"], 102);
+                    assert_eq!(page["count"], expected_count);
+                    assert_eq!(page["offset"], offset);
+                    assert_eq!(page["next_offset"], next);
+                    all.extend(page["albums"].as_array().unwrap().iter().cloned());
+                    let offset_arg = offset.to_string();
+                    let args = [
+                        "album",
+                        "list",
+                        "--filter",
+                        "bao lam",
+                        "--offset",
+                        &offset_arg,
+                        "--limit",
+                        "100",
+                    ];
+                    let json_page = command(&home)
+                        .args(args)
+                        .arg("--json")
+                        .output()
+                        .await
+                        .unwrap();
+                    let toon_page = command(&home)
+                        .args(args)
+                        .arg("--toon")
+                        .output()
+                        .await
+                        .unwrap();
+                    assert!(json_page.status.success() && toon_page.status.success());
+                    assert!(json_page.stderr.is_empty() && toon_page.stderr.is_empty());
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&json_page.stdout).unwrap(),
+                        page
+                    );
+                    assert_eq!(
+                        toon_format::decode_strict::<Value>(
+                            std::str::from_utf8(&toon_page.stdout).unwrap()
+                        )
+                        .unwrap(),
+                        page
+                    );
+                }
+                assert_eq!(all, *albums, "no duplicate or missing album");
+                for args in [
+                    json!({"offset":102,"filter":"bao lam"}),
+                    json!({"offset":4294967295_u32,"filter":"bao lam"}),
+                    json!({"filter":"no matching artist"}),
+                ] {
+                    let empty = c.call("list_albums", args).await.unwrap();
+                    assert_eq!(empty["albums"], json!([]));
+                    assert_eq!(empty["count"], 0);
+                    assert!(empty["next_offset"].is_null());
+                }
+                for args in [
+                    json!({"offset":-1}),
+                    json!({"limit":0}),
+                    json!({"limit":101}),
+                ] {
+                    assert!(c.call("list_albums", args).await.is_err());
+                }
+                let zero = command(&home)
+                    .args(["album", "list", "--limit", "0", "--json"])
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(zero.status.success());
+                let zero: Value = serde_json::from_slice(&zero.stdout).unwrap();
+                assert_eq!(zero["total"], 103);
+                assert_eq!(zero["count"], 0);
+                assert_eq!(zero["albums"], json!([]));
+                assert!(zero["next_offset"].is_null());
+                let tail = command(&home)
+                    .args([
+                        "album", "list", "--filter", "bao lam", "--offset", "100", "--json",
+                    ])
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(tail.status.success());
+                let tail: Value = serde_json::from_slice(&tail.stdout).unwrap();
+                assert_eq!(tail["albums"], json!(albums[100..]));
+                assert!(tail["next_offset"].is_null());
+                c.stop().await;
+            })
+            .await
+            .expect("bounded test")
+        });
+}
+
+#[test]
 fn scoped_plan_pages_only_exclusions_and_keeps_the_cli_inventory_complete() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all().build().unwrap().block_on(async {

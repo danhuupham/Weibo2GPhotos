@@ -10,7 +10,10 @@ description: >-
 ## Verification
 
 Use [development checks](../../../CONTRIBUTING.md#development-tools) for the
-affected package and [GPUI Kit](../gpui-kit/SKILL.md) for UI changes.
+affected package and [GPUI Kit](../gpui-kit/SKILL.md) for UI changes. Adapt its
+examples to the separate `gpui` and `gpui_component` imports used here; do not
+add the umbrella crate. For Linux UI analysis, select the
+[Studio analyzer features](../../../docs/README.md#workspace-rust-mcp-servers).
 Use synthetic data and real entry points; distinguish mock from native and
 live evidence.
 
