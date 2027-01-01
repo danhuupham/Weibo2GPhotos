@@ -6,12 +6,40 @@ copying the full commit log.
 
 ## [Unreleased]
 
+## [0.8.0]
+
 ### Changed
 
 - Live sync automatically moves eligible replaced duplicates to Google Photos
   Trash after the winning upload, with the existing ownership and retry
   safeguards. Removed the obsolete Settings toggle. Legacy configuration
   values are accepted but ignored; scheduled cleanup remains independent.
+
+- In Photos, **Clear filters** clears album, account and status without
+  changing sort order or selection. The note search and **Highest score**
+  sort have been removed from the gallery; scores remain in Technical
+  details. Text filters now have consistent clear buttons and empty states.
+- To schedule Sync or Cleanup, type local times or choose them with the
+  clock or calendar. Next-run times use local hours and minutes, with a UTC
+  offset when needed to distinguish a repeated minute.
+- History shows what each cleanup source found, skipped or changed, including
+  partial results. Diagnostic logs distinguish completed and unfinished work
+  and redact URL queries. Keywords and album names can still be personal.
+- For source builds, `dev-check.py doctor --studio` checks prerequisites
+  without installing tools or accessing application data.
+
+### Fixed
+
+- **Faces only** checks overlapping sections of long vertical photos, so
+  small faces are not lost just because the whole strip was scaled down.
+  Existing records are not rescanned and configured aspect limits still apply.
+- Photo Loupe keeps very tall images at a readable width instead of stretching
+  them across the window. It selects a suitable proportional preview when the
+  native dimensions are known and uses cached pixels for smoother downscaling.
+- Studio notifications no longer cover the Photos filters or cover picker
+  controls. Settings warnings and errors reappear when you return to the tab
+  and stay until dismissed.
+- Typing a time in the schedule editor no longer triggers workspace shortcuts.
 
 ## [0.7.0]
 
