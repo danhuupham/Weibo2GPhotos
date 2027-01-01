@@ -624,6 +624,7 @@ fn fixture() -> AppStateDto {
         maintenance_job: None,
         last_outcome: None,
         external_lock_holder: None,
+        sync_start_blocked: None,
         db_exists: true,
         db_path: "fixture/state.sqlite3".to_owned(),
         config_path: "fixture/config.toml".to_owned(),

@@ -9,11 +9,36 @@ use w2g_db::db_version_token;
 use w2g_platform::lock::ProcessLock;
 
 impl DesktopRuntime {
+    /// Lightweight admission check for live Sync controls; no database or auth read.
+    /// The actual run-lock acquisition remains authoritative at dispatch.
+    #[must_use]
+    pub fn sync_start_blocked(&self) -> bool {
+        let blocked = self.inner.jobs.sync_start_blocked();
+        self.record_sync_admission(blocked);
+        blocked
+    }
+
+    fn record_sync_admission(&self, blocked: bool) {
+        // Every UI observation shares the same revision and coalesced wake.
+        // A lock can appear and disappear before the timer's next sample,
+        // even before its first sample after the tray has been constructed.
+        if self
+            .inner
+            .observed_sync_start_blocked
+            .swap(blocked, Ordering::AcqRel)
+            != blocked
+        {
+            (self.inner.notify_ui)();
+        }
+    }
+
     /// Snapshot current state for tray icon & menu updates.
     #[must_use]
     pub fn tray_snapshot(&self) -> TrayStatusSnapshot {
         let watch_status = self.effective_watch_status();
-        self.inner.jobs.tray_snapshot(&watch_status)
+        let snapshot = self.inner.jobs.tray_snapshot(&watch_status);
+        self.record_sync_admission(snapshot.sync_start_blocked);
+        snapshot
     }
 
     fn effective_watch_status(&self) -> LiveWatchStatusDto {
@@ -94,6 +119,8 @@ impl DesktopRuntime {
             }
         };
 
+        self.record_sync_admission(job_snap.sync_start_blocked || external_lock_holder.is_some());
+
         let db_version = if db_exists {
             db_version_token(&self.inner.db_path)
         } else {
@@ -107,6 +134,7 @@ impl DesktopRuntime {
             active_jobs: job_snap.active_jobs,
             last_outcome: job_snap.last_outcome,
             external_lock_holder,
+            sync_start_blocked: Some(job_snap.sync_start_blocked),
             db_exists,
             db_path: self.inner.db_path.display().to_string(),
             config_path: self.inner.config_path.display().to_string(),

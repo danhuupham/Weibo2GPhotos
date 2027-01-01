@@ -681,6 +681,7 @@ fn check_manual_schedule_actions(cx: &mut TestAppContext) -> Option<()> {
 
     pane.update(cx, |pane, cx| {
         let mut busy = saved.clone();
+        busy.sync_start_blocked = Some(true);
         busy.active_jobs.push(ActiveJobDto {
             id: 1,
             run_id: None,
@@ -692,6 +693,24 @@ fn check_manual_schedule_actions(cx: &mut TestAppContext) -> Option<()> {
             progress: JobProgressDto::default(),
         });
         pane.app = Some(busy);
+        cx.notify();
+    });
+    assert_eq!(actions_enabled(cx, "Sync now"), Some(false));
+    assert_eq!(actions_enabled(cx, "Cleanup now"), Some(false));
+
+    pane.update(cx, |pane, cx| {
+        let app = pane.app.as_mut().unwrap();
+        app.active_jobs[0].kind = JobKind::RestoreTrash;
+        app.active_jobs[0].dry_run = true;
+        app.sync_start_blocked = Some(false);
+        cx.notify();
+    });
+    assert_eq!(actions_enabled(cx, "Sync now"), Some(true));
+    assert_eq!(actions_enabled(cx, "Cleanup now"), Some(false));
+    pane.update(cx, |pane, cx| {
+        let mut reserved = saved.clone();
+        reserved.sync_start_blocked = Some(true);
+        pane.app = Some(reserved);
         cx.notify();
     });
     assert_eq!(actions_enabled(cx, "Sync now"), Some(false));

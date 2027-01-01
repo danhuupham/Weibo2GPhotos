@@ -382,3 +382,52 @@ fn disabled_cleanup_clock_does_not_hide_the_saved_scope() {
             .is_none()
     );
 }
+
+#[test]
+fn external_lock_admission_changes_are_observed_between_timer_polls() {
+    let home = tempfile::tempdir().unwrap();
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wake_count = Arc::clone(&wakes);
+    let runtime = DesktopRuntime::with_credential_store(
+        home.path().to_path_buf(),
+        home.path().join("config.toml"),
+        home.path().join("state.sqlite3"),
+        Arc::new(w2g_core::credentials::MemoryCredentialStore::new()),
+        Arc::new(move || {
+            wake_count.fetch_add(1, Ordering::Relaxed);
+        }),
+        Arc::new(|| {}),
+    );
+    let initial_wakes = wakes.load(Ordering::Relaxed);
+    let revision = runtime.state_revision();
+    assert!(!runtime.live_watch_status().enabled);
+    assert!(!runtime.sync_start_blocked());
+    assert_eq!(wakes.load(Ordering::Relaxed), initial_wakes);
+    let lock = acquire_run_lock_for_db(runtime.db_path(), home.path()).unwrap();
+    // The lock producer cannot notify this runtime. An unrelated tray refresh
+    // can nevertheless publish its blocked state before the next timer poll.
+    assert_eq!(runtime.state_revision(), revision);
+    assert!(runtime.tray_snapshot().sync_start_blocked);
+    let blocked_revision = runtime.state_revision();
+    assert!(blocked_revision > revision);
+    assert!(runtime.sync_start_blocked());
+    assert_eq!(runtime.state_revision(), blocked_revision);
+    assert_eq!(wakes.load(Ordering::Relaxed), initial_wakes + 1);
+    drop(lock);
+    // Timer sampled false before and after the transient lock. The shared
+    // observation revision still changes, so it must wake blocked controls.
+    assert_eq!(runtime.state_revision(), blocked_revision);
+    assert!(!runtime.sync_start_blocked());
+    assert!(runtime.state_revision() > blocked_revision);
+    let free_revision = runtime.state_revision();
+    assert!(!runtime.tray_snapshot().sync_start_blocked);
+    assert_eq!(runtime.state_revision(), free_revision);
+    assert_eq!(wakes.load(Ordering::Relaxed), initial_wakes + 2);
+
+    let lock = acquire_run_lock_for_db(runtime.db_path(), home.path()).unwrap();
+    assert!(!runtime.app_state_sync().can_start_sync());
+    drop(lock);
+    assert!(runtime.app_state_sync().can_start_sync());
+    assert!(runtime.state_revision() > free_revision);
+}

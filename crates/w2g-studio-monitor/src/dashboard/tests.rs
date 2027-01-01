@@ -363,6 +363,7 @@ fn fixture_app() -> AppStateDto {
         maintenance_job: None,
         last_outcome: None,
         external_lock_holder: None,
+        sync_start_blocked: None,
         db_exists: false,
         db_path: String::new(),
         config_path: String::new(),
@@ -483,8 +484,12 @@ fn sync_start_checks_all_live_db_locked_jobs_but_not_previews_or_lock_free_lanes
         // The most recent maintenance job does not own the DB lock.
         app.maintenance_job = app.active_jobs.last().cloned();
         assert!(!can_start(&app), "{kind:?}");
+        app.sync_start_blocked = Some(true);
+        assert!(!can_start(&app), "authoritative {kind:?}");
         app.active_jobs[0].dry_run = true;
+        app.sync_start_blocked = Some(false);
         assert!(can_start(&app), "dry {kind:?}");
+        app.sync_start_blocked = None;
     }
     for kind in [
         JobKind::ArchiveToTrash,
@@ -494,6 +499,19 @@ fn sync_start_checks_all_live_db_locked_jobs_but_not_previews_or_lock_free_lanes
         app.active_jobs = vec![job(1, kind, false)];
         assert!(can_start(&app), "{kind:?} does not take the DB run lock");
     }
+    // Both reset modes use the same public kind; only backend lane admission
+    // distinguishes the wipe from a discovery reset.
+    app.active_jobs = vec![job(1, JobKind::ResetAccount, false)];
+    assert!(
+        !can_start(&app),
+        "legacy live reset is conservatively blocked"
+    );
+    app.sync_start_blocked = Some(true);
+    assert!(!can_start(&app), "live wipe");
+    app.sync_start_blocked = Some(false);
+    assert!(can_start(&app), "live discovery reset");
+    app.active_jobs[0].dry_run = true;
+    assert!(can_start(&app), "preview");
     app.external_lock_holder = Some("external".into());
     assert!(!can_start(&app));
 }

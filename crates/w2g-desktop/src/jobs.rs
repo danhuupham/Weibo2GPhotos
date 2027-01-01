@@ -54,6 +54,7 @@ pub enum TrayVisualState {
 pub struct TrayStatusSnapshot {
     pub visual: TrayVisualState,
     pub sync_active: bool,
+    pub sync_start_blocked: bool,
     pub any_job_active: bool,
     pub gphotos_busy: bool,
     pub stop_requested: bool,
@@ -67,6 +68,7 @@ pub(crate) struct JobAppStateSnapshot {
     pub(crate) active_jobs: Vec<ActiveJobDto>,
     pub(crate) last_outcome: Option<LastJobOutcomeDto>,
     pub(crate) holds_process_lock: bool,
+    pub(crate) sync_start_blocked: bool,
     pub(crate) run_at_login: bool,
 }
 
@@ -154,6 +156,7 @@ impl JobRunner {
     pub(crate) fn tray_snapshot(&self, watch_status: &LiveWatchStatusDto) -> TrayStatusSnapshot {
         let state = w2g_core::lock_mutex(&self.state);
         let sync_active = state.sync_job.is_some();
+        let sync_start_blocked = state.blocks_sync_start();
         let any_job_active = sync_active || !state.maint_jobs.is_empty();
         let gphotos_busy = state.maint_jobs.contains_key(&MaintLane::GphotosSearch);
         let stop_requested = state
@@ -192,6 +195,8 @@ impl JobRunner {
         TrayStatusSnapshot {
             visual,
             sync_active,
+            sync_start_blocked: sync_start_blocked
+                || w2g_platform::lock::ProcessLock::new(self.config.lock_path_default()).probe(),
             any_job_active,
             gphotos_busy,
             stop_requested,

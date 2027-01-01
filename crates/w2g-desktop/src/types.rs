@@ -42,6 +42,9 @@ pub struct AppStateDto {
     pub active_jobs: Vec<ActiveJobDto>,
     pub last_outcome: Option<LastJobOutcomeDto>,
     pub external_lock_holder: Option<String>,
+    /// Authoritative local admission snapshot. Absent only in older IPC responses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_start_blocked: Option<bool>,
     pub db_exists: bool,
     pub db_path: String,
     pub config_path: String,
@@ -58,6 +61,20 @@ pub struct AppStateDto {
 }
 
 impl AppStateDto {
+    /// Check backend admission state, including the exact maintenance lane.
+    /// Older responses have no lane information, so conservatively block a live reset.
+    #[must_use]
+    pub fn can_start_sync(&self) -> bool {
+        self.external_lock_holder.is_none()
+            && !self.sync_start_blocked.unwrap_or_else(|| {
+                self.activity_jobs().any(|job| {
+                    matches!(job.kind, JobKind::Sync | JobKind::Vacuum)
+                        || (job.kind == JobKind::ResetAccount && !job.dry_run)
+                        || job.kind.requires_guarded_run_lock(job.dry_run)
+                })
+            })
+    }
+
     /// Iterate all active workers, including the legacy pair when reading an older snapshot.
     pub fn activity_jobs(&self) -> impl Iterator<Item = &ActiveJobDto> {
         let legacy = self.active_jobs.is_empty();

@@ -495,3 +495,67 @@ fn update_waits_for_the_worker_even_after_its_slot_has_disappeared() {
     assert_eq!(refused.unwrap_err().kind, BackendErrorKind::Conflict);
     runner.reserve_update_restart().unwrap();
 }
+
+#[test]
+fn sync_admission_distinguishes_held_wipe_discovery_reset_and_preview() {
+    use crate::jobs::maintenance::MaintJobReq;
+
+    let dir = TempDir::new().unwrap();
+    let runner = make_test_runner(dir.path());
+    let _db = SyncDatabase::open(&runner.db_path).unwrap();
+    let watch = LiveWatchStatusDto::default();
+    let probe = ProcessLock::new(runner.config.lock_path_default());
+    for (wipe, dry_run, blocked) in [
+        (true, false, true),
+        (false, false, false),
+        (true, true, false),
+    ] {
+        let (lane, lock) = runner
+            .classify_and_lock_maint_job(
+                &MaintJobReq::ResetAccount {
+                    uid: "101".into(),
+                    wipe,
+                    dry_run,
+                },
+                JobKind::ResetAccount,
+            )
+            .unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
+        runner
+            .spawn_maint_lane_job(
+                lane,
+                JobKind::ResetAccount,
+                dry_run,
+                lock,
+                None,
+                move |_, _, _| {
+                    entered_tx
+                        .send(())
+                        .map_err(|e| DesktopJobError::Message(e.to_string()))?;
+                    finish_rx
+                        .recv_timeout(Duration::from_secs(3))
+                        .map_err(|e| DesktopJobError::Message(e.to_string()))?;
+                    Ok("synthetic held reset lane".to_owned().into())
+                },
+            )
+            .unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let app = runner.snapshot_for_app_state();
+        let tray = runner.tray_snapshot(&watch);
+        let held = probe.probe();
+        finish_tx.send(()).unwrap();
+        runner.drain_worker_blocking();
+        assert_eq!(app.holds_process_lock, blocked);
+        assert_eq!(app.sync_start_blocked, blocked);
+        assert_eq!(tray.sync_start_blocked, blocked);
+        assert_eq!(held, blocked);
+        assert!(!runner.snapshot_for_app_state().sync_start_blocked);
+        assert!(!runner.tray_snapshot(&watch).sync_start_blocked);
+    }
+    let external = runner.config.acquire_run_lock().unwrap();
+    assert!(!runner.snapshot_for_app_state().sync_start_blocked);
+    assert!(runner.tray_snapshot(&watch).sync_start_blocked);
+    drop(external);
+    assert!(!runner.tray_snapshot(&watch).sync_start_blocked);
+}

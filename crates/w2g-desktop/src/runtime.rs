@@ -62,6 +62,7 @@ struct RuntimeInner {
     scheduler: Arc<ScheduleLoop>,
     watcher: Arc<LiveWatchLoop>,
     state_rev: Arc<AtomicU64>,
+    observed_sync_start_blocked: AtomicBool,
     lookup_stop: StopEvent,
     notify_ui: Arc<dyn Fn() + Send + Sync>,
     on_show_window: Arc<dyn Fn() + Send + Sync>,

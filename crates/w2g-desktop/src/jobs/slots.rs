@@ -141,6 +141,14 @@ pub(super) struct JobState {
 }
 
 impl JobState {
+    pub(super) fn blocks_sync_start(&self) -> bool {
+        self.shutting_down || self.update_reserved || self.holds_process_lock()
+    }
+
+    fn holds_process_lock(&self) -> bool {
+        self.sync_job.is_some() || self.maintenance_blocks_sync()
+    }
+
     fn maintenance_blocks_sync(&self) -> bool {
         self.maint_jobs.contains_key(&MaintLane::ExclusiveDb)
             || self
@@ -171,7 +179,8 @@ impl JobRunner {
             .cloned()
             .or_else(|| maintenance_job.clone());
         let last_outcome = state.last_outcome.clone();
-        let holds_process_lock = state.sync_job.is_some() || state.maintenance_blocks_sync();
+        let holds_process_lock = state.holds_process_lock();
+        let sync_start_blocked = state.blocks_sync_start();
         drop(state);
         JobAppStateSnapshot {
             active_job,
@@ -179,6 +188,7 @@ impl JobRunner {
             active_jobs,
             last_outcome,
             holds_process_lock,
+            sync_start_blocked,
             run_at_login,
         }
     }
@@ -223,6 +233,11 @@ impl JobRunner {
         };
 
         ActiveSlots { sync, trash }
+    }
+
+    pub(crate) fn sync_start_blocked(&self) -> bool {
+        let blocked = w2g_core::lock_mutex(&self.state).blocks_sync_start();
+        blocked || ProcessLock::new(self.config.lock_path_default()).probe()
     }
 
     pub(crate) fn is_sync_active(&self) -> bool {

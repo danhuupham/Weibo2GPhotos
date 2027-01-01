@@ -225,6 +225,9 @@ impl AlbumsPane {
             notices: None,
             start_sync,
             sync_starting: false,
+            sync_start_blocked: true,
+            sync_admission_refreshing: false,
+            sync_admission_pending: false,
             preview: Arc::new(move |name, sources, stop, cx| {
                 let runtime = preview_runtime.clone();
                 cx.background_spawn(async move { runtime.preview_album(&name, &sources, &stop) })
@@ -366,7 +369,36 @@ impl AlbumsPane {
         self.request_destination(Destination::Existing(name), window, cx);
     }
 
+    fn refresh_sync_admission(&mut self, cx: &mut Context<'_, Self>) {
+        if self.sync_admission_refreshing {
+            self.sync_admission_pending = true;
+            return;
+        }
+        self.sync_admission_refreshing = true;
+        let runtime = self.runtime.clone();
+        let task = cx.background_spawn(async move { runtime.sync_start_blocked() });
+        cx.spawn(async move |this, cx| {
+            let blocked = task.await;
+            let _ = this.update(cx, |pane, cx| pane.finish_sync_admission(blocked, cx));
+        })
+        .detach();
+    }
+
+    pub(super) fn finish_sync_admission(&mut self, blocked: bool, cx: &mut Context<'_, Self>) {
+        self.sync_admission_refreshing = false;
+        if std::mem::take(&mut self.sync_admission_pending) {
+            // A transition arrived while the sample was in flight. Discard it
+            // and take one trailing sample before presenting admission state.
+            self.refresh_sync_admission(cx);
+        } else if self.sync_start_blocked != blocked {
+            self.sync_start_blocked = blocked;
+            cx.notify();
+        }
+    }
+
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // Admission refresh is independent of slow roster reads and writes.
+        self.refresh_sync_admission(cx);
         self.resume_cover_thumbnails(cx);
         if self.loading || self.writing {
             return;

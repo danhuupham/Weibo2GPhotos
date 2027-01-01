@@ -1146,6 +1146,13 @@ fn album_admission_receipts_survive_overlays_but_not_reselection(cx: &mut TestAp
     });
     let (pane, studio, cx) =
         open_first_profile_journey(cx, runtime.clone(), starter).expect("open Albums");
+    // A lock already held when the pane refreshes disables live Sync.
+    dispatch_without_settling(cx, "sync-selected-album");
+    assert!(!pane.read_with(cx, |pane, _| pane.sync_starting));
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    lock.release();
+    pane.update_in(cx, |pane, window, cx| pane.refresh(window, cx));
+    cx.run_until_parked();
     let saved = w2g_db::db_version_token(&db);
     let displayed = |cx: &VisualTestContext| {
         studio.read_with(cx, |studio, app| {
@@ -1163,6 +1170,9 @@ fn album_admission_receipts_survive_overlays_but_not_reselection(cx: &mut TestAp
     for (i, key) in ["ctrl-j", launcher].into_iter().enumerate() {
         dispatch_without_settling(cx, "sync-selected-album");
         assert!(pane.read_with(cx, |pane, _| pane.sync_starting));
+        // The lock arrives after the enabled click but before its worker runs.
+        lock.acquire()
+            .expect("race another process at live admission");
         open_overlay_without_settling(cx, key);
         assert!(studio.read_with(cx, |studio, _| if i == 0 {
             studio.activity_open
@@ -1171,6 +1181,7 @@ fn album_admission_receipts_survive_overlays_but_not_reselection(cx: &mut TestAp
         }));
         assert_eq!(calls.load(Ordering::Relaxed), i);
         cx.run_until_parked();
+        lock.release();
         assert_eq!(calls.load(Ordering::Relaxed), i + 1);
         assert!(!pane.read_with(cx, |pane, _| pane.sync_starting));
         assert!(
@@ -1178,6 +1189,7 @@ fn album_admission_receipts_survive_overlays_but_not_reselection(cx: &mut TestAp
             "overlay must redact the pending receipt"
         );
         cx.simulate_keystrokes("escape");
+        pane.update_in(cx, |pane, window, cx| pane.refresh(window, cx));
         cx.run_until_parked();
         assert!(
             displayed(cx).is_some_and(|text| text.contains("Another weibo2gphotos run")),
@@ -1188,6 +1200,9 @@ fn album_admission_receipts_survive_overlays_but_not_reselection(cx: &mut TestAp
     for leave_workspace in [false, true] {
         dispatch_without_settling(cx, "sync-selected-album");
         assert!(pane.read_with(cx, |pane, _| pane.sync_starting));
+        // The lock arrives after the enabled click but before its worker runs.
+        lock.acquire()
+            .expect("race another process at live admission");
         if leave_workspace {
             studio.update_in(cx, |studio, window, cx| {
                 studio.navigate(StudioRoute::Workspace(Workspace::Dashboard), window, cx);
@@ -1199,6 +1214,9 @@ fn album_admission_receipts_survive_overlays_but_not_reselection(cx: &mut TestAp
                 pane.show_album("First".to_owned(), window, cx);
             });
         }
+        cx.run_until_parked();
+        lock.release();
+        pane.update_in(cx, |pane, window, cx| pane.refresh(window, cx));
         cx.run_until_parked();
         assert_eq!(
             pane.read_with(cx, |pane, _| pane.selected.clone())

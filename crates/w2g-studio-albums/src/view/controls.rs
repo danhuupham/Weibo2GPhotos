@@ -111,6 +111,7 @@ impl AlbumsPane {
         };
         let has_selection = self.selected.is_some() && !self.creating;
         let sync_enabled = self.can_start_selected_sync() && self.confirmation.is_none();
+        let live_sync_enabled = self.can_start_live_selected_sync() && self.confirmation.is_none();
         div()
             .flex()
             .flex_wrap()
@@ -158,13 +159,13 @@ impl AlbumsPane {
                 button(
                     "sync-selected-album",
                     tr("Sync Album"),
-                    sync_enabled,
+                    live_sync_enabled,
                     false,
                     cx,
                     |pane, _, cx| pane.start_selected_sync(cx),
                 )
                 .primary()
-                .when(sync_enabled, |button| {
+                .when(live_sync_enabled, |button| {
                     button.track_focus(&self.save_focus.sync_album)
                 })
                 .small()

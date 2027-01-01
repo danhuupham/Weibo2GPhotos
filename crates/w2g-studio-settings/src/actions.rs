@@ -74,10 +74,10 @@ impl SettingsPane {
             && !self.runtime.is_demo()
             && self.app.as_ref().is_some_and(|app| {
                 app.config_error.is_none()
-                    && app.activity_jobs().next().is_none()
-                    && app.external_lock_holder.is_none()
+                    && app.can_start_sync()
                     && (!cleanup
-                        || (app.db_exists
+                        || (app.activity_jobs().next().is_none()
+                            && app.db_exists
                             && !self.cleanup_schedule_dirty(cx)
                             && self.saved_cleanup_rules().is_some_and(|rules| {
                                 cleanup_confirmation_mode(app.schedule.cleanup_scope, rules)
