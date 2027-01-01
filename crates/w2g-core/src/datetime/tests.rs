@@ -444,3 +444,43 @@ fn parses_only_canonical_shard_titles() {
         Some(("Album Mẫu 2015 \u{2013}", (2022, 2022)))
     );
 }
+#[test]
+fn schedule_display_distinguishes_civil_values_from_absolute_instants() {
+    let vietnam = TimeZone::get("Asia/Ho_Chi_Minh").unwrap();
+    let format = |raw| format_schedule_stamp(raw, || vietnam.clone());
+    // A local civil value is not UTC, including seconds from Live Feed Watch.
+    for (raw, expected) in [
+        ("2027-01-01 23:04:48", "2027-01-01 23:04"),
+        ("2027-01-02 13:05", "2027-01-02 13:05"),
+        ("2027-01-01 23:59 +07:00", "2027-01-01 23:59"),
+        ("2027-01-01 16:59 +00:00", "2027-01-01 23:59"),
+        ("2027-01-01T16:59:30Z", "2027-01-01 23:59"),
+        ("2027-02-29 00:00", "2027-02-29 00:00"),
+        (
+            "2027-01-01 23:04:48 trailing label",
+            "2027-01-01 23:04:48 trailing label",
+        ),
+        (
+            "Unrecognized time from a newer runtime",
+            "Unrecognized time from a newer runtime",
+        ),
+    ] {
+        assert_eq!(format(raw), expected, "{raw}");
+    }
+}
+
+#[test]
+fn schedule_display_retains_known_fold_offsets_without_inventing_them() {
+    let eastern = TimeZone::get("America/New_York").unwrap();
+    let format = |raw| format_schedule_stamp(raw, || eastern.clone());
+    for (raw, expected) in [
+        ("2027-11-07 01:15 -04:00", "2027-11-07 01:15 -04:00"),
+        ("2027-11-07 01:15 -05:00", "2027-11-07 01:15 -05:00"),
+        ("2027-11-07 06:15 +00:00", "2027-11-07 01:15 -05:00"),
+        ("2027-11-07 01:15", "2027-11-07 01:15"),
+        ("2027-03-14 02:15", "2027-03-14 02:15"),
+        ("2027-03-14 07:15 +00:00", "2027-03-14 03:15"),
+    ] {
+        assert_eq!(format(raw), expected, "{raw}");
+    }
+}

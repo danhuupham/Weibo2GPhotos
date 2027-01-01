@@ -74,7 +74,6 @@ fn scoped_replacement_and_late_watch_follow_the_same_rules() {
         let (mut settings, db) =
             temp_settings_and_db(dir.path(), vec![(album.to_owned(), selected)]);
         settings.scoped = scoped;
-        settings.safety.trash_displaced_duplicates = true;
         settings.metadata_mode = w2g_core::config_profiles::MetadataMode::Original;
         db.albums
             .upsert_album_preserving_metadata(
@@ -111,6 +110,30 @@ fn scoped_replacement_and_late_watch_follow_the_same_rules() {
                 &[],
             )
             .unwrap();
+        // Startup retries are disabled for this exact drain. A pre-existing
+        // displaced receipt must stay pending, unlike a new winning replacement.
+        db.photos
+            .record_batch_sync(
+                "100",
+                1,
+                &["prior_receipt"],
+                &[make_uploaded_record(
+                    "prior_receipt",
+                    "prior_receipt",
+                    "prior_media",
+                    "prior_key",
+                    None,
+                    None,
+                )],
+                Some(album),
+                &[],
+            )
+            .unwrap();
+        let note = format!("{DISPLACED_TRASH_PENDING_PREFIX}Prior replacement");
+        db.photos
+            .mark_replaced_batch(&[("100", "prior_receipt")], &note)
+            .unwrap();
+        let previous = db.photos.pending_displaced_trash_targets().unwrap();
         let new_post = "scoped_new_post";
         let pending = PendingPhoto::new("scoped_new", new_post, None, 1, 1);
         if late_watch {
@@ -153,7 +176,10 @@ fn scoped_replacement_and_late_watch_follow_the_same_rules() {
         .unwrap();
         let old = db.query_photo_detail("200", "scoped_old").unwrap().unwrap();
         let trash = backend.trashed_keys.lock().unwrap();
-        assert_eq!(db.photos.pending_displaced_trash_targets().unwrap(), []);
+        assert_eq!(
+            db.photos.pending_displaced_trash_targets().unwrap(),
+            previous
+        );
         if sibling_selected {
             assert_eq!(stats.uploaded, 1);
             assert_eq!(old.item.status, PhotoStatus::Duplicate.as_str());

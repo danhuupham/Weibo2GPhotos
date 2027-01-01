@@ -236,10 +236,17 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
     app.schedule.auto_sync_interval_hours = 6;
     // Distinct rules can have the same clock time, and legacy TOML can repeat it.
     app.schedule.auto_trash_times = vec!["09:15".into(), "09:15".into()];
+    let anchor: jiff::Timestamp = "2027-01-01T20:45:00Z".parse().unwrap();
+    let local = anchor.to_zoned_datetime(w2g_core::datetime::local_time_zone());
+    let with_offset = local.strftime("%Y-%m-%d %H:%M %:z").to_string();
+    let local_minute = local.strftime("%Y-%m-%d %H:%M").to_string();
+    app.live_watch.enabled = true;
+    app.live_watch.next_check_at = Some("2027-01-01 09:07:38".into());
+    app.live_watch.last_check_at = Some("schedule status not yet available".into());
     app.schedule.upcoming_sync_at = vec![
         "2027-01-01 09:15".into(),
         "2027-01-01 15:15".into(),
-        "2027-01-01 20:45".into(),
+        with_offset.clone(),
     ];
     app.schedule.upcoming_trash_at = vec!["2027-01-01 09:15".into()];
     pane.update_in(cx, |pane, window, cx| {
@@ -254,7 +261,15 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
         .unwrap();
     assert!(rendered.contains("Existing schedule"));
     assert!(rendered.contains("Saved upcoming runs"));
-    assert!(rendered.contains("2027-01-01 20:45"));
+    assert!(rendered.contains(&format!(
+        "2027-01-01 09:15 · 2027-01-01 15:15 · {local_minute}"
+    )));
+    assert!(!rendered.contains(&with_offset));
+    assert!(
+        rendered
+            .contains("Local time: Last schedule status not yet available · Next 2027-01-01 09:07")
+    );
+    assert!(!rendered.contains("2027-01-01 09:07:38"));
     assert!(rendered.contains("sync-toggle-upcoming"));
     assert!(rendered.contains("cleanup-toggle-upcoming"));
     assert!(!pane.read_with(cx, |pane, _| pane.schedule_dirty));

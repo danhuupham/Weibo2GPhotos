@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, params};
 use w2g_core::cleanup_notes::is_archive_note;
 
-use super::{ArchiveKeyMatches, PhotosStore};
+use super::{ArchiveKeyMatches, LibraryItemUse, PhotosStore};
 use crate::album_covers::PRIMARY_START_YEAR;
 use crate::album_shards::get_album_shards_by_num_tx;
 use crate::albums::album_num_for_name_tx;
@@ -68,17 +68,29 @@ impl PhotosStore {
         })
     }
 
-    /// Displaced Trash is library-wide, including uploaded aliases without a dedup key.
-    pub fn has_uploaded_library_item(&self, dedup_key: &str) -> Result<bool, DbError> {
+    /// Displaced Trash is library-wide, including media aliases without a dedup key.
+    /// Uploaded references settle the retirement receipt without Trash; pending
+    /// references defer it until reconciliation or attachment resolves. A hash-only
+    /// checkpoint may already have committed remotely, even if its reply was lost.
+    pub fn library_item_use(&self, dedup_key: &str) -> Result<LibraryItemUse, DbError> {
         self.handle.with_read(|conn| {
-            Ok(conn.query_row(
+            let (uploaded, pending) = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM photos WHERE dedup_key = ?1 AND status = 'uploaded') \
                  OR EXISTS(SELECT 1 FROM photos owner JOIN photos active \
                  ON active.media_key = owner.media_key AND active.status = 'uploaded' \
+                 WHERE owner.dedup_key = ?1 AND owner.media_key <> ''), \
+                 EXISTS(SELECT 1 FROM photos WHERE dedup_key = ?1 AND status = 'pending') \
+                 OR EXISTS(SELECT 1 FROM photos owner JOIN photos active \
+                 ON active.media_key = owner.media_key AND active.status = 'pending' \
                  WHERE owner.dedup_key = ?1 AND owner.media_key <> '')",
                 params![dedup_key],
-                |row| row.get(0),
-            )?)
+                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+            )?;
+            Ok(match (uploaded, pending) {
+                (true, _) => LibraryItemUse::Uploaded,
+                (false, true) => LibraryItemUse::Pending,
+                (false, false) => LibraryItemUse::Unreferenced,
+            })
         })
     }
 

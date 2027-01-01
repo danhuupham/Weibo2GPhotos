@@ -80,6 +80,17 @@ pub struct ArchiveKeyMatches {
     pub skipped_local_trashed: usize,
 }
 
+/// Whether a displaced Google Photos library item still has an active reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryItemUse {
+    /// No active row references the dedup key or a media-key alias.
+    Unreferenced,
+    /// A pending upload may still need this library item for reconciliation or attachment.
+    Pending,
+    /// An uploaded row already uses this library item and must keep it.
+    Uploaded,
+}
+
 /// One upload-progress checkpoint for [`PhotosStore::checkpoint_uploads`].
 #[derive(Debug, Clone)]
 pub struct UploadCheckpoint<'a> {

@@ -49,7 +49,7 @@ policy_enum!(PlanReason {
     NoBinding => "no_binding", ConflictingBinding => "conflicting_binding", DryRun => "dry_run",
     WatchAttempts => "watch_attempts", DiscoveryDisabled => "discovery_disabled",
     ScopedOwnership => "scoped_ownership", PreserveMetadata => "preserve_metadata",
-    ExclusiveOwnership => "exclusive_ownership", TrashNotAuthorized => "trash_not_authorized",
+    ExclusiveOwnership => "exclusive_ownership",
     FullRunOnly => "full_run_only", SeparateMaintenance => "separate_maintenance", StartupDisabled => "startup_disabled",
 });
 
@@ -137,7 +137,7 @@ impl Policy<'_> {
         use PlanReason::{
             ConflictingBinding, DiscoveryDisabled, DryRun, ExclusiveOwnership, FullRunOnly,
             NoBinding, PreserveMetadata, ScopedOwnership, SelectedSources, SeparateMaintenance,
-            StartupDisabled, TrashNotAuthorized, VerifyExactDestination, WatchAttempts,
+            StartupDisabled, VerifyExactDestination, WatchAttempts,
         };
         let dest_reason = match dest {
             BindingStatus::BoundNeedsLiveCheck => None,
@@ -183,9 +183,6 @@ impl Policy<'_> {
                 }
                 NewItemMetadata if self.scoped => (Deferred, ScopedOwnership),
                 NewItemMetadata => (Conditional, VerifyExactDestination),
-                TrashDisplaced if !self.settings.safety.trash_displaced_duplicates => {
-                    (Blocked, TrashNotAuthorized)
-                }
                 RepairMetadata | ReconcileShardMembership | TrashDisplaced => {
                     (Conditional, ExclusiveOwnership)
                 }
@@ -206,12 +203,14 @@ impl Policy<'_> {
                     self.settings.metadata_mode.uses_weibo() && !self.options.skip_startup_metadata
                 }
                 NewItemMetadata => self.settings.metadata_mode.uses_weibo(),
-                TrashDisplaced => self.settings.safety.trash_displaced_duplicates,
                 RecoverDedupKeys => !self.options.skip_startup_metadata && !self.scoped,
                 ScanShardDrift => !self.options.skip_discovery && !self.scoped,
-                DrainBacklog | Upload | Attach | ReconcileShardMembership | QueueShardRepair => {
-                    true
-                }
+                DrainBacklog
+                | Upload
+                | Attach
+                | ReconcileShardMembership
+                | QueueShardRepair
+                | TrashDisplaced => true,
             };
             action(op, requested, decision, reason)
         })

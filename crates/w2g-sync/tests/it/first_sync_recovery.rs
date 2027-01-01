@@ -187,11 +187,10 @@ mod tests {
     fn first_scoped_sync_leaves_cleanup_and_recovery_explicit() {
         let home = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(home.path(), vec![]);
-        // Match the new-library example policy; do not enable any automatic cleanup.
+        // Match the new-library example policy; do not enable scheduled cleanup.
         settings.scoped = true;
         settings.screening.mode = ScreeningMode::AllPhotos;
         settings.metadata_mode = MetadataMode::Original;
-        assert!(!settings.safety.trash_displaced_duplicates);
         assert!(
             settings
                 .search_trash
