@@ -340,7 +340,10 @@ fn check_discard_navigation(cx: &mut TestAppContext) -> Option<()> {
         let request = pane
             .read_with(cx, SettingsPane::schedule_request_for_test)
             .ok()?;
-        assert_eq!(request.auto_sync_times, [slot.clone()]);
+        assert_eq!(
+            request.auto_sync_times.as_slice(),
+            std::slice::from_ref(&slot)
+        );
         assert_eq!(request.auto_sync_interval_hours, 0);
         assert!(request.auto_sync_interval_start.is_none());
         assert!(pane.read_with(cx, |pane, _| pane.schedule_dirty));
