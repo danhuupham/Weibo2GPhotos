@@ -300,8 +300,10 @@ fn check_schedule_feedback_layout(cx: &mut TestAppContext) -> Option<()> {
         "1",
         "letters cannot enter the interval input"
     );
-    cx.simulate_keystrokes("ctrl-a");
-    cx.simulate_input("721");
+    cx.update(|_, app| {
+        app.write_to_clipboard(gpui::ClipboardItem::new_string("721".into()));
+    });
+    cx.simulate_keystrokes("ctrl-a ctrl-v");
     redraw(cx);
     assert_eq!(
         pane.read_with(cx, |pane, app| {
@@ -577,13 +579,38 @@ fn check_manual_schedule_actions(cx: &mut TestAppContext) -> Option<()> {
 
     // Automatic schedules are off in this fixture. The separately confirmed
     // immediate actions should still be available for valid saved rules.
-    let actions_enabled = |cx: &mut VisualTestContext, label: &str| -> Option<bool> {
+    let reveal_action = |cx: &mut VisualTestContext, selector: &'static str| -> Option<()> {
         let viewport = cx.debug_bounds("settings-form-viewport")?;
         scroll_at(
             cx,
             viewport.center(),
-            if label == "Sync now" { 1_500. } else { -1_500. },
+            if selector == "sync-toggle-run-now" {
+                1_500.
+            } else {
+                -1_500.
+            },
         );
+        let action = cx.debug_bounds(selector)?;
+        if action.intersect(&viewport) != action {
+            scroll_at(
+                cx,
+                viewport.center(),
+                f32::from(viewport.center().y - action.center().y),
+            );
+        }
+        let action = cx.debug_bounds(selector)?;
+        assert_eq!(action.intersect(&viewport), action);
+        Some(())
+    };
+    let actions_enabled = |cx: &mut VisualTestContext, label: &str| -> Option<bool> {
+        reveal_action(
+            cx,
+            if label == "Sync now" {
+                "sync-toggle-run-now"
+            } else {
+                "cleanup-toggle-run-now"
+            },
+        )?;
         let tree: serde_json::Value = serde_json::from_str(&tree(cx)?).ok()?;
         let node = tree["nodes"]
             .as_object()?
@@ -598,10 +625,7 @@ fn check_manual_schedule_actions(cx: &mut TestAppContext) -> Option<()> {
     assert_eq!(actions_enabled(cx, "Sync now"), Some(true));
     assert_eq!(actions_enabled(cx, "Cleanup now"), Some(true));
 
-    let viewport = cx.debug_bounds("settings-form-viewport")?;
-    scroll_at(cx, viewport.center(), -1_500.);
-    let cleanup = cx.debug_bounds("cleanup-toggle-run-now")?;
-    assert_eq!(cleanup.intersect(&viewport), cleanup);
+    reveal_action(cx, "cleanup-toggle-run-now")?;
     let before = w2g_db::db_version_token(&db_path);
     click(cx, "cleanup-toggle-run-now")?;
     crate::settle_dialog_motion(cx);

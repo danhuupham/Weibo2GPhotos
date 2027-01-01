@@ -325,7 +325,7 @@ impl SettingsPane {
             cx.new(|cx| {
                 let mut input = InputState::new(window, cx).placeholder(tr(field.placeholder()));
                 if matches!(field, TimerField::SyncHours | TimerField::CleanupHours) {
-                    input = input.min(1.).max(720.).step(1.).validate(|value, _| {
+                    input = input.max(720.).step(1.).validate(|value, _| {
                         value.is_empty()
                             || (value.bytes().all(|b| b.is_ascii_digit())
                                 && value.parse::<u32>().is_ok_and(|n| {
@@ -585,13 +585,13 @@ impl SettingsPane {
                     == previous_values[TimerField::SyncHours as usize]
                 && self.anchor_matches(0, previous.auto_sync_interval_start.as_deref(), cx)
             {
+                self.bind_anchor(0, dto.auto_sync_interval_start.as_deref(), window, cx);
                 for field in [TimerField::SyncTimes, TimerField::SyncHours] {
                     let i = field as usize;
                     self.timers[i].update(cx, |input, cx| {
                         input.set_value(next_values[i].clone(), window, cx)
                     });
                 }
-                self.bind_anchor(0, dto.auto_sync_interval_start.as_deref(), window, cx);
             }
         }
 
@@ -823,6 +823,25 @@ impl SettingsPane {
         }
     }
 
+    fn set_anchored_mode(
+        &mut self,
+        index: usize,
+        anchored: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.anchored_mode[index] == anchored {
+            return;
+        }
+        self.anchored_mode[index] = anchored;
+        let hours = [TimerField::SyncHours, TimerField::CleanupHours][index];
+        // NumberInput keeps its numeric mask after unmounting and clamps on
+        // blur. Daily's hidden zero-hours sentinel must never clamp to one.
+        self.timers[hours as usize].update(cx, |input, cx| {
+            input.set_min(anchored.then_some(1.), window, cx);
+        });
+    }
+
     fn bind_anchor(
         &mut self,
         index: usize,
@@ -830,7 +849,7 @@ impl SettingsPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.anchored_mode[index] = value.is_some();
+        self.set_anchored_mode(index, value.is_some(), window, cx);
         self.original_start[index] = value.and_then(|value| {
             value
                 .parse::<Timestamp>()
@@ -891,7 +910,7 @@ impl SettingsPane {
         if !self.schedule_flags_editable() {
             return;
         }
-        self.anchored_mode[index] = interval;
+        self.set_anchored_mode(index, interval, window, cx);
         if interval {
             self.timers[times as usize].update(cx, |input, cx| input.set_value("", window, cx));
             if self.timers[hours as usize]

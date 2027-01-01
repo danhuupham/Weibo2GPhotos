@@ -219,7 +219,9 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
     });
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     cx.simulate_accessibility_activation();
+    cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
+    assert!(cx.update(|window, _| window.is_window_active()));
     pane.update(cx, |pane, cx| {
         pane.settings.update(cx, |state, cx| {
             state.set_selected_index(Section::Schedule.index(), cx);
@@ -274,10 +276,17 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
         assert_eq!(req.auto_sync_interval_hours, 1);
         assert!(req.auto_sync_interval_start.is_some());
     });
-    // The bounded NumberInput rejects nonnumeric/pasted out-of-range edits.
+    // The bounded NumberInput rejects an out-of-range paste atomically.
     click(cx, "timer-2");
-    cx.simulate_keystrokes("ctrl-a");
-    cx.simulate_input("999");
+    let hours_focus = pane.read_with(cx, |pane, app| {
+        pane.timers[TimerField::SyncHours as usize].focus_handle(app)
+    });
+    assert!(cx.update(|window, _| hours_focus.is_focused(window)));
+    cx.update(|_, app| {
+        app.write_to_clipboard(gpui::ClipboardItem::new_string("999".into()));
+    });
+    cx.simulate_keystrokes("ctrl-a ctrl-v");
+    cx.run_until_parked();
     pane.read_with(cx, |pane, app| {
         assert_eq!(
             pane.timers[TimerField::SyncHours as usize]
@@ -318,6 +327,34 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
     pane.read_with(cx, |pane, app| {
         let req = pane.schedule_request_for_test(app).unwrap();
         assert_eq!(req.auto_sync_interval_hours, 6);
+        assert_eq!(req.auto_sync_times, ["09:15", "20:45"]);
+        assert!(req.auto_sync_interval_start.is_none());
+        assert!(!pane.schedule_dirty);
+    });
+
+    // Reverting a focused interval to a saved Daily schedule must not let
+    // NumberInput's later blur clamp the hidden zero-hours sentinel to one.
+    pane.update_in(cx, |pane, window, cx| {
+        let mut app = pane.app.clone().unwrap();
+        app.schedule.auto_sync_interval_hours = 0;
+        pane.bind_schedule_for_test(&app.schedule, window, cx);
+        pane.app = Some(app);
+        pane.refresh_dirty_for_test(cx);
+        cx.notify();
+    });
+    click(cx, "sync-toggle-interval");
+    click(cx, "timer-2");
+    assert!(cx.update(|window, _| hours_focus.is_focused(window)));
+    pane.update_in(cx, |pane, window, cx| pane.revert_schedule(window, cx));
+    let watch_focus = pane.read_with(cx, |pane, app| {
+        pane.timers[TimerField::WatchMinutes as usize].focus_handle(app)
+    });
+    cx.update(|window, app| watch_focus.focus(window, app));
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| watch_focus.is_focused(window)));
+    pane.read_with(cx, |pane, app| {
+        let req = pane.schedule_request_for_test(app).unwrap();
+        assert_eq!(req.auto_sync_interval_hours, 0);
         assert_eq!(req.auto_sync_times, ["09:15", "20:45"]);
         assert!(req.auto_sync_interval_start.is_none());
         assert!(!pane.schedule_dirty);
