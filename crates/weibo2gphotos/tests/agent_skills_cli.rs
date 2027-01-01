@@ -141,6 +141,8 @@ fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
             for step in [
                 "find-uid",
                 "album list",
+                "next_offset",
+                "--offset",
                 "album set --create-only",
                 "album bind",
                 "--create --apply",
