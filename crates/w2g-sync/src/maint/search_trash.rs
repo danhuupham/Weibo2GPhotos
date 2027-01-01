@@ -2,18 +2,21 @@
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use w2g_core::cleanup_notes::is_archive_note;
 use w2g_core::config::Settings;
 use w2g_core::config_profiles::SearchTrashConfig;
-use w2g_core::logging::{LogFieldValue, LogLevel, log_error, log_info, log_record, log_warn};
-use w2g_core::pacing::{RETRY_MUTATION, retry_with_sleeper, sleep_with_stop};
+use w2g_core::logging::{
+    LogFieldValue, LogLevel, log_debug, log_error, log_info, log_record, log_warn,
+};
+use w2g_core::pacing::{RETRY_MUTATION, RetryErrorInfo, retry_with_sleeper, sleep_with_stop};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::{DbAccess, DbError, ReadOnlyDb, SyncDatabase};
 use w2g_gphotos::archive::{ARCHIVE_BATCH_SIZE, set_archive_batch};
-use w2g_gphotos::error::{RpcError, is_fatal_google_error};
+use w2g_gphotos::error::{RpcError, compact_error, is_fatal_google_error};
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_gphotos::search::{
     DEFAULT_MAX_PAGES, RpcBudget, SCOPED_KEYWORD_MAX_PAGES, SearchOptions, SearchSourceKind,
@@ -119,6 +122,73 @@ pub enum SearchTrashProgress {
     CheckingArchive,
 }
 
+/// Per-source outcome. Different sources can find the same photo; the
+/// aggregate plan and mutation totals always count each remote key once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSourceStatus {
+    SkippedScope,
+    Unavailable,
+    Incomplete,
+    ObservedOnly,
+    Planned,
+}
+
+impl SearchSourceStatus {
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::SkippedScope => "Skipped: no eligible album scope",
+            Self::Unavailable => "Search source unavailable",
+            Self::Incomplete => "Search source did not complete",
+            Self::ObservedOnly => "Observed only; no changes attempted",
+            Self::Planned => "Included in search plan",
+        }
+    }
+}
+
+/// Unique key counts within one configured source. An eligible key may also
+/// be eligible under another source. Applied means the remote batch succeeded
+/// and its local state was persisted, not that a separate read verified it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchSourceSummary {
+    pub kind: SearchSourceKind,
+    pub label: String,
+    pub status: SearchSourceStatus,
+    pub found: usize,
+    pub uploaded: usize,
+    pub excluded: usize,
+    pub already_archived: usize,
+    pub eligible: usize,
+    pub applied: usize,
+    pub failed: usize,
+    pub not_completed: usize,
+}
+
+impl SearchSourceSummary {
+    fn new(kind: SearchSourceKind, label: String, status: SearchSourceStatus) -> Self {
+        Self {
+            kind,
+            label,
+            status,
+            found: 0,
+            uploaded: 0,
+            excluded: 0,
+            already_archived: 0,
+            eligible: 0,
+            applied: 0,
+            failed: 0,
+            not_completed: 0,
+        }
+    }
+
+    pub const fn kind_label(&self) -> &'static str {
+        match self.kind {
+            SearchSourceKind::Keyword => "Keyword",
+            SearchSourceKind::Collection => "Collection",
+        }
+    }
+}
+
 /// Summary counters returned by [`search_and_trash_pass`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchTrashSummary {
@@ -128,6 +198,10 @@ pub struct SearchTrashSummary {
     pub matched: usize,
     pub trashed: usize,
     pub skipped_excluded: usize,
+    /// Distinct observed keys ineligible under every returned source. Legacy
+    /// skipped_excluded remains a per-source album-filter count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unique_skipped: Option<usize>,
     pub failed: usize,
     /// Targets not completed because live application stopped; absent for previews and finished applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,6 +215,8 @@ pub struct SearchTrashSummary {
     pub unavailable_collections: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capped_collections: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_results: Vec<SearchSourceSummary>,
 }
 
 impl SearchTrashSummary {
@@ -166,6 +242,10 @@ pub struct SearchArchiveSummary {
     pub matched: usize,
     pub archived: usize,
     pub skipped_excluded: usize,
+    /// Distinct observed keys ineligible under every returned source. Legacy
+    /// skipped_excluded remains a per-source album-filter count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unique_skipped: Option<usize>,
     pub failed: usize,
     /// Targets not completed because live application stopped; absent for previews and finished applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -179,6 +259,8 @@ pub struct SearchArchiveSummary {
     pub unavailable_collections: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capped_collections: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_results: Vec<SearchSourceSummary>,
 }
 
 impl SearchArchiveSummary {
@@ -256,6 +338,7 @@ fn chunk_note_map(chunk: &[(String, String)]) -> HashMap<String, String> {
 }
 
 struct SearchSourceMatches {
+    report_index: usize,
     kind: SearchSourceKind,
     label: String,
     keys: Vec<String>,
@@ -266,6 +349,8 @@ struct SearchSourceMatches {
 struct BuiltSearchTargets {
     targets: Vec<(String, String)>,
     skipped_excluded: usize,
+    source_targets: Vec<Vec<usize>>,
+    unique_skipped: usize,
 }
 
 fn collect_configured_search_matches(
@@ -275,7 +360,14 @@ fn collect_configured_search_matches(
     stop_event: Option<&StopEvent>,
     scheduled: bool,
     progress: &mut dyn FnMut(SearchTrashProgress),
-) -> Result<(Vec<SearchSourceMatches>, SearchWalkReport), MaintError> {
+) -> Result<
+    (
+        Vec<SearchSourceMatches>,
+        SearchWalkReport,
+        Vec<SearchSourceSummary>,
+    ),
+    MaintError,
+> {
     let mut budget = RpcBudget::default_at(Some(budget_path_for(&settings.app_home)));
     let config = &settings.search_trash;
     let eligible = |included: Option<&[String]>, excluded: &[String]| {
@@ -287,7 +379,9 @@ fn collect_configured_search_matches(
     };
     let (col_inc, col_exc) = config.effective_collection_albums();
     let mut skipped_sources = Vec::new();
-    let collections = if eligible(col_inc.as_deref(), &col_exc) {
+    let mut reports = Vec::new();
+    let collections_allowed = eligible(col_inc.as_deref(), &col_exc);
+    let collections = if collections_allowed {
         config.collections.as_slice()
     } else {
         skipped_sources.extend(config.collections.iter().map(|c| format!("collection:{c}")));
@@ -298,7 +392,17 @@ fn collect_configured_search_matches(
     let mut keyword_depths = HashMap::new();
     for kw in config.keywords.keys() {
         let (inc, exc) = config.effective_keyword_albums(kw);
-        if !eligible(inc.as_deref(), &exc) {
+        let allowed = eligible(inc.as_deref(), &exc);
+        reports.push(SearchSourceSummary::new(
+            SearchSourceKind::Keyword,
+            kw.clone(),
+            if allowed {
+                SearchSourceStatus::Incomplete
+            } else {
+                SearchSourceStatus::SkippedScope
+            },
+        ));
+        if !allowed {
             skipped_sources.push(format!("keyword:{kw}"));
             continue;
         }
@@ -308,6 +412,17 @@ fn collect_configured_search_matches(
         active_keywords.push(kw.clone());
     }
 
+    reports.extend(config.collections.iter().map(|name| {
+        SearchSourceSummary::new(
+            SearchSourceKind::Collection,
+            name.clone(),
+            if collections_allowed {
+                SearchSourceStatus::Incomplete
+            } else {
+                SearchSourceStatus::SkippedScope
+            },
+        )
+    }));
     let active_sources = active_keywords.len() + collections.len();
     if !skipped_sources.is_empty() {
         log_warn(
@@ -345,7 +460,31 @@ fn collect_configured_search_matches(
                 SearchSourceKind::Keyword => config.effective_keyword_albums(&label),
                 SearchSourceKind::Collection => (col_inc.clone(), col_exc.clone()),
             };
+            // Utility collections can return the canonical casing/title.
+            // Match an as-yet unreported configured source, preserving its label.
+            let report_index = reports
+                .iter()
+                .position(|report| {
+                    report.kind == kind
+                        && report.status == SearchSourceStatus::Incomplete
+                        && match kind {
+                            SearchSourceKind::Keyword => report.label == label,
+                            SearchSourceKind::Collection => {
+                                report.label.trim().to_lowercase() == label.trim().to_lowercase()
+                            }
+                        }
+                })
+                .unwrap_or_else(|| {
+                    reports.push(SearchSourceSummary::new(
+                        kind,
+                        label.clone(),
+                        SearchSourceStatus::Incomplete,
+                    ));
+                    reports.len() - 1
+                });
+            reports[report_index].status = SearchSourceStatus::ObservedOnly;
             matched_by_source.push(SearchSourceMatches {
+                report_index,
                 kind,
                 label,
                 keys,
@@ -355,13 +494,25 @@ fn collect_configured_search_matches(
         },
     )?;
 
-    Ok((matched_by_source, scan))
+    for report in &mut reports {
+        if report.kind == SearchSourceKind::Collection
+            && report.status == SearchSourceStatus::Incomplete
+            && scan
+                .unavailable_collections
+                .iter()
+                .any(|name| name.trim().to_lowercase() == report.label.trim().to_lowercase())
+        {
+            report.status = SearchSourceStatus::Unavailable;
+        }
+    }
+    Ok((matched_by_source, scan, reports))
 }
 
 fn build_search_targets(
     db: &ReadOnlyDb,
     matched_by_source: Vec<SearchSourceMatches>,
     action: SearchAction,
+    reports: &mut [SearchSourceSummary],
 ) -> Result<BuiltSearchTargets, DbError> {
     let mut all_candidate_keys = Vec::new();
     let mut seen_lookup = HashSet::new();
@@ -373,9 +524,10 @@ fn build_search_targets(
         }
     }
     let uploaded_notes = db.uploaded_notes_for_dedup_keys(&all_candidate_keys)?;
-
-    let mut filtered_sources = Vec::with_capacity(matched_by_source.len());
-    let mut skipped_excluded = 0usize;
+    let mut skipped_excluded = 0;
+    let mut targets: Vec<(String, Vec<String>)> = Vec::new();
+    let mut target_idx: HashMap<String, usize> = HashMap::new();
+    let mut source_targets = vec![Vec::new(); reports.len()];
 
     for source in matched_by_source {
         let allowed_keys = if source.included_albums.is_some() || !source.excluded_albums.is_empty()
@@ -398,49 +550,46 @@ fn build_search_targets(
             SearchSourceKind::Keyword => format_trash_note(&source.label),
             SearchSourceKind::Collection => format_collection_trash_note(&source.label),
         };
-        let mut kept = Vec::new();
+        let report = &mut reports[source.report_index];
+        // Walker keys are already unique within each source.
         for key in source.keys {
             if key.is_empty() {
                 continue;
             }
+            report.found += 1;
+            let Some(existing_note) = uploaded_notes.get(&key) else {
+                continue;
+            };
+            report.uploaded += 1;
             if let Some(ref allowed) = allowed_keys
                 && !allowed.contains(&key)
             {
-                if uploaded_notes.contains_key(&key) {
-                    skipped_excluded += 1;
-                }
+                report.excluded += 1;
+                skipped_excluded += 1;
                 continue;
             }
-            kept.push(key);
-        }
-        filtered_sources.push((note, kept));
-    }
-
-    let mut targets: Vec<(String, Vec<String>)> = Vec::new();
-    let mut target_idx: HashMap<String, usize> = HashMap::new();
-    for (note, keys) in filtered_sources {
-        for key in keys {
-            let eligible = match (action, uploaded_notes.get(&key)) {
-                (SearchAction::Trash, Some(_)) => true,
-                (SearchAction::Archive, Some(existing_note)) => {
-                    !existing_note.as_deref().is_some_and(is_archive_note)
-                }
-                (_, None) => false,
-            };
-            if !eligible {
+            if action == SearchAction::Archive
+                && existing_note.as_deref().is_some_and(is_archive_note)
+            {
+                report.already_archived += 1;
                 continue;
             }
-            if let Some(&idx) = target_idx.get(&key) {
+            report.eligible += 1;
+            let idx = if let Some(&idx) = target_idx.get(&key) {
                 if !targets[idx].1.contains(&note) {
                     targets[idx].1.push(note.clone());
                 }
+                idx
             } else {
-                target_idx.insert(key.clone(), targets.len());
+                let idx = targets.len();
+                target_idx.insert(key.clone(), idx);
                 targets.push((key, vec![note.clone()]));
-            }
+                idx
+            };
+            source_targets[source.report_index].push(idx);
         }
     }
-
+    let unique_skipped = all_candidate_keys.len() - targets.len();
     let targets = targets
         .into_iter()
         .map(|(key, sources)| {
@@ -454,7 +603,15 @@ fn build_search_targets(
     Ok(BuiltSearchTargets {
         targets,
         skipped_excluded,
+        source_targets,
+        unique_skipped,
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BatchOutcome {
+    Applied,
+    Failed,
 }
 
 pub(super) fn execute_key_batches(
@@ -464,7 +621,7 @@ pub(super) fn execute_key_batches(
     action: SearchAction,
     stop_event: Option<&StopEvent>,
     sleep_enabled: bool,
-    on_batch: &mut dyn FnMut(usize, usize),
+    on_batch: &mut dyn FnMut(Range<usize>, BatchOutcome, usize, usize),
 ) -> Result<(usize, usize), MaintError> {
     if targets.is_empty() {
         return Ok((0, 0));
@@ -476,8 +633,7 @@ pub(super) fn execute_key_batches(
     let mut succeeded = 0usize;
     let mut failed = 0usize;
 
-    on_batch(succeeded, failed);
-    for chunk in targets.chunks(batch_size) {
+    for (batch_index, chunk) in targets.chunks(batch_size).enumerate() {
         if stop_event.is_some_and(StopEvent::is_set) {
             break;
         }
@@ -506,7 +662,7 @@ pub(super) fn execute_key_batches(
                 set_archive_batch(gp_client, &keys, true, sleep_enabled, stop_event)
             }
         };
-        match rpc_res {
+        let outcome = match rpc_res {
             Ok(()) => {
                 let note_map = chunk_note_map(chunk);
                 let persist_res = match action {
@@ -520,7 +676,7 @@ pub(super) fn execute_key_batches(
                         &[
                             ("action", LogFieldValue::from(action_label)),
                             ("persisted", LogFieldValue::from(succeeded)),
-                            ("remote_keys", LogFieldValue::from(keys.join(", "))),
+                            ("remote_acknowledged", LogFieldValue::from(keys.len())),
                             ("error", LogFieldValue::from(db_err.to_string())),
                         ],
                         &format!(
@@ -531,6 +687,7 @@ pub(super) fn execute_key_batches(
                     return Err(MaintError::from(db_err).incomplete_apply(action_label, succeeded));
                 }
                 succeeded += keys.len();
+                BatchOutcome::Applied
             }
             Err(RpcError::Aborted(_)) => break,
             Err(err) => {
@@ -541,16 +698,39 @@ pub(super) fn execute_key_batches(
                         cause
                     }
                 })?;
+                let mut fields = vec![
+                    ("action", LogFieldValue::from(action_label)),
+                    ("targets", LogFieldValue::from(keys.len())),
+                    ("batch", LogFieldValue::from(batch_index + 1)),
+                    ("error_kind", LogFieldValue::from(err.err_type())),
+                ];
+                if let Some(status) = err.http_status() {
+                    fields.push(("http_status", LogFieldValue::from(i64::from(status))));
+                }
                 log_warn(
                     "maintenance.search_trash",
-                    None,
-                    &[],
-                    &format!("{action_label} batch failed: {err}"),
+                    Some("search_action_batch_failed"),
+                    &fields,
+                    &format!("{action_label} batch failed: {}", compact_error(&err)),
                 );
                 failed += keys.len();
+                BatchOutcome::Failed
             }
-        }
-        on_batch(succeeded, failed);
+        };
+        let start = batch_index * batch_size;
+        log_debug(
+            "maintenance.search_trash",
+            Some("search_action_batch_settled"),
+            &[
+                ("action", LogFieldValue::from(action_label)),
+                ("batch", LogFieldValue::from(batch_index + 1)),
+                ("targets", LogFieldValue::from(chunk.len())),
+                ("applied", LogFieldValue::from(succeeded)),
+                ("failed", LogFieldValue::from(failed)),
+            ],
+            "Search mutation batch settled.",
+        );
+        on_batch(start..start + chunk.len(), outcome, succeeded, failed);
     }
     Ok((succeeded, failed))
 }
@@ -562,12 +742,14 @@ struct SearchPassCounts {
     matched: usize,
     applied: usize,
     skipped_excluded: usize,
+    unique_skipped: Option<usize>,
     failed: usize,
     not_completed: Option<NonZeroUsize>,
     status: SearchScanStatus,
     required_pages_read: usize,
     unavailable_collections: Vec<String>,
     capped_collections: Vec<String>,
+    source_results: Vec<SearchSourceSummary>,
 }
 
 impl SearchPassCounts {
@@ -578,12 +760,14 @@ impl SearchPassCounts {
             matched: self.matched,
             trashed: self.applied,
             skipped_excluded: self.skipped_excluded,
+            unique_skipped: self.unique_skipped,
             failed: self.failed,
             not_completed: self.not_completed,
             status: self.status,
             required_pages_read: self.required_pages_read,
             unavailable_collections: self.unavailable_collections,
             capped_collections: self.capped_collections,
+            source_results: self.source_results,
         }
     }
 }
@@ -610,9 +794,36 @@ fn run_search_action_pass(
         return Ok(SearchPassCounts::default());
     }
 
+    let action_name = match action {
+        SearchAction::Trash => "search-and-trash",
+        SearchAction::Archive => "search-and-archive",
+    };
+    log_info(
+        "maintenance.search_trash",
+        Some("search_scan_started"),
+        &[
+            ("action", LogFieldValue::from(action_name)),
+            ("scheduled", LogFieldValue::from(scheduled)),
+            ("dry_run", LogFieldValue::from(dry_run)),
+            (
+                "keywords",
+                LogFieldValue::from(settings.search_trash.keywords.len()),
+            ),
+            (
+                "collections",
+                LogFieldValue::from(settings.search_trash.collections.len()),
+            ),
+        ],
+        &format!(
+            "{action_name}: searching {} configured keyword(s) and {} collection(s){}.",
+            settings.search_trash.keywords.len(),
+            settings.search_trash.collections.len(),
+            if dry_run { " (preview)" } else { "" },
+        ),
+    );
     let mut owned_client = None;
     let client = resolve_client(gp_client, &settings.gp_auth_data, &mut owned_client)?;
-    let (collected, scan) = collect_configured_search_matches(
+    let (collected, scan, mut source_results) = collect_configured_search_matches(
         settings,
         client,
         sleep_enabled,
@@ -623,17 +834,21 @@ fn run_search_action_pass(
     let BuiltSearchTargets {
         targets,
         skipped_excluded,
-    } = build_search_targets(db.reader(), collected, action)?;
+        source_targets,
+        unique_skipped,
+    } = build_search_targets(db.reader(), collected, action, &mut source_results)?;
     let sources_checked = scan.sources_checked;
     let mut result = SearchPassCounts {
         sources_checked,
         completed_sources: scan.completed_sources,
         matched: targets.len(),
         skipped_excluded,
+        unique_skipped: Some(unique_skipped),
         status: SearchScanStatus::from_walk(&scan),
         required_pages_read: scan.pages_read,
         unavailable_collections: scan.unavailable_collections,
         capped_collections: scan.capped_collections,
+        source_results,
         ..SearchPassCounts::default()
     };
 
@@ -643,7 +858,13 @@ fn run_search_action_pass(
     if !result.status.is_complete() {
         log_incomplete_search(&result);
         if !result.status.can_apply(result.completed_sources) {
+            log_source_results(&result.source_results, action, dry_run);
             return Ok(result);
+        }
+    }
+    for source in &mut result.source_results {
+        if source.status == SearchSourceStatus::ObservedOnly {
+            source.status = SearchSourceStatus::Planned;
         }
     }
 
@@ -670,10 +891,11 @@ fn run_search_action_pass(
             Some(dry_event),
             &[("matched", LogFieldValue::Int(matched as i64))],
             &format!(
-                "[dry-run] Would {verb} {matched} matched photo(s) from {} completed source(s) of {sources_checked} checked (skipped {skipped_excluded} excluded).",
+                "[dry-run] Would {verb} {matched} matched photo(s) from {} completed source(s) of {sources_checked} checked ({unique_skipped} distinct observed keys ineligible).",
                 result.completed_sources
             ),
         );
+        log_source_results(&result.source_results, action, dry_run);
         return Ok(result);
     };
     if targets.is_empty() {
@@ -691,28 +913,130 @@ fn run_search_action_pass(
             &[("sources_checked", LogFieldValue::from(sources_checked))],
             &message,
         );
+        log_source_results(&result.source_results, action, dry_run);
         return Ok(result);
     }
 
-    (result.applied, result.failed) = execute_key_batches(
+    let mut settlements = vec![None; targets.len()];
+    progress(SearchTrashProgress::Applying {
+        matched,
+        trashed: 0,
+        failed: 0,
+    });
+    let applied_result = execute_key_batches(
         client,
         rw_db,
         &targets,
         action,
         stop_event,
         sleep_enabled,
-        &mut |trashed, failed| {
+        &mut |range, outcome, trashed, failed| {
+            settlements[range].fill(Some(outcome));
             progress(SearchTrashProgress::Applying {
                 matched,
                 trashed,
                 failed,
-            })
+            });
         },
-    )?;
+    );
+    for (source, indexes) in result.source_results.iter_mut().zip(source_targets) {
+        for index in indexes {
+            match settlements[index] {
+                Some(BatchOutcome::Applied) => source.applied += 1,
+                Some(BatchOutcome::Failed) => source.failed += 1,
+                None => source.not_completed += 1,
+            }
+        }
+    }
+    log_source_results(&result.source_results, action, dry_run);
+    (result.applied, result.failed) = applied_result?;
     // A stopped mutation loop preserves settled batches and leaves the rest unconfirmed.
     result.not_completed = NonZeroUsize::new(matched - result.applied - result.failed);
     log_search_apply_result(done_event, metric, verb_past, &result);
     Ok(result)
+}
+
+fn log_source_results(reports: &[SearchSourceSummary], action: SearchAction, dry_run: bool) {
+    let metric = match action {
+        SearchAction::Trash => "trashed",
+        SearchAction::Archive => "archived",
+    };
+    for report in reports {
+        let mut fields = vec![
+            ("source_kind", LogFieldValue::from(report.kind_label())),
+            ("source", LogFieldValue::from(report.label.as_str())),
+            ("status", LogFieldValue::from(report.status.description())),
+            ("dry_run", LogFieldValue::from(dry_run)),
+        ];
+        let mut message = format!(
+            "{} {:?}: {}.",
+            report.kind_label(),
+            report.label,
+            report.status.description()
+        );
+        if matches!(
+            report.status,
+            SearchSourceStatus::ObservedOnly | SearchSourceStatus::Planned
+        ) {
+            let not_uploaded = report.found - report.uploaded;
+            fields.extend([
+                ("found", LogFieldValue::from(report.found)),
+                ("uploaded", LogFieldValue::from(report.uploaded)),
+                ("not_uploaded", LogFieldValue::from(not_uploaded)),
+                ("excluded", LogFieldValue::from(report.excluded)),
+                (
+                    "already_archived",
+                    LogFieldValue::from(report.already_archived),
+                ),
+                ("eligible", LogFieldValue::from(report.eligible)),
+            ]);
+            message.push_str(&format!(
+                " Found {}, uploaded {}, skipped {} not uploaded, {} album-excluded, {} already archived; eligible {}.",
+                report.found, report.uploaded, not_uploaded, report.excluded, report.already_archived, report.eligible,
+            ));
+            if report.status == SearchSourceStatus::Planned && !dry_run {
+                fields.extend([
+                    (metric, LogFieldValue::from(report.applied)),
+                    ("failed", LogFieldValue::from(report.failed)),
+                    ("not_completed", LogFieldValue::from(report.not_completed)),
+                ]);
+                message.push_str(&format!(
+                    " {metric} {}, failed {}, not completed {}.",
+                    report.applied, report.failed, report.not_completed
+                ));
+            } else if dry_run {
+                message.push_str(" Preview only.");
+            }
+        }
+        let level = if matches!(
+            report.status,
+            SearchSourceStatus::Unavailable
+                | SearchSourceStatus::Incomplete
+                | SearchSourceStatus::ObservedOnly
+        ) || report.failed > 0
+            || report.not_completed > 0
+        {
+            LogLevel::Warning
+        } else {
+            LogLevel::Info
+        };
+        log_record(
+            level,
+            "maintenance.search_trash",
+            Some("search_source_outcome"),
+            &fields,
+            &message,
+            false,
+        );
+    }
+    if reports.len() > 1 {
+        log_info(
+            "maintenance.search_trash",
+            Some("search_source_overlap"),
+            &[],
+            "Source counts may overlap; unique targets, skips and mutations are deduplicated.",
+        );
+    }
 }
 
 fn log_search_apply_result(
@@ -727,6 +1051,7 @@ fn log_search_apply_result(
         applied,
         failed,
         not_completed,
+        unique_skipped,
         ..
     } = *result;
     let mut fields = vec![
@@ -735,6 +1060,9 @@ fn log_search_apply_result(
         (metric, LogFieldValue::from(applied)),
         ("failed", LogFieldValue::from(failed)),
     ];
+    if let Some(skipped) = unique_skipped {
+        fields.push(("unique_skipped", LogFieldValue::from(skipped)));
+    }
     let (level, event, message) = if let Some(not_completed) = not_completed {
         fields.push(("not_completed", LogFieldValue::from(not_completed.get())));
         (
@@ -876,12 +1204,14 @@ pub fn search_and_archive_pass_with_sleep(
         matched: counts.matched,
         archived: counts.applied,
         skipped_excluded: counts.skipped_excluded,
+        unique_skipped: counts.unique_skipped,
         failed: counts.failed,
         not_completed: counts.not_completed,
         status: counts.status,
         required_pages_read: counts.required_pages_read,
         unavailable_collections: counts.unavailable_collections,
         capped_collections: counts.capped_collections,
+        source_results: counts.source_results,
     })
 }
 

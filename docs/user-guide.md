@@ -264,15 +264,28 @@ preference alone.
    sources, not photos. Allow unrestricted scheduled searches only if intended.
    Save the rules, then use **Edit schedule** to set the mode and timing.
 
-While Search & Trash runs, its activity row counts pages as they are read
-and reports settled trash batches. **History** records the result, including
-required pages (excluding optional deeper searches) and incomplete sources.
-Out-of-scope hits are counted per source, not as distinct photos. A preview
+While Search & Trash runs, its activity row shows the search phase and
+settled trash batches. **History** and the log report each keyword or
+collection: found and uploaded keys, eligible targets, skipped reasons,
+completed mutations, failures and unfinished sources/batches. A photo can
+appear under multiple sources, but the total plan counts it once. A preview
 does not trash anything.
 
-**Archive to Trash** covers all tracked archived photos, including manually
-archived items. Search filters do not apply. Selecting an Archive mode and
-saving the schedule grants this permission.
+**Archive to Trash** covers all tracked uploaded photos returned by the
+Archive listing, including manually archived items. Search filters do not
+apply. Items without a matching local deduplication key, without an uploaded
+row, or already marked trashed locally are reported separately and left
+unchanged. The last case can indicate that local and remote state disagree;
+it does not establish that the item can safely be deleted. Selecting an
+Archive mode and saving the schedule grants this permission.
+
+For debugging, search `logs/weibo2gphotos.log` for
+`event=search_source_outcome` (per-source details) or
+`event=job_finished` (phase, outcome, counts and elapsed time).
+Studio records `process_id` and `job_id` together; the finished event
+includes the persisted History ID when available. The human CLI log stays
+concise. Inspect logs locally before sharing, as configured keywords and
+album names can be personal.
 
 See [Edit global settings](cli-and-automation.md#edit-global-settings) for CLI
 examples and [TOML sections](design/configuration-and-profiles.md#toml-sections)

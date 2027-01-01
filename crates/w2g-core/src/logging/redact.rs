@@ -5,7 +5,7 @@ use regex::Regex;
 const MAX_ERR_CHARS: usize = 300;
 
 static URL_QUERY_RE: LazyLock<Regex> =
-    LazyLock::new(|| crate::compile_regex(r#"(https?://[^\s'"<>?#)\];]+)\?[^\s'"<>#)\];]*"#));
+    LazyLock::new(|| crate::compile_regex(r#"(?i)(https?://[^\s'"<>?#)\];]+)\?[^\s'"<>#)\];]*"#));
 
 static UPLOAD_ID_PARAM_RE: LazyLock<Regex> =
     LazyLock::new(|| crate::compile_regex(r#"(?i)([?&]upload_id=)[^&\s'"<>#)\];]+"#));

@@ -9,6 +9,7 @@ mod commits;
 mod lookup;
 mod requeue;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -64,6 +65,19 @@ pub enum PendingUpload {
         /// Stored dedup key, when the commit recorded one.
         dedup_key: Option<String>,
     },
+}
+
+/// Classification of distinct Archive deduplication keys in one local read snapshot.
+#[derive(Debug, Default)]
+pub struct ArchiveKeyMatches {
+    /// Eligible uploaded keys and their preferred cleanup provenance note.
+    pub uploaded_notes: HashMap<String, Option<String>>,
+    /// No local row has this exact deduplication key (which may be missing locally).
+    pub skipped_untracked: usize,
+    /// A key is known only through non-uploaded, non-trashed rows.
+    pub skipped_not_uploaded: usize,
+    /// A key has a locally trashed row but no active uploaded row.
+    pub skipped_local_trashed: usize,
 }
 
 /// One upload-progress checkpoint for [`PhotosStore::checkpoint_uploads`].

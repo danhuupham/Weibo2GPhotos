@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use w2g_core::cleanup_notes::is_archive_note;
 
-use super::PhotosStore;
+use super::{ArchiveKeyMatches, PhotosStore};
 use crate::album_covers::PRIMARY_START_YEAR;
 use crate::album_shards::get_album_shards_by_num_tx;
 use crate::albums::album_num_for_name_tx;
@@ -106,25 +106,44 @@ impl PhotosStore {
         if keys.is_empty() {
             return Ok(HashMap::new());
         }
+        self.handle
+            .with_read(|conn| uploaded_notes_for_keys(conn, &keys))
+    }
+
+    /// Classify distinct Archive keys in the same snapshot used to select uploaded targets.
+    /// Skipped keys are counted only; they must not expand the mutation plan.
+    pub fn archive_key_matches(
+        &self,
+        dedup_keys: &[impl AsRef<str>],
+    ) -> Result<ArchiveKeyMatches, DbError> {
+        let keys = unique_ids(dedup_keys);
+        if keys.is_empty() {
+            return Ok(ArchiveKeyMatches::default());
+        }
         self.handle.with_read(|conn| {
-            let mut found: HashMap<String, Option<String>> = HashMap::new();
-            for dk in &keys {
-                let mut stmt = conn.prepare(
-                    "SELECT last_error FROM photos WHERE dedup_key = ?1 AND status = 'uploaded' \
-                     ORDER BY uid ASC, pid ASC",
-                )?;
-                let mut rows = stmt.query(params![dk])?;
-                while let Some(row) = rows.next()? {
-                    let note: Option<String> = row.get(0)?;
-                    let entry = found.entry(dk.clone()).or_insert_with(|| note.clone());
-                    let prefer_new = note.as_deref().is_some_and(is_archive_note)
-                        && !entry.as_deref().is_some_and(is_archive_note);
-                    if prefer_new {
-                        *entry = note;
-                    }
+            let mut result = ArchiveKeyMatches {
+                uploaded_notes: uploaded_notes_for_keys(conn, &keys)?,
+                ..ArchiveKeyMatches::default()
+            };
+            let mut stmt = conn.prepare(
+                "SELECT EXISTS(SELECT 1 FROM photos WHERE dedup_key = ?1 AND status = 'trashed'), \
+                        EXISTS(SELECT 1 FROM photos WHERE dedup_key = ?1)",
+            )?;
+            for key in &keys {
+                if result.uploaded_notes.contains_key(key) {
+                    continue;
+                }
+                let (trashed, known): (bool, bool) =
+                    stmt.query_row(params![key], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                if trashed {
+                    result.skipped_local_trashed += 1;
+                } else if known {
+                    result.skipped_not_uploaded += 1;
+                } else {
+                    result.skipped_untracked += 1;
                 }
             }
-            Ok(found)
+            Ok(result)
         })
     }
 
@@ -270,4 +289,28 @@ impl PhotosStore {
             Ok(lists.remove(&key).unwrap_or_default())
         })
     }
+}
+
+fn uploaded_notes_for_keys(
+    conn: &Connection,
+    keys: &[String],
+) -> Result<HashMap<String, Option<String>>, DbError> {
+    let mut found: HashMap<String, Option<String>> = HashMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT last_error FROM photos WHERE dedup_key = ?1 AND status = 'uploaded' \
+         ORDER BY uid ASC, pid ASC",
+    )?;
+    for dk in keys {
+        let mut rows = stmt.query(params![dk])?;
+        while let Some(row) = rows.next()? {
+            let note: Option<String> = row.get(0)?;
+            let entry = found.entry(dk.clone()).or_insert_with(|| note.clone());
+            let prefer_new = note.as_deref().is_some_and(is_archive_note)
+                && !entry.as_deref().is_some_and(is_archive_note);
+            if prefer_new {
+                *entry = note;
+            }
+        }
+    }
+    Ok(found)
 }

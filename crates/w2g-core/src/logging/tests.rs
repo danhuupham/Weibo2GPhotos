@@ -85,3 +85,64 @@ fn rotation_failure_reports_false_and_preserves_plaintext() {
     let content = fs::read_to_string(&log_path).unwrap();
     assert!(content.contains("first record"), "{content}");
 }
+
+#[test]
+fn parser_preserves_quoted_metadata_and_message_boundary() {
+    let entry = parse_log_line(
+        r#"2027-01-01 22:00:00 INFO job=search-and-trash src="quoted source" event=source_result album="Bảo | Lam \"tour\"" path="a\\b" empty="" count=42 | Applied 1 | next"#,
+    );
+    assert_eq!(entry.target, "quoted source");
+    assert_eq!(entry.field("job"), Some("search-and-trash"));
+    assert_eq!(entry.field("event"), Some("source_result"));
+    assert_eq!(entry.field("album"), Some("Bảo | Lam \"tour\""));
+    assert_eq!(entry.field("path"), Some("a\\b"));
+    assert_eq!(entry.field("empty"), Some(""));
+    assert_eq!(entry.field("count"), Some("42"));
+    assert_eq!(entry.message, "Applied 1 | next");
+
+    let structured = parse_log_line(
+        r#"2027-01-01 22:00:00 DEBUG run=42 src=sync event=phase detail="one\ntwo\rthree""#,
+    );
+    assert_eq!(structured.field("run"), Some("42"));
+    assert_eq!(structured.field("detail"), Some("one\ntwo\rthree"));
+    assert!(structured.message.starts_with("run=42"));
+    let legacy = parse_log_line("unstructured diagnostic");
+    assert!(legacy.fields.is_empty());
+    assert_eq!(legacy.message, "unstructured diagnostic");
+}
+
+#[test]
+fn logger_redacts_url_fields_and_message_and_reports_real_file_writes() {
+    let dir = tempdir().unwrap();
+    let mut logger = FileLogger::open(dir.path(), LogLevel::Debug, false).unwrap();
+    let line = logger
+        .write_record(
+            LogLevel::Info,
+            "test",
+            Some("redaction"),
+            &[("url", LogFieldValue::from("HTTPS://example.invalid/file?secret=fixture-token"))],
+            "Upload https://photosdata-pa.googleapis.com/123456/789012/path?upload_id=fixture-token",
+            false,
+        )
+        .unwrap();
+    assert!(!line.contains("fixture-token"));
+    assert_eq!(
+        parse_log_line(&line).field("url"),
+        Some("HTTPS://example.invalid/file")
+    );
+    assert!(line.contains("https://photosdata-pa.googleapis.com/<session>/path"));
+    assert_eq!(
+        fs::read_to_string(logger.log_path()).unwrap(),
+        format!("{line}\n")
+    );
+
+    // Simulate a file write error without a full disk or OS-specific ACL.
+    let path = logger.log_path().to_owned();
+    logger.file = Some(fs::File::open(&path).unwrap());
+    assert!(
+        logger
+            .write_record(LogLevel::Info, "test", None, &[], "not persisted", false)
+            .is_none()
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), format!("{line}\n"));
+}

@@ -1,5 +1,6 @@
 #[test]
 fn search_trash_respects_album_include_exclude_and_prunes_empty_scopes() {
+    use w2g_sync::maint::search_trash::SearchSourceStatus;
     let dir = TempDir::new().unwrap();
     let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
     settings.app_home = dir.path().to_path_buf();
@@ -48,6 +49,9 @@ fn search_trash_respects_album_include_exclude_and_prunes_empty_scopes() {
             .unwrap();
     assert_eq!(pruned.sources_checked, 0);
     assert_eq!(pruned.matched, 0);
+    assert_eq!(pruned.source_results.len(), 1);
+    assert_eq!(pruned.source_results[0].label, "couple");
+    assert_eq!(pruned.source_results[0].status, SearchSourceStatus::SkippedScope);
     assert_eq!(backend.search_calls.load(Ordering::SeqCst), 0);
 
     // 2. Pass-wide `include_albums = ["AlbA", "AlbB"]` + `exclude_albums = ["AlbB"]` applies to both keywords and collections.
@@ -62,6 +66,17 @@ fn search_trash_respects_album_include_exclude_and_prunes_empty_scopes() {
     assert_eq!(sum.trashed, 1);
     // `dk-b` (excluded) and `dk-c` (not in include_albums) are counted per source; `dk-foreign` is ignored.
     assert_eq!(sum.skipped_excluded, 4);
+    assert_eq!(sum.unique_skipped, Some(3));
+    // Each source independently found the same four unique keys; only one
+    // tracked key survived scope filters. Both rows can report its completed
+    // mutation, but the global target/RPC count must still be exactly one.
+    assert_eq!(sum.source_results.len(), 2);
+    for (source, label) in sum.source_results.iter().zip(["poster", "Screenshots & recordings"]) {
+        assert_eq!(source.label, label);
+        assert_eq!(source.status, SearchSourceStatus::Planned);
+        assert_eq!((source.found, source.uploaded, source.excluded, source.eligible), (4, 3, 2, 1));
+        assert_eq!((source.applied, source.failed, source.not_completed), (1, 0, 0));
+    }
     assert_eq!(*backend.trashed.lock().unwrap(), vec!["dk-a".to_owned()]);
 }
 

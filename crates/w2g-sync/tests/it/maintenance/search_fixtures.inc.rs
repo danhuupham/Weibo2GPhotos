@@ -16,6 +16,7 @@ enum KeywordFixture {
     CollectionCursorCycle,
     UnusableCollectionRows,
     BulkMatches,
+    BulkLastBatchFailure,
 }
 
 impl KeywordFixture {
@@ -104,6 +105,14 @@ impl RpcBackend for MultiItemSearchBackend {
         Ok(())
     }
     fn move_remote_media_to_trash(&self, dedup_keys: &[String]) -> Result<(), RpcError> {
+        if self.keyword_fixture == KeywordFixture::BulkLastBatchFailure && dedup_keys.len() == 1 {
+            return Err(RpcError::HttpStatus {
+                status: 500,
+                url: "https://example.invalid/synthetic".to_owned(),
+                body: "synthetic provider failure".to_owned(),
+                retry_after: None,
+            });
+        }
         self.trashed
             .lock()
             .unwrap()
@@ -145,7 +154,7 @@ impl RpcBackend for MultiItemSearchBackend {
             });
         }
         if args[6].as_i64() == Some(1) {
-            if self.keyword_fixture == KeywordFixture::BulkMatches {
+            if matches!(self.keyword_fixture, KeywordFixture::BulkMatches | KeywordFixture::BulkLastBatchFailure) {
                 let items = (0..51)
                     .map(|i| json!(["fixture", null, null, bulk_search_key(i)]))
                     .collect::<Vec<_>>();

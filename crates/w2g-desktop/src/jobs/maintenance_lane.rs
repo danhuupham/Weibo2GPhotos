@@ -5,26 +5,10 @@ use crate::jobs::{
 };
 use crate::types::{ActionRespDto, BackendError, JobKind, JobPhase, JobProgressDto, JobText};
 use std::sync::{Arc, Mutex};
-use w2g_core::logging::set_thread_log_job;
 use w2g_core::shutdown::GracefulShutdown;
 use w2g_platform::lock::{GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos_maint_lock_path};
 
-struct MaintLogJobGuard;
-
-impl MaintLogJobGuard {
-    fn enter(job: &str) -> Self {
-        set_thread_log_job(Some(job));
-        Self
-    }
-}
-
-impl Drop for MaintLogJobGuard {
-    fn drop(&mut self) {
-        set_thread_log_job(None);
-    }
-}
-
-const fn log_name_for_job(kind: JobKind) -> &'static str {
+pub(super) const fn log_name_for_job(kind: JobKind) -> &'static str {
     match kind {
         JobKind::Sync => "sync",
         JobKind::SetCovers => "set-covers",
@@ -164,10 +148,7 @@ impl JobRunner {
                 spawn_guard,
             },
             maybe_lock,
-            move |runner| {
-                let _job_log = MaintLogJobGuard::enter(log_name_for_job(job_kind));
-                work(runner, &shutdown, &progress)
-            },
+            move |runner| work(runner, &shutdown, &progress),
         )?;
 
         Ok(ActionRespDto {

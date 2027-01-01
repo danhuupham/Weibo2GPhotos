@@ -8,7 +8,6 @@ use w2g_core::shutdown::StopEvent;
 use crate::error::RpcError;
 use crate::pagination::{JspbWalkLabels, retry_mutation_rpc, walk_jspb_dedup_keys};
 use crate::rpc::client::Client;
-use crate::search::DEDUP_KEY_FIELD;
 
 pub const ARCHIVE_BATCH_SIZE: usize = 50;
 pub const ARCHIVE_PAGE_SIZE: usize = 500;
@@ -21,7 +20,6 @@ const ARCHIVE_WALK_LABELS: JspbWalkLabels = JspbWalkLabels {
     repeated_token_event: "archive_repeated_token",
     walk_name: "Archive",
     keep_partial_on_stop: false,
-    validate_envelope: false,
 };
 
 fn item_explicitly_unarchived(arr: &[Value]) -> bool {
@@ -30,29 +28,6 @@ fn item_explicitly_unarchived(arr: &[Value]) -> bool {
             .get(ARCHIVED_FLAG_FIELD)
             .and_then(Value::as_i64)
             .is_some_and(|n| n == 0)
-}
-
-fn extract_archive_page_dedup_keys(items: &[Value], seen: &mut HashSet<String>) -> Vec<String> {
-    let mut keys = Vec::new();
-    for item in items {
-        let Some(arr) = item.as_array() else {
-            continue;
-        };
-        if item_explicitly_unarchived(arr) {
-            continue;
-        }
-        let Some(dk) = arr
-            .get(DEDUP_KEY_FIELD)
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        if seen.insert(dk.to_owned()) {
-            keys.push(dk.to_owned());
-        }
-    }
-    keys
 }
 
 /// Archive (`is_archived = true`) or unarchive (`false`) one batch of deduplication keys via `PhotosSetArchiveState`.
@@ -84,20 +59,53 @@ pub fn set_archive_batch(
     )
 }
 
+/// A completed Archive scan, distinguishing deduplicated archived keys from
+/// raw rows explicitly marked unarchived (including rows with no key).
+#[derive(Debug)]
+pub struct ArchiveListing {
+    pub dedup_keys: HashSet<String>,
+    pub explicitly_unarchived_rows: usize,
+}
+
 /// Walk the Google Photos archive via `PhotosGetUserItems` (`sourceCode = 2`).
-/// A canceled walk returns `RpcError::Aborted`, never a partial set of keys.
+/// A canceled or malformed walk never returns a partial set of keys.
+pub fn list_archive(
+    client: &Client,
+    max_pages: usize,
+    page_pause_sec: f64,
+    stop_event: Option<&StopEvent>,
+) -> Result<ArchiveListing, RpcError> {
+    let mut explicitly_unarchived_rows = 0;
+    let dedup_keys = walk_jspb_dedup_keys(
+        &ARCHIVE_WALK_LABELS,
+        max_pages,
+        page_pause_sec,
+        stop_event,
+        |token| client.get_user_archive_page(token, ARCHIVE_PAGE_SIZE),
+        |item| {
+            if item
+                .as_array()
+                .is_some_and(|arr| item_explicitly_unarchived(arr))
+            {
+                explicitly_unarchived_rows += 1;
+                false
+            } else {
+                true
+            }
+        },
+    )?;
+    Ok(ArchiveListing {
+        dedup_keys,
+        explicitly_unarchived_rows,
+    })
+}
+
+/// Return the distinct archived deduplication keys from a completed scan.
 pub fn list_archive_dedup_keys(
     client: &Client,
     max_pages: usize,
     page_pause_sec: f64,
     stop_event: Option<&StopEvent>,
 ) -> Result<HashSet<String>, RpcError> {
-    walk_jspb_dedup_keys(
-        &ARCHIVE_WALK_LABELS,
-        max_pages,
-        page_pause_sec,
-        stop_event,
-        |token| client.get_user_archive_page(token, ARCHIVE_PAGE_SIZE),
-        extract_archive_page_dedup_keys,
-    )
+    Ok(list_archive(client, max_pages, page_pause_sec, stop_event)?.dedup_keys)
 }

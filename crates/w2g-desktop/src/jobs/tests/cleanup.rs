@@ -1,4 +1,4 @@
-use super::super::outcome::{DesktopJobError, JobCompletion};
+use super::super::outcome::DesktopJobError;
 use super::super::slots::{JobSlotTarget, MaintLane};
 use super::*;
 
@@ -22,18 +22,20 @@ fn scheduled_archive_keeps_its_kind_counts_and_localized_summary() {
         JobKind::SearchAndTrash,
         JobPhase::ArchiveToTrash,
         || {
-            Ok(JobCompletion::with_text(
-                JobText::new(
-                    "Trashed {} of {} uploaded Archive item(s) ({} listed in Google Photos Archive)",
-                    ["2".into(), "2".into(), "5".into()],
-                ),
-                JobOutcomeKind::Completed,
-                JobOutcomeCounts {
-                    processed: Some(2),
-                    matched: Some(2),
+            use w2g_sync::maint::search_trash::ArchiveTrashSummary;
+            JobRunner::archive_trash_job_result(
+                &ArchiveTrashSummary {
+                    archived_remote: 5,
+                    matched_uploaded: 2,
+                    trashed: 2,
+                    skipped_untracked: 1,
+                    skipped_not_uploaded: 1,
+                    skipped_local_trashed: 1,
+                    explicitly_unarchived_rows: 2,
                     ..Default::default()
                 },
-            ))
+                false,
+            )
         },
     );
     release.send(()).unwrap();
@@ -42,17 +44,24 @@ fn scheduled_archive_keeps_its_kind_counts_and_localized_summary() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].kind, "archive_to_trash");
     assert_eq!(rows[0].processed, Some(2));
-    assert_eq!(rows[0].skipped, None);
+    assert_eq!(rows[0].skipped, Some(3));
     let text: JobText = serde_json::from_str(&rows[0].summary).unwrap();
-    assert_eq!(
-        text.english(),
-        "Trashed 2 of 2 uploaded Archive item(s) (5 listed in Google Photos Archive)"
+    let english = text.english();
+    assert!(
+        english.contains(
+            "Trashed 2 of 2 uploaded Archive item(s) (5 listed in Google Photos Archive)"
+        )
     );
+    assert!(english.contains("Archive skipped: 1 with no matching local key · 1 not uploaded · 1 already marked trashed locally"));
+    assert!(english.contains("Archive listing returned 2 rows explicitly not archived; ignored."));
 }
 
 #[test]
 fn search_and_trash_history_preserves_measured_scan_results_and_private_errors() {
-    use w2g_sync::maint::search_trash::{SearchScanStatus, SearchTrashSummary};
+    use w2g_gphotos::search::SearchSourceKind;
+    use w2g_sync::maint::search_trash::{
+        SearchScanStatus, SearchSourceStatus, SearchSourceSummary, SearchTrashSummary,
+    };
 
     let dir = TempDir::new().unwrap();
     let runner = make_test_runner(dir.path());
@@ -82,6 +91,35 @@ fn search_and_trash_history_preserves_measured_scan_results_and_private_errors()
                         matched: 3,
                         trashed: 3,
                         skipped_excluded: 2,
+                        unique_skipped: Some(5),
+                        source_results: vec![
+                            SearchSourceSummary {
+                                kind: SearchSourceKind::Keyword,
+                                label: "Aster {Vale}".into(),
+                                status: SearchSourceStatus::Planned,
+                                found: 8,
+                                uploaded: 5,
+                                excluded: 2,
+                                already_archived: 0,
+                                eligible: 3,
+                                applied: 3,
+                                failed: 0,
+                                not_completed: 0,
+                            },
+                            SearchSourceSummary {
+                                kind: SearchSourceKind::Keyword,
+                                label: "Bảo Lam".into(),
+                                status: SearchSourceStatus::Incomplete,
+                                found: 0,
+                                uploaded: 0,
+                                excluded: 0,
+                                already_archived: 0,
+                                eligible: 0,
+                                applied: 0,
+                                failed: 0,
+                                not_completed: 0,
+                            },
+                        ],
                         ..Default::default()
                     },
                     false,
@@ -95,7 +133,7 @@ fn search_and_trash_history_preserves_measured_scan_results_and_private_errors()
     assert!(rows[0].summary.is_empty());
     let partial = &rows[1];
     assert_eq!(partial.outcome, "rate_limited");
-    assert_eq!((partial.processed, partial.skipped), (Some(3), Some(2)));
+    assert_eq!((partial.processed, partial.skipped), (Some(3), Some(5)));
     let receipt: JobText = serde_json::from_str(&partial.summary)
         .expect("a partial search must still leave a localized receipt in History");
     assert!(receipt.english().contains("Trashed 3 of 3"));
@@ -104,7 +142,12 @@ fn search_and_trash_history_preserves_measured_scan_results_and_private_errors()
             .english()
             .contains("Sources completed: 1 of 2 checked")
     );
-    assert!(receipt.english().contains("Required pages read: 4"));
+    let lines = receipt.english();
+    assert!(!lines.contains("Required pages read"));
+    assert!(lines.contains(r#"Keyword "Aster {Vale}": Found 8 · Uploaded 5 · Eligible 3 · Skipped 5 (3 not uploaded, 2 album-filtered, 0 already archived) · Trashed 3 · Failed 0 · Not completed 0"#));
+    assert!(lines.contains(r#"Keyword "Bảo Lam": Search source did not complete"#));
+    assert!(lines.contains("Source counts may overlap"));
+    assert!(lines.lines().count() >= 4);
     assert!(
         partial.error.is_none(),
         "a structured receipt is not a raw diagnostic"

@@ -40,8 +40,8 @@ pub use job_runs::{JOB_RUNS_RETENTION, JobRunsStore};
 pub use metadata::MetadataStore;
 pub use photo_cleanup::{PhotoCleanupRow, canonical_cleanup_key};
 pub use photos::{
-    DISPLACED_TRASH_PENDING_PREFIX, PendingUpload, PhotoFailureParams, PhotosStore,
-    RequeueStatusSummary, UploadCheckpoint,
+    ArchiveKeyMatches, DISPLACED_TRASH_PENDING_PREFIX, PendingUpload, PhotoFailureParams,
+    PhotosStore, RequeueStatusSummary, UploadCheckpoint,
 };
 pub use queries::{
     AlbumRow, BacklogSummary, CaptionsSummary, CoverTargetRow, DEFAULT_CHART_DAYS,

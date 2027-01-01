@@ -176,7 +176,9 @@ fn restore_rejects_malformed_bin_row_object_before_any_mutation() {
 
 #[test]
 fn restore_rejects_malformed_bin_row_key_before_any_mutation() {
-    assert_malformed_bin_page_stops_restore(&json!([[["fixture-photo-b", null, null, 42]], null]));
+    for invalid in [json!(42), json!(" \t"), json!(" fixture-b ")] {
+        assert_malformed_bin_page_stops_restore(&json!([[["fixture-photo-b", null, null, invalid]], null]));
+    }
 }
 
 #[test]
