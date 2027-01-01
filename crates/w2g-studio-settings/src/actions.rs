@@ -20,6 +20,7 @@ impl SettingsPane {
         match section {
             Section::Schedule => self.save_schedule(window, cx),
             Section::General => self.save_general(window, cx),
+            Section::Assistant => self.save_workflow(window, cx),
             Section::Library(group) => self.save_library(group, window, cx),
             Section::Appearance => {
                 if let Some(saved) = self

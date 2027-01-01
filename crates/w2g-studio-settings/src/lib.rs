@@ -14,6 +14,7 @@ mod state;
 mod view;
 mod weibo_qr;
 mod weibo_signin;
+mod workflow;
 
 #[cfg(test)]
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
@@ -87,6 +88,7 @@ pub struct SettingsPane {
         >,
     >,
     library: Vec<library::Draft>,
+    workflow: workflow::Draft,
     devices: library::device::Devices,
     library_pickers: library::selectors::LibraryPickers,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]

@@ -114,6 +114,12 @@ impl DesktopRuntime {
         &self.inner.db_path
     }
 
+    /// The private note belongs to this app home, not a database or config override.
+    #[must_use]
+    pub fn workflow_path(&self) -> PathBuf {
+        w2g_platform::workflow::path(&self.inner.app_home)
+    }
+
     #[must_use]
     pub fn preferences_path(&self) -> PathBuf {
         self.inner.app_home.join("studio-preferences.json")

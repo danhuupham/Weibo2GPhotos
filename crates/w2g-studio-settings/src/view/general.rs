@@ -161,7 +161,13 @@ impl SettingsPane {
         );
         let editing =
             self.settings.read(cx).selected_index().page_ix == Section::Appearance.index().page_ix;
+        let resizable = super::widgets::settings_resizable_state(window, cx);
+        let sidebar = super::widgets::settings_sidebar_width(
+            resizable.read(cx).sizes(),
+            window.viewport_size().width,
+        );
         let actions = h_flex()
+            .ml(sidebar)
             .opacity(sample.opacity)
             .flex_none()
             .flex_wrap()

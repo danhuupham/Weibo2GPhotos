@@ -1,4 +1,4 @@
-//! The released CLI must serve only compiled public text in a clean directory.
+//! The installed CLI keeps private workflows separate from public, compiled skills.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -96,6 +96,8 @@ fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
         "find-uid ",
         "exclusions_next_offset",
         "--personal-workflow",
+        "--share-workflow",
+        "workflow show",
     ] {
         assert!(guide.contains(required), "missing guidance: {required}");
     }
@@ -130,6 +132,63 @@ fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
         assert!(!String::from_utf8_lossy(&output.stdout).contains("synthetic-private-sentinel"));
     }
     assert!(!cwd.join("unused-app-home").exists());
+}
+
+#[test]
+fn workflow_show_reads_only_the_selected_home_and_never_exports_private_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("unused-app-home");
+    let show = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_weibo2gphotos"))
+            .current_dir(dir.path())
+            .arg("--home")
+            .arg(&home)
+            .args(["workflow", "show"])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    fs::write(dir.path().join("personal-workflow.md"), "wrong home").unwrap();
+    fs::write(dir.path().join("config.toml"), "").unwrap();
+    let mut agent = Command::new(env!("CARGO_BIN_EXE_weibo2gphotos"));
+    agent
+        .current_dir(dir.path())
+        .env_remove("W2G_HOME")
+        .args(["workflow", "show"]);
+    let untrusted = agent.output().unwrap();
+    assert!(!untrusted.status.success() && untrusted.stdout.is_empty());
+    assert!(
+        String::from_utf8(untrusted.stderr)
+            .unwrap()
+            .contains("W2G_HOME")
+    );
+    let missing = show(&[]);
+    assert!(!missing.status.success() && missing.stdout.is_empty());
+    assert!(!home.exists());
+    let note = "# Synthetic-private-note\n\n- UID: 00123\n- \u{4e2d}\n";
+    let path = w2g_platform::workflow::path(&home);
+    w2g_platform::workflow::save(&path, None, note).unwrap();
+    assert_eq!(success(show(&[])), note.as_bytes());
+    assert_eq!(
+        success(agent.env("W2G_HOME", &home).output().unwrap()),
+        note.as_bytes()
+    );
+    let json: serde_json::Value = serde_json::from_slice(&success(show(&["--json"]))).unwrap();
+    let toon: serde_json::Value =
+        toon_format::decode_strict(std::str::from_utf8(&success(show(&["--toon"]))).unwrap())
+            .unwrap();
+    assert_eq!(json, serde_json::json!({"ok": true, "markdown": note}));
+    assert_eq!(json, toon);
+    success(cli(dir.path(), &["export", "skills-bundle"]));
+    let guide = fs::read_to_string(dir.path().join("skills-bundle/skills/README.md")).unwrap();
+    assert!(!guide.contains("Synthetic-private-note"));
+    fs::write(&path, "sensitive-fixture\0").unwrap();
+    let invalid = show(&["--json"]);
+    assert!(!invalid.status.success() && invalid.stderr.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&invalid.stdout).unwrap();
+    assert_eq!(error["ok"], false);
+    assert!(!error.to_string().contains("sensitive-fixture"));
+    assert!(!home.join("state.sqlite3").exists() && !home.join("logs").exists());
 }
 
 #[test]

@@ -51,33 +51,67 @@ another interface just because it returned an error.
 
 ## Use a personal workflow
 
-For a terminal agent, point its private instructions at a trusted local note
-with the user's preferences. The agent reads it before operating the library;
-the CLI does not automatically search for notes or execute Markdown. Keep
-private notes out of shared client configurations and exported skills.
+**One copy per app home.** Open **Settings → AI Assistant** in Studio. Write
+preferences such as album naming or source order, or choose **Import Markdown…**
+to open a trusted note. Review the draft, then select **Save changes**. Import
+copies text, not a link: the original file stays unchanged. Edit the saved
+copy from now on. If another editor saved first, keep a private copy of your
+changes before reverting the draft to reload the latest text. On a headless install,
+place the note at `personal-workflow.md` in the same private app home.
+Changing `--db` or `--config` does not move it.
 
-**Optional MCP delivery:** If the agent cannot load the note directly and
-`weibo2gphotos mcp --help` lists `--personal-workflow`, a trusted MCP client
-can supply the note to the agent. Use this argument array in the [client
-configuration](#connect-a-local-client), replacing both paths:
+Use nonempty UTF-8 Markdown without null characters, at most 32 KiB. Do not
+use a symlink. Never include credentials or cookies. The file is private text,
+not executable code or a permission grant. Keep it out of source control,
+shared configurations and logs. Only share it with clients and model providers
+you trust with the entire note.
+
+### Terminal agents
+
+Give each trusted agent a short instruction instead of copying the text:
+
+> Before working on this library, read the user's preferences with
+> `weibo2gphotos --home "C:\Libraries\Example" workflow show`. Use the same
+> home throughout. Stop if the note cannot be read. Follow the user's current
+> request and safety rules first.
+
+Both `workflow show` and `mcp --share-workflow` require an absolute `--home`
+or `W2G_HOME`. This prevents an unrelated working directory from supplying
+instructions. Use the same app home as Studio. With a shared absolute
+`W2G_HOME` in the agents' environment, the command is simply
+`weibo2gphotos workflow show`. It reads the latest saved Markdown on each
+call. For structured output, add `--json` or `--toon` and read `markdown`.
+The command prints private text to stdout; do not paste its output into logs
+or issues. It needs no database, credentials, network or running Studio.
+Saving preferences does not run commands or change sync behavior.
+
+### Trusted MCP clients
+
+By default, MCP does **not** read or send the note, even with network or
+album writes enabled. To opt in for one client, use this argument array in
+its [private configuration](#connect-a-local-client):
+
+```json
+["--home", "C:\\Libraries\\Example", "mcp", "--share-workflow"]
+```
+
+If the client already inherits an absolute `W2G_HOME`, use
+`["mcp", "--share-workflow"]`. The server will not infer a trusted source
+from its working directory. To share a different file instead, use
+`--personal-workflow` with an absolute `.md` path, not both flags:
 
 ```json
 ["--home", "C:\\Libraries\\Example", "mcp", "--personal-workflow", "C:\\Private\\album-notes.md"]
 ```
 
-No `--allow-network` or `--allow-album-writes` flag is needed to load a note.
-Keep using the CLI for operations when terminal access is authorized. MCP
-flags control only the server's tools, not the agent's terminal permissions.
+The server reads the selected file once at startup. Missing or invalid input
+stops startup. The MCP `initialize` response carries the full text in
+`instructions`; check that your client passes it to the model. Restart the
+server and reconnect after edits, or remove the sharing flag and reconnect
+to stop sending the note. This does not erase earlier client conversations.
 
-The server reads the file once at startup. Restart and reconnect after changes.
-It sends the entire note in the MCP `initialize` response's `instructions`
-field. Only use clients and model providers trusted with the full text, and
-check that the client passes server instructions to the model. Never include
-credentials or cookies. A note cannot grant permissions or replace approvals.
-
-Use an absolute path to a regular, nonempty UTF-8 `.md` file (not a symlink),
-at most 32 KiB. Invalid input stops startup. Omit the option to disable
-sharing. The note is never added to resources, `read_skill` or `skills export`.
+Neither sharing option enables network access, writes or terminal access.
+No workflow is included in resources, `read_skill` or `skills export`.
 
 ## Install or read the public skills
 
@@ -126,8 +160,9 @@ the client can also read this guide and the public skills as versioned MCP
 resources. Tool results may contain library data. Use only trusted clients.
 Pass options after `mcp` only as needed:
 
-- `--personal-workflow FILE`: send [private preferences](#use-a-personal-workflow)
-  at initialization, without granting network or write access.
+- `--share-workflow`: send the [saved workflow](#use-a-personal-workflow) to
+  this client at initialization. Requires an absolute `--home` or `W2G_HOME`.
+- `--personal-workflow FILE`: send a specific private Markdown file instead.
 - `--allow-network`: permit online account research and dictionary lookup.
   Search terms go to Weibo; Sino-Vietnamese text goes to the dictionary.
 - `--allow-album-writes`: permit scoped local album changes after an exact

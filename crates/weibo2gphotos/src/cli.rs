@@ -77,11 +77,20 @@ pub struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum WorkflowCommand {
+    /// Print private Markdown for a trusted client. Pin an absolute --home or W2G_HOME.
+    Show(OutputArgs),
+}
+
+#[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Serve typed local agent tools on standard input/output (no network listener).
     Mcp(mcp::McpArgs),
     /// Read or export the public, version-matched operational Agent Skills.
     Skills(agent_skills::SkillsArgs),
+    /// Read the private workflow saved in Settings > AI Assistant.
+    #[command(subcommand)]
+    Workflow(WorkflowCommand),
     /// Launch Desktop Studio (Windows, or a Linux build with gpui-studio).
     #[cfg_attr(windows, doc = " This is the default command on Windows.")]
     App(AppArgs),
@@ -158,7 +167,8 @@ impl Commands {
             Self::Inference(args) => args.output(),
             Self::Startup(args) => args.output(),
             Self::Dashboard(args) => &args.output,
-            Self::Quit(args)
+            Self::Workflow(WorkflowCommand::Show(args))
+            | Self::Quit(args)
             | Self::Status(args)
             | Self::Stats(args)
             | Self::Issues(args)

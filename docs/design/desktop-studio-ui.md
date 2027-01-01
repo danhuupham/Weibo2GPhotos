@@ -384,15 +384,28 @@ to the settings service.
 Each `SettingPage` groups related controls in a `SettingGroup`. Short numeric
 fields stay compact, while related library fields share a row when space allows
 and wrap as the window narrows or text size increases. Draft actions stay
-below the scrolling form on **General** (Windows), **Sync & schedules** and
-the four library pages. A search with no matching page hides its draft
-commands without discarding edits. Items in one draft share English,
-Vietnamese and unaccented
+below the scrolling form on **General** (Windows), **Sync & schedules**,
+**AI Assistant** and the four library pages. The sidebar extends beside the
+draft and appearance preview actions so its last page remains reachable
+in a compact window. A search with no matching page hides its draft commands
+without discarding edits. Items in one draft share English, Vietnamese and unaccented
 [search terms](../../crates/w2g-studio-settings/src/search.rs) so a
 search for **dong bo** or **cleanup mode** keeps the schedule, its warnings
 and its actions together. Kit filters the sidebar, shows one matching page
 and resets the list when the query changes. Escape in the search box clears
 the query and keeps the current page selected.
+
+**AI Assistant** edits the [personal workflow](../agent-integration.md#use-a-personal-workflow)
+for this app home. Returning to this page or reopening Settings with it selected
+reloads the saved note unless the draft has unsaved edits. If another refresh
+arrives during a read, Studio discards the pending result and reads once more
+for all queued requests. Only the current read can update the editor, so a
+cancelled Revert cannot replace a later load after navigation. Importing a
+Markdown file changes only the draft. A save checks the original against the
+current home copy under a sibling lock shared by Studio editors and replaces
+the note atomically. The [workflow store](../../crates/w2g-platform/src/workflow.rs)
+validates the same byte limit and file type for Studio, CLI and MCP. The text
+stays outside config, diagnostics, public skills and the library database.
 
 **Accounts** checks status without fetching account data from either service.
 Windows uses the OS keyring for editing credentials, offering **Sign in with
