@@ -50,7 +50,7 @@ fn trash_displaced_item(
         is_fatal_google_error,
         &label,
         stop_event,
-        true,
+        false,
         |delay, stop| sleep_for_client(gp_client, delay, stop),
     )
     .map_err(RpcError::from);
@@ -104,7 +104,7 @@ fn execute_remote_trash_batch(
         is_fatal_google_error,
         &label,
         stop_event,
-        true,
+        false,
         |delay, stop| sleep_for_client(gp_client, delay, stop),
     )
     .map_err(RpcError::from);
@@ -285,12 +285,12 @@ pub(crate) fn retire_displaced_items_for_owners(
     if trash_targets.is_empty() {
         return Ok(());
     }
-    let context = format!("displaced in {album_name}");
-    let note = format!("Displaced in {album_name}");
     if let Some(worker) = post_batch {
-        worker.submit_trash(trash_targets, context, note);
+        worker.submit_displaced_trash(album_name, trash_targets);
         return Ok(());
     }
+    let context = format!("displaced in {album_name}");
+    let note = format!("Displaced in {album_name}");
     trash_displaced_targets(gp_client, db, &trash_targets, &context, &note, stop_event)?;
     Ok(())
 }

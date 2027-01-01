@@ -396,7 +396,8 @@ drain interval.
   staged queues return to `pending`.
 - **Metadata.** `PostBatchWorker` and `apply_metadata_entries` halt pending
   caption and favorite RPCs, leaving unapplied entries in the database. The
-  worker finishes displaced-photo trash within `GRACEFUL_STOP_METADATA_TIMEOUT`.
+  scheduler defers unstarted displaced-photo Trash to the next eligible run;
+  a stopped final retirement drain preserves unresolved receipts.
 - **Waits.** Retry loops, `read_capped`, `AdaptivePacer::wait()`,
   `ReadyPool::pop_for_upload` and `upload_batch_to_album` watch `stop_event` to
   interrupt delays.

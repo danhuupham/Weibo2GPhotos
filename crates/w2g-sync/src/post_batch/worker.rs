@@ -15,8 +15,8 @@ use w2g_gphotos::rpc::client::GPhotosClient;
 
 use super::coordinator::{CoordinatorChannels, run_metadata_coordinator};
 use super::{
-    FatalAuthCallback, MetadataJob, POST_ABORT_JOIN_GRACE, PostBatchWorker, SharedControl,
-    TrashJob, WorkerConfig,
+    DeferredRetirements, FatalAuthCallback, MetadataJob, POST_ABORT_JOIN_GRACE, PostBatchWorker,
+    SharedControl, TrashJob, WorkerConfig,
 };
 use crate::dedup::retire::TrashTarget;
 use crate::post_batch::backlog::StartupMetadataBacklog;
@@ -75,6 +75,34 @@ impl PostBatchWorker {
         })
     }
 
+    /// Start the streaming scheduler's metadata worker. Displaced receipts are
+    /// collected separately; no background worker may Trash while uploads run.
+    pub(crate) fn start_for_sync(
+        gp_client: Arc<GPhotosClient>,
+        db: Arc<SyncDatabase>,
+        stop_event: Option<StopEvent>,
+        force_event: Option<StopEvent>,
+        upload_ceiling: usize,
+        mut startup_metadata: Option<StartupMetadataBacklog>,
+        on_fatal_auth: FatalAuthCallback,
+    ) -> Self {
+        let startup = startup_metadata
+            .as_mut()
+            .map(|backlog| std::mem::take(&mut backlog.displaced_trash))
+            .unwrap_or_default();
+        let mut worker = Self::start_with_fatal_auth_hook(
+            gp_client,
+            db,
+            stop_event,
+            force_event,
+            upload_ceiling,
+            startup_metadata,
+            on_fatal_auth,
+        );
+        worker.deferred_retirements = Some(Mutex::new(DeferredRetirements::new(startup)));
+        worker
+    }
+
     fn start_with_config(cfg: WorkerConfig) -> Self {
         let (meta_tx, meta_rx) = unbounded();
         let (trash_tx, trash_rx) = unbounded();
@@ -118,6 +146,7 @@ impl PostBatchWorker {
             }
         };
         Self {
+            deferred_retirements: None,
             shared,
             done_rx,
             handle: Mutex::new(handle),
@@ -160,7 +189,8 @@ impl PostBatchWorker {
 
     /// Enqueue a batch of displaced photos for Google Photos trash.
     pub fn submit_trash(&self, targets: Vec<TrashTarget>, context: String, note: String) {
-        if targets.is_empty() || self.shared.has_auth_error() {
+        if self.deferred_retirements.is_some() || targets.is_empty() || self.shared.has_auth_error()
+        {
             return;
         }
         let guard = lock_mutex(&self.shared.trash_tx);
@@ -181,6 +211,28 @@ impl PostBatchWorker {
         {
             self.shared.decrement_pending(1);
         }
+    }
+
+    /// Record a live displacement under its original logical album scope.
+    /// Standalone, non-streaming callers may use the ordinary background path.
+    pub(crate) fn submit_displaced_trash(&self, album: &str, targets: Vec<TrashTarget>) {
+        if let Some(queue) = &self.deferred_retirements {
+            lock_mutex(queue).extend(album, targets);
+        } else {
+            self.submit_trash(
+                targets,
+                format!("displaced in {album}"),
+                format!("Displaced in {album}"),
+            );
+        }
+    }
+
+    /// The scheduler calls this only after all upload-capable workers have joined.
+    pub(crate) fn take_deferred_retirements(&self) -> DeferredRetirements {
+        self.deferred_retirements
+            .as_ref()
+            .map(|queue| std::mem::take(&mut *lock_mutex(queue)))
+            .unwrap_or_default()
     }
 
     /// Wake the coordinator immediately after an external stop or abort transition.

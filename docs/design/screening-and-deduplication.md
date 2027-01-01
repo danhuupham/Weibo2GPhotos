@@ -303,7 +303,9 @@ and earliest post time to break quality ties.
   plan permits Trash and the destination and ownership checks pass. This
   applies to ordinary, scheduled, and Watch-triggered replacements,
   independently of screening mode, without enabling scheduled maintenance.
-  Dry runs leave Google Photos unchanged.
+  Dry runs leave Google Photos unchanged. Remote retirement waits for upload,
+  attach and reconciliation workers to finish, then rechecks the exact scope,
+  durable receipts and current library references.
 - `trash_displaced_targets` strips `trash-pending:` only after successful remote
   Trash or when another active `uploaded` row still owns the key and must be
   kept. A pending upload sharing that dedup key or media key defers Trash

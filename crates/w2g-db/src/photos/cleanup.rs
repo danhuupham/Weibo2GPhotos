@@ -258,6 +258,25 @@ impl PhotosStore {
         })
     }
 
+    /// Check that an exact durable displacement receipt still authorizes retry.
+    /// This point lookup avoids scanning the backlog for a targeted Watch drain.
+    pub fn has_pending_displaced_trash(
+        &self,
+        uid: &str,
+        pid: &str,
+        dedup_key: &str,
+    ) -> Result<bool, DbError> {
+        self.handle.with_read(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM photos WHERE uid = ?1 AND pid = ?2 \
+                 AND dedup_key = ?3 AND status = 'duplicate' \
+                 AND substr(last_error, 1, 14) = 'trash-pending:')",
+                params![uid, pid, dedup_key],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
     /// Return keys whose tracked photo rows all belong to an eligible UID and logical album.
     /// A Google Photos dedup key names a library item, not an album-specific copy.
     pub fn dedup_keys_owned_by_scope(

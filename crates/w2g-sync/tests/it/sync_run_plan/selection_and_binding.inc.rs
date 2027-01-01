@@ -692,3 +692,154 @@ fn startup_retirement_defers_pending_library_references_until_resolved() {
         assert_eq!(saved.media_key, row.media_key);
     }
 }
+
+#[test]
+fn retirement_waits_until_competing_commit_and_attach_are_quiescent() {
+    for (fail_attach, force_stop) in [(false, false), (true, false), (false, true)] {
+        let (dir, db) = fixture();
+        fs::write(
+            dir.path().join("config.toml"),
+            POLICY.replace("'preserve'", "'curate'"),
+        )
+        .unwrap();
+        let media = Arc::new(MockMedia::default());
+        let backend = Arc::new(MockRpcBackend::default());
+        let shutdown = Arc::new(GracefulShutdown::new());
+        for (pid, media_key, dedup_key) in [
+            ("old_alias", "mk_alias", "dk_old_alias"),
+            ("old_unshared", "mk_unshared", "dk_unshared"),
+            ("old_scope", "mk_scope", "dk_scope"),
+            ("old_revoked", "mk_revoked", "dk_revoked"),
+            ("caption", "mk_caption", "dk_caption"),
+        ] {
+            let mut post = PostRecord::new(pid);
+            post.content = Some("Synthetic startup caption".to_owned());
+            db.photos
+                .record_batch_sync(
+                    "101",
+                    1,
+                    &[pid],
+                    &[crate::support::make_uploaded_record(
+                        pid, pid, media_key, dedup_key, None, None,
+                    )],
+                    Some(SHARED),
+                    &[post],
+                )
+                .unwrap();
+        }
+        let note = format!("{}Replaced", w2g_db::DISPLACED_TRASH_PENDING_PREFIX);
+        db.photos
+            .mark_replaced_batch(
+                &[
+                    ("101", "old_alias"),
+                    ("101", "old_unshared"),
+                    ("101", "old_scope"),
+                    ("101", "old_revoked"),
+                ],
+                &note,
+            )
+            .unwrap();
+        seed(&db, &media, "101", "competing", 55);
+        *backend.fixed_media_key.lock().unwrap() = Some("mk_alias".to_owned());
+        backend
+            .fail_album_attach
+            .store(fail_attach, Ordering::SeqCst);
+        let (entered, resume) = backend.pause_next_commit_reply();
+        let args = select(Some(SHARED), Some("101"));
+        let roster = db.albums.list_configured_albums().unwrap();
+        let mut settings = load_sync_policy_settings(&args, dir.path(), &roster).unwrap();
+        settings.discovery.wall_page_delay = 0.0;
+
+        let run = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                run_sync_with_deps_options(
+                    &settings,
+                    SyncDeps {
+                        db: Arc::clone(&db),
+                        weibo: Arc::new(MockWeibo::default()),
+                        gp_client: MockRpcBackend::client(Arc::clone(&backend)),
+                        media: Arc::<MockMedia>::clone(&media),
+                        face_filter: None,
+                        shutdown: Arc::clone(&shutdown),
+                        report_interval_secs: None,
+                        batch_progress: None,
+                        activity: None,
+                    },
+                    Some(1),
+                    SyncRunOptions::default(),
+                )
+            });
+            entered.recv_timeout(Duration::from_secs(15)).unwrap();
+            let checkpoint = db.photos.pending_upload("101", "competing").unwrap();
+            // A caption RPC proves startup maintenance has made progress; under
+            // the old worker, it would have attempted Trash before this caption.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while backend.captioned_items.lock().unwrap().is_empty()
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::yield_now();
+            }
+            let caption_observed = !backend.captioned_items.lock().unwrap().is_empty();
+            let trash_before_reply = backend.trashed_keys.lock().unwrap().clone();
+            // Add an unselected same-library owner with no active reference;
+            // protection must come from fresh ownership, not uploaded/pending.
+            let mut other = crate::support::make_uploaded_record(
+                "late_owner",
+                "late_owner",
+                "mk_scope",
+                "dk_other_scope",
+                None,
+                None,
+            );
+            other.status = PhotoStatus::Duplicate;
+            db.photos
+                .record_batch_sync("202", 1, &["late_owner"], &[other], Some(SHARED), &[])
+                .unwrap();
+            // Simulate a receipt settled since the startup snapshot.
+            db.photos
+                .finalize_displaced_trash(
+                    &std::collections::HashMap::new(),
+                    &["dk_revoked".to_owned()],
+                )
+                .unwrap();
+            if force_stop {
+                shutdown.request_force_stop("synthetic forced stop");
+            }
+            resume.send(()).unwrap();
+            let result = worker.join().unwrap();
+            assert!(caption_observed);
+            let Some(w2g_db::PendingUpload::Reconcile { dedup_key }) = checkpoint else {
+                panic!("competing commit must still be awaiting its reply");
+            };
+            assert_ne!(dedup_key, "dk_old_alias");
+            assert!(trash_before_reply.is_empty(), "{trash_before_reply:?}");
+            result
+        });
+
+        let competing = db.query_photo_detail("101", "competing").unwrap().unwrap();
+        assert_eq!(competing.media_key.as_deref(), Some("mk_alias"));
+        let pending = db.photos.pending_displaced_trash_targets().unwrap();
+        let trashed = backend.trashed_keys.lock().unwrap();
+        assert!(
+            !trashed
+                .iter()
+                .any(|key| key == "dk_scope" || key == "dk_revoked")
+        );
+        assert!(pending.iter().any(|(_, _, key)| key == "dk_scope"));
+        if force_stop {
+            assert!(trashed.is_empty());
+            assert_eq!(pending.len(), 3);
+        } else if fail_attach {
+            assert_eq!(competing.item.status, "pending");
+            // The committed alias still needs attachment. An unsuccessful run
+            // may defer independent work too, but must never trash the alias.
+            assert!(!trashed.iter().any(|key| key == "dk_old_alias"));
+            assert!(pending.iter().any(|(_, _, key)| key == "dk_old_alias"));
+        } else {
+            assert_eq!(run.unwrap().uploaded, 1);
+            assert_eq!(competing.item.status, "uploaded");
+            assert_eq!(trashed.as_slice(), &["dk_unshared"]);
+            assert_eq!(pending.len(), 1);
+        }
+    }
+}
