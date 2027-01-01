@@ -1,4 +1,4 @@
-use crate::{SettingsPane, clear_notice};
+use crate::{SettingsPane, TimerField, clear_notice};
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, IntoElement, Subscription, Window, div};
 use gpui_component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
@@ -42,6 +42,37 @@ impl<T: Copy + PartialEq> SelectItem for PickerItem<T> {
         div()
             .debug_selector(move || format!("style-option-{label}"))
             .child(label.render_highlighted(query, window, cx))
+    }
+}
+
+/// A saved legacy schedule deliberately has no selection until the user chooses.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ScheduleClock {
+    Daily,
+    Interval,
+}
+
+impl SelectItem for ScheduleClock {
+    type Value = Self;
+
+    fn title(&self) -> gpui::SharedString {
+        w2g_studio_core::locale::tr(match self {
+            Self::Daily => "Daily times",
+            Self::Interval => "Repeating interval",
+        })
+        .into()
+    }
+
+    fn value(&self) -> &Self {
+        self
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let key = match self {
+            Self::Daily => "schedule-clock-daily",
+            Self::Interval => "schedule-clock-interval",
+        };
+        div().debug_selector(move || key.into()).child(self.title())
     }
 }
 
@@ -466,6 +497,45 @@ impl AppearancePickers {
 }
 
 impl SettingsPane {
+    pub(super) fn clock_selects(
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        subscriptions: &mut Vec<Subscription>,
+    ) -> [Entity<SelectState<Vec<ScheduleClock>>>; 2] {
+        std::array::from_fn(|index| {
+            let state = cx.new(|cx| {
+                SelectState::new(
+                    vec![ScheduleClock::Daily, ScheduleClock::Interval],
+                    None,
+                    window,
+                    cx,
+                )
+            });
+            subscriptions.push(cx.subscribe_in(
+                &state,
+                window,
+                move |pane, _, event: &SelectEvent<Vec<ScheduleClock>>, window, cx| {
+                    if let SelectEvent::Confirm(Some(clock)) = event {
+                        let (times, hours) = if index == 0 {
+                            (TimerField::SyncTimes, TimerField::SyncHours)
+                        } else {
+                            (TimerField::CleanupTimes, TimerField::CleanupHours)
+                        };
+                        pane.choose_clock(
+                            index,
+                            times,
+                            hours,
+                            *clock == ScheduleClock::Interval,
+                            window,
+                            cx,
+                        );
+                    }
+                },
+            ));
+            state
+        })
+    }
+
     pub(super) fn new_cleanup_mode_picker(
         window: &mut Window,
         cx: &mut Context<'_, Self>,

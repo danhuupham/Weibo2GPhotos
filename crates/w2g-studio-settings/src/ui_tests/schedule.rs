@@ -1,5 +1,7 @@
 //! GPUI UI tests for Settings pending placeholders and schedule controls.
 
+mod anchor;
+
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui::{
@@ -258,11 +260,65 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
     assert!(!pane.read_with(cx, |pane, _| pane.schedule_dirty));
     let click = |cx: &mut VisualTestContext, id: &'static str| {
         redraw(cx);
-        let bounds = cx.debug_bounds(id).expect("schedule control");
+        let mut bounds = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        let clip = cx
+            .debug_bounds("scrollbar-overlay")
+            .expect("Settings scroll region");
+        if !id.starts_with("schedule-clock-") && bounds.intersect(&clip) != bounds {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: clip.center(),
+                delta: gpui::ScrollDelta::Pixels(point(
+                    px(0.),
+                    clip.center().y - bounds.center().y,
+                )),
+                modifiers: Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            cx.run_until_parked();
+            redraw(cx);
+            bounds = cx.debug_bounds(id).expect("revealed schedule control");
+            assert_eq!(bounds.intersect(&clip), bounds, "{id}");
+        }
         cx.simulate_click(bounds.center(), Modifiers::default());
         cx.run_until_parked();
     };
-    click(cx, "sync-toggle-daily");
+    // Focus a saved daily list, select only the hour of the first time and
+    // receive the normal runtime snapshot before typing. Exercise both clean
+    // rebinding and the untouched cleanup lane while another draft is dirty.
+    for other_dirty in [false, true] {
+        pane.update_in(cx, |pane, window, app| {
+            pane.revert_schedule(window, app);
+            if other_dirty {
+                pane.set_schedule_flag(Toggle::Watch, true, app);
+            }
+            let input = &pane.timers[TimerField::CleanupTimes as usize];
+            input.focus_handle(app).focus(window, app);
+        });
+        cx.simulate_keystrokes("home shift-right shift-right");
+        pane.update_in(cx, |pane, window, app| {
+            let snapshot = pane.app.as_ref().unwrap().schedule.clone();
+            assert_eq!(pane.schedule_dirty, other_dirty);
+            pane.reconcile_schedule_for_test(&snapshot, true, window, app);
+        });
+        cx.simulate_input("12");
+        pane.read_with(cx, |pane, app| {
+            assert_eq!(
+                pane.timers[TimerField::CleanupTimes as usize]
+                    .read(app)
+                    .value(),
+                "12:15, 09:15"
+            );
+        });
+    }
+    pane.update_in(cx, |pane, window, app| pane.revert_schedule(window, app));
+    let frequency = |cx: &mut VisualTestContext, choice| {
+        click(cx, "sync-toggle-frequency");
+        click(cx, choice);
+    };
+    frequency(cx, "schedule-clock-daily");
     pane.read_with(cx, |pane, app| {
         let req = pane.schedule_request_for_test(app).unwrap();
         assert_eq!(req.auto_sync_interval_hours, 0);
@@ -273,8 +329,8 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
     let rendered = cx
         .update(|window, _| window.debug_a11y_tree_json())
         .unwrap();
-    assert!(rendered.contains("sync-toggle-slot-09:15"));
-    assert!(rendered.contains("cleanup-toggle-slot-09:15"));
+    assert!(rendered.contains("Daily sync times"));
+    assert!(rendered.contains("Daily cleanup times"));
     assert!(rendered.contains("sync-toggle-daily-note"));
     assert!(rendered.contains("cleanup-toggle-daily-note"));
     click(cx, "sync-toggle-add-time");
@@ -282,7 +338,26 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
         let req = pane.schedule_request_for_test(app).unwrap();
         assert_eq!(req.auto_sync_times, ["00:00", "09:15", "20:45"]);
     });
-    click(cx, "sync-toggle-interval");
+    // A daily list is editable as one field: removing an entry needs no separate
+    // button. Partial/invalid values remain drafts and cannot reach storage.
+    click(cx, "sync-toggle-daily-list");
+    let replace = |cx: &mut VisualTestContext, value: &str| {
+        cx.update(|_, app| app.write_to_clipboard(gpui::ClipboardItem::new_string(value.into())));
+        cx.simulate_keystrokes("ctrl-a ctrl-v");
+        cx.run_until_parked();
+    };
+    replace(cx, "09:15, 24:99");
+    assert!(
+        pane.read_with(cx, SettingsPane::schedule_request_for_test)
+            .is_err()
+    );
+    assert!(!config.exists());
+    replace(cx, "12:34, 01:56, 12:34");
+    let request = pane
+        .read_with(cx, SettingsPane::schedule_request_for_test)
+        .unwrap();
+    assert_eq!(request.auto_sync_times, ["12:34", "01:56"]);
+    frequency(cx, "schedule-clock-interval");
     pane.read_with(cx, |pane, app| {
         let req = pane.schedule_request_for_test(app).unwrap();
         assert!(req.auto_sync_times.is_empty());
@@ -310,23 +385,15 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
     });
     // The pinned date picker can clear its value with Delete even when
     // its clear button is hidden. A missing date must never change modes.
-    pane.update_in(cx, |pane, window, cx| {
-        pane.start_picker_for_test(false).update(cx, |picker, cx| {
-            picker.set_date_time(
-                gpui_component::date_picker::DateTime::Single(None),
-                window,
-                cx,
-            );
-        });
-        pane.refresh_dirty_for_test(cx);
-        cx.notify();
-    });
+    let picker_focus = pane.read_with(cx, |pane, app| pane.anchors[0].picker.focus_handle(app));
+    cx.update(|window, app| picker_focus.focus(window, app));
+    assert_eq!(press(cx, "delete"), Some(()));
     pane.read_with(cx, |pane, app| {
         assert!(pane.schedule_dirty);
         assert!(matches!(
             pane.schedule_request_for_test(app),
             Err(ScheduleProblem::Label(
-                "Choose a start date and time for this interval."
+                "Enter a valid local date and time as YYYY-MM-DD HH:mm (24-hour)."
             ))
         ));
     });
@@ -334,7 +401,7 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
     let rendered = cx
         .update(|window, _| window.debug_a11y_tree_json())
         .unwrap();
-    assert!(rendered.contains("Local start date and time"));
+    assert!(rendered.contains("YYYY-MM-DD HH:mm"));
     assert!(!rendered.contains("Existing schedule"));
     pane.update_in(cx, |pane, window, cx| pane.revert_schedule(window, cx));
     pane.read_with(cx, |pane, app| {
@@ -355,7 +422,7 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
         pane.refresh_dirty_for_test(cx);
         cx.notify();
     });
-    click(cx, "sync-toggle-interval");
+    frequency(cx, "schedule-clock-interval");
     click(cx, "timer-2");
     assert!(cx.update(|window, _| hours_focus.is_focused(window)));
     pane.update_in(cx, |pane, window, cx| pane.revert_schedule(window, cx));

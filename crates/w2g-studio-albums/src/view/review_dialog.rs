@@ -340,8 +340,7 @@ pub(crate) fn album_action_handler(
 // Existing Studio navigation commands remain available while a review owns
 // focus. Bind them only in this dialog's context so Kit owns Tab and Escape.
 pub(crate) fn register_review_routes(cx: &mut gpui::App) {
-    let context = Some("StudioAlbumReview");
-    bind_workspace_keys(cx, context, context);
+    bind_workspace_keys(cx, "StudioAlbumReview");
 }
 
 fn review_routes(pane: &gpui::WeakEntity<AlbumsPane>, review_id: u64) -> Stateful<Div> {

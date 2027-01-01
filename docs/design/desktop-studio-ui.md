@@ -134,7 +134,7 @@ or physical mixed-DPI monitor configuration.
 
 | Shortcut | Action |
 | :--- | :--- |
-| `1` through `6` | Dashboard, Photos, Albums, Issues, History, Settings when no input or modal holds focus |
+| `1` through `6` | Dashboard, Photos, Albums, Issues, History, Settings outside editors, time fields, pickers and modal focus |
 | `Alt+1` through `Alt+6` | Switch workspace without taking the number key away from text entry |
 | `Ctrl+K` | Open or close Quick Launcher |
 | `Ctrl+J` | Open or close Activity. Escape also closes it. |
