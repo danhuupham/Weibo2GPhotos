@@ -490,6 +490,154 @@ fn interrupted_search_apply_is_not_a_successful_studio_job() {
 }
 
 #[test]
+fn cover_apply_requires_both_locks_in_every_scope() {
+    use super::super::maintenance::CoverJobScope;
+    use crate::types::JobStartReq;
+    use w2g_core::models::PhotoStatus;
+    use w2g_db::{PhotoRecord, PostRecord};
+    use w2g_sync::maint::set_covers::ExactCoverScope;
+
+    let dir = TempDir::new().unwrap();
+    let gate = Arc::new(Mutex::new(None));
+    let worker_gate = Arc::clone(&gate);
+    // The real worker notifies before it begins its work. Stop there to observe
+    // the locks while the job owns them, without any provider credentials.
+    let runner = make_test_runner_with_notify(
+        dir.path(),
+        Arc::new(move || {
+            if thread::current().name() == Some("w2g-desktop-job") {
+                let pause: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)> =
+                    w2g_core::lock_mutex(&worker_gate).take();
+                if let Some((entered, resume)) = pause {
+                    entered.send(()).unwrap();
+                    resume.recv_timeout(Duration::from_secs(10)).unwrap();
+                }
+            }
+        }),
+    );
+    let db = SyncDatabase::open(&runner.db_path).unwrap();
+    let name = "Fixture";
+    let destination = "synthetic-destination";
+    db.albums
+        .create_album_entry(&AlbumEntry::new(name, vec!["100".to_owned()]))
+        .unwrap();
+    db.albums.set_album_id(name, destination).unwrap();
+    let mut photo = PhotoRecord::new("cover", "post", PhotoStatus::Uploaded);
+    photo.media_key = Some("synthetic-media-key".into());
+    photo.dedup_key = Some("synthetic-dedup-key".into());
+    db.photos
+        .record_batch_sync(
+            "100",
+            1,
+            &["post"],
+            &[photo],
+            Some(name),
+            &[PostRecord::new("post")],
+        )
+        .unwrap();
+    let pick = db.albums.set_cover_pick("100", "cover").unwrap().unwrap();
+    let scope = ExactCoverScope::LogicalAlbum {
+        name: name.into(),
+        album_num: pick.album_num,
+    };
+    let mut run_lock = ProcessLock::new(runner.config.lock_path_default());
+    let mut maint_lock = ProcessLock::for_resource(
+        resolve_gphotos_maint_lock_path(dir.path()),
+        GPHOTOS_MAINT_RESOURCE,
+    );
+
+    for scope in [
+        CoverJobScope::Legacy(None),
+        CoverJobScope::Legacy(Some(name.into())),
+        CoverJobScope::Exact(scope),
+        CoverJobScope::Exact(ExactCoverScope::Collection {
+            name: name.into(),
+            album_num: pick.album_num,
+            start_year: pick.start_year,
+        }),
+        CoverJobScope::Exact(ExactCoverScope::Pinned {
+            name: name.into(),
+            title: name.into(),
+            album_id: destination.into(),
+            pick: Box::new(pick.clone()),
+        }),
+    ] {
+        let start = |dry_run, force| match &scope {
+            CoverJobScope::Legacy(album) => runner.start_job(JobStartReq::SetCovers {
+                album: album.clone(),
+                dry_run,
+                force,
+            }),
+            CoverJobScope::Exact(scope) => {
+                runner.start_exact_cover_job(scope.clone(), dry_run, force)
+            }
+        };
+        let before = db.job_runs.recent(10).unwrap();
+        for force in [false, true] {
+            run_lock.acquire().unwrap();
+            let rejected = start(false, force);
+            // Drain even on the pre-fix code; the in-memory credential store is
+            // empty and the worker therefore cannot make a remote request.
+            runner.drain_worker_blocking();
+            let error = rejected.unwrap_err();
+            assert_eq!(error.kind, BackendErrorKind::Conflict);
+            assert!(error.message.contains(".weibo2gphotos.lock"), "{error}");
+            assert!(!maint_lock.probe());
+            run_lock.release();
+
+            maint_lock.acquire().unwrap();
+            let error = start(false, force).unwrap_err();
+            assert_eq!(error.kind, BackendErrorKind::Conflict);
+            assert!(error.message.contains(".gphotos_maint.lock"), "{error}");
+            assert!(
+                !run_lock.probe(),
+                "failed second acquire must release the first"
+            );
+            maint_lock.release();
+        }
+        assert!(runner.snapshot_for_app_state().active_jobs.is_empty());
+        assert_eq!(db.job_runs.recent(10).unwrap().len(), before.len());
+        assert_eq!(
+            db.albums.list_covers(None).unwrap(),
+            std::slice::from_ref(&pick)
+        );
+
+        // Neither lock belongs to a read-only cover preview.
+        run_lock.acquire().unwrap();
+        maint_lock.acquire().unwrap();
+        assert!(start(true, true).unwrap().ok);
+        runner.drain_worker_blocking();
+        assert!(runner.snapshot_for_app_state().last_outcome.unwrap().ok);
+        assert!(run_lock.probe() && maint_lock.probe());
+        maint_lock.release();
+        run_lock.release();
+
+        let (entered, waiting) = mpsc::channel();
+        let (resume, released) = mpsc::channel();
+        *w2g_core::lock_mutex(&gate) = Some((entered, released));
+        assert!(start(false, true).unwrap().ok);
+        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+        let held = run_lock.probe() && maint_lock.probe();
+        resume.send(()).unwrap();
+        runner.drain_worker_blocking();
+        assert!(held, "both locks must reach the real worker");
+        let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+        assert_eq!(outcome.kind, JobKind::SetCovers);
+        assert!(!outcome.ok);
+        assert!(outcome.error.unwrap().contains("GP_AUTH_DATA"));
+        assert!(!run_lock.probe() && !maint_lock.probe());
+        assert_eq!(
+            db.albums.list_covers(None).unwrap(),
+            std::slice::from_ref(&pick)
+        );
+        assert_eq!(
+            db.albums.get_album_id(name).unwrap().as_deref(),
+            Some(destination)
+        );
+    }
+}
+
+#[test]
 fn scheduled_gphotos_mutations_hold_both_locks_until_worker_exits() {
     let dir = TempDir::new().unwrap();
     let runner = make_test_runner(dir.path());

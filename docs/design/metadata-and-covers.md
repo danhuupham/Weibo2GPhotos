@@ -125,10 +125,11 @@ web photo id of that photo.
   not just the album currently displayed. Choose **Current album** to apply
   picks for the exact saved logical album and its own persisted shards. A
   different album's shard with the same title is never selected by the typed
-  planner. Missing or shared saved bindings block the scoped pass before remote
-  requests. The scope choice stays in effect during the session. Both scopes
-  require an explicit Apply review, and **Force re-apply** is off by default.
-  The public CLI keeps its existing title-filter semantics.
+  planner. Missing saved bindings block the current-album pass. Either scope
+  rejects a selected destination shared with another saved slot before any
+  remote requests. The scope choice stays in effect during the session. Both
+  scopes require an explicit Apply review; **Force re-apply** is off by
+  default. The public CLI keeps its existing title-filter semantics.
 - `w2g_gphotos::collections::find_album_item` queries `PhotosGetCollection` with
   `GP_AUTH_DATA`, returning each photo's item id, thumbnail URL, and
   deduplication key across paginated responses (capped at 200 pages by

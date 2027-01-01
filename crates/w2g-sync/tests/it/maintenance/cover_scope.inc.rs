@@ -195,6 +195,128 @@ fn exact_cover_apply_ignores_the_other_albums_colliding_shard() {
 }
 
 #[test]
+fn legacy_cover_apply_blocks_shared_destinations_before_any_rpc() {
+    use w2g_sync::maint::error::MaintError;
+
+    let dir = TempDir::new().unwrap();
+    let (db, _) = seed_exact_cover_fixture(dir.path());
+    // Simulate a retained conflicting binding: two distinct picks, for one
+    // primary and another album's year collection, target one remote album.
+    db.albums
+        .upsert_album_shard(EXACT_COVER_OTHER, 2026, 2026, "selected-primary", false)
+        .unwrap();
+    let before = db.albums.list_covers(None).unwrap();
+    let primary = before
+        .iter()
+        .find(|pick| pick.pid == "selected-photo")
+        .unwrap();
+    let other = before
+        .iter()
+        .find(|pick| pick.pid == "other-shard-photo")
+        .unwrap();
+    assert_ne!(primary.album_num, other.album_num);
+    assert_ne!(primary.media_key, other.media_key);
+    let backend = Arc::new(MockFeMaintenanceBackend::default());
+    let client = mock_gp_client(&backend);
+    let run = |filters: &[String], dry_run, force| {
+        set_covers_with_client_and_progress(
+            &db.db_path,
+            filters,
+            dry_run,
+            Some(&client),
+            "",
+            false,
+            None,
+            force,
+            None,
+        )
+    };
+
+    // All includes a disjoint valid pick as well; reject the entire requested
+    // pass, not just the second conflicting cover. Legacy title filters must
+    // also detect a shared destination owned outside the requested scope.
+    for filters in [
+        Vec::new(),
+        vec![EXACT_COVER_MAIN.to_owned()],
+        vec![EXACT_COVER_OTHER.to_owned()],
+    ] {
+        for (dry_run, force) in [(false, false), (true, false), (false, true)] {
+            let result = run(&filters, dry_run, force);
+            assert_eq!(
+                backend.collection_pages.load(Ordering::SeqCst),
+                0,
+                "shared destination reached Google Photos: {result:?}"
+            );
+            assert!(backend.cover_collection_reads.lock().unwrap().is_empty());
+            assert!(backend.set_covers.lock().unwrap().is_empty());
+            assert!(
+                matches!(result, Err(MaintError::Validation(message)) if message.contains("also bound") && message.contains("no covers were applied"))
+            );
+            assert_eq!(db.albums.list_covers(None).unwrap(), before);
+            assert_eq!(
+                db.albums.get_album_id(EXACT_COVER_MAIN).unwrap().as_deref(),
+                Some("selected-primary")
+            );
+            assert_eq!(
+                db.albums.get_album_shards(EXACT_COVER_OTHER).unwrap()[0].album_id,
+                "selected-primary"
+            );
+        }
+    }
+
+    // A truly disjoint display-title filter still selects just that shard,
+    // even while the unrelated binding conflict exists.
+    let disjoint = w2g_core::datetime::format_album_shard_title(EXACT_COVER_MAIN, 2018, 2018);
+    let selected = run(&[disjoint], false, false).unwrap();
+    assert_eq!(cover_plan_ids(&selected), ["selected-shard"]);
+    assert_eq!(selected.applied.len(), 1);
+    assert!(!selected.has_failures());
+    assert_eq!(backend.set_covers.lock().unwrap()[0].0, "selected-shard");
+    assert_eq!(backend.set_covers.lock().unwrap().len(), 1);
+    assert_eq!(find_cover_pick(&db.db_path, "selected-photo"), *primary);
+    assert_eq!(find_cover_pick(&db.db_path, "other-shard-photo"), *other);
+
+    // Once the ownership conflict is repaired, All works as before and
+    // preserves the receipt of the already-applied disjoint cover.
+    db.albums
+        .upsert_album_shard(EXACT_COVER_OTHER, 2026, 2026, "other-shard", false)
+        .unwrap();
+    let preview = run(&[], true, false).unwrap();
+    assert_eq!(
+        cover_plan_ids(&preview),
+        ["other-shard", "selected-primary", "selected-shard"]
+    );
+    let all = run(&[], false, false).unwrap();
+    assert_eq!(cover_plan_ids(&all), cover_plan_ids(&preview));
+    assert_eq!(all.applied.len(), 2);
+    assert_eq!(all.skipped.len(), 1);
+    assert_eq!(all.skipped[0].album_id, "selected-shard");
+    assert!(!all.has_failures());
+    let mut mutations = backend
+        .set_covers
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _, _)| id.clone())
+        .collect::<Vec<_>>();
+    mutations.sort_unstable();
+    assert_eq!(
+        mutations,
+        ["other-shard", "selected-primary", "selected-shard"]
+    );
+    for (pid, dest) in [
+        ("other-shard-photo", "other-shard"),
+        ("selected-photo", "selected-primary"),
+        ("selected-shard-photo", "selected-shard"),
+    ] {
+        assert_eq!(
+            find_cover_pick(&db.db_path, pid).status(dest),
+            w2g_db::CoverPickStatus::Applied
+        );
+    }
+}
+
+#[test]
 fn exact_cover_collection_blocks_stale_unbound_and_shared_slots() {
     let dir = TempDir::new().unwrap();
     let (db, _) = seed_exact_cover_fixture(dir.path());

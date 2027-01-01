@@ -257,7 +257,8 @@ maintenance follows `classify_and_lock_maint_job` in
 | CLI `album split` (live) | Yes | No |
 | Database maintenance such as `vacuum` and `rebuild-indexes` | Yes | No |
 | Live search pass (CLI or Studio) | First | Second |
-| Studio maint lanes (`archive-to-trash`, `restore-trash`, `set-covers`, `set-sort-order`) | No | Yes |
+| Live cover apply (CLI or Studio, all scopes) | First | Second |
+| Studio maint lanes (`archive-to-trash`, `restore-trash`, `set-sort-order`) | No | Yes |
 | Studio or scheduled shard repair | First | Second |
 | Maintenance preview (`--dry-run` or `prune-shells` / `remove-items` without `--apply`) | No | No |
 
@@ -272,8 +273,11 @@ maintenance follows `classify_and_lock_maint_job` in
   rename during polling routes work to the current album.
 - **Contention.** Run lock: exit `2` (text/JSON) / Studio `Conflict`, with
   holder and lock path. Config OS lock: exit `1`.
-- **Search.** Live Search & Trash and Search & Archive hold both locks through
-  target selection and the remote write; previews hold neither.
+- **Search and covers.** Live Search & Trash, Search & Archive, and cover
+  application hold both locks through target selection and the remote write;
+  previews hold neither. Covers also hold the run lock through receipt writes,
+  so sync, Watch, or album edits cannot change saved binding ownership during
+  apply.
 - **Search budget.** [`RpcBudget`](../../crates/w2g-gphotos/src/search/budget.rs)
   uses `File::try_lock()` on `.search_rpc_budget.lock` when reserving a call. It
   saves timestamps atomically in `.search_rpc_budget.json` under `app_home`.
