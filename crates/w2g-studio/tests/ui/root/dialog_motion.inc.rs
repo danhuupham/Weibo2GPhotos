@@ -9,9 +9,9 @@ fn dialog_motion_launcher_and_discard_restore_the_dirty_field(cx: &mut TestAppCo
     cx.simulate_keystrokes("6");
     super::settings::select_page(cx, Section::Schedule);
     crate::advance_motion(cx, 500);
-    click(cx, "timer-1");
+    click(cx, "timer-0");
     cx.simulate_keystrokes(SELECT_ALL_KEY);
-    cx.simulate_input("12:34");
+    cx.simulate_input("1234");
     let field = cx.update(|window, app| window.focused(app).expect("edited timer"));
     for reduced in [false, true] {
         cx.update(|_, app| app.set_reduce_motion(reduced));

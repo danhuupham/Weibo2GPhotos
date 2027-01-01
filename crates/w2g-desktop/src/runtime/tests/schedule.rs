@@ -31,6 +31,7 @@ fn stale_cleanup_edit_cannot_restore_archive_or_touch_startup() {
             mode: CleanupModeSettings::selected(ScheduledCleanup::Both),
             enabled: true,
             interval_hours: 1,
+            interval_start: None,
             ..CleanupScheduleSnapshot::default()
         },
         mode: Some(ScheduledCleanup::ArchiveToTrash),

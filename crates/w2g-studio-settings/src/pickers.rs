@@ -104,6 +104,7 @@ pub(super) fn saved_cleanup(dto: &ScheduleDto) -> CleanupScheduleSnapshot {
         enabled: dto.auto_trash_enabled,
         times: dto.auto_trash_times.clone(),
         interval_hours: dto.auto_trash_interval_hours,
+        interval_start: dto.auto_trash_interval_start.clone(),
     }
 }
 

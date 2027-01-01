@@ -97,6 +97,11 @@ pub struct SettingsPane {
     pub timers: [Entity<InputState>; 5],
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     timers: [Entity<InputState>; 5],
+    slot_picker: [Entity<gpui_component::time_field::TimeFieldState>; 2],
+    start_picker: [Entity<gpui_component::date_picker::DatePickerState>; 2],
+    original_start: [Option<(String, jiff::civil::DateTime)>; 2],
+    anchored_mode: [bool; 2],
+    running_now: bool,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub flags: SettingsFlags,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]

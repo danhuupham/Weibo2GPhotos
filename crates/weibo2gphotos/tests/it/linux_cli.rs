@@ -395,9 +395,11 @@ fn studio_schedule_save_uses_the_same_validation_and_toml_editor() {
             auto_sync_enabled: true,
             auto_sync_times: vec![],
             auto_sync_interval_hours: 0,
+            auto_sync_interval_start: None,
             auto_trash_enabled: false,
             auto_trash_times: vec!["05:00".to_owned()],
             auto_trash_interval_hours: 0,
+            auto_trash_interval_start: None,
             cleanup_change: None,
             live_watch_enabled: false,
             live_watch_interval_minutes: current_watch_interval,
@@ -492,6 +494,104 @@ fn linux_schedule_can_show_save_and_clear_without_launching_jobs() {
             .unwrap()
             .contains("scheduled_cleanup = \"both\"")
     );
+    assert!(!home.path().join("state.sqlite3").exists());
+}
+
+#[test]
+fn anchored_schedule_zero_hours_clears_persisted_anchors_without_launching_jobs() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config.toml");
+    let original = "# Keep unrelated settings\n[runtime]\ndownload_ceiling = 8\n";
+    fs::write(&config, original).unwrap();
+    let set = cli(
+        home.path(),
+        &[
+            "schedule",
+            "set",
+            "--sync",
+            "on",
+            "--sync-every-hours",
+            "6",
+            "--sync-start",
+            "2027-01-01T03:00:00Z",
+            "--cleanup",
+            "on",
+            "--cleanup-every-hours",
+            "12",
+            "--cleanup-start",
+            "2027-01-02T03:00:00Z",
+            "--json",
+        ],
+    );
+    assert!(set.status.success(), "{set:?}");
+    let unrelated = cli(home.path(), &["schedule", "set", "--watch", "on", "--json"]);
+    assert!(unrelated.status.success(), "{unrelated:?}");
+    let saved = w2g_core::config::load_config_doc(&config).unwrap().desktop;
+    assert_eq!(
+        saved.auto_sync_interval_start.as_deref(),
+        Some("2027-01-01T03:00:00Z")
+    );
+    assert_eq!(
+        saved.auto_trash_interval_start.as_deref(),
+        Some("2027-01-02T03:00:00Z")
+    );
+
+    let before = fs::read(&config).unwrap();
+    for args in [
+        [
+            "--sync",
+            "off",
+            "--sync-every-hours",
+            "0",
+            "--sync-start",
+            "2027-01-01T03:00:00Z",
+        ],
+        [
+            "--cleanup",
+            "off",
+            "--cleanup-every-hours",
+            "0",
+            "--cleanup-start",
+            "2027-01-02T03:00:00Z",
+        ],
+    ] {
+        let mut command = vec!["schedule", "set"];
+        command.extend(args);
+        command.push("--json");
+        let rejected = cli(home.path(), &command);
+        assert!(!rejected.status.success(), "{rejected:?}");
+        assert_eq!(fs::read(&config).unwrap(), before);
+    }
+
+    let clear = cli(
+        home.path(),
+        &[
+            "schedule",
+            "set",
+            "--sync-every-hours",
+            "0",
+            "--sync-at",
+            "08:00",
+            "--trash",
+            "off",
+            "--trash-every-hours",
+            "0",
+            "--json",
+        ],
+    );
+    assert!(clear.status.success(), "{clear:?}");
+    let doc = w2g_core::config::load_config_doc(&config).unwrap();
+    assert!(doc.desktop.auto_sync_enabled);
+    assert_eq!(doc.desktop.auto_sync_times, ["08:00"]);
+    assert_eq!(doc.desktop.auto_sync_interval_hours, 0);
+    assert!(doc.desktop.auto_sync_interval_start.is_none());
+    assert!(!doc.desktop.auto_trash_enabled);
+    assert_eq!(doc.desktop.auto_trash_interval_hours, 0);
+    assert!(doc.desktop.auto_trash_interval_start.is_none());
+    let rendered = fs::read_to_string(&config).unwrap();
+    assert!(rendered.contains(original));
+    assert!(!rendered.contains("auto_sync_interval_start"));
+    assert!(!rendered.contains("auto_trash_interval_start"));
     assert!(!home.path().join("state.sqlite3").exists());
 }
 

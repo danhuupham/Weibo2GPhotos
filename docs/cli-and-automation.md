@@ -353,15 +353,22 @@ To enable scheduled sync at 08:00 and 18:30, change the saved settings:
 Only the selected settings change; surrounding TOML comments are kept. Enabling
 Sync or scheduled cleanup requires at least one fixed time or a nonzero hourly
 interval. If a saved schedule has neither, add a time or turn
-it off with `schedule set --sync off` or `schedule set --trash off`. Use an
-empty `--sync-at` or `--trash-at` to clear fixed times, use `0` to turn off an
-hourly interval, and use `--cleanup-mode` (`search-and-trash`,
-`archive-to-trash`, or `both`) to choose which passes the cleanup clock may run.
+it off with `schedule set --sync off` or `schedule set --cleanup off`. Use an
+empty `--sync-at` or `--cleanup-at` to clear fixed times, use `0` to turn off an
+hourly interval and clear its saved anchor, and use `--cleanup-mode`
+(`search-and-trash`, `archive-to-trash`, or `both`) to choose which passes the
+cleanup clock may run.
 The [scope rules](design/operations.md#scheduled-jobs) still apply. Times use
 the host's local time zone. A Linux service can set `TZ` to override it;
 Windows uses the OS time zone, not a process `TZ` override. The next-run
 values from `schedule show` are estimates for a fresh scheduler, not the
 state of an already-running one.
+For an anchored interval, use `--sync-start 2027-01-01T03:00:00+07:00` (or
+`--cleanup-start`) with a nonzero `--sync-every-hours` (or
+`--cleanup-every-hours`) and clear the daily times. An empty start clears the
+anchor and restores legacy process-relative interval behavior. Existing
+`--trash`, `--trash-at`, `--trash-every-hours`, and `--trash-start` remain
+accepted aliases.
 
 Run `schedule run --apply` in the foreground under your service manager.
 `--allow-maintenance` allows the configured

@@ -1,18 +1,199 @@
 use crate::search::SectionExt;
 use crate::state::{ScheduleProblem, timer_req};
 use crate::view::schedule::watch_can_check;
-use crate::{SettingsPane, clear_notice, show_notice};
+use crate::{ARCHIVE_WARNING, SettingsPane, clear_notice, show_notice};
 use gpui::prelude::*;
 use gpui::{App, Context, Window};
+use gpui_component::{WindowExt as _, button::ButtonVariant};
+use w2g_core::config_profiles::SearchTrashConfig;
 use w2g_desktop::config_service::CLEANUP_SETTINGS_CHANGED;
+use w2g_desktop::runtime::{CLEANUP_SCOPE_CHANGED, CLEANUP_SCOPE_UNAUTHORIZED, with_cleanup_scope};
+use w2g_desktop::types::SyncStartReq;
 use w2g_desktop::types::{
-    BackendErrorKind, CleanupScheduleChange, GeneralUpdateReq, ScheduleUpdateReq, ScheduledCleanup,
+    BackendErrorKind, CleanupScheduleChange, CleanupScopeDto, GeneralUpdateReq, ScheduleDto,
+    ScheduleUpdateReq, ScheduledCleanup, interpolate_message,
 };
+use w2g_studio_core::locale::tr;
 use w2g_studio_core::notices::NoticeSource;
-use w2g_studio_core::preferences::{Edit, Style};
+use w2g_studio_core::preferences::{Edit, Language, Style};
 use w2g_studio_core::route::SettingsSection as Section;
+use w2g_studio_core::theme::{language, paint_scope};
+
+/// Confirm the status summary and saved rules describe the same authorized operation.
+pub(super) fn cleanup_confirmation_mode(
+    displayed: Option<CleanupScopeDto>,
+    expected: &SearchTrashConfig,
+) -> Option<ScheduledCleanup> {
+    with_cleanup_scope(ScheduleDto::default(), Some(expected), true)
+        .cleanup_scope
+        .filter(|scope| Some(*scope) == displayed)
+        .and_then(|scope| scope.allowed_mode)
+}
+
+/// Describe the verified, effective operation, regardless of whether its clock is enabled.
+pub(super) fn cleanup_confirmation_description(
+    mode: ScheduledCleanup,
+    scope: CleanupScopeDto,
+    language: Language,
+) -> String {
+    let label = match mode {
+        ScheduledCleanup::SearchAndTrash => "Search & Trash",
+        ScheduledCleanup::ArchiveToTrash => "Archive to Trash",
+        ScheduledCleanup::Both => "Search & Trash + Archive to Trash",
+    };
+    let mut description = interpolate_message(
+        language
+            .translate("This runs {} using the saved cleanup rules and may move photos to Trash."),
+        [language.translate(label)],
+    );
+    if mode.includes_search() {
+        let filtered = scope.active_search_sources - scope.unrestricted_search_sources;
+        description.push_str("\n\n");
+        description.push_str(&interpolate_message(
+            language.translate("Search sources: {} active out of {}; {} across all tracked albums, {} with album filters; {} skipped."),
+            [
+                scope.active_search_sources,
+                scope.configured_search_sources,
+                scope.unrestricted_search_sources,
+                filtered,
+                scope.skipped_search_sources,
+            ],
+        ));
+    }
+    if mode.includes_archive() {
+        description.push_str("\n\n");
+        description.push_str(language.translate(ARCHIVE_WARNING));
+    }
+    description
+}
 
 impl SettingsPane {
+    pub(super) fn can_run_now(&self, cleanup: bool, cx: &App) -> bool {
+        !self.running_now
+            && self.saving_settings.is_none()
+            && !self.runtime.is_demo()
+            && self.app.as_ref().is_some_and(|app| {
+                app.config_error.is_none()
+                    && app.activity_jobs().next().is_none()
+                    && app.external_lock_holder.is_none()
+                    && (!cleanup
+                        || (app.db_exists
+                            && !self.cleanup_schedule_dirty(cx)
+                            && self.saved_cleanup_rules().is_some_and(|rules| {
+                                cleanup_confirmation_mode(app.schedule.cleanup_scope, rules)
+                                    .is_some()
+                            })))
+            })
+    }
+
+    pub(super) fn request_run_now(
+        &mut self,
+        cleanup: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.can_run_now(cleanup, cx) {
+            return;
+        }
+        if !cleanup {
+            self.run_now(None, window, cx);
+            return;
+        }
+        let Some(expected) = self.saved_cleanup_rules().cloned() else {
+            return;
+        };
+        let Some(displayed) = self.app.as_ref().and_then(|app| app.schedule.cleanup_scope) else {
+            return;
+        };
+        let Some(mode) = cleanup_confirmation_mode(Some(displayed), &expected) else {
+            return;
+        };
+        let owner = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let _palette = paint_scope(cx);
+            let owner = owner.clone();
+            let expected = expected.clone();
+            dialog
+                .confirm()
+                .title(tr("Run saved cleanup now?"))
+                .description(cleanup_confirmation_description(
+                    mode,
+                    displayed,
+                    language(),
+                ))
+                .ok_text(tr("Cleanup now"))
+                .cancel_text(tr("Cancel"))
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, window, cx| {
+                    let _ = owner.update(cx, |pane, cx| {
+                        if pane.can_run_now(true, cx)
+                            && pane.saved_cleanup_rules() == Some(&expected)
+                        {
+                            pane.run_now(Some(expected.clone()), window, cx);
+                        } else {
+                            pane.schedule_error = Some(ScheduleProblem::Label("Cleanup is no longer ready. Check the saved rules and active jobs."));
+                            cx.notify();
+                        }
+                    });
+                    true
+                })
+        });
+    }
+
+    fn run_now(
+        &mut self,
+        cleanup: Option<SearchTrashConfig>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.can_run_now(cleanup.is_some(), cx) {
+            return;
+        }
+        let is_cleanup = cleanup.is_some();
+        self.running_now = true;
+        self.schedule_error = None;
+        clear_notice(NoticeSource::Schedule, cx);
+        let runtime = self.runtime.clone();
+        let task = cx.background_spawn(async move {
+            match cleanup {
+                Some(expected) => runtime.start_scheduled_cleanup_sync(expected),
+                None => runtime.start_sync_sync(&SyncStartReq::default()),
+            }
+        });
+        cx.spawn_in(window, async move |pane, cx| {
+            let result = task.await;
+            let _ = pane.update_in(cx, |pane, window, cx| {
+                pane.running_now = false;
+                match result {
+                    Ok(_) => show_notice(
+                        NoticeSource::Schedule,
+                        if is_cleanup {
+                            "Cleanup started."
+                        } else {
+                            "Sync started."
+                        },
+                        cx,
+                    ),
+                    Err(error) => {
+                        pane.schedule_error = Some(match (error.kind, error.message.as_str()) {
+                            (BackendErrorKind::Conflict, CLEANUP_SCOPE_CHANGED) => {
+                                ScheduleProblem::Label(CLEANUP_SCOPE_CHANGED)
+                            }
+                            (BackendErrorKind::BadRequest, CLEANUP_SCOPE_UNAUTHORIZED) => {
+                                ScheduleProblem::Label(CLEANUP_SCOPE_UNAUTHORIZED)
+                            }
+                            _ => ScheduleProblem::Backend(error.message),
+                        });
+                    }
+                }
+                pane.refresh(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(section) = self.visible_page.get() else {
             return;
@@ -58,6 +239,7 @@ impl SettingsPane {
             self.flags,
             cleanup_change,
             self.timers.each_ref().map(|input| input.read(cx).value()),
+            [self.anchor_request(0, cx)?, self.anchor_request(1, cx)?],
         )
     }
 

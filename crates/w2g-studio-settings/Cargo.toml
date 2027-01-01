@@ -20,6 +20,7 @@ gpui-studio = [
     "dep:gpui",
     "dep:gpui-component",
     "dep:image",
+    "dep:jiff",
 ]
 studio-demo = ["gpui-studio", "w2g-studio-core/studio-demo"]
 gpui-ui-test = [
@@ -40,6 +41,7 @@ async-channel = { workspace = true, optional = true }
 gpui = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
 image = { workspace = true, features = ["jpeg", "png", "webp"], optional = true }
+jiff = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 w2g-core = { path = "../w2g-core", features = ["net"] }
@@ -52,6 +54,7 @@ async-channel.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
 image = { workspace = true, features = ["jpeg", "png", "webp"] }
+jiff.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

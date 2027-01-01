@@ -58,7 +58,8 @@ impl DesktopRuntime {
             #[cfg(feature = "demo")]
             RuntimeMode::Demo(scenario) => crate::demo::auth_status(scenario),
         };
-        let now = local_now().datetime();
+        let local = local_now();
+        let now = local.datetime();
         let (sync_anchor, trash_anchor) = self.inner.scheduler.sync_and_anchors(&doc.desktop, now);
         let job_snap = self.inner.jobs.snapshot_for_app_state();
         let db_exists = self.inner.db_path.is_file();
@@ -69,6 +70,7 @@ impl DesktopRuntime {
             sync_anchor,
             trash_anchor,
             now,
+            local.timestamp(),
         );
         let schedule = with_cleanup_scope(
             schedule,

@@ -299,7 +299,7 @@ fn discard_smoke_reaches_both_timers_from_the_settings_tree(cx: &mut TestAppCont
 }
 
 fn check_discard_navigation(cx: &mut TestAppContext) -> Option<()> {
-    let (studio, cx, _temp) = compact_settings(cx, Language::En)?;
+    let (studio, cx, temp) = compact_settings(cx, Language::En)?;
     let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
     pane.update_in(cx, |pane, window, cx| {
         let app = fixture();
@@ -317,14 +317,54 @@ fn check_discard_navigation(cx: &mut TestAppContext) -> Option<()> {
         assert_eq!(active["label"], title);
     }
     cx.simulate_keystrokes("enter");
-    for field in [TimerField::WatchMinutes, TimerField::SyncTimes] {
-        let focus = pane.read_with(cx, |pane, app| {
-            pane.timers[field as usize].focus_handle(app)
-        });
-        tab_to_focus(cx, &focus, "tab")?;
-        let view: serde_json::Value = serde_json::from_str(&tree(cx)?).ok()?;
-        let active = &view["nodes"][view["gpui_focus"].as_str()?]["aria"];
-        assert_eq!(active["label"], field.name());
+    let focus = pane.read_with(cx, |pane, app| {
+        pane.timers[TimerField::WatchMinutes as usize].focus_handle(app)
+    });
+    tab_to_focus(cx, &focus, "tab")?;
+    let view: serde_json::Value = serde_json::from_str(&tree(cx)?).ok()?;
+    let active = &view["nodes"][view["gpui_focus"].as_str()?]["aria"];
+    assert_eq!(active["label"], TimerField::WatchMinutes.name());
+
+    let picker = pane.read_with(cx, |pane, _| pane.daily_picker_for_test(false));
+    let focus = picker.read_with(cx, |picker, app| picker.focus_handle(app));
+    tab_to_focus(cx, &focus, "tab")?;
+    let view: serde_json::Value = serde_json::from_str(&tree(cx)?).ok()?;
+    let active = &view["nodes"][view["gpui_focus"].as_str()?]["aria"];
+    assert_eq!(active["role"], "TimeInput");
+
+    // The segmented picker has a well-formed value and Add commits it to the
+    // draft; reaching the same button twice cannot create duplicate daily slots.
+    let slot = picker.read_with(cx, |picker, _| picker.time().strftime("%H:%M").to_string());
+    for _ in 0..2 {
+        // The first insertion adds a row above the picker. Reveal the actual
+        // button again inside Kit's scroll clip, not the outer Settings pane;
+        // its old offscreen coordinates can overlap the sticky Save button.
+        let clip = cx.debug_bounds("scrollbar-overlay")?;
+        let add = cx.debug_bounds("sync-toggle-add-time")?;
+        if add.intersect(&clip) != add {
+            scroll_at(
+                cx,
+                clip.center(),
+                f32::from(clip.center().y - add.center().y),
+            );
+        }
+        let add = cx.debug_bounds("sync-toggle-add-time")?;
+        assert_eq!(add.intersect(&clip), add);
+        click(cx, "sync-toggle-add-time")?;
+        let request = pane
+            .read_with(cx, SettingsPane::schedule_request_for_test)
+            .ok()?;
+        assert_eq!(
+            request.auto_sync_times.as_slice(),
+            std::slice::from_ref(&slot)
+        );
+        assert_eq!(request.auto_sync_interval_hours, 0);
+        assert!(request.auto_sync_interval_start.is_none());
+        assert!(pane.read_with(cx, |pane, _| pane.schedule_dirty));
+        assert!(
+            !temp.path().join("config.toml").exists(),
+            "Add time must not save the draft"
+        );
     }
     Some(())
 }

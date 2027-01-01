@@ -399,13 +399,32 @@ guarantee that Google Photos will allow an upload or album attachment.
 
 ### A schedule didn't run
 
-In Studio **Settings** → **Sync & schedules**, enable **Scheduled Sync**, choose
-a time or interval and select **Save changes**. An enabled Sync or Search &
-Trash schedule needs a fixed time or a nonzero interval. If an older schedule is
-enabled without either, add a time or disable it and save. The
-[scheduler](design/operations.md#built-in-scheduler-and-windows-startup) runs
-while Studio is open, including in the Windows system tray. If Studio has quit,
-open it again before the next scheduled time.
+In Studio **Settings** → **Sync & schedules**, enable **Scheduled Sync** or
+**Scheduled Cleanup**, then choose one mode and select **Save changes**:
+
+- **Daily:** choose one or more local clock times (24-hour format).
+- **Interval:** choose 1–720 hours and a local start date and time. For example,
+  a start at 03:00 and a six-hour interval runs at 03:00, 09:00, 15:00 and
+  21:00 on a day without a clock change. Timing is based on elapsed hours
+  from the saved start, not the time Studio opens or the previous job ends.
+
+The next three upcoming scheduled slots describe the **saved** rule, not
+unsaved edits or a guaranteed start time. A due job can still be waiting for
+another job or lock to finish. Existing combined or process-relative schedules
+keep their previous behavior
+until you explicitly choose and save a new mode. If an older schedule is
+enabled without a trigger, add one or disable it and save.
+
+The [scheduler](design/operations.md#built-in-scheduler-and-windows-startup)
+runs while Studio is open, including in the Windows system tray. If Studio
+has quit, missed runs are not replayed; reopen it before the next scheduled
+time. A job of the same kind already running at a scheduled time is not
+started again.
+
+Choose **Sync now** to start an ordinary sync without changing the schedule.
+**Cleanup now** asks for confirmation before running the saved, authorized
+cleanup rules. Save or discard pending cleanup changes first. Neither button
+changes the recurring schedule's start or interval.
 
 For terminal or cloud use, see the
 [headless CLI equivalents](cli-and-automation.md#use-studio-workflows-from-the-cli).

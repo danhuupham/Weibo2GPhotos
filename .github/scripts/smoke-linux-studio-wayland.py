@@ -19,13 +19,13 @@ from pathlib import Path
 TITLE = "Weibo2GPhotos Studio"
 APP_ID = "weibo2gphotos-studio"
 ALBUM = "Synthetic Studio smoke"
-DRAFT = b"09:41, 20:27"
+DRAFT = b"61"
 FRACTIONAL_MODES = {"125": (1.25, 1280, 800), "150": (1.5, 1536, 960)}
 TYPOGRAPHY_REPORT_LIMIT = 128
 LABELS = {
-    "en": ("Sync & schedules", "Daily sync times", "Discard unsaved changes?",
+    "en": ("Sync & schedules", "Live Feed Watch interval in minutes", "Discard unsaved changes?",
            "Your edits in this work area have not been saved.", "Keep editing", "Discard changes and close"),
-    "vi": ("Đồng bộ và lịch chạy", "Giờ đồng bộ mỗi ngày", "Bỏ thay đổi chưa lưu?",
+    "vi": ("Đồng bộ và lịch chạy", "Khoảng theo dõi bảng tin, tính bằng phút", "Bỏ thay đổi chưa lưu?",
            "Bạn chưa lưu các chỉnh sửa trong mục này.", "Tiếp tục sửa", "Bỏ thay đổi và đóng"),
 }
 
@@ -503,7 +503,7 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_lang
     keys("-k", "Return")
     tab_to(field)
 
-    def read_times(expected, description):
+    def read_timer(expected, description):
         sentinel = "before copying fixture times"
         paste = ("wl-paste", "--seat", "seat0", "--no-newline")
         clipboard = subprocess.Popen(
@@ -524,7 +524,7 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_lang
             stop(clipboard)
 
     print("Wayland keyboard trial: copying the seeded schedule through the private clipboard", flush=True)
-    read_times(b"08:30", "seeded schedule copied by actual Ctrl+C")
+    read_timer(b"60", "seeded schedule copied by actual Ctrl+C")
     if dirty_language is None:
         return
 
@@ -547,7 +547,7 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_lang
     print("Wayland dirty-close trial: typing unsaved synthetic schedule", flush=True)
     keys("-M", "ctrl", "-k", "a", "-m", "ctrl")
     keys(DRAFT.decode("ascii"))
-    read_times(DRAFT, "draft schedule copied by actual Ctrl+C")
+    read_timer(DRAFT, "draft schedule copied by actual Ctrl+C")
     unchanged()
     close_prompt()
     observe("Keep editing remains focused after fixture verification",
@@ -555,7 +555,7 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_lang
     keys("-k", "Return")
     observe("Keep editing to restore the draft field without the dialog",
             lambda focus, shown: focus == field and not set(scope) & shown)
-    read_times(DRAFT, "retained draft schedule copied after Keep editing")
+    read_timer(DRAFT, "retained draft schedule copied after Keep editing")
     unchanged()
     print("Wayland dirty-close trial: Keep editing restores field focus and unsaved draft", flush=True)
     close_prompt()
@@ -605,7 +605,7 @@ def exercise(binary, keyboard=False, dirty_language=None, fractional_percent=Non
     config = fixture / "config.toml"
     config.write_text("[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\n"
                       "live_watch_enabled = false\n"
-                      + ('auto_sync_times = ["08:30"]\n' if keyboard else ""), encoding="utf-8")
+                      + ('live_watch_interval_minutes = 60\n' if keyboard else ""), encoding="utf-8")
     preferences = fixture / "studio-preferences.json"
     preferences.write_text(
         '{"version":7,"color_scheme":"dark","light_theme":"default","dark_theme":"default","language":"'

@@ -35,6 +35,28 @@ pub fn validate_interval_hours(hours: u32) -> Result<u32, ConfigError> {
     )))
 }
 
+/// An explicit interval start is an absolute, minute-aligned instant. Legacy
+/// schedules with no start retain their independent daily/interval triggers.
+pub fn validate_interval_start(
+    times: &[String],
+    hours: u32,
+    raw: Option<&str>,
+) -> Result<Option<String>, ConfigError> {
+    let Some(raw) = raw else { return Ok(None) };
+    let stamp = raw.parse::<jiff::Timestamp>().map_err(|_| {
+        ConfigError::Validation("Interval start must be an RFC3339 timestamp with offset.".into())
+    })?;
+    if hours == 0
+        || hours > MAX_INTERVAL_HOURS
+        || !times.is_empty()
+        || stamp.as_second().rem_euclid(60) != 0
+        || stamp.subsec_nanosecond() != 0
+    {
+        return Err(ConfigError::Validation("An anchored interval requires 1–720 hours, a minute-aligned start, and no daily times.".into()));
+    }
+    Ok(Some(stamp.to_string()))
+}
+
 /// Validate a live feed watch interval in minutes (`MIN_WATCH_INTERVAL_MINUTES..=MAX_WATCH_INTERVAL_MINUTES`).
 pub fn validate_watch_interval_minutes(minutes: u32) -> Result<u32, ConfigError> {
     if (MIN_WATCH_INTERVAL_MINUTES..=MAX_WATCH_INTERVAL_MINUTES).contains(&minutes) {
@@ -292,6 +314,16 @@ fn validate_scalar_and_desktop_settings(doc: &ConfigDocument) -> Result<Vec<Stri
             "Invalid [desktop] auto_trash_interval_hours: {err}"
         ))
     })?;
+    validate_interval_start(
+        &doc.desktop.auto_sync_times,
+        doc.desktop.auto_sync_interval_hours,
+        doc.desktop.auto_sync_interval_start.as_deref(),
+    )?;
+    validate_interval_start(
+        &doc.desktop.auto_trash_times,
+        doc.desktop.auto_trash_interval_hours,
+        doc.desktop.auto_trash_interval_start.as_deref(),
+    )?;
     validate_watch_interval_minutes(doc.desktop.live_watch_interval_minutes).map_err(|err| {
         ConfigError::Validation(format!(
             "Invalid [desktop] live_watch_interval_minutes: {err}"
@@ -448,4 +480,29 @@ pub fn validate_config_doc(doc: &ConfigDocument) -> Result<ValidatedConfig, Conf
         phash_same_uid_overrides,
         search_trash: validate_search_trash_section(&doc.search_trash)?,
     })
+}
+
+#[cfg(test)]
+mod interval_start_tests {
+    use super::*;
+
+    #[test]
+    fn interval_start_is_an_absolute_minute_without_daily_slots() {
+        let start = "2027-01-01T03:00:00+07:00";
+        assert_eq!(
+            validate_interval_start(&[], 6, Some(start))
+                .unwrap()
+                .as_deref(),
+            Some("2026-12-31T20:00:00Z")
+        );
+        for hours in [0, 721] {
+            assert!(validate_interval_start(&[], hours, Some(start)).is_err());
+        }
+        assert!(validate_interval_start(&["03:00".into()], 6, Some(start)).is_err());
+        assert!(validate_interval_start(&[], 6, Some("2027-01-01T03:00:01Z")).is_err());
+        assert_eq!(
+            validate_interval_start(&["03:00".into()], 6, None).unwrap(),
+            None
+        );
+    }
 }

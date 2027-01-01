@@ -12,8 +12,14 @@ use gpui::prelude::*;
 use gpui::{App, Context, Window};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::setting::SettingsState;
+use gpui_component::{
+    date_picker::{DatePickerEvent, DatePickerState, DateTime as PickerDateTime},
+    time_field::{TimeFieldState, TimePrecision},
+};
+use jiff::Timestamp;
 use std::rc::Rc;
 use std::sync::Arc;
+use w2g_core::datetime::{local_now, local_time_zone};
 use w2g_desktop::config_service::validate_schedule_req;
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_desktop::types::{
@@ -184,6 +190,7 @@ pub(super) fn timer_req(
     flags: SettingsFlags,
     cleanup_change: Option<CleanupScheduleChange>,
     text: [impl AsRef<str>; 5],
+    starts: [Option<String>; 2],
 ) -> Result<ScheduleUpdateReq, ScheduleProblem> {
     let [
         watch_minutes,
@@ -206,7 +213,10 @@ pub(super) fn timer_req(
             .map(str::to_owned)
             .collect()
     };
+    let [auto_sync_interval_start, auto_trash_interval_start] = starts;
     let raw = ScheduleUpdateReq {
+        auto_sync_interval_start,
+        auto_trash_interval_start,
         auto_sync_enabled: flags.sync,
         auto_sync_times: times(sync_times.as_ref()),
         auto_sync_interval_hours: number(
@@ -314,6 +324,15 @@ impl SettingsPane {
         let timers = TimerField::ALL.map(|field| {
             cx.new(|cx| {
                 let mut input = InputState::new(window, cx).placeholder(tr(field.placeholder()));
+                if matches!(field, TimerField::SyncHours | TimerField::CleanupHours) {
+                    input = input.max(720.).step(1.).validate(|value, _| {
+                        value.is_empty()
+                            || (value.bytes().all(|b| b.is_ascii_digit())
+                                && value.parse::<u32>().is_ok_and(|n| {
+                                    n <= w2g_core::config_profiles::MAX_INTERVAL_HOURS
+                                }))
+                    });
+                }
                 input.set_disabled(true, cx);
                 input
             })
@@ -331,6 +350,23 @@ impl SettingsPane {
                 })
             })
             .collect::<Vec<_>>();
+        let slot_picker = std::array::from_fn(|_| cx.new(|cx| TimeFieldState::new(window, cx)));
+        let start_picker = std::array::from_fn(|_| {
+            cx.new(|cx| {
+                DatePickerState::new(window, cx)
+                    .time_precision(TimePrecision::Minute)
+                    .date_format("%Y-%m-%d")
+                    .time_zone(local_time_zone())
+            })
+        });
+        for picker in &start_picker {
+            subscriptions.push(cx.subscribe(picker, |pane, _, _: &DatePickerEvent, cx| {
+                pane.refresh_dirty(cx);
+                pane.schedule_error = None;
+                clear_notice(NoticeSource::Schedule, cx);
+                cx.notify();
+            }));
+        }
         let settings = cx.new(|cx| SettingsState::new(window, cx));
         settings.update(cx, |state, cx| {
             state.set_selected_index(Section::Connections.index(), cx);
@@ -424,6 +460,11 @@ impl SettingsPane {
             runtime,
             app: None,
             timers,
+            slot_picker,
+            start_picker,
+            original_start: Default::default(),
+            anchored_mode: [false; 2],
+            running_now: false,
             flags: SettingsFlags::default(),
             cleanup_mode_choice: ScheduledCleanup::default(),
             confirm_archive_mode: false,
@@ -530,17 +571,25 @@ impl SettingsPane {
                     self.flags.set(toggle, next.selected(toggle));
                 }
             }
-            let previous = timer_values(previous);
-            let next = timer_values(dto);
-            for field in [
-                TimerField::WatchMinutes,
-                TimerField::SyncTimes,
-                TimerField::SyncHours,
-            ] {
-                let index = field as usize;
-                if self.timers[index].read(cx).value() == previous[index] {
-                    self.timers[index].update(cx, |input, cx| {
-                        input.set_value(next[index].clone(), window, cx);
+            let previous_values = timer_values(previous);
+            let next_values = timer_values(dto);
+            let watch = TimerField::WatchMinutes as usize;
+            if self.timers[watch].read(cx).value() == previous_values[watch] {
+                self.timers[watch].update(cx, |input, cx| {
+                    input.set_value(next_values[watch].clone(), window, cx)
+                });
+            }
+            if self.timers[TimerField::SyncTimes as usize].read(cx).value()
+                == previous_values[TimerField::SyncTimes as usize]
+                && self.timers[TimerField::SyncHours as usize].read(cx).value()
+                    == previous_values[TimerField::SyncHours as usize]
+                && self.anchor_matches(0, previous.auto_sync_interval_start.as_deref(), cx)
+            {
+                self.bind_anchor(0, dto.auto_sync_interval_start.as_deref(), window, cx);
+                for field in [TimerField::SyncTimes, TimerField::SyncHours] {
+                    let i = field as usize;
+                    self.timers[i].update(cx, |input, cx| {
+                        input.set_value(next_values[i].clone(), window, cx)
                     });
                 }
             }
@@ -549,6 +598,7 @@ impl SettingsPane {
         // Cleanup confirmation is one atomic draft, protected by its saved snapshot.
         if !self.cleanup_schedule_dirty(cx) {
             self.bind_cleanup(dto);
+            self.bind_anchor(1, dto.auto_trash_interval_start.as_deref(), window, cx);
             for (field, value) in [
                 (TimerField::CleanupTimes, dto.auto_trash_times.join(", ")),
                 (
@@ -615,6 +665,8 @@ impl SettingsPane {
         self.flags.watch = dto.live_watch_enabled;
         self.flags.sync = dto.auto_sync_enabled;
         self.bind_cleanup(dto);
+        self.bind_anchor(0, dto.auto_sync_interval_start.as_deref(), window, cx);
+        self.bind_anchor(1, dto.auto_trash_interval_start.as_deref(), window, cx);
         let saving = self.saving_settings.is_some();
         for (input, val) in self.timers.iter().zip(timer_values(dto)) {
             input.update(cx, |input, cx| {
@@ -628,6 +680,7 @@ impl SettingsPane {
         self.schedule_dirty = self.app.as_ref().is_some_and(|app| {
             self.flags
                 .schedule_changed(SettingsFlags::from_dto(&app.schedule))
+                || !self.anchor_matches(0, app.schedule.auto_sync_interval_start.as_deref(), cx)
                 || self.cleanup_schedule_dirty(cx)
                 || self
                     .timers
@@ -655,6 +708,18 @@ impl SettingsPane {
             || self.schedule_dirty
             || self.library.iter().any(|draft| draft.dirty)
             || self.credentials.as_ref().is_some_and(|c| c.dirty)
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[must_use]
+    pub fn daily_picker_for_test(&self, cleanup: bool) -> gpui::Entity<TimeFieldState> {
+        self.slot_picker[usize::from(cleanup)].clone()
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[must_use]
+    pub fn start_picker_for_test(&self, cleanup: bool) -> gpui::Entity<DatePickerState> {
+        self.start_picker[usize::from(cleanup)].clone()
     }
 
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
@@ -758,6 +823,178 @@ impl SettingsPane {
         }
     }
 
+    fn set_anchored_mode(
+        &mut self,
+        index: usize,
+        anchored: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.anchored_mode[index] == anchored {
+            return;
+        }
+        self.anchored_mode[index] = anchored;
+        let hours = [TimerField::SyncHours, TimerField::CleanupHours][index];
+        // NumberInput keeps its numeric mask after unmounting and clamps on
+        // blur. Daily's hidden zero-hours sentinel must never clamp to one.
+        self.timers[hours as usize].update(cx, |input, cx| {
+            input.set_min(anchored.then_some(1.), window, cx);
+        });
+    }
+
+    fn bind_anchor(
+        &mut self,
+        index: usize,
+        value: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.set_anchored_mode(index, value.is_some(), window, cx);
+        self.original_start[index] = value.and_then(|value| {
+            value
+                .parse::<Timestamp>()
+                .ok()
+                .map(|stamp| (value.to_owned(), local_time_zone().to_datetime(stamp)))
+        });
+        let local = self.original_start[index].as_ref().map(|(_, dt)| *dt);
+        if self.start_picker[index].read(cx).date_time().start() != local {
+            self.start_picker[index].update(cx, |picker, cx| {
+                picker.set_date_time(PickerDateTime::Single(local), window, cx)
+            });
+        }
+    }
+
+    pub(super) fn anchor_request(
+        &self,
+        index: usize,
+        cx: &App,
+    ) -> Result<Option<String>, ScheduleProblem> {
+        if !self.anchored_mode[index] {
+            return Ok(None);
+        }
+        let Some(local) = self.start_picker[index].read(cx).date_time().start() else {
+            return Err(ScheduleProblem::Label(
+                "Choose a start date and time for this interval.",
+            ));
+        };
+        if let Some((original, shown)) = &self.original_start[index]
+            && *shown == local
+        {
+            return Ok(Some(original.clone()));
+        }
+        local_time_zone()
+            .to_ambiguous_zoned_datetime(local)
+            .unambiguous()
+            .map(|z| Some(z.timestamp().to_string()))
+            .map_err(|_| {
+                ScheduleProblem::Label(
+                    "Choose a local start time that exists and is not ambiguous.",
+                )
+            })
+    }
+
+    fn anchor_matches(&self, index: usize, saved: Option<&str>, cx: &App) -> bool {
+        self.anchor_request(index, cx)
+            .is_ok_and(|value| value.as_deref() == saved)
+    }
+
+    pub(super) fn choose_clock(
+        &mut self,
+        index: usize,
+        times: TimerField,
+        hours: TimerField,
+        interval: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.schedule_flags_editable() {
+            return;
+        }
+        self.set_anchored_mode(index, interval, window, cx);
+        if interval {
+            self.timers[times as usize].update(cx, |input, cx| input.set_value("", window, cx));
+            if self.timers[hours as usize]
+                .read(cx)
+                .value()
+                .parse::<u32>()
+                .unwrap_or(0)
+                == 0
+            {
+                self.timers[hours as usize]
+                    .update(cx, |input, cx| input.set_value("1", window, cx));
+            }
+            if self.start_picker[index]
+                .read(cx)
+                .date_time()
+                .start()
+                .is_none()
+            {
+                let now = local_now().datetime();
+                let minute = now.date().at(now.hour(), now.minute(), 0, 0);
+                let zone = local_time_zone();
+                // Skip gaps and folds rather than initializing an invalid draft.
+                let start = (1..=48)
+                    .map(|hours| minute + jiff::SignedDuration::from_hours(hours))
+                    .find(|date_time| {
+                        zone.to_ambiguous_zoned_datetime(*date_time)
+                            .unambiguous()
+                            .is_ok()
+                    });
+                self.start_picker[index].update(cx, |picker, cx| {
+                    picker.set_date_time(PickerDateTime::Single(start), window, cx)
+                });
+            }
+        } else {
+            self.timers[hours as usize].update(cx, |input, cx| input.set_value("0", window, cx));
+            self.start_picker[index].update(cx, |picker, cx| {
+                picker.set_date_time(PickerDateTime::Single(None), window, cx)
+            });
+        }
+        self.schedule_error = None;
+        self.refresh_dirty(cx);
+        clear_notice(NoticeSource::Schedule, cx);
+        cx.notify();
+    }
+
+    pub(super) fn change_daily_slot(
+        &mut self,
+        index: usize,
+        field: TimerField,
+        remove: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.schedule_flags_editable() {
+            return;
+        }
+        let raw = self.timers[field as usize].read(cx).value();
+        let mut slots: Vec<String> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if let Some(remove) = remove {
+            slots.retain(|slot| slot != remove);
+        } else {
+            let slot = self.slot_picker[index]
+                .read(cx)
+                .time()
+                .strftime("%H:%M")
+                .to_string();
+            if !slots.contains(&slot) {
+                slots.push(slot);
+                slots.sort();
+            }
+        }
+        self.timers[field as usize].update(cx, |input, cx| {
+            input.set_value(slots.join(", "), window, cx)
+        });
+        self.schedule_error = None;
+        self.refresh_dirty(cx);
+        clear_notice(NoticeSource::Schedule, cx);
+        cx.notify();
+    }
     pub(super) fn cleanup_timing_edits(&self, cx: &App) -> (bool, bool) {
         (
             self.timers[TimerField::CleanupTimes as usize]
@@ -767,7 +1004,8 @@ impl SettingsPane {
             self.timers[TimerField::CleanupHours as usize]
                 .read(cx)
                 .value()
-                != self.cleanup_saved.interval_hours.to_string(),
+                != self.cleanup_saved.interval_hours.to_string()
+                || !self.anchor_matches(1, self.cleanup_saved.interval_start.as_deref(), cx),
         )
     }
 

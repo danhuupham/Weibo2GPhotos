@@ -5,6 +5,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::types::{BackendError, BackendErrorKind, SyncStartReq};
+
+mod claims;
 use jiff::{
     SignedDuration, Timestamp,
     civil::{DateTime, Time},
@@ -81,6 +83,70 @@ pub fn next_interval_run(
     Some(candidate.max(now))
 }
 
+/// Absolute recurring slots keep elapsed-hour cadence even across civil offset changes.
+fn anchored_slot(start: &str, hours: u32, now: Timestamp, future: bool) -> Option<Timestamp> {
+    if !(1..=MAX_INTERVAL_HOURS).contains(&hours) {
+        return None;
+    }
+    let start = start.parse::<Timestamp>().ok()?.as_second();
+    let step = i64::from(hours) * 3600;
+    let elapsed = now.as_second() - start;
+    if elapsed < 0 {
+        return future.then(|| Timestamp::from_second(start).ok()).flatten();
+    }
+    let n = elapsed / step;
+    let slot = start + n * step;
+    let second = if future && slot <= now.as_second() {
+        slot + step
+    } else {
+        slot
+    };
+    Timestamp::from_second(second).ok()
+}
+
+/// Three nominal future slots. Legacy interval predictions remain estimates.
+pub(crate) fn upcoming_runs(
+    times: &[String],
+    hours: u32,
+    start: Option<&str>,
+    legacy_anchor: Option<DateTime>,
+    now: DateTime,
+    stamp: Timestamp,
+) -> Vec<String> {
+    if let Some(start) = start {
+        let Some(first) = anchored_slot(start, hours, stamp, true) else {
+            return Vec::new();
+        };
+        let step = i64::from(hours) * 3600;
+        let zone = local_time_zone();
+        return (0..3)
+            .filter_map(|n| Timestamp::from_second(first.as_second() + n * step).ok())
+            .map(|stamp| {
+                stamp
+                    .to_zoned_datetime(zone.clone())
+                    .strftime("%Y-%m-%d %H:%M %:z")
+                    .to_string()
+            })
+            .collect();
+    }
+    let mut cursor = now;
+    let mut anchor = legacy_anchor.or(Some(now));
+    let mut result = Vec::new();
+    for _ in 0..3 {
+        let daily = next_scheduled_run(times, cursor);
+        let interval = next_interval_run(hours, anchor, cursor);
+        let Some(next) = next_combined_run(times, hours, anchor, cursor) else {
+            break;
+        };
+        result.push(next.strftime("%Y-%m-%d %H:%M").to_string());
+        if interval.is_some_and(|i| daily.is_none_or(|d| i <= d)) {
+            anchor = Some(next);
+        }
+        cursor = next;
+    }
+    result
+}
+
 /// Return the earliest scheduled local `DateTime` from either fixed `HH:MM` times or an hour interval.
 #[must_use]
 pub fn next_combined_run(
@@ -145,6 +211,8 @@ struct ScheduleTrack {
     interval_hours: u32,
     interval_anchor: Option<DateTime>,
     pending: bool,
+    configured: Option<(Vec<String>, u32, Option<String>)>,
+    last_anchored: Option<Timestamp>,
 }
 
 impl ScheduleTrack {
@@ -157,6 +225,49 @@ impl ScheduleTrack {
         if self.interval_anchor.is_none() || self.interval_hours != interval_hours {
             self.interval_hours = interval_hours;
             self.interval_anchor = Some(now);
+        }
+    }
+
+    fn configure(&mut self, enabled: bool, times: &[String], hours: u32, start: Option<&str>) {
+        let key = enabled.then(|| (times.to_vec(), hours, start.map(str::to_owned)));
+        if self.configured != key {
+            self.pending = false;
+            self.last_anchored = None;
+            self.configured = key;
+        }
+    }
+
+    fn evaluate_anchored(
+        &mut self,
+        can_run: bool,
+        start: &str,
+        hours: u32,
+        stamp: Timestamp,
+        is_same_job_active: bool,
+        claim: impl FnOnce(Timestamp) -> bool,
+    ) {
+        // Anchor is durable; no app-start-relative timer is used. A current
+        // occurrence is actionable only during its minute, never backfilled.
+        self.interval_anchor = None;
+        self.interval_hours = 0;
+        if !can_run || is_same_job_active {
+            self.pending = false;
+        }
+        if let Some(slot) = anchored_slot(start, hours, stamp, false)
+            && stamp.as_second() - slot.as_second() < 60
+            && self.last_anchored.is_none_or(|last| slot > last)
+        {
+            self.last_anchored = Some(slot);
+            // An unauthorized scheduler must not consume another scheduler's
+            // occurrence. Record same-kind work when authorized, though, so
+            // reopening the app in this minute cannot launch it again.
+            if can_run && claim(slot) {
+                if !is_same_job_active {
+                    self.pending = true;
+                }
+            } else {
+                self.pending = false;
+            }
         }
     }
 
@@ -181,6 +292,10 @@ impl ScheduleTrack {
             0
         };
         self.sync_anchor(true, interval_hours, now);
+        // A manual start can satisfy an occurrence already pending behind a lock.
+        if is_same_job_active {
+            self.pending = false;
+        }
 
         if !can_run {
             self.pending = false;
@@ -223,12 +338,20 @@ impl SchedulerTracker {
     pub(crate) fn sync_anchors(&mut self, desktop: &DesktopSettings, now: DateTime) {
         self.sync.sync_anchor(
             desktop.auto_sync_enabled,
-            desktop.auto_sync_interval_hours,
+            if desktop.auto_sync_interval_start.is_some() {
+                0
+            } else {
+                desktop.auto_sync_interval_hours
+            },
             now,
         );
         self.trash.sync_anchor(
             desktop.auto_trash_enabled,
-            desktop.auto_trash_interval_hours,
+            if desktop.auto_trash_interval_start.is_some() {
+                0
+            } else {
+                desktop.auto_trash_interval_hours
+            },
             now,
         );
     }
@@ -251,6 +374,7 @@ impl SchedulerTracker {
     }
 
     /// Evaluate independent sync and search-and-trash schedules for the current poll tick.
+    #[cfg(test)]
     pub(crate) fn poll(
         &mut self,
         desktop: &DesktopSettings,
@@ -258,23 +382,109 @@ impl SchedulerTracker {
         now: DateTime,
         slots: ActiveSlots,
     ) -> DueActions {
-        self.sync.evaluate(
+        self.poll_at(desktop, has_trash_targets, now, Timestamp::now(), slots)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn poll_at(
+        &mut self,
+        desktop: &DesktopSettings,
+        has_trash_targets: bool,
+        now: DateTime,
+        stamp: Timestamp,
+        slots: ActiveSlots,
+    ) -> DueActions {
+        self.poll_with_claims(
+            desktop,
+            has_trash_targets,
+            now,
+            stamp,
+            slots,
+            |_, _, _, _| true,
+        )
+    }
+
+    fn poll_with_claims(
+        &mut self,
+        desktop: &DesktopSettings,
+        has_trash_targets: bool,
+        now: DateTime,
+        stamp: Timestamp,
+        slots: ActiveSlots,
+        mut claim: impl FnMut(claims::ClaimKind, &str, u32, Timestamp) -> bool,
+    ) -> DueActions {
+        self.sync.configure(
             desktop.auto_sync_enabled,
-            true,
             &desktop.auto_sync_times,
             desktop.auto_sync_interval_hours,
-            now,
-            slots.sync.is_running_same(),
+            desktop.auto_sync_interval_start.as_deref(),
         );
-        self.trash.evaluate(
+        self.trash.configure(
             desktop.auto_trash_enabled,
-            has_trash_targets,
             &desktop.auto_trash_times,
             desktop.auto_trash_interval_hours,
-            now,
-            slots.trash.is_running_same(),
+            desktop.auto_trash_interval_start.as_deref(),
         );
-
+        if let Some(start) = desktop
+            .auto_sync_interval_start
+            .as_deref()
+            .filter(|_| desktop.auto_sync_enabled)
+        {
+            self.sync.evaluate_anchored(
+                true,
+                start,
+                desktop.auto_sync_interval_hours,
+                stamp,
+                slots.sync.is_running_same(),
+                |slot| {
+                    claim(
+                        claims::ClaimKind::Sync,
+                        start,
+                        desktop.auto_sync_interval_hours,
+                        slot,
+                    )
+                },
+            );
+        } else {
+            self.sync.evaluate(
+                desktop.auto_sync_enabled,
+                true,
+                &desktop.auto_sync_times,
+                desktop.auto_sync_interval_hours,
+                now,
+                slots.sync.is_running_same(),
+            );
+        }
+        if let Some(start) = desktop
+            .auto_trash_interval_start
+            .as_deref()
+            .filter(|_| desktop.auto_trash_enabled)
+        {
+            self.trash.evaluate_anchored(
+                has_trash_targets,
+                start,
+                desktop.auto_trash_interval_hours,
+                stamp,
+                slots.trash.is_running_same(),
+                |slot| {
+                    claim(
+                        claims::ClaimKind::Cleanup,
+                        start,
+                        desktop.auto_trash_interval_hours,
+                        slot,
+                    )
+                },
+            );
+        } else {
+            self.trash.evaluate(
+                desktop.auto_trash_enabled,
+                has_trash_targets,
+                &desktop.auto_trash_times,
+                desktop.auto_trash_interval_hours,
+                now,
+                slots.trash.is_running_same(),
+            );
+        }
         let sync = if !slots.sync.is_busy() && self.sync.pending {
             self.sync.pending = false;
             true
@@ -360,6 +570,7 @@ impl ScheduleLoop {
 
     fn run_loop(&self, config: &ConfigService, jobs: &Arc<JobRunner>, allow_maintenance: bool) {
         let mut last_repair_check = None;
+        let claim_path = config.schedule_claims_path();
         loop {
             if self.stop.wait_timeout(SCHEDULER_POLL_INTERVAL) {
                 break;
@@ -369,13 +580,27 @@ impl ScheduleLoop {
                 continue;
             }
             let has_trash_targets = allow_maintenance && config.has_trash_targets(&doc);
-            let now = scheduler_local_time(Timestamp::now());
+            let stamp = Timestamp::now();
+            let now = scheduler_local_time(stamp);
             let slots = jobs.scheduler_slots();
-            let due = w2g_core::lock_mutex(&self.tracker).poll(
+            let due = w2g_core::lock_mutex(&self.tracker).poll_with_claims(
                 &doc.desktop,
                 has_trash_targets,
                 now,
+                stamp,
                 slots,
+                |kind, start, hours, slot| match claims::claim(&claim_path, kind, start, hours, slot) {
+                    Ok(claimed) => claimed,
+                    Err(error) => {
+                        log_warn(
+                            "desktop.scheduler",
+                            Some("scheduler_claim_failed"),
+                            &[],
+                            &format!("Scheduled {kind:?} occurrence skipped: could not persist claim: {error}"),
+                        );
+                        false
+                    }
+                },
             );
 
             self.dispatch_due(
@@ -428,7 +653,7 @@ impl ScheduleLoop {
                 "desktop.scheduler",
                 Some("scheduler_trash_failed"),
                 &[],
-                &format!("Scheduled Search & Trash could not start: {}", err.message),
+                &format!("Scheduled Cleanup could not start: {}", err.message),
             );
             if err.kind == BackendErrorKind::Conflict {
                 self.requeue_trash();

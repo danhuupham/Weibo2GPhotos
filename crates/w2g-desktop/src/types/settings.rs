@@ -206,11 +206,15 @@ pub struct ScheduleDto {
     pub auto_sync_times: Vec<String>,
     #[serde(default)]
     pub auto_sync_interval_hours: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_sync_interval_start: Option<String>,
     pub auto_trash_enabled: bool,
     #[serde(default)]
     pub auto_trash_times: Vec<String>,
     #[serde(default)]
     pub auto_trash_interval_hours: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_trash_interval_start: Option<String>,
     #[serde(default)]
     pub live_watch_enabled: bool,
     #[serde(default = "default_watch_interval_minutes")]
@@ -221,6 +225,10 @@ pub struct ScheduleDto {
     pub next_sync_at: Option<String>,
     #[serde(default)]
     pub next_trash_at: Option<String>,
+    #[serde(default)]
+    pub upcoming_sync_at: Vec<String>,
+    #[serde(default)]
+    pub upcoming_trash_at: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleanup_scope: Option<CleanupScopeDto>,
 }
@@ -231,15 +239,19 @@ impl Default for ScheduleDto {
             auto_sync_enabled: false,
             auto_sync_times: Vec::new(),
             auto_sync_interval_hours: 0,
+            auto_sync_interval_start: None,
             auto_trash_enabled: false,
             auto_trash_times: Vec::new(),
             auto_trash_interval_hours: 0,
+            auto_trash_interval_start: None,
             live_watch_enabled: false,
             live_watch_interval_minutes: DEFAULT_WATCH_INTERVAL_MINUTES,
             run_at_login: false,
             close_to_tray: false,
             next_sync_at: None,
             next_trash_at: None,
+            upcoming_sync_at: Vec::new(),
+            upcoming_trash_at: Vec::new(),
             cleanup_scope: None,
         }
     }
@@ -252,6 +264,8 @@ pub struct CleanupScheduleSnapshot {
     pub enabled: bool,
     pub times: Vec<String>,
     pub interval_hours: u32,
+    #[serde(default)]
+    pub interval_start: Option<String>,
 }
 
 /// Changes to cleanup controls, guarded by the snapshot shown before the edit.
@@ -270,10 +284,14 @@ pub struct ScheduleUpdateReq {
     pub auto_sync_times: Vec<String>,
     #[serde(default)]
     pub auto_sync_interval_hours: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_sync_interval_start: Option<String>,
     pub auto_trash_enabled: bool,
     pub auto_trash_times: Vec<String>,
     #[serde(default)]
     pub auto_trash_interval_hours: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_trash_interval_start: Option<String>,
     #[serde(default)]
     pub cleanup_change: Option<CleanupScheduleChange>,
     #[serde(default)]

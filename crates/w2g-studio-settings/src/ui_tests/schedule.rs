@@ -3,8 +3,8 @@
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui::{
-    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, VisualTestContext, Window, div, point,
-    prelude::*, px,
+    Focusable, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, VisualTestContext, Window, div,
+    point, prelude::*, px,
 };
 use w2g_core::credentials::MemoryCredentialStore;
 use w2g_desktop::types::{
@@ -219,7 +219,9 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
     });
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     cx.simulate_accessibility_activation();
+    cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
+    assert!(cx.update(|window, _| window.is_window_active()));
     pane.update(cx, |pane, cx| {
         pane.settings.update(cx, |state, cx| {
             state.set_selected_index(Section::Schedule.index(), cx);
@@ -227,40 +229,149 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
         cx.notify();
     });
 
-    let names = [
-        "Live Feed Watch interval in minutes",
-        "Daily sync times",
-        "Sync interval in hours",
-        "Daily cleanup times",
-        "Cleanup interval in hours",
+    let mut app = fixture();
+    app.schedule.auto_sync_times = vec!["09:15".into(), "20:45".into()];
+    app.schedule.auto_sync_interval_hours = 6;
+    // Distinct rules can have the same clock time, and legacy TOML can repeat it.
+    app.schedule.auto_trash_times = vec!["09:15".into(), "09:15".into()];
+    app.schedule.upcoming_sync_at = vec![
+        "2027-01-01 09:15".into(),
+        "2027-01-01 15:15".into(),
+        "2027-01-01 20:45".into(),
     ];
-    for values in [[""; 5], ["45", "09:15, 20:45", "6", "04:20", "12"]] {
-        pane.update_in(cx, |pane, window, cx| {
-            for (input, value) in pane.timers.iter().zip(values) {
-                input.update(cx, |input, cx| input.set_value(value, window, cx));
-            }
-            cx.notify();
-        });
-        cx.run_until_parked();
+    app.schedule.upcoming_trash_at = vec!["2027-01-01 09:15".into()];
+    pane.update_in(cx, |pane, window, cx| {
+        pane.bind_schedule_for_test(&app.schedule, window, cx);
+        pane.app = Some(app);
+        pane.refresh_dirty_for_test(cx);
+        cx.notify();
+    });
+    redraw(cx);
+    let rendered = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap();
+    assert!(rendered.contains("Existing schedule"));
+    assert!(rendered.contains("Saved upcoming runs"));
+    assert!(rendered.contains("2027-01-01 20:45"));
+    assert!(rendered.contains("sync-toggle-upcoming"));
+    assert!(rendered.contains("cleanup-toggle-upcoming"));
+    assert!(!pane.read_with(cx, |pane, _| pane.schedule_dirty));
+    let click = |cx: &mut VisualTestContext, id: &'static str| {
         redraw(cx);
-        let tree = cx
-            .update(|window, _| window.debug_a11y_tree_json())
-            .expect("capture the rendered schedule accessibility tree");
-        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-        let nodes = tree["nodes"].as_object().expect("find AccessKit nodes");
-        for (name, expected) in names.into_iter().zip(values) {
-            let present: Vec<_> = nodes
-                .values()
-                .filter_map(|node| node.get("aria"))
-                .filter(|aria| {
-                    aria["role"].as_str() == Some("TextInput")
-                        && aria["label"].as_str() == Some(name)
-                })
-                .map(|aria| aria["value"].as_str().unwrap_or_default())
-                .collect();
-            assert_eq!(present, [expected], "{name}");
-        }
-    }
+        let bounds = cx.debug_bounds(id).expect("schedule control");
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    };
+    click(cx, "sync-toggle-daily");
+    pane.read_with(cx, |pane, app| {
+        let req = pane.schedule_request_for_test(app).unwrap();
+        assert_eq!(req.auto_sync_interval_hours, 0);
+        assert_eq!(req.auto_sync_times, ["09:15", "20:45"]);
+        assert!(req.auto_sync_interval_start.is_none());
+    });
+    redraw(cx);
+    let rendered = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap();
+    assert!(rendered.contains("sync-toggle-slot-09:15"));
+    assert!(rendered.contains("cleanup-toggle-slot-09:15"));
+    assert!(rendered.contains("sync-toggle-daily-note"));
+    assert!(rendered.contains("cleanup-toggle-daily-note"));
+    click(cx, "sync-toggle-add-time");
+    pane.read_with(cx, |pane, app| {
+        let req = pane.schedule_request_for_test(app).unwrap();
+        assert_eq!(req.auto_sync_times, ["00:00", "09:15", "20:45"]);
+    });
+    click(cx, "sync-toggle-interval");
+    pane.read_with(cx, |pane, app| {
+        let req = pane.schedule_request_for_test(app).unwrap();
+        assert!(req.auto_sync_times.is_empty());
+        assert_eq!(req.auto_sync_interval_hours, 1);
+        assert!(req.auto_sync_interval_start.is_some());
+    });
+    // The bounded NumberInput rejects an out-of-range paste atomically.
+    click(cx, "timer-2");
+    let hours_focus = pane.read_with(cx, |pane, app| {
+        pane.timers[TimerField::SyncHours as usize].focus_handle(app)
+    });
+    assert!(cx.update(|window, _| hours_focus.is_focused(window)));
+    cx.update(|_, app| {
+        app.write_to_clipboard(gpui::ClipboardItem::new_string("999".into()));
+    });
+    cx.simulate_keystrokes("ctrl-a ctrl-v");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, app| {
+        assert_eq!(
+            pane.timers[TimerField::SyncHours as usize]
+                .read(app)
+                .value(),
+            "1"
+        );
+    });
+    // The pinned date picker can clear its value with Delete even when
+    // its clear button is hidden. A missing date must never change modes.
+    pane.update_in(cx, |pane, window, cx| {
+        pane.start_picker_for_test(false).update(cx, |picker, cx| {
+            picker.set_date_time(
+                gpui_component::date_picker::DateTime::Single(None),
+                window,
+                cx,
+            );
+        });
+        pane.refresh_dirty_for_test(cx);
+        cx.notify();
+    });
+    pane.read_with(cx, |pane, app| {
+        assert!(pane.schedule_dirty);
+        assert!(matches!(
+            pane.schedule_request_for_test(app),
+            Err(ScheduleProblem::Label(
+                "Choose a start date and time for this interval."
+            ))
+        ));
+    });
+    redraw(cx);
+    let rendered = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap();
+    assert!(rendered.contains("Local start date and time"));
+    assert!(!rendered.contains("Existing schedule"));
+    pane.update_in(cx, |pane, window, cx| pane.revert_schedule(window, cx));
+    pane.read_with(cx, |pane, app| {
+        let req = pane.schedule_request_for_test(app).unwrap();
+        assert_eq!(req.auto_sync_interval_hours, 6);
+        assert_eq!(req.auto_sync_times, ["09:15", "20:45"]);
+        assert!(req.auto_sync_interval_start.is_none());
+        assert!(!pane.schedule_dirty);
+    });
+
+    // Reverting a focused interval to a saved Daily schedule must not let
+    // NumberInput's later blur clamp the hidden zero-hours sentinel to one.
+    pane.update_in(cx, |pane, window, cx| {
+        let mut app = pane.app.clone().unwrap();
+        app.schedule.auto_sync_interval_hours = 0;
+        pane.bind_schedule_for_test(&app.schedule, window, cx);
+        pane.app = Some(app);
+        pane.refresh_dirty_for_test(cx);
+        cx.notify();
+    });
+    click(cx, "sync-toggle-interval");
+    click(cx, "timer-2");
+    assert!(cx.update(|window, _| hours_focus.is_focused(window)));
+    pane.update_in(cx, |pane, window, cx| pane.revert_schedule(window, cx));
+    let watch_focus = pane.read_with(cx, |pane, app| {
+        pane.timers[TimerField::WatchMinutes as usize].focus_handle(app)
+    });
+    cx.update(|window, app| watch_focus.focus(window, app));
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| watch_focus.is_focused(window)));
+    pane.read_with(cx, |pane, app| {
+        let req = pane.schedule_request_for_test(app).unwrap();
+        assert_eq!(req.auto_sync_interval_hours, 0);
+        assert_eq!(req.auto_sync_times, ["09:15", "20:45"]);
+        assert!(req.auto_sync_interval_start.is_none());
+        assert!(!pane.schedule_dirty);
+    });
     assert!(!config.exists() && !database.exists());
 }
 

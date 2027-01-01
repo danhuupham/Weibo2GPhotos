@@ -311,9 +311,13 @@ pub struct DesktopSettings {
     pub auto_sync_enabled: bool,
     pub auto_sync_times: Vec<String>,
     pub auto_sync_interval_hours: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_sync_interval_start: Option<String>,
     pub auto_trash_enabled: bool,
     pub auto_trash_times: Vec<String>,
     pub auto_trash_interval_hours: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_trash_interval_start: Option<String>,
     pub live_watch_enabled: bool,
     pub live_watch_interval_minutes: u32,
 }
@@ -325,9 +329,11 @@ impl Default for DesktopSettings {
             auto_sync_enabled: false,
             auto_sync_times: Vec::new(),
             auto_sync_interval_hours: 0,
+            auto_sync_interval_start: None,
             auto_trash_enabled: false,
             auto_trash_times: Vec::new(),
             auto_trash_interval_hours: 0,
+            auto_trash_interval_start: None,
             live_watch_enabled: false,
             live_watch_interval_minutes: DEFAULT_WATCH_INTERVAL_MINUTES,
         }

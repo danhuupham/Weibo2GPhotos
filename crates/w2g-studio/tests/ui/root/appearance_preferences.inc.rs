@@ -593,14 +593,14 @@ fn settings_search_and_discard_return_to_the_named_timer(cx: &mut TestAppContext
     super::settings::focus_search(cx);
     cx.simulate_input("dong bo");
     assert!(screen(cx).is_some_and(
-        |tree| tree.contains("Daily sync times") && !tree.contains("Paste GP_AUTH_DATA")
+        |tree| tree.contains("Scheduled Sync") && !tree.contains("Paste GP_AUTH_DATA")
     ));
     super::settings::select_page(cx, Section::Schedule);
-    click(cx, "timer-1");
+    click(cx, "timer-0");
     cx.simulate_keystrokes("ctrl-a");
-    cx.simulate_input("12:3");
+    cx.simulate_input("123");
     let tree = screen(cx).unwrap();
-    assert!(tree.contains("12:3") && tree.contains("Unsaved changes"));
+    assert!(tree.contains("123") && tree.contains("Unsaved changes"));
     let timer = cx.update(|window, cx| window.focused(cx).unwrap());
     cx.simulate_keystrokes("alt-1");
     let tree = screen(cx).unwrap();
@@ -608,8 +608,8 @@ fn settings_search_and_discard_return_to_the_named_timer(cx: &mut TestAppContext
     cx.simulate_keystrokes("escape");
     cx.update(|window, _| assert!(timer.is_focused(window)));
     cx.simulate_input("4");
-    assert!(
-        screen(cx).is_some_and(|tree| tree.contains("12:34") && tree.contains("Daily sync times"))
-    );
+    assert!(screen(cx).is_some_and(
+        |tree| tree.contains("1234") && tree.contains("Live Feed Watch interval in minutes")
+    ));
     assert!(!temp.path().join("config.toml").exists());
 }

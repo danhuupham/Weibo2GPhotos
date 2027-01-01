@@ -80,15 +80,28 @@ struct ScheduleSetArgs {
     sync_at: Option<String>,
     #[arg(long, help = "Sync interval in hours; 0 disables the interval")]
     sync_every_hours: Option<u32>,
-    #[arg(long, value_enum)]
-    trash: Option<Toggle>,
+    #[arg(long, help = "RFC3339 interval start; empty clears anchor")]
+    sync_start: Option<String>,
+    #[arg(long, alias = "trash", value_enum)]
+    cleanup: Option<Toggle>,
     #[arg(
         long,
-        help = "Comma-separated local HH:MM trash times; an empty value clears them"
+        alias = "trash-at",
+        help = "Comma-separated local HH:MM cleanup times; an empty value clears them"
     )]
-    trash_at: Option<String>,
-    #[arg(long, help = "Trash interval in hours; 0 disables the interval")]
-    trash_every_hours: Option<u32>,
+    cleanup_at: Option<String>,
+    #[arg(
+        long,
+        alias = "trash-every-hours",
+        help = "Cleanup interval in hours; 0 disables the interval"
+    )]
+    cleanup_every_hours: Option<u32>,
+    #[arg(
+        long,
+        alias = "trash-start",
+        help = "RFC3339 cleanup interval start; empty clears anchor"
+    )]
+    cleanup_start: Option<String>,
     #[arg(
         long,
         value_enum,
@@ -176,16 +189,32 @@ fn apply_schedule_edits(
     old: &DesktopSettings,
     args: &ScheduleSetArgs,
 ) -> Result<DesktopSettings, ConfigError> {
-    let next = DesktopSettings {
+    let start = |raw: Option<&str>, hours: Option<u32>, old: &Option<String>| match raw {
+        Some("") => None,
+        Some(raw) => Some(raw.to_owned()),
+        None if hours == Some(0) => None,
+        None => old.clone(),
+    };
+    let mut next = DesktopSettings {
         auto_sync_enabled: args.sync.map_or(old.auto_sync_enabled, Toggle::enabled),
         auto_sync_times: times(args.sync_at.as_deref(), &old.auto_sync_times)?,
         auto_sync_interval_hours: args
             .sync_every_hours
             .unwrap_or(old.auto_sync_interval_hours),
-        auto_trash_enabled: args.trash.map_or(old.auto_trash_enabled, Toggle::enabled),
-        auto_trash_times: times(args.trash_at.as_deref(), &old.auto_trash_times)?,
+        auto_sync_interval_start: start(
+            args.sync_start.as_deref(),
+            args.sync_every_hours,
+            &old.auto_sync_interval_start,
+        ),
+        auto_trash_interval_start: start(
+            args.cleanup_start.as_deref(),
+            args.cleanup_every_hours,
+            &old.auto_trash_interval_start,
+        ),
+        auto_trash_enabled: args.cleanup.map_or(old.auto_trash_enabled, Toggle::enabled),
+        auto_trash_times: times(args.cleanup_at.as_deref(), &old.auto_trash_times)?,
         auto_trash_interval_hours: args
-            .trash_every_hours
+            .cleanup_every_hours
             .unwrap_or(old.auto_trash_interval_hours),
         live_watch_enabled: args.watch.map_or(old.live_watch_enabled, Toggle::enabled),
         live_watch_interval_minutes: args
@@ -195,7 +224,21 @@ fn apply_schedule_edits(
             .close_to_tray
             .map_or(old.close_to_tray, Toggle::enabled),
     };
-    if args.sync.is_some() || args.sync_at.is_some() || args.sync_every_hours.is_some() {
+    next.auto_sync_interval_start = w2g_core::config_profiles::validate_interval_start(
+        &next.auto_sync_times,
+        next.auto_sync_interval_hours,
+        next.auto_sync_interval_start.as_deref(),
+    )?;
+    next.auto_trash_interval_start = w2g_core::config_profiles::validate_interval_start(
+        &next.auto_trash_times,
+        next.auto_trash_interval_hours,
+        next.auto_trash_interval_start.as_deref(),
+    )?;
+    if args.sync.is_some()
+        || args.sync_at.is_some()
+        || args.sync_every_hours.is_some()
+        || args.sync_start.is_some()
+    {
         validate_schedule_trigger(
             "Sync",
             next.auto_sync_enabled,
@@ -203,7 +246,11 @@ fn apply_schedule_edits(
             next.auto_sync_interval_hours,
         )?;
     }
-    if args.trash.is_some() || args.trash_at.is_some() || args.trash_every_hours.is_some() {
+    if args.cleanup.is_some()
+        || args.cleanup_at.is_some()
+        || args.cleanup_every_hours.is_some()
+        || args.cleanup_start.is_some()
+    {
         validate_schedule_trigger(
             "Scheduled Cleanup",
             next.auto_trash_enabled,
@@ -239,13 +286,15 @@ fn show_schedule(
     changed: bool,
     io: &mut CliIo<'_>,
 ) -> Result<i32, AppError> {
+    let local = local_now();
     let schedule = with_cleanup_scope(
         build_schedule_dto(
             settings,
             is_run_at_login_enabled(),
             None,
             None,
-            local_now().datetime(),
+            local.datetime(),
+            local.timestamp(),
         ),
         Some(search_trash),
         db_exists,
@@ -470,6 +519,125 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cleanup_flags_and_legacy_aliases_apply_identical_edits() {
+        use crate::cli::{Cli, Commands};
+        use clap::Parser;
+        let parse = |flags: [&str; 4]| {
+            let cli = Cli::try_parse_from([
+                "weibo2gphotos",
+                "schedule",
+                "set",
+                flags[0],
+                "on",
+                flags[1],
+                "",
+                flags[2],
+                "6",
+                flags[3],
+                "2027-01-01T03:00:00+07:00",
+            ])
+            .unwrap();
+            let Some(Commands::Schedule(ScheduleArgs {
+                action: ScheduleAction::Set(args),
+            })) = cli.command
+            else {
+                panic!("expected schedule set");
+            };
+            apply_schedule_edits(&DesktopSettings::default(), &args).unwrap()
+        };
+        let canonical = parse([
+            "--cleanup",
+            "--cleanup-at",
+            "--cleanup-every-hours",
+            "--cleanup-start",
+        ]);
+        let legacy = parse([
+            "--trash",
+            "--trash-at",
+            "--trash-every-hours",
+            "--trash-start",
+        ]);
+        assert_eq!(canonical, legacy);
+        assert!(canonical.auto_trash_enabled);
+        assert!(canonical.auto_trash_times.is_empty());
+        assert_eq!(canonical.auto_trash_interval_hours, 6);
+        assert_eq!(
+            canonical.auto_trash_interval_start.as_deref(),
+            Some("2026-12-31T20:00:00Z")
+        );
+    }
+
+    #[test]
+    fn zero_interval_clears_saved_anchor_but_not_a_conflicting_explicit_start() {
+        use crate::cli::{Cli, Commands};
+        use clap::Parser;
+        let old = DesktopSettings {
+            auto_sync_enabled: true,
+            auto_sync_interval_hours: 6,
+            auto_sync_interval_start: Some("2027-01-01T03:00:00Z".into()),
+            auto_trash_enabled: true,
+            auto_trash_interval_hours: 12,
+            auto_trash_interval_start: Some("2027-01-02T03:00:00Z".into()),
+            ..DesktopSettings::default()
+        };
+        let edit = |flags: &[&str]| {
+            let cli = Cli::try_parse_from(
+                ["weibo2gphotos", "schedule", "set"]
+                    .into_iter()
+                    .chain(flags.iter().copied()),
+            )
+            .unwrap();
+            let Some(Commands::Schedule(ScheduleArgs {
+                action: ScheduleAction::Set(args),
+            })) = cli.command
+            else {
+                panic!("expected schedule set");
+            };
+            apply_schedule_edits(&old, &args)
+        };
+        let next = edit(&["--sync-every-hours", "0", "--sync-at", "08:00"]).unwrap();
+        assert_eq!(next.auto_sync_interval_hours, 0);
+        assert!(next.auto_sync_interval_start.is_none());
+        assert_eq!(next.auto_sync_times, ["08:00"]);
+        assert_eq!(
+            next.auto_trash_interval_start,
+            old.auto_trash_interval_start
+        );
+        for (hours, enable, start) in [
+            ("--cleanup-every-hours", "--cleanup", "--cleanup-start"),
+            ("--trash-every-hours", "--trash", "--trash-start"),
+        ] {
+            let next = edit(&[hours, "0", enable, "off"]).unwrap();
+            assert_eq!(next.auto_trash_interval_hours, 0);
+            assert!(next.auto_trash_interval_start.is_none());
+            assert!(!next.auto_trash_enabled);
+            assert_eq!(next.auto_sync_interval_start, old.auto_sync_interval_start);
+            assert!(edit(&[hours, "0", enable, "off", start, "2027-01-01T03:00:00Z"]).is_err());
+        }
+        assert!(
+            edit(&[
+                "--sync-every-hours",
+                "0",
+                "--sync",
+                "off",
+                "--sync-start",
+                "2027-01-01T03:00:00Z"
+            ])
+            .is_err()
+        );
+        assert!(
+            edit(&["--sync-every-hours", "0"]).is_err(),
+            "enabled schedule still needs a trigger"
+        );
+        let next = edit(&["--watch", "on"]).unwrap();
+        assert_eq!(next.auto_sync_interval_start, old.auto_sync_interval_start);
+        assert_eq!(
+            next.auto_trash_interval_start,
+            old.auto_trash_interval_start
+        );
+    }
+
+    #[test]
     fn scheduler_start_reports_trash_policy_independently_of_maintenance() {
         let args = ScheduleRunArgs {
             apply: true,
@@ -546,9 +714,11 @@ mod tests {
                 sync: None,
                 sync_at: None,
                 sync_every_hours: None,
-                trash: Some(Toggle::On),
-                trash_at: None,
-                trash_every_hours: Some(2),
+                sync_start: None,
+                cleanup: Some(Toggle::On),
+                cleanup_at: None,
+                cleanup_every_hours: Some(2),
+                cleanup_start: None,
                 cleanup_mode: Some(CleanupModeArg::Both),
                 watch: None,
                 watch_every_minutes: None,

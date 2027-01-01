@@ -1037,3 +1037,32 @@
 "Defaults": "Mặc định"
 
 "Albums that enable favorites can still use this minimum score.": "Album bật đánh dấu yêu thích vẫn có thể dùng điểm tối thiểu này."
+
+"Daily times": "Giờ cố định hằng ngày"
+"Repeating interval": "Lặp lại theo số giờ"
+"Existing schedule: choose a new mode to change its timing.": "Lịch cũ: chọn chế độ mới để thay đổi thời gian."
+"Daily times: {} · Interval: {} h (from app start)": "Giờ hằng ngày: {} · Chu kỳ: {} giờ (từ lúc khởi động)"
+"Interval hours (1–{})": "Số giờ giữa hai lần (1–{})"
+"Local start date and time": "Ngày giờ bắt đầu (địa phương)"
+"Repeats from the saved start time, even after an app restart.": "Lặp từ thời điểm bắt đầu đã lưu, kể cả sau khi khởi động lại ứng dụng."
+"Daily times (local clock)": "Giờ cố định mỗi ngày (giờ địa phương)"
+"Add time": "Thêm giờ"
+"Saved upcoming runs: {}": "Các lượt chạy tiếp theo đã lưu: {}"
+"Choose a local start time that exists and is not ambiguous.": "Chọn giờ bắt đầu địa phương có thật và không trùng lặp."
+
+"Remove": "Xóa"
+
+"Cleanup now": "Dọn dẹp ngay"
+"Sync now": "Đồng bộ ngay"
+"Run saved cleanup now?": "Chạy dọn dẹp theo cấu hình đã lưu ngay?"
+"This runs {} using the saved cleanup rules and may move photos to Trash.": "Thao tác này chạy {} theo quy tắc dọn dẹp đã lưu và có thể chuyển ảnh vào Thùng rác."
+"Cleanup started.": "Đã bắt đầu dọn dẹp."
+"Sync started.": "Đã bắt đầu đồng bộ."
+
+"Cleanup is no longer ready. Check the saved rules and active jobs.": "Không thể bắt đầu dọn dẹp lúc này. Kiểm tra quy tắc đã lưu và tác vụ đang chạy."
+"Saved cleanup scope changed. Review it again.": "Phạm vi dọn dẹp đã lưu đã thay đổi. Hãy kiểm tra lại."
+"Scheduled cleanup has no authorized scope.": "Dọn dẹp theo lịch chưa có phạm vi được cấp quyền."
+
+"Choose a start date and time for this interval.": "Chọn ngày giờ bắt đầu cho chu kỳ này."
+
+"Search sources: {} active out of {}; {} across all tracked albums, {} with album filters; {} skipped.": "Nguồn tìm kiếm: dùng {}/{} nguồn; {} trên mọi album đang theo dõi, {} có bộ lọc album; bỏ qua {}."

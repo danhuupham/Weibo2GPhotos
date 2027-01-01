@@ -5,7 +5,7 @@ use crate::types::{
 };
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
-use w2g_core::config_profiles::ScheduledCleanup;
+use w2g_core::config_profiles::{ScheduledCleanup, SearchTrashConfig};
 use w2g_core::shutdown::GracefulShutdown;
 use w2g_sync::maint::search_trash::{
     ArchiveTrashSummary, AutoTrashSummary, RestoreReport, SearchArchiveSummary, SearchScanStatus,
@@ -340,7 +340,29 @@ fn archive_trash_summary(sum: &ArchiveTrashSummary, dry_run: bool) -> JobText {
 
 impl JobRunner {
     pub(crate) fn start_auto_trash(self: &Arc<Self>) -> Result<ActionRespDto, BackendError> {
-        self.start_guarded_gphotos_job(JobKind::SearchAndTrash, Self::run_auto_trash_job)
+        self.start_guarded_gphotos_job(JobKind::SearchAndTrash, |runner, shutdown, progress| {
+            runner.run_auto_trash_job(shutdown, progress, None)
+        })
+    }
+
+    pub(crate) fn start_confirmed_cleanup(
+        self: &Arc<Self>,
+        expected: SearchTrashConfig,
+    ) -> Result<ActionRespDto, BackendError> {
+        self.start_guarded_gphotos_job(
+            JobKind::SearchAndTrash,
+            move |runner, shutdown, progress| {
+                runner.run_auto_trash_job(shutdown, progress, Some(&expected))
+            },
+        )
+    }
+
+    pub(crate) fn same_cleanup_scope(
+        expected: &SearchTrashConfig,
+        current: &SearchTrashConfig,
+    ) -> bool {
+        // IndexMap equality ignores order, but search order changes RPC priority.
+        expected == current && expected.keywords.iter().eq(current.keywords.iter())
     }
 
     fn search_progress<'a>(
@@ -375,11 +397,19 @@ impl JobRunner {
         &self,
         shutdown: &Arc<GracefulShutdown>,
         progress: &Arc<Mutex<JobProgressDto>>,
+        expected: Option<&SearchTrashConfig>,
     ) -> Result<JobCompletion, DesktopJobError> {
         let settings = self
             .config
             .load_runtime_settings(None, None, None, false, true)
             .map_err(|e| DesktopJobError::Settings(e.message))?;
+        if let Some(expected) = expected
+            && !Self::same_cleanup_scope(expected, &settings.search_trash)
+        {
+            return Err(DesktopJobError::Settings(
+                crate::runtime::CLEANUP_SCOPE_CHANGED.into(),
+            ));
+        }
         let Some(mode) = settings.search_trash.effective_scheduled_cleanup() else {
             return Ok(JobCompletion::with_text(
                 "Scheduled cleanup skipped: no authorized scope.".into(),

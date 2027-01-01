@@ -695,3 +695,45 @@ fn scheduled_gphotos_mutations_hold_both_locks_until_worker_exits() {
         assert!(!maint.probe());
     }
 }
+
+#[test]
+fn confirmed_cleanup_rejects_changed_scope_before_worker_remote_operations() {
+    use w2g_core::config_profiles::{ScheduledCleanup, SearchTrashConfig};
+    let dir = TempDir::new().unwrap();
+    let runner = make_test_runner(dir.path());
+    let _db = SyncDatabase::open(&runner.db_path).unwrap();
+    // This is a valid but different authorized scope. If the worker forgot the
+    // confirmation, it would proceed into the provider path rather than reject it.
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[search_trash]\nscheduled_cleanup = \"archive_to_trash\"\nscheduled_archive_allow_all_albums = true\n",
+    ).unwrap();
+    let confirmed = SearchTrashConfig {
+        scheduled_cleanup: ScheduledCleanup::Both,
+        scheduled_archive_allow_all_albums: true,
+        ..Default::default()
+    };
+    runner.start_confirmed_cleanup(confirmed).unwrap();
+    runner.drain_worker_blocking();
+    let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+    assert!(!outcome.ok);
+    assert!(
+        outcome
+            .error
+            .unwrap()
+            .contains("Saved cleanup scope changed")
+    );
+}
+
+#[test]
+fn confirmed_cleanup_compares_keyword_priority_order() {
+    use w2g_core::config_profiles::{KeywordScope, SearchTrashConfig};
+    let mut expected = SearchTrashConfig::default();
+    expected.keywords.insert("poster".into(), KeywordScope::All);
+    expected.keywords.insert("gala".into(), KeywordScope::All);
+    let mut reordered = expected.clone();
+    reordered.keywords.swap_indices(0, 1);
+    assert_eq!(expected, reordered);
+    assert!(!JobRunner::same_cleanup_scope(&expected, &reordered));
+    assert!(JobRunner::same_cleanup_scope(&expected, &expected));
+}
