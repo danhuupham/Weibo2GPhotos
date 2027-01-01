@@ -458,21 +458,21 @@ draft. Credential fields stay masked and require explicit per-service actions.
 Kit's native `Notification` presents one readable receipt at the top right
 below the toolbar. A small pending count indicates additional receipts; urgent
 results take priority and other receipts appear after dismissal or expiry.
-The single visible card keeps its dismissal and message reachable even at a
-compact window size. The inset reserves Kit's 96px entry and exit path below
-the toolbar, including the invisible hitbox during a reduced-motion exit.
-Receipts do not change the
-workspace layout or send system notifications. A newer receipt from the same
-source replaces its predecessor. Scroll long messages or focus the text and
-use Page Up and Page Down.
+The card sits just below the toolbar. In Photos and Albums it also clears
+the controls for the current view, such as filters or the cover picker's
+page buttons. The workspace clips Kit's slide so the toast cannot catch
+clicks on those controls. Long messages scroll above Photos' selection bar
+and Back to top button without moving either control. Focus the message
+and use Page Up and Page Down to read it with the keyboard.
 
-Settings confirmations disappear five seconds after display unless hovered or focused.
-Leaving Settings clears the displayed receipt; queued or redacted completions
-and results arriving while away appear on return. Photo receipts stay local to
-Photos. Use **Dismiss** to
-clear a receipt manually. Dialogs and sheets hide receipts from both the
-screen and the accessibility tree. When the last overlay closes, Settings
-confirmations get a fresh five seconds, including any that arrived while hidden.
+Successful action receipts disappear after five seconds unless hovered or
+focused. Warnings and errors stay until dismissed. Results belong to the
+workspace where the action took place; a sync result can appear anywhere.
+Dialogs and sheets hide background receipts. Within a sheet or the photo
+viewer, copy feedback stays beside the control that was used. Form errors,
+ongoing work, cached-data warnings and retry controls stay next to the data
+they describe. Saving a cover pick is local; starting its update does not
+confirm that Google Photos changed.
 
 If no command or saved album matches, Quick Launcher also searches Settings
 pages. Enter **cleanup mode** and select **Settings · Sync & schedules** to

@@ -30,6 +30,35 @@ use w2g_sync::screen::candidate::ScreeningContext;
 use w2g_weibo::cdn::MediaFetchError;
 use w2g_weibo::models::{ImageWallItem, ImageWallPage, Post, User, WeiboError};
 
+/// Serialize captures of the process-wide logger and tag the calling thread's records.
+pub(crate) fn capture_fixture_log<T>(
+    dir: &Path,
+    regression: &str,
+    run: impl FnOnce() -> T,
+) -> (T, String) {
+    use w2g_core::logging::{
+        LogFieldValue, LoggerInitOptions, setup_logging, shutdown_logging, with_log_context,
+    };
+
+    static CAPTURE: Mutex<()> = Mutex::new(());
+    let _capture = w2g_core::lock_mutex(&CAPTURE);
+    let log_file = setup_logging(&LoggerInitOptions {
+        log_dir: Some(&dir.join("logs")),
+        ..Default::default()
+    })
+    .unwrap();
+    struct Shutdown;
+    impl Drop for Shutdown {
+        fn drop(&mut self) {
+            shutdown_logging();
+        }
+    }
+    let guard = Shutdown;
+    let out = with_log_context(&[("regression", LogFieldValue::from(regression))], run);
+    drop(guard);
+    (out, std::fs::read_to_string(log_file).unwrap())
+}
+
 /// Build a valid solid-colored JPEG of size `(width, height)` in memory.
 pub(crate) fn make_test_jpeg(width: u32, height: u32, red: u8, green: u8, blue: u8) -> Vec<u8> {
     let img = RgbImage::from_fn(width, height, |x, y| {

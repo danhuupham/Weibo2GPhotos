@@ -35,14 +35,18 @@ fn assert_notice(
 
 struct SettingsHost {
     pane: Entity<SettingsPane>,
-    _notices: Entity<Notices>,
+    notices: Entity<Notices>,
     _subs: Vec<Subscription>,
 }
 
 impl Render for SettingsHost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
-        div().size_full().child(self.pane.clone())
+        div()
+            .relative()
+            .size_full()
+            .child(self.pane.clone())
+            .child(Notices::layer(&self.notices, cx))
     }
 }
 
@@ -70,7 +74,7 @@ fn mount_settings_host(
         style.reduce_motion = true;
         theme::update(cx, style, window.appearance());
         let focus = cx.focus_handle();
-        let notices = cx.new(|_| Notices::new(focus));
+        let notices = cx.new(|cx| Notices::new(focus, window, cx));
         let pane = cx.new(|cx| SettingsPane::new(runtime, window, cx));
         let n_ref = notices.clone();
         let sub = cx.subscribe_in(
@@ -85,7 +89,7 @@ fn mount_settings_host(
         );
         let host = cx.new(|_| SettingsHost {
             pane: pane.clone(),
-            _notices: notices,
+            notices,
             _subs: vec![sub],
         });
         gpui_component::Root::new(host, window, cx)

@@ -8,7 +8,6 @@
 #   [phash]        perceptual deduplication thresholds and UID overrides
 #   [favorites]    aesthetic scoring thresholds
 #   [metadata]     Original metadata or Weibo metadata
-#   [safety]       consent to move displaced duplicates to Trash
 #   [desktop]      tray behavior, built-in schedules, and Live Feed Watch
 #   [search_trash] Google Photos utility collections and keyword trash rules
 #
@@ -42,6 +41,7 @@ enable_aspect_ratio_filter = true
 aspect_ratios = ["1:1", "2:3", "3:4", "4:5", "5:7", "9:16"]
 
 [phash]
+# Eligible replaced duplicates move to Google Photos Trash after the winner uploads successfully.
 same_uid_threshold = 2
 cross_uid_threshold = 6
 
@@ -56,10 +56,6 @@ min_score = 75.0
 # Original metadata ("preserve"): keep camera time; skip automatic captions and favorites.
 # Weibo metadata ("curate"): use post time; add eligible captions and favorites.
 mode = "preserve"
-
-[safety]
-# Keep displaced duplicates in Google Photos unless explicitly opted in; queued retries stay local.
-trash_displaced_duplicates = false
 
 [desktop]
 close_to_tray = true

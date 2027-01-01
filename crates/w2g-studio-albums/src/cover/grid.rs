@@ -19,6 +19,13 @@ use w2g_studio_core::motion::{self, MotionOffset};
 use w2g_studio_core::theme::{media_selection_mark, paint_scope, recessed_well_surface};
 use w2g_sync::maint::cover_picker::{PickerAlbum, PickerCell};
 
+impl super::CoverSheet {
+    /// Vertical space below the actual destination/pagination toolbar.
+    pub(crate) fn grid_height(&self) -> Option<gpui::Pixels> {
+        self.grid.map(|grid| px(grid.height))
+    }
+}
+
 impl AlbumsPane {
     pub(crate) fn render_covers(
         &self,

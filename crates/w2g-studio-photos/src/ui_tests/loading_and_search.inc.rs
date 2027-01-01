@@ -960,9 +960,23 @@ fn loupe_cover_pick_cannot_be_overtaken_while_the_first_selection_is_pending(
     release.try_send(()).unwrap();
     cx.run_until_parked();
     assert_eq!(db.albums.list_covers(None).unwrap()[0].pid, first.1);
+    assert!(
+        cx.debug_bounds("photos-loupe-cover-receipt").is_none(),
+        "the previous photo's result cannot appear here"
+    );
     pane.update(cx, |pane, cx| pane.pick_cover(cx));
     cx.run_until_parked();
     assert_eq!(db.albums.list_covers(None).unwrap()[0].pid, second.1);
+    assert!(cx.debug_bounds("photos-loupe-cover-receipt").is_some());
+    db.albums
+        .set_album_id("Album A", "new-local-binding")
+        .unwrap();
+    pane.update_in(cx, |pane, window, cx| pane.refresh(window, cx));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("photos-loupe-cover-receipt").is_none(),
+        "rebinding the same photo retires the old destination's receipt"
+    );
 }
 
 #[gpui::test]

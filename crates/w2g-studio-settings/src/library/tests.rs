@@ -180,20 +180,72 @@ fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui
             .next()
             .is_none()
     );
-    click(cx, "trash_displaced_duplicates");
-    click(cx, "library-save");
-    assert!(
-        load_config_doc(&path)
-            .unwrap()
-            .safety
-            .trash_displaced_duplicates
-    );
+    assert!(cx.debug_bounds("trash_displaced_duplicates").is_none());
+    assert!(tree(cx).contains("After a better duplicate uploads successfully, eligible replaced photos move to Google Photos Trash."));
     click(cx, "library-add");
     click(cx, "library-revert");
     pane.update(cx, |pane, _| assert!(pane.is_dirty()));
     open(ConfigGroup::Performance, cx);
     click(cx, "library-revert");
     pane.update(cx, |pane, _| assert!(!pane.is_dirty()));
+}
+
+#[gpui::test]
+fn duplicate_rules_explain_retirement_without_obsolete_toggle(cx: &mut gpui::TestAppContext) {
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.toml");
+    let original = "[safety]\ntrash_displaced_duplicates = false # legacy\n";
+    std::fs::write(&path, original).unwrap();
+    let runtime = DesktopRuntime::with_credential_store(
+        tmp.path().to_owned(),
+        path.clone(),
+        tmp.path().join("state.sqlite3"),
+        Arc::new(MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    cx.update(gpui_component::init);
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        let mut style = Style::current(cx);
+        style.language = Language::En;
+        style.reduce_motion = true;
+        w2g_studio_core::theme::update(cx, style, window.appearance());
+        SettingsPane::new(runtime, window, cx)
+    });
+    cx.simulate_resize(size(px(1200.), px(1600.)));
+    cx.simulate_accessibility_activation();
+    pane.update_in(cx, |pane, window, cx| {
+        pane.open_section(Section::Library(ConfigGroup::Duplicates), window, cx)
+    });
+    let warning = "After a better duplicate uploads successfully, eligible replaced photos move to Google Photos Trash.";
+    assert_ne!(Language::Vi.translate(warning), warning);
+    for language in [Language::En, Language::Vi] {
+        cx.update(|window, cx| {
+            let mut style = Style::current(cx);
+            style.language = language;
+            w2g_studio_core::theme::update(cx, style, window.appearance());
+        });
+        draw(cx);
+        let labels = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        assert!(labels.contains(language.translate(warning)), "{labels}");
+        assert!(!labels.contains("Move replaced duplicates to Trash"));
+        assert!(cx.debug_bounds("trash_displaced_duplicates").is_none());
+        assert!(cx.debug_bounds("same_uid_threshold").is_some());
+    }
+    assert!(
+        crate::search_sections("trash_displaced_duplicates")
+            .next()
+            .is_none()
+    );
+    assert!(
+        crate::search_sections("replaced duplicates")
+            .any(|section| { section == Section::Library(ConfigGroup::Duplicates) })
+    );
+    assert!(!pane.read_with(cx, |pane, _| pane.is_dirty()));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
 }
 
 #[gpui::test]
@@ -221,6 +273,20 @@ fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
         w2g_studio_core::theme::update(cx, style, window.appearance());
         SettingsPane::new(runtime, window, cx)
     });
+    let receipts = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observed = std::rc::Rc::clone(&receipts);
+    let _observe = cx.update(|_, app| {
+        app.subscribe(&pane, move |_, event: &crate::NoticeEvent, _| {
+            if let crate::NoticeEvent::Show(
+                crate::NoticeSource::Library,
+                crate::NoticeLevel::Success,
+                crate::NoticeText::Label(key),
+            ) = event
+            {
+                observed.borrow_mut().push(*key);
+            }
+        })
+    });
     cx.simulate_resize(size(px(1200.), px(1600.)));
     cx.simulate_accessibility_activation();
     draw(cx);
@@ -245,6 +311,10 @@ fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
     assert!(pane.read_with(cx, |p, _| {
         p.library.iter().any(|d| d.error.is_some() && d.dirty)
     }));
+    assert!(
+        receipts.borrow().is_empty(),
+        "invalid draft has no success receipt"
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     edit_number(cx, "face_confidence_threshold", "0 . 8 1");
     click(cx, "metadata-mode");
@@ -252,6 +322,12 @@ fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
     click(cx, "solo_only");
     click(cx, "best_photos");
     click(cx, "library-save");
+    assert_eq!(*receipts.borrow(), ["Photo defaults saved."]);
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(
+        !tree.contains("Changes saved"),
+        "no duplicate inline receipt"
+    );
     let saved = load_config_doc(&path).unwrap();
     assert!(!saved.screening.uses_face_screening());
     assert_eq!(saved.metadata.mode, MetadataMode::Original);

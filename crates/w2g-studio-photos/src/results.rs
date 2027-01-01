@@ -17,6 +17,16 @@ use w2g_studio_core::thumbnails::cdn_fetcher;
 use w2g_sync::maint::photo_actions::{PhotoActionKind, PhotoActionSummary};
 
 impl PhotosPane {
+    /// Place Studio receipts below the gallery filters, including in fullscreen.
+    #[must_use]
+    pub fn with_notices(
+        mut self,
+        notices: gpui::Entity<w2g_studio_core::notices::Notices>,
+    ) -> Self {
+        self.notices = Some(notices);
+        self
+    }
+
     pub fn new(runtime: DesktopRuntime, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         init_kit(cx);
         let mut subscriptions = Vec::new();
@@ -48,6 +58,7 @@ impl PhotosPane {
             window.is_fullscreen(),
         );
         Self {
+            notices: None,
             runtime,
             data,
             loupe_reader,

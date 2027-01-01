@@ -65,7 +65,6 @@ labels!(PlanReason {
     ScopedOwnership => "Requires a later ownership check",
     PreserveMetadata => "Metadata is preserved",
     ExclusiveOwnership => "All owners must be in scope",
-    TrashNotAuthorized => "Duplicate Trash not authorized",
     FullRunOnly => "Full runs only",
     SeparateMaintenance => "Separate maintenance action",
     StartupDisabled => "Startup repairs are disabled for this run",

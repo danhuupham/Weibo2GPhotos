@@ -123,6 +123,37 @@ fn saved_profile_keeps_destination_draft_and_focus_through_refresh(cx: &mut Test
 }
 
 #[gpui::test]
+fn copying_album_title_confirms_in_place_without_changing_selection_or_binding(
+    cx: &mut TestAppContext,
+) {
+    const ALBUM: &str = "Tên album thử nghiệm";
+    let (_home, db, albums, cx) =
+        open_cover_fixture(cx, &[(ALBUM, "222222")]).expect("isolated profile");
+    click_cover_control(cx, "album-stage-1");
+    cx.simulate_resize(size(px(1600.), px(1200.)));
+    cx.run_until_parked();
+    let scroll = albums.read_with(cx, |pane, _| pane.stage_scroll.clone());
+    scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+    draw_album_frame(cx);
+    let token = w2g_db::db_version_token(&db);
+    click_cover_control(cx, "copy-cover-album-name");
+    assert_eq!(
+        cx.update(|_, app| app.read_from_clipboard()?.text())
+            .as_deref(),
+        Some(ALBUM)
+    );
+    assert!(cx.debug_bounds("studio-notice-albums").is_some());
+    assert!(cx.debug_bounds("album-profile-notice").is_none());
+    assert_eq!(
+        albums
+            .read_with(cx, |pane, _| pane.selected.clone())
+            .as_deref(),
+        Some(ALBUM)
+    );
+    assert_eq!(w2g_db::db_version_token(&db), token);
+}
+
+#[gpui::test]
 fn cover_apply_and_refresh_feedback_keep_gallery_geometry(cx: &mut TestAppContext) {
     use w2g_studio_core::preferences::{Language, Style};
 
@@ -143,7 +174,9 @@ fn cover_apply_and_refresh_feedback_keep_gallery_geometry(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn wrapped_cover_pick_receipt_keeps_stage_and_actions_still(cx: &mut TestAppContext) {
+fn local_cover_pick_uses_floating_receipt_without_moving_gallery_or_footer(
+    cx: &mut TestAppContext,
+) {
     use w2g_studio_core::preferences::{Language, Style};
 
     const ALBUM: &str = "Bộ ảnh kiểm thử chọn bìa";
@@ -179,25 +212,29 @@ fn wrapped_cover_pick_receipt_keeps_stage_and_actions_still(cx: &mut TestAppCont
     let before = selectors.map(|id| cx.debug_bounds(id).expect("layout before pick"));
     assert!(cx.debug_bounds("cover-feedback-body").is_none());
     click_cover_control(cx, "cover-candidate-1");
-    let receipt = cx
-        .debug_bounds("cover-feedback-body")
-        .expect("local pick receipt");
     assert!(cx.debug_bounds("cover-picked-badge").is_some());
-    let actions = cx
-        .debug_bounds("album-cover-actions")
-        .expect("pinned actions");
-    assert_eq!(
-        receipt.intersect(&actions),
-        receipt,
-        "receipt must remain readable"
-    );
-    let apply = cx.debug_bounds("apply-covers").expect("Apply action");
     assert!(
-        receipt.right() <= apply.left()
-            && receipt.top() <= apply.top()
-            && apply.bottom() <= receipt.bottom(),
-        "feedback shares the Apply line instead of consuming gallery space"
+        cx.debug_bounds("cover-feedback-body").is_none(),
+        "a saved pick is not a permanent footer message"
     );
+    let receipt = cx
+        .debug_bounds("studio-notice-cover")
+        .expect("floating local pick receipt");
+    let apply = cx.debug_bounds("apply-covers").expect("Apply action");
+    let viewport = cx
+        .debug_bounds("studio-notice-viewport")
+        .expect("notice viewport");
+    assert_eq!(
+        receipt.intersect(&viewport),
+        receipt,
+        "entire receipt fits: {receipt:?} in {viewport:?}"
+    );
+    let pager = cover_page_button(cx, "next").bounds();
+    assert!(
+        pager.bottom() <= viewport.top(),
+        "pager stays outside the receipt hit-test area"
+    );
+    assert!(receipt.bottom() < apply.top());
     for (id, old) in selectors.into_iter().zip(before) {
         assert_eq!(cx.debug_bounds(id), Some(old), "receipt shifted {id}");
     }
@@ -492,7 +529,6 @@ fn check_cover_dispatch_geometry(
     result: Result<String, String>,
 ) -> Option<()> {
     let diagnostic = result.as_ref().err().cloned();
-    let failed = diagnostic.is_some();
     let cached_warning = cx.debug_bounds("cover-cached-error").is_some();
     let apply = albums.read_with(cx, |pane, _| pane.apply_cover_focus.clone());
     let (send, receive) = async_channel::bounded(1);
@@ -528,12 +564,31 @@ fn check_cover_dispatch_geometry(
     assert!(!albums.read_with(cx, |pane, _| pane.covers.applying));
     assert!(cx.debug_bounds("cover-job-pending").is_none());
     assert_eq!(&cover_geometry(albums, cx)?, before, "settled result");
-    let scroll = albums.read_with(cx, |pane, _| pane.covers.feedback_scroll.clone());
-    let viewport = check_cover_feedback_bounds(cx, &scroll, failed, cached_warning)?;
+    assert!(
+        cx.debug_bounds("studio-notice-cover").is_some(),
+        "Google Photos command outcome is floating"
+    );
+    assert!(
+        cx.debug_bounds("cover-job-notice").is_none(),
+        "no duplicate footer receipt"
+    );
+    assert_eq!(
+        cx.debug_bounds("cover-feedback-body").is_some(),
+        cached_warning
+    );
     check_cover_receipt_languages(cx, diagnostic.as_deref())?;
-    if failed {
+    if cached_warning {
+        let scroll = albums.read_with(cx, |pane, _| pane.covers.feedback_scroll.clone());
+        let viewport = cx.debug_bounds("cover-feedback-viewport")?;
+        assert_eq!(scroll.bounds(), viewport);
+        assert!(
+            scroll.max_offset().y > px(0.),
+            "long cached read error remains scrollable"
+        );
         check_cover_feedback_scroll(albums, cx, before, &scroll, viewport)?;
     }
+    click_cover_control(cx, "dismiss-studio-notice-cover");
+    assert!(cx.debug_bounds("studio-notice-cover").is_none());
     Some(())
 }
 
@@ -567,54 +622,6 @@ fn check_cover_receipt_languages(
     Some(())
 }
 
-fn check_cover_feedback_bounds(
-    cx: &mut VisualTestContext,
-    scroll: &gpui::ScrollHandle,
-    failed: bool,
-    cached_warning: bool,
-) -> Option<gpui::Bounds<gpui::Pixels>> {
-    let zone = cx.debug_bounds("cover-feedback-zone")?;
-    let viewport = cx.debug_bounds("cover-feedback-viewport")?;
-    assert_eq!(scroll.bounds(), viewport, "fill the clipped feedback slot");
-    assert_eq!(
-        viewport.intersect(&zone),
-        viewport,
-        "stay inside the roster"
-    );
-    assert_eq!(scroll.offset().y, px(0.), "start at the newest receipt");
-    let message = cx.debug_bounds("cover-job-notice")?;
-    assert!(
-        message.top() >= viewport.top() && message.top() < viewport.bottom(),
-        "newest starts visibly: failed={failed}, {message:?} in {viewport:?}"
-    );
-    let visible = message.intersect(&viewport);
-    if failed {
-        assert!(
-            visible.size.height > px(0.) && visible.size.height < message.size.height,
-            "long error must start visibly and overflow: {message:?} in {viewport:?}"
-        );
-        assert!(
-            scroll.max_offset().y > px(0.),
-            "the full error is scrollable"
-        );
-    } else {
-        assert_eq!(
-            visible,
-            message,
-            "short receipt must fit: {message:?} in {viewport:?}, offset {:?}",
-            scroll.offset()
-        );
-    }
-    if cached_warning {
-        let warning = cx.debug_bounds("cover-cached-error")?;
-        assert!(
-            message.bottom() <= warning.top(),
-            "show the new result before the older warning"
-        );
-    }
-    Some(viewport)
-}
-
 fn check_cover_feedback_announcement(
     cx: &mut VisualTestContext,
     expected_message: &str,
@@ -642,7 +649,7 @@ fn check_cover_feedback_scroll(
     scroll: &gpui::ScrollHandle,
     viewport: gpui::Bounds<gpui::Pixels>,
 ) -> Option<()> {
-    let first_top = cx.debug_bounds("cover-job-notice")?.top();
+    let first_top = cx.debug_bounds("cover-cached-error")?.top();
     click_cover_control(cx, "cover-feedback");
     cx.simulate_event(gpui::ScrollEvent {
         position: viewport.center(),
@@ -650,7 +657,7 @@ fn check_cover_feedback_scroll(
         ..Default::default()
     });
     draw_album_frame(cx);
-    let wheel_top = cx.debug_bounds("cover-job-notice")?.top();
+    let wheel_top = cx.debug_bounds("cover-cached-error")?.top();
     assert!(wheel_top < first_top && scroll.offset().y < px(0.));
     assert_eq!(scroll.bounds(), viewport);
     assert_eq!(
@@ -661,7 +668,7 @@ fn check_cover_feedback_scroll(
 
     cx.simulate_keystrokes("pagedown");
     draw_album_frame(cx);
-    assert!(cx.debug_bounds("cover-job-notice")?.top() < wheel_top);
+    assert!(cx.debug_bounds("cover-cached-error")?.top() < wheel_top);
     assert_eq!(scroll.bounds(), viewport);
     assert_eq!(
         &cover_geometry(albums, cx)?,

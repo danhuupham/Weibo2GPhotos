@@ -282,14 +282,20 @@ async fn wait_for_refusal(window: gpui::WindowHandle<Root>, cx: &mut gpui::Async
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         let refused = window.update(cx, |root, _, app| {
-            StudioRoot::entity(root)
-                .and_then(|studio| studio.read(app).albums.clone())
-                .is_some_and(|pane| {
-                    let pane = pane.read(app);
-                    !pane.sync_starting
-                        && matches!(&pane.notice, Some(Err(problem))
-                        if problem.text().contains("Another weibo2gphotos run is already active"))
-                })
+            StudioRoot::entity(root).is_some_and(|studio| {
+                let studio = studio.read(app);
+                studio
+                    .albums
+                    .as_ref()
+                    .is_some_and(|pane| !pane.read(app).sync_starting)
+                    && studio
+                        .notices
+                        .read(app)
+                        .test_displayed_text(w2g_studio_core::notices::NoticeSource::Albums)
+                        .is_some_and(|message| {
+                            message.contains("Another weibo2gphotos run is already active")
+                        })
+            })
         })?;
         if refused {
             return Ok(());

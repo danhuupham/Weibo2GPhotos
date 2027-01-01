@@ -149,6 +149,258 @@ fn search_and_archive_and_archive_to_trash_workflow() {
 }
 
 #[test]
+fn archive_to_trash_reports_why_keys_remain_without_expanding_scope() {
+    use w2g_sync::maint::search_trash::ArchiveTrashSummary;
+
+    let dir = TempDir::new().unwrap();
+    let (settings, db) = temp_settings_and_db(dir.path(), vec![]);
+    let records = [
+        ("active", PhotoStatus::Uploaded, Some("key-active")),
+        ("active-alias", PhotoStatus::Uploaded, Some("key-active")),
+        ("old-active-alias", PhotoStatus::Trashed, Some("key-active")),
+        ("pending", PhotoStatus::Pending, Some("key-unfinished")),
+        ("failed", PhotoStatus::Failed, Some("key-unfinished")),
+        ("trashed", PhotoStatus::Trashed, Some("key-trashed")),
+        ("pending-alias", PhotoStatus::Pending, Some("key-trashed")),
+        ("missing-dedup", PhotoStatus::Uploaded, None),
+    ];
+    let photos: Vec<_> = records
+        .iter()
+        .map(|(pid, status, dedup_key)| {
+            let mut photo = PhotoRecord::new(*pid, "post", *status);
+            photo.media_key = Some(format!("mk-{pid}"));
+            photo.dedup_key = dedup_key.map(str::to_owned);
+            photo
+        })
+        .collect();
+    db.photos
+        .record_batch_sync(
+            "u1",
+            1,
+            &["post"],
+            &photos,
+            Some("Fixture Album"),
+            &[PostRecord::new("post")],
+        )
+        .unwrap();
+
+    let backend = Arc::new(MockFeMaintenanceBackend {
+        scripted_archive_pages: Mutex::new(
+            [
+                json!([
+                    [
+                        ["mk-active", null, null, "key-active"],
+                        ["mk-pending", null, null, "key-unfinished"],
+                        ["mk-trashed", null, null, "key-trashed"]
+                    ],
+                    "next"
+                ]),
+                json!([
+                    [
+                        ["mk-missing-dedup", null, null, "key-missing-dedup"],
+                        ["mk-foreign", null, null, "key-foreign"],
+                        ["mk-active", null, null, "key-active"]
+                    ],
+                    null
+                ]),
+            ]
+            .into(),
+        ),
+        // Retain the mock Archive entries after an accepted Trash RPC to
+        // simulate a stale listing or external restoration of the remote item.
+        archive_keys: Mutex::new(
+            [
+                "key-active",
+                "key-unfinished",
+                "key-trashed",
+                "key-missing-dedup",
+                "key-foreign",
+                "key-active",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        ),
+        ..Default::default()
+    });
+    let gp = mock_gp_client(&backend);
+    let run = |dry_run| {
+        archive_to_trash_pass_with_sleep(
+            &settings.gp_auth_data,
+            &db.db_path,
+            Some(&gp),
+            dry_run,
+            None,
+            false,
+        )
+        .unwrap()
+    };
+
+    let before = w2g_db::db_version_token(&db.db_path);
+    let preview = run(true);
+    assert_eq!(preview.archived_remote, 5, "count distinct remote keys");
+    assert_archive_trash_counts(&preview, 1, 0, 0);
+    assert_eq!(preview.skipped_untracked, 2);
+    assert_eq!(preview.skipped_not_uploaded, 1);
+    assert_eq!(preview.skipped_local_trashed, 1);
+    assert!(!preview.has_failures());
+    assert_eq!(backend.archive_calls.load(Ordering::Relaxed), 2);
+    assert_eq!(backend.trash_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(w2g_db::db_version_token(&db.db_path), before);
+
+    let applied = run(false);
+    assert_eq!(
+        applied,
+        ArchiveTrashSummary {
+            trashed: 1,
+            ..preview
+        }
+    );
+    assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["key-active"]);
+    let lookup = |pid| {
+        db.read_view()
+            .query_photo_detail("u1", pid)
+            .unwrap()
+            .unwrap()
+    };
+    for (pid, original_status, dedup_key) in records {
+        let expected = if dedup_key == Some("key-active") {
+            PhotoStatus::Trashed
+        } else {
+            original_status
+        };
+        let detail = lookup(pid);
+        assert_eq!(detail.item.status, expected.as_str());
+        assert_eq!(detail.dedup_key.as_deref(), dedup_key);
+    }
+    let encoded = serde_json::to_value(&applied).unwrap();
+    assert_eq!(encoded["skipped_untracked"], 2);
+    assert_eq!(encoded["skipped_not_uploaded"], 1);
+    assert_eq!(encoded["skipped_local_trashed"], 1);
+
+    let repeated = run(false);
+    assert_eq!(repeated.archived_remote, 5);
+    assert_archive_trash_counts(&repeated, 0, 0, 0);
+    assert_eq!(repeated.skipped_untracked, 2);
+    assert_eq!(repeated.skipped_not_uploaded, 1);
+    assert_eq!(repeated.skipped_local_trashed, 2);
+    assert!(!repeated.has_failures());
+    assert_eq!(backend.trash_calls.load(Ordering::Relaxed), 1);
+
+    let legacy = json!({
+        "archived_remote":0, "matched_uploaded":0, "trashed":0, "failed":0,
+    });
+    let decoded: ArchiveTrashSummary = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(decoded, ArchiveTrashSummary::default());
+    assert_eq!(serde_json::to_value(decoded).unwrap(), legacy);
+}
+
+#[test]
+fn archive_to_trash_accepts_explicitly_unarchived_rows_without_keys() {
+    let dir = TempDir::new().unwrap();
+    let (settings, db) = temp_settings_and_db(dir.path(), vec![]);
+    record_budget_fixture(&db, "tracked", "key-tracked");
+    record_budget_fixture(&db, "unarchived", "key-unarchived");
+
+    let unarchived = |flag: Value, key: Value| {
+        let mut row = vec![Value::Null; 14];
+        row[3] = key;
+        row[13] = flag;
+        Value::Array(row)
+    };
+    let backend = Arc::new(MockFeMaintenanceBackend {
+        scripted_archive_pages: Mutex::new(
+            [json!([
+                [
+                    ["mk-tracked", null, null, "key-tracked"],
+                    unarchived(json!(false), Value::Null),
+                    unarchived(json!(0), Value::Null),
+                    unarchived(json!(false), json!("key-unarchived"))
+                ],
+                null
+            ])]
+            .into(),
+        ),
+        ..Default::default()
+    });
+    let gp = mock_gp_client(&backend);
+    let result = archive_to_trash_pass_with_sleep(
+        &settings.gp_auth_data,
+        &db.db_path,
+        Some(&gp),
+        false,
+        None,
+        false,
+    )
+    .unwrap();
+    assert_eq!(result.archived_remote, 1);
+    assert_archive_trash_counts(&result, 1, 1, 0);
+    assert_eq!(result.explicitly_unarchived_rows, 3);
+    assert!(!result.has_failures());
+    assert_eq!(
+        serde_json::to_value(&result).unwrap()["explicitly_unarchived_rows"],
+        3
+    );
+    assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["key-tracked"]);
+    assert!(
+        db.read_view()
+            .has_uploaded_dedup_key("key-unarchived")
+            .unwrap()
+    );
+}
+
+#[test]
+fn archive_to_trash_rejects_incomplete_page_before_mutation() {
+    let dir = TempDir::new().unwrap();
+    let (settings, db) = temp_settings_and_db(dir.path(), vec![]);
+    record_budget_fixture(&db, "archive-tracked", "key-known");
+    for (malformed, expected_message) in [
+        (
+            json!([[["mk-unkeyed", null, null], null], null]),
+            "Archive page contained 2 item(s) without a usable deduplication key.",
+        ),
+        (
+            json!([[[null, null, null, " \t"]], null]),
+            "Archive page contained 1 item(s) without a usable deduplication key.",
+        ),
+        (
+            json!([[[null, null, null, " key-known "]], null]),
+            "Archive page contained 1 item(s) without a usable deduplication key.",
+        ),
+        (
+            json!([[], {"unexpected": "cursor"}]),
+            "Archive page did not return a valid continuation token.",
+        ),
+    ] {
+        let backend = Arc::new(MockFeMaintenanceBackend {
+            scripted_archive_pages: Mutex::new(
+                [
+                    json!([[["mk-known", null, null, "key-known"]], "next"]),
+                    malformed,
+                ]
+                .into(),
+            ),
+            ..Default::default()
+        });
+        let gp = mock_gp_client(&backend);
+        let before = w2g_db::db_version_token(&db.db_path);
+        let error = archive_to_trash_pass_with_sleep(
+            &settings.gp_auth_data,
+            &db.db_path,
+            Some(&gp),
+            false,
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains(expected_message), "{error}");
+        assert_eq!(backend.archive_calls.load(Ordering::Relaxed), 2);
+        assert_eq!(backend.trash_calls.load(Ordering::Relaxed), 0);
+        assert!(db.read_view().has_uploaded_dedup_key("key-known").unwrap());
+        assert_eq!(w2g_db::db_version_token(&db.db_path), before);
+    }
+}
+
+#[test]
 fn archive_to_trash_stop_and_failure_reporting() {
     let dir = TempDir::new().unwrap();
     let (settings, db) = temp_settings_and_db(dir.path(), vec![]);

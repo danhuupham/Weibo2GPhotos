@@ -4,9 +4,9 @@ use std::time::Duration;
 use w2g_studio_core::locale::{message, tr};
 
 use gpui::{
-    Action, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _,
-    IntoElement, KeyBinding, KeyDownEvent, Render, Role, ScrollHandle, SharedString, Task, Window,
-    actions, div, point, prelude::*, px, rems,
+    Action, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _, IntoElement,
+    KeyBinding, KeyDownEvent, Render, Role, ScrollHandle, SharedString, Task, Window, actions, div,
+    point, prelude::*, px, rems,
 };
 use gpui_component::{
     ActiveTheme, Disableable as _, Icon, IconName, IndexPath, Sizable,
@@ -24,6 +24,7 @@ use w2g_core::text::vietnamese_fold;
 
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_desktop::types::{AlbumConfigDto, HanMode, SinoLookupReq, SinoLookupRespDto};
+use w2g_studio_core::clipboard::CopyFeedback;
 use w2g_studio_core::icons;
 use w2g_studio_core::input::content_viewport;
 use w2g_studio_core::motion::{
@@ -559,7 +560,9 @@ impl Render for Launcher {
                     .min_h_0()
                     .child(self.command(window, cx)),
             )
-            .when(lookup_mode, |el| el.child(self.render_lookup(compact, cx)))
+            .when(lookup_mode, |el| {
+                el.child(self.render_lookup(compact, window, cx))
+            })
             .when(
                 self.config_warning.is_some()
                     || (!lookup_mode && (self.loading_albums || self.entries.is_empty())),
@@ -659,7 +662,7 @@ impl Launcher {
         )
     }
 
-    fn render_lookup(&self, compact: bool, cx: &Context<'_, Self>) -> Div {
+    fn render_lookup(&self, compact: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let text = match &self.lookup {
             Lookup::Idle => Some(tr("Type Han characters or Vietnamese syllables after hv:.")),
             Lookup::Loading => None,
@@ -706,14 +709,27 @@ impl Launcher {
             .child(div().flex().items_center().h_8().flex_none().when(
                 matches!(self.lookup, Lookup::Ready(_)),
                 |slot| {
+                    let generation = self.generation;
+                    let id = ("copy-han-viet", generation);
+                    let receipt = window.use_keyed_state(id, cx, |_, _| CopyFeedback::default());
+                    let copied = receipt.read(cx).copied("lookup");
+                    let label = if copied { tr("Copied") } else { tr("Copy") };
                     slot.child(
-                        Button::new("copy-han-viet")
+                        Button::new(id)
                             .debug_selector(|| "copy-han-viet".into())
-                            .label(tr("Copy"))
-                            .icon(icons::COPY)
-                            .on_click(cx.listener(|launcher, _, _, cx| {
-                                if let Lookup::Ready(text) = &launcher.lookup {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            .w_32()
+                            .label(label)
+                            .accessibility_label(label)
+                            .icon(if copied { IconName::Check } else { icons::COPY })
+                            .on_click(cx.listener(move |launcher, _, _, cx| {
+                                if !launcher.dismissed
+                                    && launcher.generation == generation
+                                    && launcher.command.read(cx).query(cx) == launcher.query
+                                    && let Lookup::Ready(text) = &launcher.lookup
+                                {
+                                    receipt.update(cx, |state, cx| {
+                                        state.copy("lookup", text.clone(), cx)
+                                    });
                                 }
                             })),
                     )

@@ -75,6 +75,13 @@ impl Render for AlbumsPane {
             cx.defer_in(window, Self::sync_roster);
         }
         let roster = self.render_roster(snapshot.visible_count(), window, cx);
+        let notice_top = match self.stage {
+            Stage::Profile => Some(px(0.)),
+            Stage::Covers => self
+                .covers
+                .grid_height()
+                .map(|height| (self.stage_scroll.bounds().size.height - height).max(px(0.))),
+        };
         div()
             .size_full()
             .flex()
@@ -116,7 +123,16 @@ impl Render for AlbumsPane {
                                     .overflow_y_scroll()
                                     .child(MotionOffset::new(content, stage.offset)),
                             )
-                            .vertical_scrollbar(&self.stage_scroll),
+                            .vertical_scrollbar(&self.stage_scroll)
+                            .when_some(
+                                self.notices.as_ref().zip(notice_top),
+                                |stage, (notices, top)| {
+                                    stage.child(
+                                        w2g_studio_core::notices::Notices::layer(notices, cx)
+                                            .top(top),
+                                    )
+                                },
+                            ),
                     )
                     .children(self.profile_notice(window, cx))
                     .when(
@@ -135,10 +151,7 @@ impl Render for AlbumsPane {
                     )
                     .when(
                         self.stage == Stage::Covers
-                            && (!self.albums.is_empty()
-                                || self.loading
-                                || self.covers.has_notice()
-                                || self.notice.is_some()),
+                            && (!self.albums.is_empty() || self.loading || self.notice.is_some()),
                         |workspace| {
                             if self.albums.is_empty() && !self.loading {
                                 workspace.child(

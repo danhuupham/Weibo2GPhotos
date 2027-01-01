@@ -20,8 +20,7 @@ pub use cleanup::{
 };
 pub use schema::{
     DesktopSettings, DiscoveryConfig, FavoritesConfig, InferenceDevice, MetadataConfig,
-    MetadataMode, PhashConfig, PhashTomlConfig, RuntimeConfig, SafetyConfig, ScreeningConfig,
-    ScreeningMode,
+    MetadataMode, PhashConfig, PhashTomlConfig, RuntimeConfig, ScreeningConfig, ScreeningMode,
 };
 pub use validation::{
     normalize_aspect_ratio_list, normalize_uids, parse_aspect_ratio_item, parse_csv_values,
@@ -95,7 +94,14 @@ pub struct ConfigDocument {
     pub phash: PhashTomlConfig,
     pub favorites: FavoritesConfig,
     pub metadata: MetadataConfig,
-    pub safety: SafetyConfig,
+    /// Input-only compatibility; no legacy preference survives deserialization.
+    #[doc(hidden)]
+    #[serde(
+        rename = "safety",
+        skip_serializing,
+        deserialize_with = "schema::deserialize_legacy_safety"
+    )]
+    pub legacy_safety: (),
     pub desktop: DesktopSettings,
     pub search_trash: SearchTrashConfig,
 }

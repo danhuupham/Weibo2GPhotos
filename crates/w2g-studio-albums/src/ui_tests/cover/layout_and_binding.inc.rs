@@ -24,7 +24,9 @@ fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAp
         pane.covers.thumbnail_stub = Some(Arc::new(|pid| {
             (pid != "fit-pid-96").then(|| border_fixture(24, 24))
         }));
-        pane.notice = Some(Ok(crate::AlbumReceipt::Label("Primary destination saved.")));
+        pane.notice = Some(Err(crate::AlbumProblem::Label(
+            "Album name must not be empty.",
+        )));
         pane.refresh(window, cx);
     });
     cx.run_until_parked();
@@ -296,7 +298,9 @@ fn switching_between_cover_and_profile_keeps_tabs_header_and_roster_stationary(
 
         click_cover_control(cx, "album-stage-1");
         albums.update(cx, |pane, cx| {
-            pane.notice = Some(Ok(crate::AlbumReceipt::Label("Profile saved.")));
+            pane.notice = Some(Err(crate::AlbumProblem::Label(
+                "Album name must not be empty.",
+            )));
             cx.notify();
         });
         draw_album_frame(cx);

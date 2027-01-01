@@ -6,6 +6,7 @@ use w2g_studio_core::icons;
 use w2g_studio_core::input::StudioInput;
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::motion::HoverIconExt as _;
+use w2g_studio_core::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText};
 use w2g_studio_core::theme::eyebrow;
 
 impl AlbumsPane {
@@ -73,10 +74,22 @@ impl AlbumsPane {
                                 true,
                                 false,
                                 cx,
-                                move |_, _, cx| {
+                                move |pane, window, cx| {
+                                    if !pane.workspace_active
+                                        || pane.selected.as_ref() != Some(&name)
+                                        || w2g_studio_core::input::modal_open(window, cx)
+                                    {
+                                        return;
+                                    }
                                     cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
+                                    cx.emit(NoticeEvent::Show(
+                                        NoticeSource::Albums,
+                                        NoticeLevel::Success,
+                                        NoticeText::Label("Copied"),
+                                    ));
                                 },
                             )
+                            .debug_selector(|| "copy-cover-album-name".into())
                             .hover_icon(icons::COPY),
                         )
                     }),

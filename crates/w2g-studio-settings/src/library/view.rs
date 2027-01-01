@@ -138,7 +138,7 @@ impl SettingsPane {
                 if d.keywords_open {
                     parts.extend((0..d.keywords.len()).map(Part::Keyword));
                 }
-                parts.extend([Part::Add, Part::More, Part::Permissions, Part::Actions]);
+                parts.extend([Part::Add, Part::More, Part::Permissions]);
             } else {
                 if group == ConfigGroup::Performance {
                     parts.push(Part::Inference);
@@ -148,6 +148,9 @@ impl SettingsPane {
                     parts.extend((0..d.overrides.len()).map(Part::Override));
                     parts.push(Part::Add);
                 }
+            }
+            if d.dirty || d.error.is_some() || self.saving_settings == Some(Section::Library(group))
+            {
                 parts.push(Part::Actions);
             }
         }
@@ -195,8 +198,6 @@ impl SettingsPane {
             )
         } else if self.saving_settings == Some(Section::Library(d.group)) {
             ("library-saving", note(gpui::text!(tr("Saving…")), cx))
-        } else if d.just_saved {
-            ("library-saved", note(gpui::text!(tr("Changes saved")), cx))
         } else if d.dirty {
             (
                 "library-dirty",
@@ -365,13 +366,9 @@ impl Draft {
                     cx,
                 ))
                 .child(fields(0..2, true, window, cx))
-                .child(toggle!(
-                    safety.trash_displaced_duplicates,
-                    tr("Move replaced duplicates to Trash")
-                ))
                 .child(warning(
                     gpui::text!(tr(
-                        "This can move previously uploaded photos to Google Photos Trash."
+                        "After a better duplicate uploads successfully, eligible replaced photos move to Google Photos Trash."
                     )),
                     cx,
                 )),

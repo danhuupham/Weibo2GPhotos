@@ -10,6 +10,23 @@ fn a_watch_event_cannot_enlarge_a_scheduled_or_explicit_account_scope() {
     ] {
         seed(&db, &media, uid, pid, color);
     }
+    // Targeted Watch may retire newly displaced winners, not the old startup backlog.
+    let old = crate::support::make_uploaded_record(
+        "old_receipt",
+        "old_receipt",
+        "mk_old",
+        "dk_old",
+        None,
+        None,
+    );
+    db.photos
+        .record_batch_sync("101", 1, &["old_receipt"], &[old], Some(SHARED), &[])
+        .unwrap();
+    let note = format!("{}Replaced", w2g_db::DISPLACED_TRASH_PENDING_PREFIX);
+    db.photos
+        .mark_replaced_batch(&[("101", "old_receipt")], &note)
+        .unwrap();
+    let receipts = db.photos.pending_displaced_trash_targets().unwrap();
     let args = select(Some(SHARED), Some("101"));
     assert!(inspect_sync_plan(&args, dir.path(), PlanOrigin::Watch).is_err());
     let scheduled = inspect_sync_plan(&args, dir.path(), PlanOrigin::Schedule).unwrap();
@@ -72,6 +89,11 @@ fn a_watch_event_cannot_enlarge_a_scheduled_or_explicit_account_scope() {
     let backend = Arc::new(MockRpcBackend::default());
     let stats = execute_with_options(dir.path(), &args, &db, &media, &backend, options).unwrap();
     assert_eq!(stats.uploaded, 1);
+    assert!(backend.trashed_keys.lock().unwrap().is_empty());
+    assert_eq!(
+        db.photos.pending_displaced_trash_targets().unwrap(),
+        receipts
+    );
     assert_eq!(
         db.query_photo_detail("101", "first")
             .unwrap()

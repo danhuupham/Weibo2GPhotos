@@ -89,9 +89,9 @@ run-time access check; future discoveries and uploads are unknown.
   or unreadable album is blocked while other albums continue. Do not bind or
   replace a destination from a title alone.
 - [Startup repairs](../../../docs/design/uploading-and-albums.md#post-batch-background-work)
-  respect the selected album and account scope. Only the separately enabled
-  `[safety].trash_displaced_duplicates` permits sync to move displaced
-  duplicates to Trash; existing queued work stays pending when it is off.
+  respect the selected album and account scope. Live sync automatically moves
+  eligible displaced duplicates to Trash after the winner upload, subject to
+  verified destinations and ownership checks. Other queued work stays pending.
 - `--wall-pages N` caps image-wall pages per account (`0` or omission means no
   cap). The offline plan reports this ceiling, not a forecast of pages found.
   A saved cursor on an indexed account resumes incremental discovery and stops at

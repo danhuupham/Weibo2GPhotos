@@ -303,7 +303,8 @@ fn check_notice_routes(cx: &mut TestAppContext) -> Option<()> {
     });
     assert_photo_notice_projection(cx, EARLY, true)?;
     crate::advance_motion(cx, 450);
-    let mounted = cx.update(WindowExt::notifications);
+    let notices = studio.read_with(cx, |studio, _| studio.notices.clone());
+    let mounted = notices.read_with(cx, Notices::test_kit_notifications);
     assert_eq!(
         mounted.len(),
         1,
@@ -323,8 +324,8 @@ fn check_notice_routes(cx: &mut TestAppContext) -> Option<()> {
     clock.advance_clock(std::time::Duration::from_millis(199));
     assert_photo_notice_projection(cx, EARLY, false)?;
     assert!(
-        cx.update(|window, app| {
-            let exiting = window.notifications(app);
+        notices.read_with(cx, |notices, app| {
+            let exiting = notices.test_kit_notifications(app);
             mounted.iter().all(|note| exiting.contains(note))
         }),
         "private content is redacted even while the exiting toast is retained"

@@ -92,11 +92,11 @@ impl StudioRoot {
             .map(ReturnFocus::Notice)
             .or_else(|| {
                 let focus = window.focused(cx)?;
-                // Only the actual Studio subtree owns retained element focus.
-                // Kit's outer per-anchor ToastStack is a separate focusable
-                // node and may disappear during suspension, even if the
-                // same receipts are projected again later.
-                if focus != self.focus && !self.focus.contains(&focus, window) {
+                // The Kit stack's outer tab stop retires on suspension, even
+                // if the same receipt is later mounted inside the workspace.
+                if (focus != self.focus && !self.focus.contains(&focus, window))
+                    || w2g_studio_core::notices::Notices::has_focus(window)
+                {
                     return None;
                 }
                 let draft_target = window

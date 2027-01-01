@@ -18,10 +18,14 @@ centers any remaining crop to fill the tile. It uses `orj360` only if the
 the display scale upgrades undersized tiles without changing the photo query
 when the batch size stays the same.
 
-The Loupe requests a separate, uncropped preview: `mw1024` for photos known
-to be more than twice as tall as wide and `mw2000` otherwise. If `mw2000`
-is missing or unusable, it tries `mw1024`. Both routes can fall back to
-[`mw690`](../reference/sina-cdn.md#sizes-requested-by-the-app), never `orj360`.
+The Loupe requests a separate, uncropped preview. When recorded dimensions
+agree with the JPEG photo ID in the same orientation, it starts with the
+smallest proportional rendition that can cover the native width within the
+decoder limits (690 or 1024 px wide). It checks that the response preserves
+image detail. Other photos retain the `mw1024` (long photos) or `mw2000`
+(ordinary photos) route and
+can fall back to [`mw690`](../reference/sina-cdn.md#sizes-requested-by-the-app),
+never `orj360` or the original still image.
 If no full preview loads, the viewer labels any cached thumbnail it displays
 instead.
 
@@ -56,11 +60,16 @@ same neighboring batch without moving focus back to the wall.
 Click a tile when nothing is selected, or press Enter on a focused tile to inspect it.
 
 In the Loupe, Left/Right move one photo at a time and Escape closes the viewer.
-The viewer grows with the window and uses the full dialog area in fullscreen.
-Ordinary photos fit the available space. A preview taller than twice its width
-opens at the top, sized to the available width, even while only the thumbnail
-is ready. The full preview fades in at the same scroll position, or replaces
-the thumbnail immediately with reduced motion. If it overflows, scroll over
+The viewer grows with the window up to a 1200-logical-pixel width and 85% of
+the available height, including in fullscreen Photos. Ordinary photos fit
+the available space. A preview taller than twice its width opens at the top,
+centered and at most 640 logical pixels wide, without enlarging its decoded
+width in device pixels. A thumbnail can use the recorded width temporarily
+while the preview loads. The full preview fades in, or replaces the thumbnail
+immediately with reduced motion. The viewer produces an antialiased
+display-sized still from the cached preview in the background; resizing or
+changing display scale uses those cached source pixels without another
+network request. If the image overflows, scroll over
 the image or use Up/Down, Page Up/Down or Home/End. The information panel
 scrolls independently. Gallery tiles and prefetched previews do not play GIFs.
 An opened GIF loops while selected unless reduced motion is on. If the original

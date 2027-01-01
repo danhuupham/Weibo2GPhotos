@@ -29,6 +29,7 @@ use w2g_studio_core::theme::{
 // Match the Studio toolbar's px_5 (1.25 rem), at every base text size.
 pub(super) const PHOTO_GUTTER_REM: f32 = 1.25;
 pub(super) const PHOTO_BOTTOM_INSET: f32 = 12.;
+pub(super) const BACK_TO_TOP_SIZE: f32 = 44.;
 pub(super) const GALLERY_IMAGE_FIT: ObjectFit = ObjectFit::Cover;
 
 fn loading_photo_grid(columns: usize, card_width: f32, cx: &App) -> Stateful<Div> {
@@ -351,25 +352,29 @@ impl PhotosPane {
             |body| {
                 let label = tr("Back to top");
                 body.child(
-                    div().absolute().right(px(16.)).bottom(px(12.)).child(
-                        Button::new("photos-back-to-top")
-                            .debug_selector(|| "photos-back-to-top".to_owned())
-                            .large()
-                            .rounded_full()
-                            .size(px(44.))
-                            .p_0()
-                            .occlude()
-                            .accessibility_label(label)
-                            .icon_tooltip(format!("{label} (Home)"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.query_id == query
-                                    && this.accepts_rendered_action(generation, window, cx)
-                                {
-                                    this.back_to_top(window, cx);
-                                }
-                            }))
-                            .hover_icon(IconName::ArrowUp),
-                    ),
+                    div()
+                        .absolute()
+                        .right(px(16.))
+                        .bottom(px(PHOTO_BOTTOM_INSET))
+                        .child(
+                            Button::new("photos-back-to-top")
+                                .debug_selector(|| "photos-back-to-top".to_owned())
+                                .large()
+                                .rounded_full()
+                                .size(px(BACK_TO_TOP_SIZE))
+                                .p_0()
+                                .occlude()
+                                .accessibility_label(label)
+                                .icon_tooltip(format!("{label} (Home)"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if this.query_id == query
+                                        && this.accepts_rendered_action(generation, window, cx)
+                                    {
+                                        this.back_to_top(window, cx);
+                                    }
+                                }))
+                                .hover_icon(IconName::ArrowUp),
+                        ),
                 )
             },
         )

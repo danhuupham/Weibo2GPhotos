@@ -16,7 +16,7 @@ pub(super) fn preview_key(photo: &w2g_db::queries::PhotoItem) -> PreviewKey {
     (
         photo_key(photo),
         photo.ext.clone(),
-        LoupeSize::from_dimensions(photo.width, photo.height),
+        LoupeSize::from_record(&photo.pid, photo.width, photo.height),
     )
 }
 

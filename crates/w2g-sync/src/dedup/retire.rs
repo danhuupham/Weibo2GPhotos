@@ -11,6 +11,7 @@ use w2g_core::pacing::{RETRY_MUTATION, retry_with_sleeper};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::DISPLACED_TRASH_PENDING_PREFIX;
 use w2g_db::core::SyncDatabase;
+use w2g_db::photos::LibraryItemUse;
 use w2g_db::records::PhotoRecord;
 use w2g_gphotos::dedup::calculate_sha1_hash;
 use w2g_gphotos::error::{RpcError, is_fatal_google_error};
@@ -49,7 +50,7 @@ fn trash_displaced_item(
         is_fatal_google_error,
         &label,
         stop_event,
-        true,
+        false,
         |delay, stop| sleep_for_client(gp_client, delay, stop),
     )
     .map_err(RpcError::from);
@@ -103,7 +104,7 @@ fn execute_remote_trash_batch(
         is_fatal_google_error,
         &label,
         stop_event,
-        true,
+        false,
         |delay, stop| sleep_for_client(gp_client, delay, stop),
     )
     .map_err(RpcError::from);
@@ -167,10 +168,11 @@ pub fn trash_displaced_targets(
         if item.dedup_key.is_empty() || !seen_keys.insert(item.dedup_key.clone()) {
             continue;
         }
-        if db.photos.has_uploaded_library_item(&item.dedup_key)? {
-            shared_keys.push(item.dedup_key.clone());
-        } else {
-            unique_targets.push(item);
+        match db.photos.library_item_use(&item.dedup_key)? {
+            LibraryItemUse::Uploaded => shared_keys.push(item.dedup_key.clone()),
+            // Do not settle or trash while an upload may still need this item.
+            LibraryItemUse::Pending => {}
+            LibraryItemUse::Unreferenced => unique_targets.push(item),
         }
     }
 
@@ -283,12 +285,12 @@ pub(crate) fn retire_displaced_items_for_owners(
     if trash_targets.is_empty() {
         return Ok(());
     }
-    let context = format!("displaced in {album_name}");
-    let note = format!("Displaced in {album_name}");
     if let Some(worker) = post_batch {
-        worker.submit_trash(trash_targets, context, note);
+        worker.submit_displaced_trash(album_name, trash_targets);
         return Ok(());
     }
+    let context = format!("displaced in {album_name}");
+    let note = format!("Displaced in {album_name}");
     trash_displaced_targets(gp_client, db, &trash_targets, &context, &note, stop_event)?;
     Ok(())
 }

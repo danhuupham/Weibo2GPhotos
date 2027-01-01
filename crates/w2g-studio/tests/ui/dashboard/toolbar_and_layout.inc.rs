@@ -238,14 +238,12 @@ fn demo_sync_button_reports_the_offline_boundary(cx: &mut gpui::TestAppContext) 
         assert_eq!(pane.overview.as_ref().unwrap().summary.photos_total, 500);
     });
     // A toast cannot intercept the Activity toolbar control or its modal.
-    let activity = cx.debug_bounds("open-activity").unwrap();
-    let receipt = cx.debug_bounds("studio-notice-sync").unwrap();
+    let viewport = cx.debug_bounds("studio-notice-viewport").unwrap();
     let toolbar = cx.debug_bounds("studio-toolbar").unwrap();
     assert!(
-        receipt.top() >= toolbar.bottom(),
-        "entering receipt {receipt:?} overlaps toolbar {toolbar:?}"
+        viewport.top() >= toolbar.bottom(),
+        "the clip must prevent the entering receipt from intercepting toolbar input"
     );
-    assert!(!receipt.contains(&activity.center()));
     click_notice_test_control(cx, "open-activity");
     assert!(studio.read_with(cx, |studio, _| studio.activity_open));
     assert!(cx.debug_bounds("studio-notice-sync").is_none());
@@ -256,7 +254,11 @@ fn demo_sync_button_reports_the_offline_boundary(cx: &mut gpui::TestAppContext) 
 
     crate::advance_motion(cx, 450);
     let toast = cx.debug_bounds("studio-notice-sync").unwrap();
-    assert!(toast.top() > cx.debug_bounds("studio-toolbar").unwrap().bottom());
+    let gap = toast.top() - cx.debug_bounds("studio-toolbar").unwrap().bottom();
+    assert!(
+        (gpui::px(12.)..=gpui::px(18.)).contains(&gap),
+        "settled top-right gap: {gap:?}"
+    );
     click_notice_test_control(cx, "dismiss-studio-notice-sync");
     assert!(cx.debug_bounds("studio-notice-sync").is_none());
     assert_eq!(
@@ -309,11 +311,35 @@ fn entering_and_leaving_sync_receipt_never_covers_wrapped_toolbar(cx: &mut gpui:
     let controls = ["open-activity", ALL_ALBUMS_SYNC_LABEL].map(|id| cx.debug_bounds(id).unwrap());
     let clear = |cx: &mut gpui::VisualTestContext, entering: bool| {
         if let Some(receipt) = cx.debug_bounds("studio-notice-sync") {
-            assert!(
-                receipt.top() >= toolbar.bottom(),
-                "{receipt:?} covers {toolbar:?}"
-            );
-            assert!(controls.iter().all(|target| !receipt.intersects(target)));
+            let viewport = cx.debug_bounds("studio-notice-viewport").unwrap();
+            assert!(viewport.top() >= toolbar.bottom());
+            // The Kit slide intentionally starts outside the pane. Inspect the
+            // painted surface's actual GPUI mask, not its raw animation box.
+            cx.update(|window, _| {
+                let scale = window.scale_factor();
+                let card = receipt.scale(scale);
+                let surface = window.painted_quads().into_iter().find(|quad| {
+                    let near = |delta: gpui::ScaledPixels| delta.0.abs() <= 3. * scale;
+                    near(quad.bounds.left() - card.left())
+                        && near(quad.bounds.right() - card.right())
+                        && near(quad.bounds.top() - card.top())
+                        && near(quad.bounds.bottom() - card.bottom())
+                });
+                if let Some(quad) = surface {
+                    let visible = quad.bounds.intersect(&quad.content_mask.bounds);
+                    assert!(visible.is_empty() || visible.top() >= toolbar.bottom().scale(scale));
+                    assert!(
+                        controls
+                            .iter()
+                            .all(|control| !visible.intersects(&control.scale(scale)))
+                    );
+                } else {
+                    assert!(
+                        !viewport.intersects(&receipt),
+                        "visible notification must have a painted surface: {receipt:?}"
+                    );
+                }
+            });
         } else {
             assert!(!entering, "receipt must be mounted during entry");
         }

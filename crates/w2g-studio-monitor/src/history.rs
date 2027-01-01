@@ -17,7 +17,7 @@ use gpui_component::{
     skeleton::Skeleton,
     v_flex,
 };
-use w2g_core::datetime::parse_stored_datetime;
+use w2g_core::datetime::{format_local_stored_stamp as local_db_stamp, parse_stored_datetime};
 use w2g_core::logging::log_warn;
 use w2g_core::models::RunStatus;
 use w2g_db::{DbError, JobRunRecord, ReadOnlyDb, SyncRunRecord};
@@ -751,15 +751,6 @@ fn note(text: impl IntoElement) -> Div {
     div().text_sm().child(text)
 }
 
-fn local_db_stamp(raw: &str) -> String {
-    parse_stored_datetime(raw)
-        .and_then(w2g_core::datetime::ArchiveTimestamp::in_local_zone)
-        .map_or_else(
-            || raw.to_owned(),
-            w2g_core::datetime::ArchiveTimestamp::minute_label,
-        )
-}
-
 /// Whole seconds between two stored UTC stamps, if both parse.
 fn elapsed_seconds(started: &str, finished: &str) -> Option<u64> {
     let start = parse_stored_datetime(started)?;
@@ -989,6 +980,146 @@ mod tests {
         pane.update(cx, |pane, cx| pane.update_report(&app, None, cx));
         assert_status(cx, "Unfinished");
         assert_eq!(tick(cx, 500), 0);
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[gpui::test]
+    fn persisted_partial_cleanup_history_renders_both_languages(cx: &mut gpui::TestAppContext) {
+        use w2g_db::{NewJobRun, SyncDatabase};
+        use w2g_studio_core::{
+            locale,
+            preferences::{Language, Style},
+            theme,
+        };
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("state.sqlite3");
+        let db = SyncDatabase::open(&path).unwrap();
+        let source = JobText::new(
+            "Found {} · Uploaded {} · Eligible {} · Skipped {}",
+            ["6".into(), "4".into(), "4".into(), "2".into()],
+        );
+        for (kind, main, detail) in [
+            (
+                JobKind::SearchAndTrash,
+                JobText::new(
+                    "Search apply stopped: {} trashed, {} failed, {} not completed.",
+                    ["3".into(), "0".into(), "1".into()],
+                ),
+                source.clone(),
+            ),
+            (
+                JobKind::SearchAndArchive,
+                JobText::new(
+                    "Search apply stopped: {} archived, {} failed, {} not completed.",
+                    ["3".into(), "0".into(), "1".into()],
+                ),
+                source,
+            ),
+            (
+                JobKind::ArchiveToTrash,
+                JobText::new(
+                    "Archive apply stopped: {} of {} trashed, {} failed, {} not completed.",
+                    ["3".into(), "4".into(), "0".into(), "1".into()],
+                ),
+                JobText::new(
+                    "Archive skipped: {} with no matching local key · {} not uploaded · {} already marked trashed locally",
+                    ["1".into(), "1".into(), "0".into()],
+                ),
+            ),
+        ] {
+            // Same persisted multi-message JobText contract exercised by the
+            // desktop worker's receipt/restart regression, read by a fresh pane.
+            let summary = serde_json::json!({
+                "key": "{}\n{}",
+                "args": {"Messages": [main, detail]}
+            });
+            db.job_runs
+                .insert(&NewJobRun {
+                    kind: kind.as_str().into(),
+                    outcome: JobOutcomeKind::ApplyIncomplete.as_str().into(),
+                    ok: false,
+                    interrupted: false,
+                    dry_run: false,
+                    started_at: "2027-01-01 10:00:00".into(),
+                    finished_at: "2027-01-01 10:01:00".into(),
+                    summary: summary.to_string(),
+                    error: None,
+                    scope: None,
+                    phase: Some(kind.as_str().into()),
+                    processed: Some(3),
+                    skipped: Some(2),
+                    failed: Some(0),
+                    matched: Some(4),
+                    remaining: Some(1),
+                })
+                .unwrap();
+        }
+        db.close();
+
+        let runtime = crate::ui_tests::runtime(home.path());
+        let report = HistoryReport::read(&path).expect("read persisted History after restart");
+        assert_eq!(report.entries.len(), 3);
+        assert!(report.entries.iter().all(|entry| {
+            entry.error.is_none()
+                && matches!(
+                    entry.status,
+                    HistoryStatus::Job(JobOutcomeKind::ApplyIncomplete)
+                )
+                && matches!(&entry.summary, HistorySummary::Job(_))
+        }));
+
+        let _locale = locale::lock_component_locale_for_test();
+        cx.update(gpui_component::init);
+        let (pane, cx) = cx.add_window_view(|window, cx| HistoryPane::new(runtime, window, cx));
+        cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        // Use a known read from this fresh database, not an in-memory worker receipt.
+        pane.update(cx, |pane, cx| {
+            pane.report = Some(report);
+            cx.notify();
+        });
+        for (language, expected) in [
+            (
+                Language::En,
+                [
+                    "Search apply stopped: 3 trashed, 0 failed, 1 not completed.",
+                    "Search apply stopped: 3 archived, 0 failed, 1 not completed.",
+                    "Archive apply stopped: 3 of 4 trashed, 0 failed, 1 not completed.",
+                    "Found 6 · Uploaded 4 · Eligible 4 · Skipped 2",
+                    "Archive skipped: 1 with no matching local key · 1 not uploaded · 0 already marked trashed locally",
+                ],
+            ),
+            (
+                Language::Vi,
+                [
+                    "Đã dừng áp dụng kết quả tìm kiếm: 3 mục đã chuyển vào thùng rác, 0 lỗi, 1 chưa hoàn tất.",
+                    "Đã dừng áp dụng kết quả tìm kiếm: 3 mục đã lưu trữ, 0 lỗi, 1 chưa hoàn tất.",
+                    "Đã dừng xử lý Kho lưu trữ: đã chuyển vào thùng rác 3 trong 4 mục, 0 lỗi, 1 chưa hoàn tất.",
+                    "Tìm thấy 6 · Đã tải lên 4 · Đủ điều kiện 4 · Bỏ qua 2",
+                    "Lưu trữ bỏ qua: 1 không có khóa cục bộ trùng khớp · 1 chưa tải lên · 0 đã được đánh dấu vào thùng rác cục bộ",
+                ],
+            ),
+        ] {
+            cx.update(|window, app| {
+                let mut style = Style::current(app);
+                style.language = language;
+                theme::update(app, style, window.appearance());
+                window.refresh();
+            });
+            cx.run_until_parked();
+            let tree = cx
+                .update(|window, app| {
+                    window.draw(app).clear(app);
+                    window.debug_a11y_tree_json()
+                })
+                .expect("History accessibility tree");
+            for text in expected {
+                assert!(tree.contains(text), "missing receipt {text:?}: {tree}");
+            }
+            assert!(!tree.contains(language.translate("Show error details")));
+        }
     }
 
     #[cfg(all(feature = "gpui-ui-test", feature = "studio-demo", debug_assertions))]

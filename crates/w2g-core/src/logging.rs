@@ -25,7 +25,7 @@ pub use parser::{
 pub use redact::{compact_error_text, redact_url_query};
 pub use writer::{
     LogFieldValue, format_field_value, format_structured_line, set_log_job, set_log_run_id,
-    set_singleton_threads, set_thread_log_job, with_log_context,
+    set_singleton_threads, set_thread_log_job, with_log_context, with_thread_log_job,
 };
 
 /// Default log file path relative to the workspace root.

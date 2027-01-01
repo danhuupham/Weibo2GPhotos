@@ -192,6 +192,7 @@ pub struct SchedulerConfig {
     pub max_wall_pages: Option<u64>,
     pub scoped_run: bool,
     pub feed_discovery: FeedDiscoveryConfig,
+    /// Remote retirement capability from the resolved plan, not a saved preference.
     pub trash_displaced_duplicates: bool,
     pub dry_run: bool,
     pub startup_metadata: Option<StartupMetadataBacklog>,
@@ -264,6 +265,7 @@ fn shutdown_and_finalize(
     ready_pool: &ReadyPool,
     upload_stage: Option<&StreamingUploadStage>,
     post_batch: &PostBatchWorker,
+    ordered_albums: &[(String, Vec<String>)],
     mut commit_err: Option<SyncError>,
 ) -> (SyncStats, Result<(), SyncError>) {
     ctx.close_injection_gate();
@@ -311,6 +313,19 @@ fn shutdown_and_finalize(
         && let Some(err) = post_batch.auth_error()
     {
         commit_err = Some(SyncError::from_gphotos(err));
+    }
+
+    // The injection gate is closed and discovery, prefetch, staging, commit,
+    // and their scoped attachment workers are done. No active upload can
+    // establish a new library reference between the final check and Trash.
+    if !ctx.dry_run
+        && commit_err.is_none()
+        && !ctx.abort.should_abort()
+        && let Err(err) = post_batch
+            .take_deferred_retirements()
+            .drain(ctx, ordered_albums)
+    {
+        commit_err = Some(err);
     }
 
     if external_stop
@@ -500,7 +515,7 @@ pub fn sync_all_albums_discovery_first(cfg: SchedulerConfig) -> (SyncStats, Resu
 
     let abort = Arc::new(RunAbort::new(Arc::clone(&cfg.shutdown)));
     let abort_for_post_batch = Arc::clone(&abort);
-    let post_batch = Arc::new(PostBatchWorker::start_with_fatal_auth_hook(
+    let post_batch = Arc::new(PostBatchWorker::start_for_sync(
         Arc::clone(&cfg.gp_client),
         Arc::clone(&cfg.db),
         Some(abort.stop_event().clone()),
@@ -583,6 +598,7 @@ pub fn sync_all_albums_discovery_first(cfg: SchedulerConfig) -> (SyncStats, Resu
         &ready_pool,
         upload_stage.as_ref(),
         &post_batch,
+        &ordered_albums,
         commit_err,
     )
 }

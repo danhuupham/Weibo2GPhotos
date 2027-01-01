@@ -22,8 +22,7 @@ impl AlbumsPane {
                 .is_some_and(|album| !album.cells.is_empty())
         });
         let busy = self.covers.applying || self.covers.picking;
-        let has_text =
-            cached_error.is_some() || self.covers.notice.is_some() || self.notice.is_some();
+        let has_text = cached_error.is_some() || self.notice.is_some();
         if !busy && !has_text {
             return div().h_0();
         }
@@ -145,9 +144,6 @@ impl AlbumsPane {
                 }
                 cx.stop_propagation();
             })
-            .when_some(self.covers.notice.as_ref(), |body, notice| {
-                body.child(notice.line(cx))
-            })
             .when_some(self.notice.as_ref(), |body, notice| {
                 let (color, label) = crate::album_notice_label(notice, cx);
                 body.child(cover_feedback_line("cover-album-notice", color, label))
@@ -217,8 +213,7 @@ impl AlbumsPane {
                     .gap_2()
                     .child(self.render_cover_scope(compact, modal_inert, cx))
                     .child(
-                        // Wrap the receipt and Apply together: a settling receipt
-                        // cannot add a flex line or displace a gallery row.
+                        // Keep inline progress and retry beside Apply without moving the gallery.
                         div()
                             .flex()
                             .flex_1()

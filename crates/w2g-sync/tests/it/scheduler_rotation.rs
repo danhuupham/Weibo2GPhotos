@@ -10,9 +10,6 @@ mod tests {
 
     use tempfile::TempDir;
     use w2g_core::datetime::{ArchiveTimestamp, parse_offset_datetime};
-    use w2g_core::logging::{
-        LogFieldValue, LoggerInitOptions, setup_logging, shutdown_logging, with_log_context,
-    };
     use w2g_core::shutdown::GracefulShutdown;
     use w2g_core::shutdown::StopEvent;
     use w2g_db::FeedWatermark;
@@ -44,21 +41,7 @@ mod tests {
     };
 
     fn capture_group_log<T>(dir: &Path, run: impl FnOnce() -> T) -> (T, String) {
-        let log_dir = dir.join("logs");
-        let log_file = setup_logging(&LoggerInitOptions {
-            log_dir: Some(&log_dir),
-            ..Default::default()
-        })
-        .unwrap();
-        let out = with_log_context(
-            &[(
-                "regression",
-                LogFieldValue::Str("group_attach_pending".to_owned()),
-            )],
-            run,
-        );
-        shutdown_logging();
-        (out, std::fs::read_to_string(&log_file).unwrap())
+        crate::support::capture_fixture_log(dir, "group_attach_pending", run)
     }
 
     fn assert_grouped_attach_pending_warnings(ctx: &SyncRunContext, log_contents: &str) {

@@ -18,7 +18,7 @@ mod view;
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
 mod ui_tests;
 
-use gpui::{FocusHandle, RenderImage, ScrollHandle, Subscription, WeakFocusHandle};
+use gpui::{Entity, FocusHandle, RenderImage, ScrollHandle, Subscription, WeakFocusHandle};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use w2g_core::shutdown::StopEvent;
@@ -148,6 +148,7 @@ struct GalleryFullscreenRequest {
 }
 
 pub struct PhotosPane {
+    notices: Option<Entity<w2g_studio_core::notices::Notices>>,
     runtime: DesktopRuntime,
     data: Arc<DashboardState>,
     loupe_reader: ReadOnlyPool,
