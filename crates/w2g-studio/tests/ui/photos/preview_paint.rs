@@ -13,17 +13,15 @@ struct Posters;
 
 impl CdnFetcher for Posters {
     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError> {
-        assert!(url.contains("/mw1024/"));
-        let (w, h) = if url.ends_with("/stage-scroll.png") {
-            (80, 1280)
-        } else if url.ends_with("/stage-portrait.png") {
-            (320, 480)
-        } else if url.ends_with("/stage-panorama.png")
-            || url.ends_with("/stage-panorama-legacy.png")
-        {
-            (1280, 80)
-        } else {
-            panic!("unexpected fixture URL: {url}");
+        let (w, h) = match (url.split('/').nth(3), url.rsplit('/').next()) {
+            (Some("orj360"), Some("stage-scroll.png")) => (360, 1200),
+            (Some("mw1024"), Some("stage-scroll.png")) => (80, 1100),
+            (Some("orj360" | "mw1024"), Some("stage-portrait.png")) => (320, 480),
+            (
+                Some("orj360" | "mw1024"),
+                Some("stage-panorama.png" | "stage-panorama-legacy.png"),
+            ) => (1280, 80),
+            _ => panic!("unexpected fixture URL: {url}"),
         };
         let image = RgbaImage::from_fn(w, h, |x, y| {
             let (pos, dim) = if h > w { (y, h) } else { (x, w) };
@@ -45,7 +43,6 @@ impl CdnFetcher for Posters {
 #[derive(Clone, Default)]
 struct SubmittedImages {
     sprites: Rc<RefCell<Vec<gpui::PolychromeSprite>>>,
-    quads: Rc<RefCell<Vec<gpui::Quad>>>,
 }
 
 impl PlatformHeadlessRenderer for SubmittedImages {
@@ -56,7 +53,6 @@ impl PlatformHeadlessRenderer for SubmittedImages {
         self.sprites
             .borrow_mut()
             .clone_from(&scene.polychrome_sprites);
-        self.quads.borrow_mut().clone_from(&scene.quads);
         Ok(())
     }
     fn render_scene_to_image(
@@ -85,8 +81,8 @@ fn render_fixture(cx: &mut HeadlessAppContext, painted: &SubmittedImages) {
         p.filename = Some(format!("{pid}.png"));
         // Tall portrait with a face at its far end; two panoramas, one without metadata.
         if pid == "stage-scroll" {
-            p.width = Some(80);
-            p.height = Some(1280);
+            p.width = Some(1024);
+            p.height = Some(14080);
             p.face_box_norm = Some((0.4, 0.85, 0.2, 0.1));
         } else if pid == "stage-portrait" {
             p.width = Some(320);
@@ -140,56 +136,33 @@ fn render_fixture(cx: &mut HeadlessAppContext, painted: &SubmittedImages) {
     .unwrap();
     settle(cx, window.into());
     {
-        let (background, scale) = cx
-            .update_window(window.into(), |_, win, app| {
-                (
-                    gpui_component::Theme::global(app).background,
-                    win.scale_factor(),
-                )
-            })
-            .unwrap();
         let sprites = painted.sprites.borrow();
         let portrait = sprites
             .iter()
             .find(|s| {
                 let tile = s.tile.bounds;
-                (tile.size.width.0, tile.size.height.0) == (64, 1024)
+                // The 360 × 1200 CDN crop is retained at 280 × 934; allow pixel snapping.
+                (tile.size.width.0 - 280).abs() <= 1
+                    && (tile.size.height.0 - 934).abs() <= 2
+                    && tile.origin.y.0 <= 1
                     && tile.origin.x.0 == 0
-                    && tile.origin.y.0 == 0
             })
-            .expect("the tall portrait submits the full 64×1024 rendition");
+            .expect("the tall portrait uses the CDN crop without a second center crop");
         assert_eq!(
-            portrait.bounds.intersect(&portrait.content_mask.bounds),
-            portrait.bounds
+            portrait.bounds.size.width,
+            portrait.content_mask.bounds.size.width
         );
-        assert!((portrait.bounds.size.height.0 - portrait.bounds.size.width.0 * 16.).abs() <= 17.);
-        // The narrow, fully contained portrait has unavoidable side space.
-        // At its left, the actual painted surround is the gallery canvas,
-        // not a contrasting black well or a duplicate blurred image.
-        let side = gpui::point(
-            portrait.bounds.left() - px(4.).scale(scale),
-            portrait.bounds.center().y,
-        );
-        assert!(portrait.content_mask.bounds.contains(&side));
-        let quads = painted.quads.borrow();
-        let surround = quads
-            .iter()
-            .filter(|quad| {
-                quad.bounds.contains(&side)
-                    && quad.content_mask.bounds.contains(&side)
-                    && !quad.background.is_transparent()
-            })
-            .max_by_key(|quad| quad.order)
-            .expect("painted canvas behind tall image");
-        assert_eq!(surround.background.as_solid(), Some(background));
+        assert!((portrait.bounds.size.height.0 - portrait.bounds.size.width.0 / 0.3).abs() <= 2.);
         let ordinary = sprites
             .iter()
             .find(|s| {
-                (s.tile.bounds.size.width.0, s.tile.bounds.size.height.0) == (320, 480)
-                    && s.tile.bounds.origin.x.0 == 0
-                    && s.tile.bounds.origin.y.0 == 0
+                let tile = s.tile.bounds;
+                (tile.size.width.0 - 320).abs() <= 2
+                    && (tile.size.height.0 - 480).abs() <= 2
+                    && tile.origin.x.0 <= 1
+                    && tile.origin.y.0 <= 1
             })
-            .expect("ordinary portrait submits the full rendition");
+            .expect("ordinary portrait fills its tile within snapping tolerance");
         assert_eq!(
             ordinary.bounds.intersect(&ordinary.content_mask.bounds),
             ordinary.bounds
@@ -220,7 +193,7 @@ fn render_fixture(cx: &mut HeadlessAppContext, painted: &SubmittedImages) {
     }
 
     // The inspector must show both ends of each original, not the cropped tile.
-    for (pid, full_size) in [("stage-scroll", (80, 1280)), ("stage-panorama", (1280, 80))] {
+    for (pid, full_size) in [("stage-scroll", (80, 1100)), ("stage-panorama", (1280, 80))] {
         cx.update_window(window.into(), |_, win, app| {
             let pane = studio.read(app).photos.clone().unwrap();
             pane.update(app, |pane, cx| {
@@ -234,10 +207,14 @@ fn render_fixture(cx: &mut HeadlessAppContext, painted: &SubmittedImages) {
             .iter()
             .find(|s| (s.tile.bounds.size.width.0, s.tile.bounds.size.height.0) == full_size)
             .expect("the loupe submits the entire full-size preview");
-        assert_eq!(
-            photo.bounds.intersect(&photo.content_mask.bounds),
-            photo.bounds
-        );
+        let visible = photo.bounds.intersect(&photo.content_mask.bounds);
+        if pid == "stage-scroll" {
+            assert_eq!(photo.bounds.origin, visible.origin);
+            assert_eq!(photo.bounds.size.width, visible.size.width);
+            assert!(photo.bounds.size.height > visible.size.height);
+        } else {
+            assert_eq!(visible, photo.bounds);
+        }
         let aspect = full_size.0 as f32 / full_size.1 as f32;
         assert!(
             (photo.bounds.size.width.0 - photo.bounds.size.height.0 * aspect).abs() <= 1. + aspect
@@ -260,7 +237,7 @@ fn settle(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle) {
 }
 
 #[test]
-fn photos_paints_full_portraits_centered_panoramas_and_full_loupe_previews() {
+fn photos_paints_cdn_portraits_centered_panoramas_and_scrollable_loupe_previews() {
     let painted = SubmittedImages::default();
     let mut cx = HeadlessAppContext::with_platform(
         Arc::new(gpui::NoopTextSystem),

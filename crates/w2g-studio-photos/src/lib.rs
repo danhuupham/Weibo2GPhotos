@@ -253,6 +253,9 @@ pub struct PhotosPane {
     marquee: marquee::Marquee,
     cleanup_dialog: Option<gpui_component::dialog::DialogId>,
     layout: masonry::Masonry,
+    // The last rendered wall's keyed Inspect and Select handles, in layout order.
+    tile_focus: Vec<[FocusHandle; 2]>,
+    pending_arrow: Option<(FocusHandle, masonry::Direction)>,
     viewport_anchor: Option<feed::ViewportAnchor>,
     extending: Option<i64>,
     // Prevent a stationary viewport from reversing its last automatic window shift.

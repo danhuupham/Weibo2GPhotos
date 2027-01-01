@@ -1,5 +1,6 @@
 //! Incremental, bounded reads for the scrolling Photos gallery.
 
+use crate::masonry::Direction;
 use crate::{Filters, PhotoKey, PhotosPane, photo_key};
 use gpui::{AppContext as _, Context, Pixels, Window, point, px};
 use std::collections::HashSet;
@@ -96,7 +97,8 @@ const MAX_BATCHES: usize = 4;
 
 #[derive(Clone, Copy)]
 pub(super) enum FeedFailure {
-    Read,
+    // Retry owns the read direction, not the original tile's keyboard focus.
+    Read(Option<Direction>),
     Changed,
     Refresh,
 }
@@ -238,6 +240,7 @@ impl PhotosPane {
     }
 
     pub(super) fn scroll_intent(&mut self, delta_y: Pixels, cx: &mut Context<'_, Self>) {
+        self.pending_arrow = None;
         if self.marquee.cancel() {
             cx.notify();
         }
@@ -270,7 +273,13 @@ impl PhotosPane {
         page.page + index as i64 / page.per_page.max(1)
     }
 
-    pub(super) fn needed_batch(&self, cx: &Context<'_, Self>) -> Option<i64> {
+    /// The adjacent batch and the nearest scroll position that allows safe eviction.
+    fn needed_batch(
+        &self,
+        retry: Option<Direction>,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> Option<(i64, Pixels)> {
         let page = self.page.as_ref()?;
         if !self.workspace_active
             || self.busy
@@ -284,20 +293,40 @@ impl PhotosPane {
         {
             return None;
         }
-        neighbour_batch(
-            Edges::for_page(page, &self.layout),
-            self.layout.height,
-            self.gallery_scroll.bounds().size.height,
-            -self.gallery_scroll.offset().y,
-            self.edge_lock,
-        )
+        let edges = Edges::for_page(page, &self.layout);
+        let view = self.gallery_scroll.bounds().size.height;
+        let start = -self.gallery_scroll.offset().y;
+        let direction = match &self.pending_arrow {
+            Some((origin, _)) if !origin.is_focused(window) => return None,
+            Some((_, direction)) => Some(*direction),
+            None => retry,
+        };
+        if let Some(direction) = direction {
+            // A short column can end while part of the opposite batch is still visible.
+            return Some(match direction {
+                Direction::Up => (
+                    edges.before?,
+                    edges.prepend_limit.map_or(start, |y| start.min(y - view)),
+                ),
+                Direction::Down => (
+                    edges.after?,
+                    edges.append_limit.map_or(start, |y| start.max(y)),
+                ),
+                _ => return None,
+            });
+        }
+        neighbour_batch(edges, self.layout.height, view, start, self.edge_lock)
+            .map(|next| (next, start))
     }
 
     pub(super) fn retry_feed(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         match self.extension_failure.take() {
-            Some(FeedFailure::Read) => {
-                // A transient read error must not jump to the start of the four-batch window.
-                self.extend_gallery(window, cx);
+            Some(FeedFailure::Read(direction)) => {
+                self.extend_gallery(direction, window, cx);
+                if self.extending.is_none() && direction.is_some() {
+                    // Keep an explicit retry available if the pane cannot load yet.
+                    self.extension_failure = Some(FeedFailure::Read(direction));
+                }
                 cx.notify();
             }
             Some(FeedFailure::Changed | FeedFailure::Refresh) => {
@@ -312,12 +341,23 @@ impl PhotosPane {
         }
     }
 
-    pub(super) fn extend_gallery(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(next) = self.needed_batch(cx) else {
+    pub(super) fn extend_gallery(
+        &mut self,
+        retry: Option<Direction>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some((next, top)) = self.needed_batch(retry, window, cx) else {
             return;
         };
         if w2g_studio_core::input::modal_open(window, cx) {
             return;
+        }
+        // The safe boundary can lie beyond the loaded wall. Reveal what fits now,
+        // then finish the scroll atomically with the incoming layout.
+        let reveal = top.clamp(px(0.), self.gallery_scroll.max_offset().y);
+        if reveal != -self.gallery_scroll.offset().y {
+            self.gallery_scroll.set_offset(point(px(0.), -reveal));
         }
         let query = self.query_id;
         let mut filters = self.filters.clone();
@@ -345,10 +385,13 @@ impl PhotosPane {
                 this.extending = None;
                 if this.workspace_generation == generation
                     && !w2g_studio_core::input::modal_open(window, cx)
-                    && this.needed_batch(cx) == Some(next)
+                    && let Some((needed, top)) = this.needed_batch(retry, window, cx)
+                    && needed == next
+                    && top.clamp(px(0.), this.gallery_scroll.max_offset().y)
+                        == -this.gallery_scroll.offset().y
                 {
                     if let Some(page) = result {
-                        if page.page == next && this.join_batch(page) {
+                        if page.page == next && this.join_batch(page, top) {
                             this.previews.next_row.clear();
                             this.prefetched_query = None;
                             this.prepare_thumbnails(cx);
@@ -356,7 +399,8 @@ impl PhotosPane {
                             this.extension_failure = Some(FeedFailure::Changed);
                         }
                     } else {
-                        this.extension_failure = Some(FeedFailure::Read);
+                        let direction = this.pending_arrow.take().map(|(_, dir)| dir).or(retry);
+                        this.extension_failure = Some(FeedFailure::Read(direction));
                     }
                 }
                 cx.notify();
@@ -366,7 +410,7 @@ impl PhotosPane {
         cx.notify();
     }
 
-    fn join_batch(&mut self, batch: PhotosPage) -> bool {
+    fn join_batch(&mut self, batch: PhotosPage, top: Pixels) -> bool {
         let Some(page) = &mut self.page else {
             return false;
         };
@@ -413,7 +457,15 @@ impl PhotosPane {
             page.items.extend(batch.items);
         }
         self.filters.page = page.page;
-        let y = self.gallery_scroll.offset().y + origin;
+        let y = origin - top;
+        if !before && evict > 0 {
+            // A partial last batch may be too short to hold the safe offset.
+            // Reserve only the missing tail until the next reflow or batch change.
+            self.layout.height = self
+                .layout
+                .height
+                .max(self.gallery_scroll.bounds().size.height - y);
+        }
         self.gallery_scroll.set_offset(point(px(0.), y));
         let reverse = if before {
             last_page(page) + 1

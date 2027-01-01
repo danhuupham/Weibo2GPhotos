@@ -111,6 +111,216 @@ fn feed_scrolls_both_ways_with_bounded_batches_and_an_evicted_range_anchor(
 }
 
 #[gpui::test]
+fn gallery_arrows_reveal_the_same_column_through_eviction_and_prepend(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    seed_cleanup_pages(&home.path().join("state.sqlite3"), 95).unwrap();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_resize(size(px(960.), px(560.)));
+    draw(cx);
+    let (release, gate) = async_channel::bounded(1);
+    let (columns, batch, loaded) = pane.update_in(cx, |pane, window, cx| {
+        let first = pane.page_items()[0].clone();
+        pane.selection.toggle(&first);
+        pane.focus.focus(window, cx);
+        pane.page_gate = Some(gate);
+        cx.notify();
+        (
+            pane.visible_columns,
+            pane.filters.per_page as usize,
+            pane.page_items().len(),
+        )
+    });
+    let check = |cx: &mut gpui::VisualTestContext, rank: usize| {
+        draw(cx);
+        cx.update(|window, app| {
+            let pane = pane.read(app);
+            let i = pane
+                .tile_focus
+                .iter()
+                .position(|pair| pair[0].is_focused(window))
+                .expect("focused Inspect tile");
+            let page = pane.page.as_ref().unwrap();
+            assert_eq!((page.page as usize - 1) * batch + i, rank);
+            assert_eq!(pane.selection.selected.len(), 1);
+            let tile = pane.layout.tiles[i];
+            let top = -pane.gallery_scroll.offset().y;
+            assert!(tile.top() >= top - px(1.));
+            assert!(tile.bottom() <= top + pane.gallery_scroll.bounds().size.height + px(1.));
+            page.page
+        })
+    };
+    cx.simulate_keystrokes("down");
+    check(cx, 0);
+    // A short initial batch can already have triggered an automatic read.
+    for rank in (columns..loaded).step_by(columns) {
+        cx.simulate_keystrokes("down");
+        check(cx, rank);
+    }
+    cx.simulate_keystrokes("down");
+    check(cx, loaded - columns);
+    assert!(pane.read_with(cx, |pane, _| pane.pending_arrow.is_some()));
+    release.try_send(()).unwrap();
+    check(cx, loaded);
+    let mut rank = loaded;
+    while rank < 4 * batch {
+        rank += columns;
+        cx.simulate_keystrokes("down");
+        check(cx, rank);
+    }
+    assert!(pane.read_with(cx, |pane, _| pane.filters.page > 1));
+    while rank > 0 {
+        rank -= columns;
+        cx.simulate_keystrokes("up");
+        check(cx, rank);
+    }
+    cx.simulate_keystrokes("up left");
+    assert_eq!(check(cx, 0), 1);
+}
+
+#[gpui::test]
+fn down_in_a_short_column_reveals_the_eviction_boundary_before_loading(cx: &mut TestAppContext) {
+    check_short_column(cx, &[4, 14, 28], 14, 40, 0);
+}
+
+#[gpui::test]
+fn retry_reissues_a_failed_arrow_read_away_from_the_preload_edge(cx: &mut TestAppContext) {
+    check_short_column(cx, &[4, 14, 28], 14, 40, 2);
+}
+
+#[gpui::test]
+fn down_at_the_scroll_limit_can_reveal_the_next_batch(cx: &mut TestAppContext) {
+    check_short_column(cx, &[4], 28, 40, 0);
+}
+
+#[gpui::test]
+fn down_into_one_final_photo_keeps_the_evicted_batch_out_of_view(cx: &mut TestAppContext) {
+    check_short_column(cx, &[4], 28, 33, 0);
+}
+
+#[gpui::test]
+fn retry_into_one_final_photo_keeps_the_evicted_batch_out_of_view(cx: &mut TestAppContext) {
+    check_short_column(cx, &[4], 28, 33, 1);
+}
+
+fn check_short_column(
+    cx: &mut TestAppContext,
+    portraits: &[usize],
+    index: usize,
+    total: i64,
+    retries: usize,
+) {
+    let home = tempfile::tempdir().unwrap();
+    seed_cleanup_pages(&home.path().join("state.sqlite3"), total - 1).unwrap();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(gpui_component::init);
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_resize(size(px(960.), px(560.)));
+    draw(cx);
+    // The focused column ends while rank 4 from the oldest batch is still visible.
+    let origin = pane.update(cx, |pane, cx| {
+        assert_eq!((pane.visible_columns, pane.filters.per_page), (4, 8));
+        let mut page = crate::feed::read_window(&pane.data, &pane.filters, Some((1, 4))).unwrap();
+        for (i, item) in page.items.iter_mut().enumerate() {
+            item.width = Some(6);
+            item.height = Some(if portraits.contains(&i) { 20 } else { 3 });
+        }
+        let key = photo_key(&page.items[index]);
+        pane.selection.toggle(&page.items[index]);
+        pane.page = Some(page);
+        pane.layout = Default::default();
+        cx.notify();
+        key
+    });
+    draw(cx);
+    let (mut release, gate) = async_channel::bounded(1);
+    let (limit, safe_top) = pane.update_in(cx, |pane, window, cx| {
+        let tiles = &pane.layout.tiles;
+        assert_eq!(tiles.len(), 32);
+        let max = pane.gallery_scroll.max_offset().y;
+        let boundary = tiles[4].bottom();
+        assert_eq!(boundary > max, portraits.len() == 1);
+        let start = tiles[index].top().min(max);
+        assert!(start < boundary && boundary < tiles[index].bottom());
+        pane.gallery_scroll.set_offset(gpui::point(px(0.), -start));
+        pane.tile_focus[index][0].focus(window, cx);
+        pane.page_gate = Some(gate);
+        cx.notify();
+        let shift = tiles[8..].iter().map(gpui::Bounds::top).min().unwrap();
+        (boundary.min(max), boundary - shift)
+    });
+    draw(cx);
+    cx.simulate_keystrokes("down");
+    draw(cx);
+    cx.update(|window, app| {
+        let pane = pane.read(app);
+        assert_eq!(pane.extending, Some(5));
+        assert_eq!(-pane.gallery_scroll.offset().y, limit);
+        assert!(pane.tile_focus[index][0].is_focused(window));
+        assert!(pane.selection.selected.contains_key(&origin));
+    });
+    for _ in 0..retries {
+        drop(release);
+        draw(cx);
+        let button = cx
+            .debug_bounds("photos-retry-feed")
+            .expect("retry an explicit batch");
+        let gate;
+        (release, gate) = async_channel::bounded(1);
+        pane.update_in(cx, |pane, window, cx| {
+            if portraits.len() > 1 {
+                assert!(
+                    pane.gallery_scroll.max_offset().y - limit
+                        > pane.gallery_scroll.bounds().size.height * 0.75
+                );
+            }
+            pane.focus.focus(window, cx);
+            pane.page_gate = Some(gate);
+        });
+        cx.simulate_click(button.center(), Modifiers::none());
+        draw(cx);
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(
+                pane.extending,
+                Some(5),
+                "Retry must dispatch the failed batch"
+            );
+            assert_eq!(pane.filters.page, 1);
+            assert_eq!(-pane.gallery_scroll.offset().y, limit);
+        });
+    }
+    release.try_send(()).unwrap();
+    draw(cx);
+    cx.update(|window, app| {
+        let pane = pane.read(app);
+        assert_eq!(pane.filters.page, 2);
+        assert!(pane.extension_failure.is_none());
+        // Retry loads the missing batch without replaying a stale focus move.
+        assert_eq!(pane.tile_focus[24][0].is_focused(window), retries == 0);
+        let top = -pane.gallery_scroll.offset().y;
+        assert!(
+            top >= safe_top,
+            "viewport {top} precedes safe boundary {safe_top}"
+        );
+        if total == 33 {
+            assert_eq!(pane.gallery_scroll.max_offset().y, safe_top);
+        }
+        let target = pane.layout.tiles[24];
+        let bottom = top + pane.gallery_scroll.bounds().size.height;
+        assert!(target.top() >= top && target.top() < bottom);
+        if retries == 0 {
+            assert!(target.bottom() <= bottom);
+        }
+        assert!(pane.selection.selected.contains_key(&origin));
+        assert_eq!(pane.selection.selected.len(), 1);
+    });
+}
+
+#[gpui::test]
 fn failed_feed_read_keeps_results_retryable_and_old_completions_cannot_restore_a_filter(
     cx: &mut TestAppContext,
 ) {

@@ -47,6 +47,17 @@ fn loupe_keyboard_reveals_clipped_copy_buttons_without_scrolling_visible_rows(
     cx.simulate_keystrokes("tab");
     assert_focus_after_reveal_frame(cx, &technical);
     activate_focused_control(cx).unwrap();
+    // Expansion now reveals the diagnostics. Scroll back to the post before
+    // tabbing, so the first copy control really is outside the viewport.
+    cx.simulate_event(gpui::ScrollEvent {
+        position: panel.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), scroll.max_offset().y)),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    cx.run_until_parked();
+    assert_eq!(scroll.offset(), initial_offset);
     let first = cx
         .debug_bounds(LOUPE_COPY_SELECTORS[0])
         .expect("expanded PID copy row");

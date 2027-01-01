@@ -252,15 +252,33 @@ impl PhotosPane {
     }
 
     fn loupe_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if event.keystroke.modifiers == gpui::Modifiers::none() {
-            let delta = match event.keystroke.key.as_str() {
-                "left" => -1,
-                "right" => 1,
-                _ => return,
-            };
-            self.step_loupe(delta, window, cx);
-            cx.stop_propagation();
+        if event.keystroke.modifiers != gpui::Modifiers::none() || !self.loupe_is_active(window, cx)
+        {
+            return;
         }
+        let scroll = &self.loupe.media_scroll;
+        match event.keystroke.key.as_str() {
+            "left" => self.step_loupe(-1, window, cx),
+            "right" => self.step_loupe(1, window, cx),
+            key if scroll.max_offset().y > px(0.) => {
+                let y = scroll.offset().y;
+                let page = scroll.bounds().size.height;
+                let bottom = -scroll.max_offset().y;
+                let next = match key {
+                    "up" => y + window.rem_size() * 3.,
+                    "down" => y - window.rem_size() * 3.,
+                    "pageup" => y + page,
+                    "pagedown" => y - page,
+                    "home" => px(0.),
+                    "end" => bottom,
+                    _ => return,
+                };
+                scroll.set_offset(point(px(0.), next.clamp(bottom, px(0.))));
+                cx.notify();
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
     }
 
     fn loupe_body(
@@ -309,6 +327,10 @@ impl PhotosPane {
             _ if photo.gif_preview.is_some() => (None, None),
             (None, _) if photo.error.is_none() => (Some(tr("Loading photo details…")), None),
             (Some(_), None) => (Some(tr("Loading preview…")), None),
+            (Some(_), Some(Err(_))) if thumbnail.is_some() => (
+                None,
+                Some(tr("Full preview unavailable. Showing thumbnail.")),
+            ),
             (Some(_), Some(Err(_))) => (None, Some(tr("Full preview unavailable from Sina CDN"))),
             _ => (None, None),
         };
@@ -593,15 +615,16 @@ impl PhotosPane {
                                 if this.loupe.action_revision == revision
                                     && this.loupe_is_active(window, cx)
                                 {
-                                    this.loupe.technical_expanded = !this.loupe.technical_expanded;
-                                    cx.notify();
+                                    this.toggle_technical_details(cx);
                                 }
                             }))
                     }),
             )
             .when(loupe.technical_expanded, |panel| {
                 panel
-                    .child(ledger_metadata(detail, true, cx))
+                    // DescriptionList clips its own overflow. Give all rows their intrinsic
+                    // height so that only the inspector scrolls, above the copy buttons.
+                    .child(div().flex_none().child(ledger_metadata(detail, true, cx)))
                     .children(ledger_copy_rows(
                         detail,
                         active.then_some(&self.loupe_details_scroll.copies),
@@ -628,7 +651,12 @@ fn loupe_media_well(
             .and_then(|result| result.as_ref().ok())
     });
     let version = photo.version;
-    let opacity = if photo.fade_preview && preview.is_some() {
+    // Never stretch a top-cropped grid thumbnail under the full strip during a fade.
+    let long_preview = preview.is_some_and(|image| {
+        let size = image.size(0);
+        size.height.0 > 2 * size.width.0
+    });
+    let opacity = if photo.fade_preview && preview.is_some() && !long_preview {
         motion::thumb_fade_opacity(gpui::ElementId::from(("loupe-hi-res", version)), window, cx)
     } else {
         1.
@@ -637,10 +665,41 @@ fn loupe_media_well(
         let underlay = thumbnail.filter(|_| opacity < 1.).cloned();
         let image = Arc::clone(image);
         let source = image.size(0);
+        let scroll = photo.media_scroll.clone();
         let frame = gpui::container_query(move |well, window, cx| {
             let pixel = px(1. / window.scale_factor());
             if well.width < pixel || well.height < pixel {
                 return div().size_full();
+            }
+            let step_opacity = (0.25 + 0.75 * step.opacity).min(1.);
+            if long_preview {
+                let height = window
+                    .pixel_snap(well.width * (source.height.0 as f32 / source.width.0 as f32));
+                if height > well.height {
+                    return div()
+                        .relative()
+                        .size_full()
+                        .opacity(step_opacity)
+                        .child(
+                            div()
+                                .id(("photos-loupe-scroll", version))
+                                .role(Role::Region)
+                                .aria_label(tr("Photo preview"))
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&scroll)
+                                .child(
+                                    img(image)
+                                        .id(("photos-loupe-media", version))
+                                        .w(well.width)
+                                        .h(height)
+                                        .aspect_ratio(well.width / height)
+                                        .object_fit(ObjectFit::Fill)
+                                        .debug_selector(|| LOUPE_IMAGE_SELECTOR.to_owned()),
+                                ),
+                        )
+                        .vertical_scrollbar(&scroll);
+                }
             }
             // Keep the first displayed ratio in either load order, but only for
             // differences within a single pixel of the smaller raster.
@@ -670,7 +729,7 @@ fn loupe_media_well(
                 .flex()
                 .items_center()
                 .justify_center()
-                .opacity((0.25 + 0.75 * step.opacity).min(1.))
+                .opacity(step_opacity)
                 .child(
                     div()
                         .relative()
@@ -860,6 +919,11 @@ fn ledger_metadata(detail: &PhotoDetail, technical: bool, cx: &App) -> Descripti
                     )
                     .value(
                         div()
+                            .when(technical, |el| {
+                                el.debug_selector(move || {
+                                    format!("photos-loupe-technical-value-{index}")
+                                })
+                            })
                             .py_0p5()
                             .text_sm()
                             .when(value == none, |el| {
@@ -1049,7 +1113,13 @@ fn loupe_media_well_respects_zero_and_one_device_pixel_viewports(cx: &mut gpui::
                     };
                     let [left, top, right, bottom] = edges(well);
                     let [il, it, ir, ib] = edges(image);
-                    assert!(left <= il && top <= it && right >= ir && bottom >= ib);
+                    assert!(left <= il && top <= it && right >= ir);
+                    if height > 2 * width {
+                        assert_eq!(it, top);
+                        assert!(ib >= bottom);
+                    } else {
+                        assert!(ib <= bottom);
+                    }
                     assert!(ir > il && ib > it);
                 }
             }

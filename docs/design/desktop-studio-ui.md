@@ -302,11 +302,14 @@ reported `run_id`. Until the worker has a run ID, older unfinished rows stay
 #### Photos
 
 See [the Studio photo wall](studio-photo-wall.md) for browsing, keyboard
-controls, selection and the viewer. The wall scrolls continuously. Note search
-reads a batch at a time; refreshing the same query keeps settled results
-visible while the new read completes. The viewer shows the full frame and
-offers **Copy PID**, **Copy Post ID** and **Copy Media key**. Left and Right
-step through the filtered results. Escape returns focus to the original tile,
+controls, selection and the viewer. The wall scrolls continuously. Arrow keys
+move focus between neighboring tiles and reveal them without selecting them.
+Enter opens the focused photo. Note search reads a batch at a time; refreshing
+the same query keeps settled results visible while the new read completes.
+The viewer fits ordinary photos and lets long ones scroll vertically at the
+available width, separately from the details rail. It offers **Copy PID**,
+**Copy Post ID** and **Copy Media key**. Left and Right step through the
+filtered results. Escape returns focus to the original tile,
 or to Photos if it is no longer loaded. **Set as cover** requests an update to
 the saved Google Photos destination; choosing a candidate in **Albums → Cover**
 only saves the choice.
@@ -658,9 +661,14 @@ exists, the current photo and coherent gallery stay open; navigation can
 retry without discarding the previous preview. A failed gallery refresh also
 retains its displayed batch and exposes Retry while the viewer stays open;
 subsequent navigation resolves offsets from the actual displayed batch size.
-A speculative preview that
-becomes the selected photo delivers its exact failure rather than silently
-retrying it. Navigating replaces queued work; the details reader permits one
+The gallery and speculative requests have a 2 MiB download limit. Only the
+selected still may use 8 MiB. Within a query, Loupe remembers up to eight
+oversized prefetches by account, photo ID and extension. Rebuilding the
+neighbor queue skips these photos until selected, without evicting decoded
+previews. Other failures during promotion, including throttling, are
+reported without a retry. Long stills can retain up to 8192 pixels in height
+within the same 1280²-pixel per-preview budget.
+Navigating replaces queued work; the details reader permits one
 blocking lookup and one latest pending request. A retained gallery refresh
 re-reads the open photo's local record and eligible cover slot without
 replacing its image. Displayed detail errors remain semantic for localization;
@@ -669,8 +677,9 @@ picks. Only one local cover selection and job handoff can be pending, even
 when the user changes photos. Closing the viewer stops further preview
 requests. Failed previews are not cached. The details rail shows the stored
 archive filename (not a verified remote filename), dimensions, readable file
-size and times above the Weibo post. Technical details start collapsed;
-expanding reveals the recorded diagnostics, exact byte count and copy actions.
+size and times above the Weibo post. Expanding **Technical details** scrolls
+the rail to the disclosure. The diagnostics and exact byte count keep their
+full height above the copy actions, even after a long post.
 The wider rail on a large window does not crop the preview image. The
 [shared loader](../../crates/w2g-studio-core/src/thumbnails.rs)
 uses the [Sina CDN sizes](../reference/sina-cdn.md#where-the-sizes-are-set).

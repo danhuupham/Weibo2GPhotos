@@ -4,6 +4,7 @@ mod pickers;
 mod selection;
 
 use super::{GalleryFullscreenRequest, PhotosPane, STATUSES};
+use crate::masonry::Direction;
 pub(super) use gallery::gallery_metrics_for;
 use gallery::{PHOTO_BOTTOM_INSET, PHOTO_GUTTER_REM, gallery_width};
 use gpui::prelude::*;
@@ -238,16 +239,16 @@ impl PhotosPane {
                     self.focus.focus(window, cx);
                     cx.notify();
                 }
-                "left" | "right" if outside_input && (plain || ctrl) => {
-                    let delta = if key == "left" { -1 } else { 1 };
-                    self.focus.focus(window, cx);
-                    let page = self.viewport_page().saturating_add(delta);
-                    if self
-                        .page
-                        .as_ref()
-                        .is_some_and(|data| (1..=data.pages).contains(&page))
-                    {
-                        self.set_page(page, window, cx);
+                "left" | "right" | "up" | "down" if plain => {
+                    let direction = match key {
+                        "left" => Direction::Left,
+                        "right" => Direction::Right,
+                        "up" => Direction::Up,
+                        _ => Direction::Down,
+                    };
+                    self.pending_arrow = None;
+                    if !self.move_gallery_focus(direction, window, cx) {
+                        return;
                     }
                 }
                 _ => return,

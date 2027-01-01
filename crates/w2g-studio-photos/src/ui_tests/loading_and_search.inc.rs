@@ -5,13 +5,36 @@ struct SyntheticThumbs {
     previews: std::sync::Mutex<Vec<String>>,
     png: Vec<u8>,
     fail_previews: std::sync::Mutex<HashSet<String>>,
+    oversized: std::sync::Mutex<Option<String>>,
 }
 
 impl w2g_desktop::dashboard_cache::CdnFetcher for SyntheticThumbs {
+    fn fetch_selected_preview(
+        &self,
+        url: &str,
+    ) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
+        self.fetch(url, true)
+    }
+
     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
+        self.fetch(url, false)
+    }
+}
+
+impl SyntheticThumbs {
+    fn fetch(
+        &self,
+        url: &str,
+        selected: bool,
+    ) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
         self.requests.fetch_add(1, Ordering::SeqCst);
         if let Some((_, filename)) = url.split_once("/mw1024/") {
             self.previews.lock().unwrap().push(filename.to_owned());
+            if !selected && self.oversized.lock().unwrap().as_deref() == Some(filename) {
+                return Err(w2g_core::net::sina_cdn::CdnError::Oversized(
+                    "fixture".into(),
+                ));
+            }
             if self.fail_previews.lock().unwrap().contains(filename) {
                 return Err(w2g_core::net::sina_cdn::CdnError::Http(429));
             }
@@ -39,6 +62,7 @@ fn synthetic_thumbnails(home: &tempfile::TempDir) -> (DesktopRuntime, Arc<Synthe
         previews: Default::default(),
         png: png.into_inner(),
         fail_previews: Default::default(),
+        oversized: Default::default(),
     });
     runtime.fixture_cdn = Some(Arc::<SyntheticThumbs>::clone(&cdn));
     (runtime, cdn)
@@ -57,8 +81,10 @@ fn loupe_preloads_nearby_images_across_pages_and_evicts_old_previews(cx: &mut Te
     cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
     cx.run_until_parked();
     assert_eq!(pane.read_with(cx, |pane, _| pane.previews.cached_len()), 0);
-    // Both gallery and Loupe now fetch mw1024. Count Loupe reads after the wall settles.
-    cdn.previews.lock().unwrap().clear();
+    assert!(
+        cdn.previews.lock().unwrap().is_empty(),
+        "the wall does not load mw1024"
+    );
     let expected = pane.update_in(cx, |pane, window, cx| {
         let items = pane.page_items();
         let last = items.len() - 1;
@@ -159,6 +185,50 @@ fn loupe_shows_the_completed_preview_when_a_page_turn_fails(cx: &mut TestAppCont
         assert!(!pane.loading && pane.loupe.pending_offset.is_none());
         assert_ne!(pane.loupe.target.as_ref(), Some(&current));
     });
+}
+
+#[gpui::test]
+fn oversized_prefetch_waits_for_selection_before_using_the_larger_budget(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    seed_cleanup_pages(&home.path().join("state.sqlite3"), 8).unwrap();
+    let (runtime, cdn) = synthetic_thumbnails(&home);
+    cx.update(gpui_component::init);
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.run_until_parked();
+    let next = pane.update_in(cx, |pane, window, cx| {
+        let first = photo_key(&pane.page_items()[0]);
+        let next = photo_key(&pane.page_items()[1]);
+        *cdn.oversized.lock().unwrap() = Some(format!("{}.jpg", next.1));
+        pane.open_photo(first.0, first.1, window, cx);
+        next
+    });
+    cx.run_until_parked();
+    let filename = format!("{}.jpg", next.1);
+    let requests = || {
+        cdn.previews
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| **p == filename)
+            .count()
+    };
+    assert_eq!(requests(), 1);
+    // A → C → A rebuilds the nearby queue twice without selecting B.
+    for index in [2, 0] {
+        pane.update_in(cx, |pane, window, cx| {
+            let (uid, pid) = photo_key(&pane.page_items()[index]);
+            pane.open_photo(uid, pid, window, cx);
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(requests(), 1, "do not retry a deferred neighbor");
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.loupe.target.as_ref(), Some(&next));
+        assert!(matches!(pane.loupe.preview, Some(Ok(_))));
+    });
+    assert_eq!(requests(), 2);
 }
 
 #[gpui::test]

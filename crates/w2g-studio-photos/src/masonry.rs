@@ -14,19 +14,56 @@ pub(super) struct Masonry {
     gap: Pixels,
 }
 
-pub(super) const MAX_TILE_ASPECT: f32 = 2.;
+// Match the observed orj360 portrait crop; keep panoramas at most twice as wide as tall.
+const MIN_TILE_ASPECT: f32 = 360. / 1200.;
+const MAX_TILE_ASPECT: f32 = 2.;
 
 fn aspect(width: Option<i64>, height: Option<i64>) -> f32 {
     match (width, height) {
         // Extremely thin strips still need room for a reachable selection control.
         (Some(w), Some(h)) if w > 0 && h > 0 => {
-            (w as f32 / h as f32).clamp(1. / MAX_TILE_ASPECT, MAX_TILE_ASPECT)
+            (w as f32 / h as f32).clamp(MIN_TILE_ASPECT, MAX_TILE_ASPECT)
         }
         _ => 1.,
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
 impl Masonry {
+    pub(super) fn neighbour(&self, index: usize, direction: Direction) -> Option<usize> {
+        let current = self.tiles.get(index)?.center();
+        self.tiles
+            .iter()
+            .enumerate()
+            .filter_map(|(i, tile)| {
+                let center = tile.center();
+                let dx = center.x - current.x;
+                let dy = center.y - current.y;
+                // Vertical moves stay in-column. At either side, prefer a tile
+                // intersecting the horizontal ray through the current center.
+                match direction {
+                    Direction::Up if dx == px(0.) && dy < px(0.) => {}
+                    Direction::Down if dx == px(0.) && dy > px(0.) => {}
+                    Direction::Left if dx < px(0.) => {}
+                    Direction::Right if dx > px(0.) => {}
+                    _ => return None,
+                }
+                let gap = (tile.top() - current.y)
+                    .max(current.y - tile.bottom())
+                    .max(px(0.));
+                Some((dx.abs(), gap, dy.abs(), i))
+            })
+            .min()
+            .map(|(_, _, _, i)| i)
+    }
+
     pub(super) fn geometry_changed(&self, columns: usize, width: Pixels, gap: Pixels) -> bool {
         (self.columns, self.width, self.gap) != (columns, width, gap)
     }
@@ -145,10 +182,34 @@ mod tests {
             (Some(0), None, 1.),
             (Some(1), Some(-1), 1.),
             (Some(100), Some(1), 2.),
-            (Some(1), Some(100), 0.5),
+            (Some(1), Some(100), 0.3),
+            (Some(1024), Some(14080), 0.3),
+            (Some(2), Some(5), 0.4),
             (Some(3), Some(4), 0.75),
         ] {
             assert_eq!(aspect(w, h), expected);
+        }
+    }
+
+    #[test]
+    fn arrows_follow_staggered_columns_without_wrapping() {
+        use Direction::{Down, Left, Right, Up};
+        let mut layout = Masonry {
+            columns: 3,
+            width: px(120.),
+            gap: px(4.),
+            ..Masonry::default()
+        };
+        // The middle column has three short tiles beside the two tall ones.
+        layout.extend_ratios([0.3, 1., 0.3, 1., 1.].into_iter(), false, 0);
+        assert_eq!(layout.neighbour(0, Right), Some(3));
+        assert_eq!(layout.neighbour(2, Left), Some(3));
+        assert_eq!(layout.neighbour(3, Left), Some(0));
+        assert_eq!(layout.neighbour(3, Right), Some(2));
+        assert_eq!(layout.neighbour(3, Up), Some(1));
+        assert_eq!(layout.neighbour(3, Down), Some(4));
+        for (index, direction) in [(0, Left), (2, Right), (1, Up), (4, Down)] {
+            assert_eq!(layout.neighbour(index, direction), None);
         }
     }
 
@@ -160,7 +221,7 @@ mod tests {
             gap: px(4.),
             ..Masonry::default()
         };
-        let batch = [2., 0.5, 0.75, 1.5, 1., 2.];
+        let batch = [2., 0.3, 0.75, 1.5, 1., 2.];
         let initial = layout.extend_ratios(batch.repeat(4).into_iter(), false, 0);
         assert_eq!(initial, px(0.));
         for before in [false, false, true, true] {
@@ -186,7 +247,7 @@ mod tests {
             );
             for (i, tile) in layout.tiles.iter().enumerate() {
                 assert_eq!(tile.size.width, px(180.));
-                assert!((px(90.)..=px(360.)).contains(&tile.size.height));
+                assert!((px(90.)..=px(600.)).contains(&tile.size.height));
                 assert!(layout.tiles[..i].iter().all(|other| {
                     tile.left() != other.left()
                         || tile.bottom() + px(4.) <= other.top()
