@@ -33,9 +33,9 @@ accept() {
 
 accept_main() {
   jq -e '
-    keys == ["scope", "snapshot"] and .scope.result == "success"
-    and ((.scope.outputs.full == "true" and .snapshot.result == "success")
-         or (.scope.outputs.full == "false" and .snapshot.result == "skipped"))
+    keys == ["docs-ci", "scope", "snapshot"] and .scope.result == "success"
+    and ((.scope.outputs.full == "true" and .snapshot.result == "success" and .["docs-ci"].result == "skipped")
+         or (.scope.outputs.full == "false" and .snapshot.result == "skipped" and .["docs-ci"].result == "success"))
   ' <<< "$RESULTS" >/dev/null
 }
 

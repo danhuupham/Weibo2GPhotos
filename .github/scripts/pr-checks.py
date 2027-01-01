@@ -96,8 +96,7 @@ def classify(paths, native_sources, gpu_sources=()):
 
 def select(event, base, head):
     # CI called from a snapshot retains the caller's push/tag or manual event.
-    # Standalone main CI remains portable; the separate main snapshot scope
-    # and tagged release own the heavier matrix.
+    # Those callers own the native matrix; docs-only main calls just the fast checks.
     if event in {"push", "workflow_dispatch", "workflow_call"}:
         return dict.fromkeys(PLAN, False)
     if event != "pull_request":

@@ -272,6 +272,26 @@ class ManifestFinalization(unittest.TestCase):
 
 
 class WindowsImports(unittest.TestCase):
+    def test_lookup_uses_installed_default_toolset_without_recursive_search(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"ProgramFiles(x86)": tmp}):
+            root = Path(tmp) / "Visual Studio"
+            marker = root / "VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt"
+            marker.parent.mkdir(parents=True)
+            marker.write_bytes(b"14.51.12345\r\n")
+            tool = root / "VC/Tools/MSVC/14.51.12345/bin/Hostx64/x64/dumpbin.exe"
+            tool.parent.mkdir(parents=True)
+            tool.touch()
+            with patch.object(subprocess, "check_output", return_value=f"{root}\r\n") as query:
+                self.assertEqual(win.msvc_dumpbin(), tool)
+                self.assertEqual(query.call_args.args[0][-2:], ["-property", "installationPath"])
+                self.assertNotIn("-find", query.call_args.args[0])
+                tool.unlink()
+                with self.assertRaisesRegex(RuntimeError, "cannot find"):
+                    win.msvc_dumpbin()
+                marker.write_text("../other", encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, "invalid"):
+                    win.msvc_dumpbin()
+
     def test_webgpu_uses_only_modern_delay_import(self):
         system = "Section contains the following imports:\n   KERNEL32.dll\n"
         delayed = "Section contains the following delay load imports:\n   WEBGPU_DAWN.DLL\n"

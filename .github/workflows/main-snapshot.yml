@@ -45,6 +45,11 @@ jobs:
           fi
           printf 'full=%s\n' "$full" >> "$GITHUB_OUTPUT"
 
+  docs-ci:
+    needs: scope
+    if: needs.scope.outputs.full == 'false'
+    uses: ./.github/workflows/ci.yml
+
   snapshot:
     needs: scope
     if: needs.scope.outputs.full == 'true'
@@ -56,7 +61,7 @@ jobs:
 
   accept:
     name: Accept main validation
-    needs: [scope, snapshot]
+    needs: [scope, docs-ci, snapshot]
     if: ${{ always() && github.repository == 'danhuupham/Weibo2GPhotos' && !github.event.deleted }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
