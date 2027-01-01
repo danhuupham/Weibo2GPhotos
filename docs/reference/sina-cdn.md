@@ -36,8 +36,9 @@ https://wx1.sinaimg.cn/<size>/<pid><ext>
 | Prefix | Shape | Use |
 | :--- | :--- | :--- |
 | `thumb300` | 300 × 300 square | **Albums** cover tiles |
-| `mw690` | Proportional, up to 690 px wide | **Photos** gallery and fallback for **Photo Loupe** |
-| `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`), CLI photo preview and **Photo Loupe** for long photos |
+| `orj360` | Up to 360 px wide; tall photos may be cropped | Last resort for the **Photos** gallery only |
+| `mw690` | Proportional, up to 690 px wide | **Photos** gallery and final fallback for **Photo Loupe** |
+| `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`), CLI photo preview, first choice for long **Photo Loupe** previews and fallback for others |
 | `mw2000` | Proportional, up to 2000 px wide | **Photo Loupe** for other photos, including those with unknown dimensions |
 | `large` | Untouched original | Download, fallback screening (`large_url`), `pic_ids` expansion fallback and explicitly opened GIF animation |
 
@@ -51,11 +52,12 @@ width, otherwise `mw2000`. Selection and prefetch use the same rule.
 **Download limits.** Gallery thumbnails, CLI photo previews and speculative
 Loupe requests allow 2 MiB per response. An explicitly opened Loupe still
 allows 8 MiB. An oversized prefetch waits for selection rather than caching a
-lower-resolution substitute. Missing, oversized or undecodable selected
-previews can fall back directly to `mw690` from either Loupe size. The gallery
-has no smaller size. Access denials and throttling do not
-trigger size changes. GIF animation has separate limits and is requested only for the
-opened photo with motion enabled.
+lower-resolution substitute. For missing, oversized or undecodable selected
+previews, the Loupe tries `mw2000` → `mw1024` → `mw690`, starting at `mw1024`
+for long photos. The gallery can fall back from `mw690` to `orj360`. A valid
+response ends the chain. Access denials, throttling, connection errors and
+service failures never trigger a different size. GIF animation has separate
+limits and is requested only for the opened photo with motion enabled.
 
 Older short JPEG identifiers may have used extensionless Sina URLs. If every
 shard for the first canonical Studio rendition reports HTTP 404 or 410, a
@@ -96,6 +98,6 @@ center-crops, and resizes any decoded image to a square JPEG.
 
 | Setting | Value | Defined in | What it sets |
 | :--- | :--- | :--- | :--- |
-| `ThumbSize::dir` | `small` → `thumb300`, `medium` → `mw690`, `preview` → `mw1024`, `loupe` → `mw2000` | [`sina_cdn.rs`](../../crates/w2g-core/src/net/sina_cdn.rs) | Studio thumbnail resolver in [`thumbnails.rs`](../../crates/w2g-studio-core/src/thumbnails.rs) and [`dashboard_cache.rs`](../../crates/w2g-desktop/src/dashboard_cache.rs). |
+| `ThumbSize::dir` | `small` → `thumb300`, `grid` → `orj360`, `medium` → `mw690`, `preview` → `mw1024`, `loupe` → `mw2000` | [`sina_cdn.rs`](../../crates/w2g-core/src/net/sina_cdn.rs) | Studio thumbnail resolver in [`thumbnails.rs`](../../crates/w2g-studio-core/src/thumbnails.rs) and [`dashboard_cache.rs`](../../crates/w2g-desktop/src/dashboard_cache.rs). |
 | `preview_url` | `mw1024` | [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs) | In-memory preview URL on `Candidate` ([`models.rs`](../../crates/w2g-sync/src/models.rs)). |
 | `large_url` | `large` | [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs) | Downloaded original URL on `Candidate` ([`models.rs`](../../crates/w2g-sync/src/models.rs)), with `pic_ids` fallback in [`parser.rs`](../../crates/w2g-weibo/src/parser.rs). |

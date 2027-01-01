@@ -146,6 +146,7 @@ impl Rendition {
             }
             ThumbSize::Preview => 1280,
             ThumbSize::Small => 300,
+            ThumbSize::Grid => 360,
             ThumbSize::Medium => 690,
         };
         if image.width() > edge || image.height() > edge {
@@ -184,8 +185,6 @@ fn fetch_thumbnail(
             ..
         }
     );
-    let mut fallback =
-        matches!(source, ThumbSize::Loupe | ThumbSize::Preview).then_some(ThumbSize::Medium);
     loop {
         let (url, resolved_ext) = dashboard
             .resolve_thumb_url_with_ext_blocking(pid, ext, source)
@@ -214,10 +213,13 @@ fn fetch_thumbnail(
             Err(error) if error.permits_smaller_rendition() => error,
             Err(error) => return Err(error),
         };
-        let Some(next) = fallback.take() else {
-            return Err(error);
+        // Only the gallery can use a potentially cropped last resort.
+        source = match source {
+            ThumbSize::Loupe => ThumbSize::Preview,
+            ThumbSize::Preview => ThumbSize::Medium,
+            ThumbSize::Medium if matches!(rendition, Rendition::Gallery(_)) => ThumbSize::Grid,
+            _ => return Err(error),
         };
-        source = next;
     }
 }
 
@@ -284,9 +286,12 @@ mod tests {
         assert_eq!(render.as_bytes(0), Some([33, 22, 11, 255].as_slice()));
     }
 
+    #[derive(Default)]
     struct MockRenditions {
         large: Option<Vec<u8>>,
+        preview: Option<Vec<u8>>,
         medium: Option<Vec<u8>>,
+        grid: Option<Vec<u8>>,
         requests: Mutex<Vec<String>>,
     }
 
@@ -295,16 +300,14 @@ mod tests {
             let dir = url.split('/').nth(3).unwrap();
             self.requests.lock().unwrap().push(dir.to_owned());
             match dir {
-                "mw2000" | "mw1024" => self
-                    .large
-                    .clone()
-                    .ok_or_else(|| CdnError::Oversized("fixture".into())),
-                "mw690" => self
-                    .medium
-                    .clone()
-                    .ok_or_else(|| CdnError::Oversized("fixture".into())),
+                "mw2000" => &self.large,
+                "mw1024" => &self.preview,
+                "mw690" => &self.medium,
+                "orj360" => &self.grid,
                 other => panic!("unexpected rendition: {other}"),
             }
+            .clone()
+            .ok_or_else(|| CdnError::Oversized("fixture".into()))
         }
     }
 
@@ -319,9 +322,8 @@ mod tests {
             ((40, 20), (40, 20)),
         ] {
             let cdn = Arc::new(MockRenditions {
-                large: None,
                 medium: Some(png(source.0, source.1)),
-                requests: Mutex::default(),
+                ..Default::default()
             });
             let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
             let render = load_gallery_thumbnail(&dashboard, "poster", Some("png"), 690).unwrap();
@@ -363,17 +365,36 @@ mod tests {
     }
 
     #[test]
-    fn gallery_stops_on_oversized_or_corrupt_mw690() {
+    fn gallery_recovers_from_unusable_mw690_with_orj360() {
         let home = tempfile::tempdir().unwrap();
         for medium in [None, Some(b"\xff\xd8\xff\xe0\0\x10JFIF".to_vec())] {
             let cdn = Arc::new(MockRenditions {
-                large: None,
                 medium,
-                requests: Mutex::default(),
+                grid: Some(png(20, 30)),
+                ..Default::default()
             });
             let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
-            assert!(load_gallery_thumbnail(&dashboard, "poster", Some("png"), 690).is_err());
-            assert_eq!(*cdn.requests.lock().unwrap(), ["mw690"]);
+            let render = load_gallery_thumbnail(&dashboard, "poster", Some("png"), 690).unwrap();
+            assert_eq!(render.as_bytes(0).unwrap().len(), 20 * 30 * 4);
+            assert_eq!(*cdn.requests.lock().unwrap(), ["mw690", "orj360"]);
+        }
+    }
+
+    #[test]
+    fn ordinary_loupe_recovers_with_mw1024_before_trying_mw690() {
+        let home = tempfile::tempdir().unwrap();
+        for large in [None, Some(b"corrupt".to_vec())] {
+            let cdn = Arc::new(MockRenditions {
+                large,
+                preview: Some(png(1024, 512)),
+                ..Default::default()
+            });
+            let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
+            let image = load_loupe_preview(&dashboard, "photo", "png", LoupeSize::Standard, true)
+                .unwrap()
+                .unwrap();
+            assert_eq!(image.size(0).width.0, 1024);
+            assert_eq!(*cdn.requests.lock().unwrap(), ["mw2000", "mw1024"]);
         }
     }
 
@@ -381,9 +402,8 @@ mod tests {
     fn oversized_prefetch_defers_until_selection_then_uses_full_frame_medium() {
         let home = tempfile::tempdir().unwrap();
         let cdn = Arc::new(MockRenditions {
-            large: None,
             medium: Some(png(320, 4400)),
-            requests: Mutex::default(),
+            ..Default::default()
         });
         let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
         for size in [LoupeSize::Long, LoupeSize::Standard] {
@@ -400,7 +420,9 @@ mod tests {
         }
         assert_eq!(
             *cdn.requests.lock().unwrap(),
-            ["mw1024", "mw1024", "mw690", "mw2000", "mw2000", "mw690"]
+            [
+                "mw1024", "mw1024", "mw690", "mw2000", "mw2000", "mw1024", "mw690"
+            ]
         );
     }
 
@@ -429,9 +451,9 @@ mod tests {
             (LoupeSize::Long, "mw1024", (500, 4200)),
         ] {
             let cdn = Arc::new(MockRenditions {
-                large: Some(png(dims.0, dims.1)),
-                medium: None,
-                requests: Mutex::default(),
+                large: (size == LoupeSize::Standard).then(|| png(dims.0, dims.1)),
+                preview: (size == LoupeSize::Long).then(|| png(dims.0, dims.1)),
+                ..Default::default()
             });
             let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
             for selected in [false, true] {
@@ -492,11 +514,36 @@ mod tests {
                 };
                 assert_eq!(result.err(), Some(format!("HTTP {code}")));
                 let expected: &[&str] = match (code, loupe) {
-                    (404 | 410, true) => &["mw2000", "mw690"],
+                    (404 | 410, true) => &["mw2000", "mw1024", "mw690"],
+                    (404 | 410, false) => &["mw690", "orj360"],
                     (_, true) => &["mw2000"],
                     (_, false) => &["mw690"],
                 };
                 assert_eq!(*cdn.1.lock().unwrap(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn denial_on_intermediate_loupe_rendition_stops_the_chain() {
+        struct Denied(u16);
+        impl CdnFetcher for Denied {
+            fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError> {
+                match url.split('/').nth(3) {
+                    Some("mw2000") => Err(CdnError::Http(404)),
+                    Some("mw1024") => Err(CdnError::Http(self.0)),
+                    _ => panic!("unexpected fallback after denial: {url}"),
+                }
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        for code in [403, 429] {
+            let dashboard =
+                DashboardState::new(home.path().join("test.sqlite3"), Arc::new(Denied(code)));
+            for selected in [false, true] {
+                let result =
+                    load_loupe_preview(&dashboard, "poster", "jpg", LoupeSize::Standard, selected);
+                assert_eq!(result.err(), Some(format!("HTTP {code}")));
             }
         }
     }
@@ -619,7 +666,7 @@ mod tests {
             assert!(load_gallery_thumbnail(&dashboard, pid, Some(ext), 690).is_err());
             assert_eq!(
                 *cdn.requests.lock().unwrap(),
-                [format!("https://wx1.sinaimg.cn/mw690/{pid}.{ext}")]
+                ["mw690", "orj360"].map(|dir| format!("https://wx1.sinaimg.cn/{dir}/{pid}.{ext}"))
             );
         }
         let cdn = Arc::new(LegacyRoute::new(404, 200));

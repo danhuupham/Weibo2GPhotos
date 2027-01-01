@@ -13,13 +13,15 @@ the thumbnail arrives. Tile aspect ratios range from 3:10 to 2:1; missing
 dimensions produce a square. The gallery requests `mw690`. For long photos,
 Studio keeps the top at a 3:10 width-to-height ratio before downscaling for
 the display (for example, the first 2300 rows at 690 px wide). The gallery
-centers any remaining crop to fill the tile. Enlarging the window or increasing
+centers any remaining crop to fill the tile. It uses `orj360` only if the
+`mw690` rendition is missing or unusable. Enlarging the window or increasing
 the display scale upgrades undersized tiles without changing the photo query
 when the batch size stays the same.
 
 The Loupe requests a separate, uncropped preview: `mw1024` for photos known
-to be more than twice as tall as wide and `mw2000` otherwise. Both can fall
-back to [`mw690`](../reference/sina-cdn.md#sizes-requested-by-the-app).
+to be more than twice as tall as wide and `mw2000` otherwise. If `mw2000`
+is missing or unusable, it tries `mw1024`. Both routes can fall back to
+[`mw690`](../reference/sina-cdn.md#sizes-requested-by-the-app), never `orj360`.
 If no full preview loads, the viewer labels any cached thumbnail it displays
 instead.
 
