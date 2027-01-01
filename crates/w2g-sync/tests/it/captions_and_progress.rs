@@ -353,7 +353,7 @@ mod tests {
 
         let backend = Arc::new(MockRpcBackend::default());
         let gp = MockRpcBackend::client(Arc::clone(&backend));
-        let deferred = sync_missing_metadata(&settings, &db, &gp, None, 10, true)
+        let deferred = sync_missing_metadata(&settings, &db, &gp, None, 10, true, false)
             .unwrap()
             .expect("deferred backlog populated");
         assert_eq!(deferred.captions.len(), 1);
@@ -364,7 +364,7 @@ mod tests {
         );
 
         assert!(
-            sync_missing_metadata(&settings, &db, &gp, None, 10, false)
+            sync_missing_metadata(&settings, &db, &gp, None, 10, false, false)
                 .unwrap()
                 .is_none()
         );

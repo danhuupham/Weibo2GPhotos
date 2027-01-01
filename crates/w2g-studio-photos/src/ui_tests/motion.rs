@@ -175,12 +175,16 @@ fn selection_reverses_without_reflow_and_reduced_motion_unmounts_immediately(
 
 #[gpui::test]
 fn loupe_crossfades_a_long_strip_at_the_same_width_and_scroll_offset(cx: &mut TestAppContext) {
-    struct Poster;
+    #[derive(Default)]
+    struct Poster(AtomicUsize);
     impl w2g_desktop::dashboard_cache::CdnFetcher for Poster {
         fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
             let width = match url.split('/').nth(3) {
                 Some("mw690") => 120,
-                Some("mw1024") => 240,
+                Some("mw1024") => {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                    240
+                }
                 _ => panic!("unexpected poster rendition: {url}"),
             };
             let mut bytes = std::io::Cursor::new(Vec::new());
@@ -211,12 +215,14 @@ fn loupe_crossfades_a_long_strip_at_the_same_width_and_scroll_offset(cx: &mut Te
         )
         .unwrap();
     let (mut runtime, _) = synthetic_thumbnails(&home);
-    runtime.fixture_cdn = Some(Arc::new(Poster));
+    let cdn = Arc::new(Poster::default());
+    runtime.fixture_cdn = Some(cdn.clone());
     cx.update(|app| {
         gpui_component::init(app);
         app.set_reduce_motion(false);
     });
     let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_scale_factor_change(1.);
     cx.simulate_resize(size(px(1600.), px(900.)));
     cx.run_until_parked();
     tick(cx, 500);
@@ -226,8 +232,10 @@ fn loupe_crossfades_a_long_strip_at_the_same_width_and_scroll_offset(cx: &mut Te
     tick(cx, 220);
     let well = bounds(cx, LOUPE_WELL_SELECTOR);
     let tile = bounds(cx, LOUPE_IMAGE_SELECTOR);
-    assert_eq!(tile.origin, well.origin);
-    assert_eq!(tile.size.width, well.size.width);
+    assert_eq!(tile.top(), well.top());
+    // Even the cropped thumbnail uses the known original's useful width.
+    assert_eq!(tile.size.width, px(240.));
+    assert!((tile.center().x - well.center().x).abs() <= px(1.));
     assert!((tile.size.height / tile.size.width - 10. / 3.).abs() < 0.01);
     cx.simulate_keystrokes("down");
     let scrolled = bounds(cx, LOUPE_IMAGE_SELECTOR);
@@ -239,14 +247,69 @@ fn loupe_crossfades_a_long_strip_at_the_same_width_and_scroll_offset(cx: &mut Te
     let full = bounds(cx, LOUPE_IMAGE_SELECTOR);
     assert_eq!(full.origin, scrolled.origin);
     assert_eq!(full.size.width, scrolled.size.width);
-    assert_eq!(full.size.height, well.size.width * 20.);
+    assert_eq!(full.size.height, tile.size.width * 20.);
     tick(cx, 220);
     assert!(cx.debug_bounds("photos-loupe-underlay").is_none());
     assert_eq!(bounds(cx, LOUPE_IMAGE_SELECTOR), full);
     cx.simulate_keystrokes("end");
     assert_eq!(bounds(cx, LOUPE_IMAGE_SELECTOR).bottom(), well.bottom());
     cx.simulate_keystrokes("home");
-    assert_eq!(bounds(cx, LOUPE_IMAGE_SELECTOR).origin, well.origin);
+    assert_eq!(bounds(cx, LOUPE_IMAGE_SELECTOR).origin, tile.origin);
+
+    // The source stays in the preview cache. Higher device scale shrinks
+    // the logical frame instead of enlarging this already narrow raster.
+    for scale in [1.25, 1.5, 2.] {
+        cx.simulate_keystrokes("down");
+        let old = bounds(cx, LOUPE_IMAGE_SELECTOR);
+        let anchor = (bounds(cx, LOUPE_WELL_SELECTOR).top() - old.top()) / old.size.width;
+        cx.simulate_scale_factor_change(scale);
+        cx.simulate_resize(size(px(1200.), px(720.)));
+        cx.run_until_parked();
+        tick(cx, 220);
+        let well = bounds(cx, LOUPE_WELL_SELECTOR);
+        let full = bounds(cx, LOUPE_IMAGE_SELECTOR);
+        assert!((f32::from(full.size.width) * scale - 240.).abs() <= 1.);
+        assert!((full.center().x - well.center().x).abs() <= px(1.));
+        assert!((full.size.height / full.size.width - 20.).abs() < 0.01);
+        assert!(((well.top() - full.top()) / full.size.width - anchor).abs() < 0.01);
+        cx.simulate_keystrokes("end");
+        assert_eq!(bounds(cx, LOUPE_IMAGE_SELECTOR).bottom(), well.bottom());
+        cx.simulate_keystrokes("home");
+        assert_eq!(bounds(cx, LOUPE_IMAGE_SELECTOR).top(), well.top());
+    }
+    assert_eq!(cdn.0.load(Ordering::SeqCst), 1);
+}
+
+#[gpui::test]
+fn loupe_dialog_remains_modest_in_wide_and_compact_windows(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let (_, _, cx) = mount(cx, &home);
+    tick(cx, 500);
+    click_cleanup_control(cx, "photos-media-0").unwrap();
+    tick(cx, 500);
+    for fullscreen in [false, true] {
+        if fullscreen {
+            cx.update(|window, _| window.toggle_fullscreen());
+            cx.run_until_parked();
+            assert!(cx.update(|window, _| window.is_fullscreen()));
+        }
+        for scale in [1., 1.25, 1.5, 2.] {
+            cx.simulate_scale_factor_change(scale);
+            for (width, height) in [(1920., 1080.), (1600., 900.), (720., 560.)] {
+                cx.simulate_resize(size(px(width), px(height)));
+                cx.run_until_parked();
+                tick(cx, 300);
+                let well = bounds(cx, LOUPE_WELL_SELECTOR);
+                let details = bounds(cx, LOUPE_DETAILS_SELECTOR);
+                assert!(details.right() - well.left() <= px(1200.));
+                assert!(well.size.height <= px(height * 0.85));
+                assert!(well.size.width > px(0.));
+                assert!(well.right() <= details.left());
+                let close = bounds(cx, "photos-loupe-close");
+                assert!(close.right() <= px(width) && close.top() >= px(0.));
+            }
+        }
+    }
 }
 
 #[gpui::test]

@@ -18,7 +18,7 @@ use gpui_component::{
     skeleton::Skeleton,
     v_flex,
 };
-use w2g_core::datetime::parse_stored_datetime;
+use w2g_core::datetime::format_local_stored_stamp as local_db_stamp;
 use w2g_db::{DbError, FailureClass, FailuresPayload, ReadOnlyDb};
 
 use w2g_desktop::runtime::DesktopRuntime;
@@ -670,15 +670,6 @@ fn live_sync(job: &ActiveJobDto) -> gpui::Stateful<Div> {
                 &job.progress.photos_failed
             ]
         ))))
-}
-
-fn local_db_stamp(raw: &str) -> String {
-    parse_stored_datetime(raw)
-        .and_then(w2g_core::datetime::ArchiveTimestamp::in_local_zone)
-        .map_or_else(
-            || raw.to_owned(),
-            w2g_core::datetime::ArchiveTimestamp::minute_label,
-        )
 }
 
 #[cfg(test)]

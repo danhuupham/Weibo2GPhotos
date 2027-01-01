@@ -8,9 +8,8 @@ use std::path::{Path, PathBuf};
 
 use crate::config_profiles::{
     AlbumConfig, AlbumEntry, ConfigDocument, ConfigError, DiscoveryConfig, FavoritesConfig,
-    KeywordScope, MetadataMode, PhashConfig, RuntimeConfig, SafetyConfig, ScreeningConfig,
-    SearchTrashConfig, parse_csv_values, parse_uid_list_str, validate_album_entry,
-    validate_config_doc,
+    KeywordScope, MetadataMode, PhashConfig, RuntimeConfig, ScreeningConfig, SearchTrashConfig,
+    parse_csv_values, parse_uid_list_str, validate_album_entry, validate_config_doc,
 };
 use crate::constants::{DEFAULT_PHOTOS_PER_BATCH, DEFAULT_PIPELINE_DEPTH};
 use crate::credentials::{
@@ -34,7 +33,6 @@ pub const CONFIG_TOML_HEADER: &str = "\
 #   [phash]        perceptual deduplication thresholds and UID overrides
 #   [favorites]    aesthetic scoring thresholds
 #   [metadata]     preserve camera time or curate photo metadata
-#   [safety]       consent to move displaced duplicates to Trash
 #   [desktop]      tray behavior, built-in schedules, and Live Feed Watch
 #   [search_trash] Google Photos utility collections and keyword trash rules
 #
@@ -106,7 +104,6 @@ pub struct Settings {
     pub phash: PhashConfig,
     pub favorites: FavoritesConfig,
     pub metadata_mode: MetadataMode,
-    pub safety: SafetyConfig,
     pub search_trash: SearchTrashConfig,
     pub album_configs: HashMap<String, AlbumConfig>,
 }
@@ -135,7 +132,6 @@ impl fmt::Debug for Settings {
             .field("phash", &self.phash)
             .field("favorites", &self.favorites)
             .field("metadata_mode", &self.metadata_mode)
-            .field("safety", &self.safety)
             .field("search_trash", &self.search_trash)
             .field("album_configs", &self.album_configs)
             .finish()
@@ -166,7 +162,6 @@ impl Settings {
             phash: PhashConfig::default(),
             favorites: doc.favorites,
             metadata_mode: doc.metadata.mode,
-            safety: doc.safety,
             search_trash: doc.search_trash,
             album_configs: HashMap::new(),
         }
@@ -707,7 +702,6 @@ pub fn load_sync_policy_settings(
         phash,
         favorites: doc.favorites,
         metadata_mode: doc.metadata.mode,
-        safety: doc.safety,
         search_trash: validated.search_trash,
         album_configs,
     })

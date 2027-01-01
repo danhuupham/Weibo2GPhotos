@@ -119,6 +119,7 @@ fn resolve_face_filter(
 
 /// Apply or defer pending captions, favorites, and displaced Trash retries.
 /// Full sync also backfills missing `dedup_key`s from the Google Photos library.
+/// `trash_displaced` is a capability from the resolved run plan, not persisted policy.
 ///
 /// When `defer_backlog` is `true`, caption and favorite candidates are snapshotted once
 /// before discovery begins and returned as `Some(StartupMetadataBacklog)` for
@@ -130,6 +131,7 @@ pub fn sync_missing_metadata(
     stop_event: Option<&StopEvent>,
     max_pages: usize,
     defer_backlog: bool,
+    trash_displaced: bool,
 ) -> Result<Option<StartupMetadataBacklog>, SyncError> {
     if settings.dry_run || settings.albums.iter().all(|(_, uids)| uids.is_empty()) {
         return Ok(None);
@@ -143,7 +145,7 @@ pub fn sync_missing_metadata(
         rows.retain(|row| selected.contains(&row.uid));
         backfill_selected_dedup_keys(gp_client, &meta_store, rows, max_pages)?
     };
-    let displaced_trash = if settings.safety.trash_displaced_duplicates {
+    let displaced_trash = if trash_displaced {
         db.photos
             .pending_displaced_trash_targets()?
             .into_iter()
@@ -449,6 +451,7 @@ fn prepare_startup_metadata(
         Some(&deps.shutdown.stop_event),
         DEFAULT_BACKFILL_MAX_PAGES,
         true,
+        plan.permits(PlanOperation::TrashDisplaced),
     ) {
         Ok(backlog) => Ok(backlog),
         Err(err) if err.is_google_auth_expired() => Err(err),
@@ -611,7 +614,7 @@ pub fn run_sync_with_deps_outcome(
         max_wall_pages: plan.max_wall_pages_per_uid,
         scoped_run: settings.scoped,
         feed_discovery,
-        trash_displaced_duplicates: settings.safety.trash_displaced_duplicates,
+        trash_displaced_duplicates: plan.permits(PlanOperation::TrashDisplaced),
         dry_run: settings.dry_run,
         startup_metadata,
         run_id,

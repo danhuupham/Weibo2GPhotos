@@ -118,6 +118,7 @@ impl JobRunner {
             maint_req,
             MaintJobReq::SearchAndTrash { dry_run: false }
                 | MaintJobReq::SearchAndArchive { dry_run: false }
+                | MaintJobReq::RestoreTrash { dry_run: false, .. }
                 | MaintJobReq::SetCovers { dry_run: false, .. }
         )
         .then(|| self.config.acquire_run_lock())

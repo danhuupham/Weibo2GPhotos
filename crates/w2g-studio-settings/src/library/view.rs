@@ -363,13 +363,9 @@ impl Draft {
                     cx,
                 ))
                 .child(fields(0..2, true, window, cx))
-                .child(toggle!(
-                    safety.trash_displaced_duplicates,
-                    tr("Move replaced duplicates to Trash")
-                ))
                 .child(warning(
                     gpui::text!(tr(
-                        "This can move previously uploaded photos to Google Photos Trash."
+                        "After a better duplicate uploads successfully, eligible replaced photos move to Google Photos Trash."
                     )),
                     cx,
                 )),

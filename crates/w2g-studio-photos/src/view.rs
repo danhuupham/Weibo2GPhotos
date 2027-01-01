@@ -1,5 +1,6 @@
 mod gallery;
 mod loupe;
+mod loupe_raster;
 mod pickers;
 mod selection;
 

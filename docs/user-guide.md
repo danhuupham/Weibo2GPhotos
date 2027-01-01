@@ -31,14 +31,15 @@ To use the settings recommended in the [example](../config.example.toml), open
 metadata**, then press **Ctrl+S**. In v0.1.0, that metadata choice is called
 **Preserve original metadata**. Studio saves the choices to `config.toml` in
 your app home. Without explicit settings, the app uses **Faces only**
-(`portrait`) and **Weibo metadata** (`curate`); moving displaced duplicates to
-Trash is off by default.
+(`portrait`) and **Weibo metadata** (`curate`).
 
 ### Connect and sync one album
 
 > [!IMPORTANT]
-> A sync is not a byte-for-byte backup. Sync moves displaced duplicates to
-> Google Photos Trash only if `[safety].trash_displaced_duplicates` is enabled.
+> A sync is not a byte-for-byte backup. A live sync automatically moves
+> eligible replaced duplicates to Google Photos Trash after the winner
+> uploads successfully. It keeps shared keys that still have an uploaded
+> owner and respects the selected scope. Dry runs leave Google Photos unchanged.
 > [Scheduled cleanup](design/operations.md#scheduled-jobs) has separate rules.
 
 For Linux, follow [Linux account setup](linux.md#set-up-linux-sync).
@@ -240,7 +241,7 @@ Use the save button on the current page or **Ctrl+S** to apply its changes.
 | **Sync & schedules** | Live Feed Watch, sync and cleanup timers | `[desktop]` in `config.toml` |
 | **Sync & schedules** → **Scheduled Cleanup** | Selecting an Archive mode and saving allows moving tracked photos from Archive to Trash across all albums | `scheduled_cleanup` and `scheduled_archive_allow_all_albums` under `[search_trash]` in `config.toml` |
 | **Photo rules · Defaults** | Face filters, aspect ratios, favorites and metadata | `[screening]`, `[favorites]` and `[metadata]` |
-| **Photo rules · Duplicates** | Distance limits, UID overrides and whether to move replaced duplicates to Trash | `[phash]` and `[safety]` |
+| **Photo rules · Duplicates** | Distance limits and UID overrides; eligible replacements retire automatically | `[phash]` |
 | **Cleanup** | Collections, keyword rules, album filters and permissions for scheduled cleanup | `[search_trash]` |
 | **System · Performance** | Workers, memory, page delay, feed discovery and (newer builds) inference device | `[runtime]` and `[discovery]` |
 | **Albums** → **Profile** → **Screening and favorites** | Face filters and favorite rules for the selected album | Album overrides in `state.sqlite3` |
@@ -410,6 +411,8 @@ In Studio **Settings** → **Sync & schedules**, enable **Scheduled Sync** or
   21:00 on a day without a clock change. Timing is based on elapsed hours
   from the saved start, not the time Studio opens or the previous job ends.
 
+Dashboard next checks and scheduled slots use local `YYYY-MM-DD HH:mm`.
+An anchored slot shows its UTC offset only during a repeated local minute.
 The next three upcoming scheduled slots describe the **saved** rule, not
 unsaved edits or a guaranteed start time. A due job can still be waiting for
 another job or lock to finish. Existing combined or process-relative schedules

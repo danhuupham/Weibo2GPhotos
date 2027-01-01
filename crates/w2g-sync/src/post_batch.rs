@@ -1,8 +1,9 @@
-//! Background post-batch work (`w2g-metadata`): live metadata, trash, and startup backlog.
+//! Background post-batch metadata plus run-scoped deferred displacement receipts.
 
 pub mod backlog;
 mod coordinator;
 pub mod pool;
+mod retirement;
 #[cfg(test)]
 mod tests;
 mod worker;
@@ -22,6 +23,7 @@ use w2g_gphotos::metadata::tasks::MetadataEntry;
 use w2g_gphotos::rpc::client::GPhotosClient;
 
 use crate::dedup::retire::TrashTarget;
+use retirement::DeferredRetirements;
 
 pub use crate::post_batch::backlog::{STARTUP_CAPTION_SLICE, StartupMetadataBacklog};
 
@@ -31,7 +33,7 @@ pub const METADATA_JOBS_IN_FLIGHT: usize = 2;
 /// Maximum time to wait for queued post-batch metadata/trash jobs during normal shutdown.
 pub const METADATA_JOIN_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Maximum time to wait for queued displaced-photo trash during graceful stop.
+/// Maximum time to wait for the post-batch worker during graceful stop.
 pub const GRACEFUL_STOP_METADATA_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Maximum time to wait for an aborted worker to exit after `close()` times out.
@@ -122,6 +124,8 @@ impl SharedControl {
 
 /// Asynchronous worker running committed-batch metadata, displaced trash, and startup backlog.
 pub struct PostBatchWorker {
+    // The scheduler owns the only drain, after upload and reconciliation workers join.
+    deferred_retirements: Option<Mutex<DeferredRetirements>>,
     shared: Arc<SharedControl>,
     done_rx: Receiver<()>,
     handle: Mutex<Option<JoinHandle<()>>>,
