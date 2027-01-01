@@ -6,7 +6,7 @@ use gpui_component::{
     h_flex,
 };
 use w2g_studio_core::{
-    input::{modal_open, studio_input},
+    input::{StudioInput, modal_open},
     locale::tr,
 };
 
@@ -32,14 +32,10 @@ impl SettingsPane {
         };
         let editable = self.schedule_flags_editable();
         let inert = modal_open(window, cx);
-        let input = studio_input(
-            &self.anchors[index].input,
-            label,
-            "YYYY-MM-DD HH:mm",
-            !editable,
-            window,
-            cx,
-        );
+        let input = StudioInput::new(&self.anchors[index].input, label)
+            .placeholder("YYYY-MM-DD HH:mm")
+            .disabled(!editable)
+            .render(window, cx);
         div().w_80().max_w_full().child(
             Form::new().child(
                 Field::new()

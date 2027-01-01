@@ -575,7 +575,7 @@ fn loupe_pending_gallery_refresh_does_not_retain_an_unrelated_filter(cx: &mut Te
     pane.update_in(cx, |pane, window, cx| {
         assert!(!pane.loupe_is_open());
         pane.page_gate = Some(gate);
-        pane.filters.note = "unrelated fixture scope".to_owned();
+        pane.filters.status = "failed".to_owned();
         pane.change_filter(window, cx);
         assert_ne!(pane.query_id, old_query);
     });
@@ -588,7 +588,7 @@ fn loupe_pending_gallery_refresh_does_not_retain_an_unrelated_filter(cx: &mut Te
         assert!(!pane.loading && pane.page.is_none());
         assert_eq!(pane.error.as_deref(), Some("Fixture page read failed"));
         assert!(pane.extension_failure.is_none());
-        assert_eq!(pane.filters.note, "unrelated fixture scope");
+        assert_eq!(pane.filters.status, "failed");
     });
 }
 
@@ -968,7 +968,7 @@ fn loupe_cover_pick_cannot_be_overtaken_while_the_first_selection_is_pending(
 #[gpui::test]
 fn thumbnail_growth_upgrades_cached_and_pending_tiles_without_a_new_page(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
-    seed_note_cleanup(&home.path().join("state.sqlite3")).unwrap();
+    seed_account_cleanup(&home.path().join("state.sqlite3")).unwrap();
     let (runtime, cdn) = synthetic_thumbnails_at(&home, 690, 690);
     cx.update(gpui_component::init);
     let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
@@ -1228,9 +1228,9 @@ fn first_resize_carries_unresolved_album_and_uid_choices_into_the_replacement_pa
 }
 
 #[cfg(debug_assertions)]
-fn note_search_status(
+fn empty_filter_status(
     cx: &mut gpui::VisualTestContext,
-) -> Result<([String; 2], bool), Box<dyn std::error::Error>> {
+) -> Result<[String; 2], Box<dyn std::error::Error>> {
     let tree = cx
         .update(|window, cx| {
             window.refresh();
@@ -1265,35 +1265,12 @@ fn note_search_status(
     }) {
         return Err("the empty-gallery skeleton is not a nonzero square".into());
     }
-    Ok((labels, cx.debug_bounds("clear-note").is_some()))
-}
-
-#[cfg(debug_assertions)]
-fn edit_note_during_refresh(
-    pane: &Entity<PhotosPane>,
-    cx: &mut gpui::VisualTestContext,
-    previous: u64,
-    edit: gpui::Keystroke,
-) -> u64 {
-    let refresh_query = pane.update_in(cx, |pane, window, cx| {
-        pane.refresh(window, cx);
-        assert!(pane.loading);
-        assert_eq!(pane.query_id, previous.wrapping_add(1));
-        pane.query_id
-    });
-    cx.update(|window, app| window.dispatch_keystroke(edit, app));
-    pane.read_with(cx, |pane, app| {
-        assert!(pane.loading);
-        assert_eq!(pane.note.read(app).value(), "missinga");
-    });
-    refresh_query
+    Ok(labels)
 }
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn compact_note_search_keeps_no_results_pending_until_the_latest_edit_settles(
-    cx: &mut TestAppContext,
-) {
+fn changing_status_during_an_empty_refresh_waits_for_the_new_scope(cx: &mut TestAppContext) {
     use w2g_studio_core::{
         preferences::{Language, Style},
         theme,
@@ -1312,7 +1289,6 @@ fn compact_note_search_keeps_no_results_pending_until_the_latest_edit_settles(
         Arc::new(|| {}),
         Arc::new(|| {}),
     ));
-    let clock = cx.background_executor.clone();
     cx.update(|cx| {
         gpui_component::init(cx);
         let mut style = Style::current(cx);
@@ -1340,83 +1316,65 @@ fn compact_note_search_keeps_no_results_pending_until_the_latest_edit_settles(
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
 
-    let status = |cx: &mut gpui::VisualTestContext| {
-        note_search_status(cx).expect("read Photos Status labels")
-    };
-    let settled = (
-        ["No photos match these filters", "Results: 0"].map(str::to_owned),
-        true,
-    );
-    let pending = (
-        ["Loading photos", "Loading photos…"].map(str::to_owned),
-        false,
-    );
-    cx.update(|window, app| {
-        pane.update(app, |pane, cx| pane.focus_search(window, cx));
-    });
-    cx.simulate_input("missing");
-    cx.update(|window, app| window.draw(app).clear(app));
-    assert!(cx.debug_bounds("photos-media-0").is_some());
-    assert!(cx.debug_bounds("photos-loading-square").is_none());
-    assert!(cx.debug_bounds("photos-pending-summary").is_some());
-    clock.advance_clock(Duration::from_millis(250));
-    cx.run_until_parked();
-    let first_query = pane.read_with(cx, |pane, _| {
-        assert_eq!(pane.filters.note, "missing");
-        assert!(!pane.loading && pane.error.is_none());
-        assert_eq!(pane.page.as_ref().map(|page| page.total), Some(0));
+    let initial = pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.page_items().first().map(photo_key), Some(key.clone()));
         pane.query_id
     });
-    assert_eq!(status(cx), settled);
+    pane.update_in(cx, |pane, window, cx| {
+        pane.filters.status = "failed".into();
+        pane.change_filter(window, cx);
+    });
+    cx.run_until_parked();
+    let settled = ["No photos match these filters", "Results: 0"].map(str::to_owned);
+    let pending = ["Loading photos", "Loading photos…"].map(str::to_owned);
+    assert_eq!(empty_filter_status(cx).unwrap(), settled);
 
-    // A real note edit during a same-query refresh must supersede its retained empty result.
-    let first_query =
-        edit_note_during_refresh(&pane, cx, first_query, gpui::Keystroke::parse("a").unwrap());
-    assert_eq!(status(cx), pending);
+    let (release_refresh, refresh_gate) = async_channel::bounded(1);
+    let refresh = pane.update_in(cx, |pane, window, cx| {
+        assert_ne!(pane.query_id, initial);
+        pane.page_gate = Some(refresh_gate);
+        pane.refresh(window, cx);
+        assert!(pane.loading && pane.retaining_refresh);
+        pane.query_id
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("photos-refresh-loading").is_some());
+    assert_eq!(
+        empty_filter_status(cx).unwrap(),
+        [
+            "No photos match these filters",
+            "Results: 0 · Loading photos…"
+        ]
+        .map(str::to_owned)
+    );
+
+    // A new filter owns the pending and settled frames, even if the old
+    // refresh subsequently completes successfully.
+    let (release_filter, filter_gate) = async_channel::bounded(1);
+    let current = pane.update_in(cx, |pane, window, cx| {
+        pane.page_gate = Some(filter_gate);
+        pane.filters.status = "uploaded".into();
+        pane.change_filter(window, cx);
+        assert!(pane.loading && !pane.retaining_refresh);
+        assert_ne!(pane.query_id, refresh);
+        pane.query_id
+    });
+    cx.run_until_parked();
+    assert_eq!(empty_filter_status(cx).unwrap(), pending);
     assert!(cx.debug_bounds("photos-refresh-loading").is_none());
-
-    clock.advance_clock(Duration::from_millis(150));
-    cx.simulate_input("b");
-    clock.advance_clock(Duration::from_millis(100));
+    release_refresh.try_send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(empty_filter_status(cx).unwrap(), pending);
+    release_filter.try_send(()).unwrap();
     cx.run_until_parked();
     pane.read_with(cx, |pane, _| {
-        assert_eq!(pane.query_id, first_query);
-        assert_eq!(pane.filters.note, "missing");
-    });
-    assert_eq!(status(cx), pending);
-
-    clock.advance_clock(Duration::from_millis(150));
-    cx.run_until_parked();
-    pane.read_with(cx, |pane, _| {
-        assert_eq!(pane.query_id, first_query.wrapping_add(1));
-        assert_eq!(pane.filters.note, "missingab");
+        assert_eq!(pane.query_id, current);
         assert!(!pane.loading && pane.error.is_none());
-        assert_eq!(pane.page.as_ref().map(|page| page.total), Some(0));
-    });
-    assert_eq!(status(cx), settled);
-
-    cx.simulate_keystrokes("space");
-    pane.read_with(cx, |pane, app| {
-        assert_eq!(pane.note.read(app).value(), "missingab ");
-    });
-    assert_eq!(status(cx), settled);
-    clock.advance_clock(Duration::from_millis(250));
-    cx.run_until_parked();
-    pane.read_with(cx, |pane, _| {
-        assert_eq!(pane.query_id, first_query.wrapping_add(1));
-        assert_eq!(pane.filters.note, "missingab");
-    });
-
-    let clear = cx.debug_bounds("clear-note").unwrap();
-    cx.simulate_click(clear.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
-    pane.read_with(cx, |pane, app| {
         assert_eq!(pane.filters.album, "Album A");
         assert_eq!(pane.filters.uid, key.0);
         assert_eq!(pane.filters.status, "uploaded");
         assert_eq!(pane.filters.order, w2g_db::queries::PhotoSortOrder::Oldest);
-        assert_eq!(pane.note.read(app).value(), "");
-        assert!(pane.filters.note.is_empty() && pane.selection.selected.contains_key(&key));
+        assert!(pane.selection.selected.contains_key(&key));
         assert_eq!(pane.page_items().first().map(photo_key), Some(key));
     });
     assert_eq!(w2g_db::db_version_token(&db_path), version);

@@ -486,8 +486,27 @@ fn select_aliases(
     });
     require_equal(&indices.len(), &ALIASES.len())?;
     let selectors = ["photos-select-0", "photos-select-1", "photos-select-2"];
+    // The TestWindow has no platform frame loop. A load or filter can leave
+    // a queued gallery sample while the old pointer location is still a tile
+    // hit in GPUI. Settle the real frames, then enter each tile from outside.
+    for _ in 0..2 {
+        cx.update(gpui::Window::simulate_next_frame);
+        cx.run_until_parked();
+    }
+    let outside = cx
+        .debug_bounds("workspace-heading")
+        .ok_or("Photos heading outside the gallery")?
+        .center();
     for idx in indices {
-        click(cx, selectors[idx])?;
+        cx.simulate_mouse_move(outside, None, Modifiers::none());
+        cx.run_until_parked();
+        let media = ["photos-media-0", "photos-media-1", "photos-media-2"][idx];
+        click(cx, selectors[idx]).map_err(|error| format!(
+            "{error} while selecting {status} alias {idx}, filters={:?}, gallery={:?}, tile={:?}",
+            pane.read_with(cx, |pane, _| pane.filters.clone()),
+            cx.debug_bounds("photos-gallery"),
+            cx.debug_bounds(media),
+        ))?;
     }
     assert_alias_selection(pane, cx, status);
     Ok(())

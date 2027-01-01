@@ -18,8 +18,7 @@ mod view;
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
 mod ui_tests;
 
-use gpui::{Entity, FocusHandle, RenderImage, ScrollHandle, Subscription, WeakFocusHandle};
-use gpui_component::input::InputState;
+use gpui::{FocusHandle, RenderImage, ScrollHandle, Subscription, WeakFocusHandle};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use w2g_core::shutdown::StopEvent;
@@ -177,7 +176,6 @@ pub struct PhotosPane {
     pub query_id: u64,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     query_id: u64,
-    search_id: u64,
     page_epoch: u64,
     loaded_filters: Option<Filters>,
     fullscreen_request: Option<GalleryFullscreenRequest>,
@@ -204,10 +202,6 @@ pub struct PhotosPane {
     pub picker_choices: PickerChoices,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     picker_choices: PickerChoices,
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub note: Entity<InputState>,
-    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    note: Entity<InputState>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub pickers: PhotoPickers,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]

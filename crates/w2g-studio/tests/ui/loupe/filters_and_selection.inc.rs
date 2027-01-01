@@ -124,12 +124,12 @@ fn gallery_arrows_move_between_tiles_and_loupe_arrows_cross_batches(cx: &mut Tes
     let previous = cx.debug_bounds("kbd:←").unwrap();
     cx.simulate_click(previous.center(), Modifiers::none());
     assert_target(cx, 1, &first_page_end);
-    cx.simulate_keystrokes("escape ctrl-f right");
+    cx.simulate_keystrokes("escape ctrl-f enter right");
     cx.run_until_parked();
     cx.update(|window, app| {
-        use gpui::Focusable as _;
         let pane = pane.read(app);
-        assert!(pane.note.read(app).focus_handle(app).is_focused(window));
+        let scope = &pane.pickers.scopes[Picker::Album.index()];
+        assert!(scope.contains_focused(window, app));
         assert_eq!(pane.filters.page, 1);
         assert!(!pane.dialog_is_open());
     });
@@ -250,9 +250,31 @@ fn kit_filters_and_gallery_shortcuts_preserve_selection(cx: &mut TestAppContext)
     let status_trigger = cx.debug_bounds("photos-status").expect("status select");
     cx.simulate_click(status_trigger.center(), Modifiers::none());
     cx.run_until_parked();
-    // Tab discards the pending Failed choice and moves from Status to Sort.
+    // Tab discards the pending Failed choice and moves through the toolbar
+    // in its visible order: Status → Clear filters → Sort.
     cx.simulate_keystrokes("f a tab");
     cx.run_until_parked();
+    let focused_label = |cx: &mut VisualTestContext| {
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let id = tree["gpui_focus"].as_str().unwrap();
+            tree["nodes"][id]["aria"]["label"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+    };
+    assert_eq!(focused_label(cx), "Clear filters");
+    assert!(cx.debug_bounds("photos-status-option-uploaded").is_none());
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.query_id, query_id);
+        assert_eq!(pane.filters.status, "uploaded");
+    });
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert_eq!(focused_label(cx), "Sort");
     cx.simulate_keystrokes("enter n e");
     cx.run_until_parked();
     cx.update(|window, app| window.draw(app).clear(app));

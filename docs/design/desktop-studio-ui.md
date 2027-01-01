@@ -20,6 +20,16 @@ For design and implementation, use the
 [GPUI Kit design guides](../../.agents/skills/gpui-kit-design-guides/SKILL.md)
 and [GPUI Kit coding skill](../../.agents/skills/gpui-kit/SKILL.md).
 
+Search fields offer a Clear action for just their own query; it keeps typing
+focus and leaves other filters or drafts intact. Quick Launcher puts this action
+beside its existing shortcuts; Esc still closes the palette. Optional display
+text can be cleared, but required identifiers, credentials, numeric values
+and schedule or scope editors use deliberate editing. When a modal covers a
+field, its mirror has no live Clear button.
+
+Inline picker feedback uses the same Kit text size as its option rows. A
+full-page empty-state heading is a different role, not a larger list item.
+
 ### Action icons
 
 Use the Kit/Lucide family throughout Studio. Reuse the semantic action
@@ -30,7 +40,7 @@ chooses the sun or moon for its target appearance. Use Kit's native caption
 glyphs for native window controls, not for fullscreen. Distinct navigation,
 decorative and status glyphs can use Kit directly. Keep clear text on commands
 where it carries their meaning, including Save, Revert and Cancel.
-`StudioAssets` composes Kit's default icons with only six additional Lucide
+`StudioAssets` composes Kit's default icons with a small set of additional Lucide
 glyphs and is registered at the application and native test entry points.
 Don't embed the full icon catalogue or copy its SVGs into Studio.
 
@@ -141,7 +151,7 @@ or physical mixed-DPI monitor configuration.
 | `Ctrl+R` | Refresh Studio |
 | `Ctrl+S` | Save eligible album profile or current Settings edits |
 | `↑` / `↓`, `Enter`, `Esc` | Navigate Quick Launcher results, run the selection or close |
-| `Ctrl+F`, `←` / `→` or `Ctrl+←` / `Ctrl+→` | Focus search or change pages in Photos. Plain arrows still edit focused inputs. |
+| `Ctrl+F`, `←` / `→` or `Ctrl+←` / `Ctrl+→` | Focus the Photos album picker, or navigate the grid. Open a picker to type and filter its choices. |
 | `←` / `→`, `Esc` | Inspect neighboring photos across pages or close the viewer |
 | `↑` / `↓`, `Enter`, `←` / `→`, `Esc` | Select an Album Status row, open details, pan columns or close details |
 | `F5` | Refresh Album Status or retry unavailable Photos picker choices |
@@ -304,8 +314,9 @@ reported `run_id`. Until the worker has a run ID, older unfinished rows stay
 See [the Studio photo wall](studio-photo-wall.md) for browsing, keyboard
 controls, selection and the viewer. The wall scrolls continuously. Arrow keys
 move focus between neighboring tiles and reveal them without selecting them.
-Enter opens the focused photo. Note search reads a batch at a time; refreshing
-the same query keeps settled results visible while the new read completes.
+Enter opens the focused photo. Filter by album, account or status. **Clear
+filters** keeps the sort order and photo selection. Refreshing the same query
+keeps settled results visible while the new read completes.
 The viewer fits ordinary photos and lets long ones scroll vertically at the
 available width, separately from the details rail. It offers **Copy PID**,
 **Copy Post ID** and **Copy Media key**. Left and Right step through the

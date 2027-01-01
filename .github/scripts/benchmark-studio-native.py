@@ -20,6 +20,19 @@ def scoped_photos(labels, roles, album):
     )
 
 
+def option_highlighted(list_rows, matches_list, name):
+    return any(matches_list({label for label, _ in rows})
+               and [label for label, selected in rows if selected] == [name]
+               for rows in list_rows.values())
+
+
+def date_sort_options(visible):
+    dates = {"Newest taken", "Oldest taken", "Latest uploaded"}
+    # The paired benchmark also runs a pre-removal build, whose menu still
+    # includes the old fourth option. Both builds are measured using dates.
+    return visible in (dates, dates | {"Highest score"})
+
+
 def settled_thumbnail_counts(descriptions, expected):
     # Large fixtures deliberately include unsupported image types. Errors are
     # terminal and reported, never silently counted as decoded image pixels.
@@ -365,27 +378,37 @@ def run(args):
             started = time.monotonic()
             gallery = observe("photos-first-scoped", scoped, lambda: journey.keys("Return"))
             thumbnails_settled("first-scoped-thumbnails-settled", started, gallery)
-            journey.tab_to("note search", lambda l: l[1] == "Find by note…")
             # Reference counts come only from this disposable, already warm fixture.
             db = root / "fixture-Large" / "demo.sqlite3"
             with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
                 album_scope = (" FROM photos p JOIN users u ON u.uid=p.uid "
                                "JOIN albums a ON a.album_num=u.album_num WHERE a.name=?")
                 total, matches = conn.execute(
-                    "SELECT COUNT(*), SUM(p.note_fold LIKE ?)" + album_scope,
-                    ("%similar frame%", second)).fetchone()
+                    "SELECT COUNT(*), SUM(p.status = 'uploaded')" + album_scope,
+                    (second,)).fetchone()
             if not 0 < matches < total:
-                raise RuntimeError("unexpected synthetic note-search cardinality")
+                raise RuntimeError("unexpected synthetic status-filter cardinality")
             def settled_page(state):
                 return page_summary({n for r, n in state.labels if r == helper.Atspi.Role.STATUS_BAR})
-            def type_note():
-                helper.command("xdotool", "type", "--clearmodifiers", "similar frame")
+            def choose_option(control, matches_list, before, after, keys):
+                journey.tab_to(control, lambda label: label[1] == control)
                 journey.keys("Return")
-            observe("scoped note search", lambda s: scoped(s) and (settled_page(s) or (None,))[0] == matches,
-                    type_note)
-            journey.tab_to("note search before clearing", lambda l: l[1] == "Find by note…")
-            observe("clear note search", lambda s: scoped(s) and (settled_page(s) or (None,))[0] == total,
-                    lambda: journey.keys("ctrl+a", "BackSpace", "Return"))
+
+                def cursor(expected):
+                    snapshot = journey.state()
+                    return snapshot and option_highlighted(snapshot.list_rows, matches_list, expected)
+
+                helper.wait(f"{control} initially highlights {before}", lambda: cursor(before), (app, wm))
+                journey.keys(*keys)
+                helper.wait(f"{control} highlights {after}", lambda: cursor(after), (app, wm))
+
+            status_choices_visible = {"All statuses", "Uploaded"}.issubset
+            choose_option("Status", status_choices_visible, "All statuses", "Uploaded", ["Down"])
+            observe("scoped status filter", lambda s: scoped(s) and (settled_page(s) or (None,))[0] == matches,
+                    lambda: journey.keys("Return"))
+            choose_option("Status", status_choices_visible, "Uploaded", "All statuses", ["Up"])
+            observe("clear status filter", lambda s: scoped(s) and (settled_page(s) or (None,))[0] == total,
+                    lambda: journey.keys("Return"))
             def inspect_labels(s):
                 return {n for r, n in s.labels if r == helper.BUTTON and n.startswith("Inspect ")}
             # Masonry can mount a different number of tiles for the new aspect
@@ -393,26 +416,17 @@ def run(args):
             with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
                 ranked = [
                     f"Inspect {filename} {second}" for filename, in conn.execute(
-                        "SELECT p.filename" + album_scope + " ORDER BY p.score_sort DESC, "
+                        "SELECT p.filename" + album_scope + " ORDER BY p.uploaded_ms DESC, "
                         "p.taken_ts DESC, p.uid, p.pid", (second,))
                 ]
             if len(set(ranked)) != total:
                 raise RuntimeError("ambiguous filenames in synthetic album")
-            journey.tab_to("sort", lambda l: l[1] == "Sort")
-            journey.keys("Return")
-            def sort_cursor(name):
-                snapshot = journey.state()
-                return snapshot and any({n for n, _ in rows} == {"Newest taken", "Oldest taken", "Latest uploaded", "Highest score"}
-                           and [n for n, selected in rows if selected] == [name]
-                           for rows in snapshot.list_rows.values())
-
-            helper.wait("sort list initially highlights Newest taken", lambda: sort_cursor("Newest taken"), (app, wm))
-            journey.keys("Down", "Down", "Down")
-            helper.wait("Highest score highlighted", lambda: sort_cursor("Highest score"), (app, wm))
+            choose_option("Sort", date_sort_options,
+                          "Newest taken", "Latest uploaded", ["Down", "Down"])
             def sorted_start(snapshot):
                 labels = inspect_labels(snapshot)
                 return labels and labels == set(ranked[:len(labels)]) and (settled_page(snapshot) or (None,))[0] == total
-            sorted_view = observe("sort by highest score", sorted_start, lambda: journey.keys("Return"))
+            sorted_view = observe("sort by latest uploaded", sorted_start, lambda: journey.keys("Return"))
             summary = settled_page(sorted_view)
             if summary[2] is not None:
                 if summary[2] < 2:

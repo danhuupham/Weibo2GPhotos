@@ -23,6 +23,7 @@ pub const TRASH: Lucide = Lucide::Trash;
 pub const ARCHIVE: Lucide = Lucide::Archive;
 pub const UNARCHIVE: Lucide = Lucide::ArchiveRestore;
 pub const RESTORE: Lucide = Lucide::RotateCcw;
+pub const CLEAR_FILTERS: Lucide = Lucide::FunnelX;
 
 gpui_kit_assets::icon_assets!(
     ExtraIcons,
@@ -32,11 +33,12 @@ gpui_kit_assets::icon_assets!(
         Trash,
         Archive,
         ArchiveRestore,
-        RotateCcw
+        RotateCcw,
+        FunnelX
     ]
 );
 
-/// Kit's default bundle, extended with only the six additional Studio glyphs.
+/// Kit's default bundle, extended with only the additional Studio glyphs in use.
 /// Use the asset path directly so GPUI can reuse its SVG cache.
 #[derive(Clone, Copy, Default)]
 pub struct StudioAssets;
@@ -86,7 +88,7 @@ mod tests {
     }
 
     #[test]
-    fn composed_assets_add_exactly_six_lucide_glyphs_to_the_default_bundle() {
+    fn composed_assets_add_only_the_named_lucide_glyphs_to_the_default_bundle() {
         let mut expected = BTreeSet::new();
         for (icon, path) in [
             (ACTIVITY, "icons/activity.svg"),
@@ -95,6 +97,7 @@ mod tests {
             (ARCHIVE, "icons/archive.svg"),
             (UNARCHIVE, "icons/archive-restore.svg"),
             (RESTORE, "icons/rotate-ccw.svg"),
+            (CLEAR_FILTERS, "icons/funnel-x.svg"),
         ] {
             assert_eq!(icon.path().as_ref(), path);
             assert!(expected.insert(path.to_owned()));

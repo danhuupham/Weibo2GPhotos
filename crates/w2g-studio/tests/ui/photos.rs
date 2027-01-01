@@ -85,9 +85,9 @@ pub(super) fn seed_cleanup_pages(
         .collect())
 }
 
-fn note_search_status(
+fn gallery_status_labels(
     cx: &mut VisualTestContext,
-) -> Result<([String; 2], bool), Box<dyn std::error::Error>> {
+) -> Result<[String; 2], Box<dyn std::error::Error>> {
     let tree = cx
         .update(|window, cx| {
             window.refresh();
@@ -121,7 +121,7 @@ fn note_search_status(
     }) {
         return Err("the empty-gallery skeleton is not a nonzero square".into());
     }
-    Ok((labels, cx.debug_bounds("clear-note").is_some()))
+    Ok(labels)
 }
 
 fn click_cleanup_control(cx: &mut VisualTestContext, selector: &'static str) -> Result<(), String> {

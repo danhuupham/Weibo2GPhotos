@@ -1,12 +1,12 @@
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn compact_cleanup_waits_for_the_latest_note_query(cx: &mut TestAppContext) {
-    let result = check_latest_note_cleanup(cx);
+fn compact_cleanup_waits_for_the_latest_account_query(cx: &mut TestAppContext) {
+    let result = check_latest_account_cleanup(cx);
     assert!(result.is_ok(), "{result:?}");
 }
 
 #[cfg(debug_assertions)]
-fn check_latest_note_cleanup(cx: &mut TestAppContext) -> Result<(), Box<dyn std::error::Error>> {
+fn check_latest_account_cleanup(cx: &mut TestAppContext) -> Result<(), Box<dyn std::error::Error>> {
     use w2g_studio_core::{
         preferences::{Language, Style},
         theme,
@@ -14,7 +14,7 @@ fn check_latest_note_cleanup(cx: &mut TestAppContext) -> Result<(), Box<dyn std:
 
     let temp = tempfile::tempdir()?;
     let db_path = temp.path().join("state.sqlite3");
-    let keys = seed_note_cleanup(&db_path)?;
+    let keys = seed_account_cleanup(&db_path)?;
     let version = w2g_db::db_version_token(&db_path);
     let runtime = offline_runtime(DesktopRuntime::with_credential_store(
         temp.path().to_path_buf(),
@@ -24,7 +24,6 @@ fn check_latest_note_cleanup(cx: &mut TestAppContext) -> Result<(), Box<dyn std:
         Arc::new(|| {}),
         Arc::new(|| {}),
     ));
-    let clock = cx.background_executor.clone();
     cx.update(|cx| {
         gpui_component::init(cx);
         let mut style = Style::current(cx);
@@ -57,20 +56,26 @@ fn check_latest_note_cleanup(cx: &mut TestAppContext) -> Result<(), Box<dyn std:
         require_equal(&pane.page_items().len(), &2)?;
         Ok::<_, String>(pane.selection.selected.clone())
     })?;
-    cx.update(|window, app| pane.update(app, |pane, cx| pane.focus_search(window, cx)));
-    cx.simulate_input("ghi chu moi");
-    clock.advance_clock(Duration::from_millis(249));
+    let menu = cx.debug_bounds("photos-account").expect("account picker");
+    cx.simulate_click(menu.center(), gpui::Modifiers::none());
     cx.run_until_parked();
-    reject_cleanup_while_note_is_pending(&pane, cx)?;
+    cx.update(|window, app| window.draw(app).clear(app));
+    cx.simulate_input(&keys[1].0);
+    cx.run_until_parked();
+    let (release, wait) = async_channel::bounded(1);
+    pane.update(cx, |pane, _| pane.page_gate = Some(wait));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    reject_cleanup_while_filter_is_pending(&pane, cx)?;
     require_equal(
         &pane.read_with(cx, |pane, _| pane.selection.selected.clone()),
         &selection,
     )?;
     require_equal(&w2g_db::db_version_token(&db_path), &version)?;
 
-    clock.advance_clock(Duration::from_millis(1));
+    release.try_send(())?;
     cx.run_until_parked();
-    dispatch_latest_note_match(&pane, cx, &keys[1], &settle)?;
+    dispatch_latest_account_match(&pane, cx, &keys[1], &settle)?;
     require_equal(
         &pane.read_with(cx, |pane, _| pane.selection.selected.clone()),
         &selection,
@@ -80,51 +85,53 @@ fn check_latest_note_cleanup(cx: &mut TestAppContext) -> Result<(), Box<dyn std:
 }
 
 #[cfg(debug_assertions)]
-fn seed_note_cleanup(path: &std::path::Path) -> Result<[PhotoKey; 2], w2g_db::DbError> {
+fn seed_account_cleanup(path: &std::path::Path) -> Result<[PhotoKey; 2], w2g_db::DbError> {
     use w2g_core::config_profiles::AlbumEntry;
     use w2g_core::models::PhotoStatus;
     use w2g_db::records::{PhotoRecord, PostRecord};
 
     let db = w2g_db::SyncDatabase::open(path)?;
-    db.albums
-        .upsert_album_entry(None, AlbumEntry::new("Album A", vec!["100".to_owned()]))?;
+    let keys = [("100", "old-match"), ("101", "new-match")];
+    db.albums.upsert_album_entry(
+        None,
+        AlbumEntry::new(
+            "Album A",
+            keys.iter().map(|(uid, _)| (*uid).to_owned()).collect(),
+        ),
+    )?;
     db.albums.set_album_id("Album A", "saved-fixture")?;
-    let pids = ["old-match", "new-match"];
-    let mut records = pids.map(|pid| {
+    for (uid, pid) in keys {
         let mut photo = PhotoRecord::new(pid, "post", PhotoStatus::Uploaded);
         photo.dedup_key = Some(format!("dedup-{pid}"));
         photo.media_key = Some(format!("media-{pid}"));
-        photo
-    });
-    records[1].last_error = Some("Ghi chú mới".to_owned());
-    db.photos.record_batch_sync(
-        "100",
-        1,
-        &["post"],
-        &records,
-        Some("Album A"),
-        &[PostRecord::new("post")],
-    )?;
-    Ok(pids.map(|pid| ("100".to_owned(), pid.to_owned())))
+        db.photos.record_batch_sync(
+            uid,
+            1,
+            &["post"],
+            &[photo],
+            Some("Album A"),
+            &[PostRecord::new("post")],
+        )?;
+    }
+    Ok(keys.map(|(uid, pid)| (uid.to_owned(), pid.to_owned())))
 }
 
 #[cfg(debug_assertions)]
-fn reject_cleanup_while_note_is_pending(
+fn reject_cleanup_while_filter_is_pending(
     pane: &Entity<PhotosPane>,
     cx: &mut gpui::VisualTestContext,
 ) -> Result<(), String> {
-    pane.read_with(cx, |pane, app| {
+    pane.read_with(cx, |pane, _| {
         require(
-            !pane.loading && pane.filters.note.is_empty(),
-            "the old page remains cached until debounce settles",
+            pane.loading && pane.filters.uid == "101",
+            "new account read is pending",
         )?;
-        require_equal(&pane.note.read(app).value().as_ref(), &"ghi chu moi")?;
         require_equal(&pane.page_items().len(), &2)?;
         Ok::<_, String>(())
     })?;
     require(
         cx.debug_bounds("photos-pending-summary").is_some(),
-        "pending search is visible",
+        "pending filter is visible",
     )?;
     for (kind, label) in [
         (PhotoActionKind::Archive, tr("Archive")),
@@ -137,20 +144,20 @@ fn reject_cleanup_while_note_is_pending(
         });
     }
     pane.read_with(cx, |pane, _| {
-        require(!pane.busy, "pending search cannot dispatch cleanup")?;
+        require(!pane.busy, "pending filter cannot dispatch cleanup")?;
         require(pane.action_gate.is_some(), "no photo action was started")
     })
 }
 
 #[cfg(debug_assertions)]
-fn dispatch_latest_note_match(
+fn dispatch_latest_account_match(
     pane: &Entity<PhotosPane>,
     cx: &mut gpui::VisualTestContext,
     fresh: &PhotoKey,
     settle: &async_channel::Sender<()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     pane.read_with(cx, |pane, _| {
-        require_equal(&pane.filters.note, &"ghi chu moi")?;
+        require_equal(&pane.filters.uid, &fresh.0)?;
         require(
             !pane.loading && pane.error.is_none(),
             "the latest page loaded successfully",
@@ -204,9 +211,6 @@ fn clicking_reset_replaces_an_in_flight_photo_filter_query(cx: &mut TestAppConte
     cx.simulate_resize(size(px(1440.), px(900.)));
     cx.run_until_parked();
     pane.update_in(cx, |pane, window, cx| {
-        pane.filters.note = "missing note".into();
-        pane.note
-            .update(cx, |input, cx| input.set_value("missing note", window, cx));
         pane.filters.status = "uploaded".into();
         pane.selection
             .selected
@@ -214,18 +218,14 @@ fn clicking_reset_replaces_an_in_flight_photo_filter_query(cx: &mut TestAppConte
         pane.change_filter(window, cx);
     });
     cx.run_until_parked();
-    let clear = cx.debug_bounds("clear-note").expect("clear only the note");
-    cx.simulate_click(clear.center(), Modifiers::none());
-    cx.run_until_parked();
-    pane.read_with(cx, |pane, app| {
+    pane.read_with(cx, |pane, _| {
         assert_eq!(pane.filters.status, "uploaded");
-        assert_eq!(pane.note.read(app).value(), "");
         assert!(pane.selection.selected.contains_key(&key));
         assert_eq!(pane.page_items().first().map(photo_key), Some(key.clone()));
     });
     let position = cx
         .debug_bounds("photos-reset-filters")
-        .expect("show Reset filters in the wide layout")
+        .expect("show Clear filters in the wide layout")
         .center();
     cx.update(|window, app| {
         let filtered_query = pane.update(app, |pane, cx| {
@@ -234,10 +234,7 @@ fn clicking_reset_replaces_an_in_flight_photo_filter_query(cx: &mut TestAppConte
             pane.selection
                 .selected
                 .insert(key.clone(), "uploaded".to_owned());
-            pane.filters.note = "no matching note".to_owned();
-            pane.note.update(cx, |input, cx| {
-                input.set_value("no matching note", window, cx);
-            });
+            pane.filters.status = "failed".to_owned();
             pane.change_filter(window, cx);
             assert!(pane.loading);
             pane.query_id
@@ -263,11 +260,11 @@ fn clicking_reset_replaces_an_in_flight_photo_filter_query(cx: &mut TestAppConte
             }),
             app,
         );
-        pane.read_with(app, |pane, app| {
+        pane.read_with(app, |pane, _| {
             assert_eq!(pane.query_id, filtered_query.wrapping_add(1));
             assert!(pane.loading);
-            assert!(pane.filters.note.is_empty() && pane.note.read(app).value().is_empty());
-            assert!(pane.selection.selected.is_empty());
+            assert!(pane.filters.status.is_empty());
+            assert!(pane.selection.selected.contains_key(&key));
         });
     });
     cx.run_until_parked();
@@ -302,13 +299,15 @@ fn filter_toolbar_keeps_reset_and_result_geometry_during_real_queries(cx: &mut T
     let geometry = |cx: &mut gpui::VisualTestContext| {
         [
             "photos-reset-filters",
-            "photos-note-search",
             "photos-album",
             "photos-account",
             "photos-status",
             "photos-sort",
             "photos-query-tools",
             "photos-summary",
+            "photos-fullscreen",
+            "photos-filter-group",
+            "photos-view-group",
         ]
         .map(|selector| {
             cx.debug_bounds(selector)
@@ -328,6 +327,44 @@ fn filter_toolbar_keeps_reset_and_result_geometry_during_real_queries(cx: &mut T
             });
             cx.run_until_parked();
             let original = geometry(cx);
+            let [
+                clear,
+                album,
+                account,
+                status,
+                sort,
+                count,
+                summary,
+                fullscreen,
+                filters,
+                views,
+            ] = original;
+            // Check painted controls, not just group bounds: an overflowing
+            // child could still spill into the adjacent group or offscreen.
+            for (group, controls) in [
+                (filters, [album, account, status, clear]),
+                (views, [sort, count, summary, fullscreen]),
+            ] {
+                assert!(group.left() >= px(0.) && group.right() <= px(width));
+                assert!(group.top() >= px(0.) && group.bottom() <= px(height));
+                for bounds in controls {
+                    assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
+                    assert_eq!(bounds.intersect(&group), bounds, "{width} px: {group:?}");
+                }
+            }
+            assert_eq!(summary.intersect(&count), summary);
+            assert!(filters.right() <= views.left() || filters.bottom() <= views.top());
+            assert!(sort.right() <= count.left() && count.right() <= fullscreen.left());
+            for control in [count, fullscreen] {
+                assert!(control.top() < sort.bottom() && sort.top() < control.bottom());
+            }
+            if width > 1000. {
+                assert!(filters.right() <= views.left() && views.top() < filters.bottom());
+                for (before, after) in [(album, account), (account, status), (status, clear)] {
+                    assert!(before.right() <= after.left());
+                    assert!(before.top() < after.bottom() && after.top() < before.bottom());
+                }
+            }
             let query = pane.update(cx, |pane, cx| {
                 assert!(!pane.loading);
                 assert_eq!(pane.page.as_ref().unwrap().total, total);
@@ -348,65 +385,46 @@ fn filter_toolbar_keeps_reset_and_result_geometry_during_real_queries(cx: &mut T
             });
             assert_eq!(geometry(cx), original);
 
-            // Reset also works before a visible note reaches the debounce
-            // deadline. The old scheduled search must not come back afterward.
-            pane.update_in(cx, |pane, window, cx| pane.focus_search(window, cx));
-            cx.simulate_input("pending note");
-            cx.run_until_parked();
-            pane.read_with(cx, |pane, app| {
-                assert_eq!(pane.note.read(app).value(), "pending note");
-                assert!(pane.filters.note.is_empty());
-                assert_eq!(pane.query_id, query);
+            // A changed sort starts a real read without activating Clear filters.
+            // Its loading and settled frames use exactly the same toolbar.
+            let sort = pane.read_with(cx, |pane, _| {
+                if pane.filters.order == PhotoSortOrder::Oldest {
+                    PhotoSortOrder::Uploads
+                } else {
+                    PhotoSortOrder::Oldest
+                }
             });
-            assert_eq!(geometry(cx), original);
-            cx.simulate_click(original[0].center(), Modifiers::none());
-            cx.run_until_parked();
-            let reset_query = pane.read_with(cx, |pane, app| {
-                assert!(pane.note.read(app).value().is_empty());
-                assert!(pane.filters.note.is_empty());
-                assert_ne!(pane.query_id, query);
-                pane.query_id
-            });
-            cx.background_executor
-                .advance_clock(Duration::from_millis(250));
-            cx.run_until_parked();
-            pane.read_with(cx, |pane, _| {
-                assert_eq!(pane.query_id, reset_query);
-                assert!(pane.filters.note.is_empty() && !pane.loading);
-            });
-            assert_eq!(geometry(cx), original);
-
-            // Hold a real database read for a changed sort (the only active
-            // filter). Its loading and settled frames use exactly the same row.
             let (release, gate) = async_channel::bounded(1);
             pane.update_in(cx, |pane, window, cx| {
                 pane.page_gate = Some(gate);
-                pane.filters.order = PhotoSortOrder::Oldest;
+                pane.filters.order = sort;
                 pane.change_filter(window, cx);
             });
             cx.run_until_parked();
-            assert!(pane.read_with(cx, |pane, _| pane.loading && pane.query_id != reset_query));
+            assert!(pane.read_with(cx, |pane, _| pane.loading && pane.query_id != query));
             assert_eq!(geometry(cx), original);
             release.try_send(()).unwrap();
             cx.run_until_parked();
             assert!(pane.read_with(cx, |pane, _| {
-                !pane.loading && pane.filters.order == PhotoSortOrder::Oldest
+                !pane.loading && pane.filters.order == sort
             }));
             assert_eq!(geometry(cx), original);
 
-            // Sort alone enables reset. Supplying an absent note then exercises
-            // the result count transition from a real nonempty set to zero.
+            // Nondefault sorting is a presentation preference, not a filter.
+            let sorted_query = pane.read_with(cx, |pane, _| pane.query_id);
             cx.simulate_click(original[0].center(), Modifiers::none());
             cx.run_until_parked();
             assert!(pane.read_with(cx, |pane, _| {
-                !pane.loading && pane.filters.order == PhotoSortOrder::Newest
+                !pane.loading
+                    && pane.filters.order == sort
+                    && pane.query_id == sorted_query
+                    && pane.selection.selected.contains_key(&keys[0])
             }));
             assert_eq!(geometry(cx), original);
             pane.update_in(cx, |pane, window, cx| {
-                pane.filters.note = "nothing in this synthetic fixture".to_owned();
-                pane.note.update(cx, |input, cx| {
-                    input.set_value("nothing in this synthetic fixture", window, cx);
-                });
+                pane.filters.album = "Album A".to_owned();
+                pane.filters.uid = "100".to_owned();
+                pane.filters.status = "failed".to_owned();
                 pane.change_filter(window, cx);
             });
             cx.run_until_parked();
@@ -418,7 +436,11 @@ fn filter_toolbar_keeps_reset_and_result_geometry_during_real_queries(cx: &mut T
             cx.run_until_parked();
             assert!(pane.read_with(cx, |pane, _| {
                 !pane.loading
-                    && pane.filters.note.is_empty()
+                    && pane.filters.album.is_empty()
+                    && pane.filters.uid.is_empty()
+                    && pane.filters.status.is_empty()
+                    && pane.filters.order == sort
+                    && pane.selection.selected.contains_key(&keys[0])
                     && pane.page.as_ref().unwrap().total == total
             }));
             assert_eq!(geometry(cx), original);

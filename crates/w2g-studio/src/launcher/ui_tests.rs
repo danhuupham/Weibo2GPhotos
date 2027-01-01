@@ -166,6 +166,38 @@ async fn album_keyboard_actions_preserve_exact_title_and_default_to_photos(
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn clear_launcher_query_keeps_the_palette_and_focus(cx: &mut TestAppContext) {
+    let (_home, launcher, cx) = mount_offline_launcher(cx).expect("mount an offline launcher");
+    launcher.update_in(cx, |launcher, window, cx| launcher.focus(window, cx));
+    cx.simulate_input("xyz");
+    cx.run_until_parked();
+    launcher.read_with(cx, |launcher, _| assert_eq!(launcher.query.as_ref(), "xyz"));
+    let clear = cx
+        .debug_bounds("launcher-clear-query")
+        .expect("clear action");
+    cx.simulate_click(clear.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    launcher.read_with(cx, |launcher, app| {
+        assert!(launcher.query.is_empty());
+        assert!(launcher.command.read(app).query(app).is_empty());
+        assert!(!launcher.entries.is_empty());
+    });
+    cx.simulate_input("photos");
+    cx.run_until_parked();
+    launcher.read_with(cx, |launcher, _| {
+        assert_eq!(launcher.query.as_ref(), "photos")
+    });
+    let clear = cx.debug_bounds("launcher-clear-query").expect("still open");
+    launcher.update(cx, |launcher, _| launcher.dismiss());
+    cx.simulate_click(clear.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    launcher.read_with(cx, |launcher, app| {
+        assert_eq!(launcher.command.read(app).query(app).as_ref(), "photos");
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn launcher_fits_whole_result_rows_at_each_text_size(cx: &mut TestAppContext) {
     let (_temp, launcher, cx) = mount_offline_launcher(cx).expect("mount an offline launcher");
     launcher.update(cx, |palette, cx| {

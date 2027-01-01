@@ -7,7 +7,7 @@ use gpui_component::button::ButtonGroup;
 use gpui_component::list::List;
 use gpui_component::skeleton::Skeleton;
 use gpui_component::{ActiveTheme as _, IconName, Sizable as _};
-use w2g_studio_core::input::{number, studio_input};
+use w2g_studio_core::input::{StudioInput, number};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::HoverIconExt as _;
 use w2g_studio_core::theme::section_title;
@@ -20,14 +20,9 @@ impl AlbumsPane {
         cx: &mut Context<'_, Self>,
     ) -> Div {
         let initial_load = self.loading && self.albums.is_empty() && self.config_error.is_none();
-        let search_input = studio_input(
-            &self.search,
-            "Search titles, Han or Weibo UID",
-            "Search titles, Han or Weibo UID",
-            false,
-            window,
-            cx,
-        );
+        let search_input = StudioInput::new(&self.search, "Search titles, Han or Weibo UID")
+            .clearable(true)
+            .render(window, cx);
         let roster = self.roster.clone();
         let list = div()
             .track_focus(&self.save_focus.roster_rows)

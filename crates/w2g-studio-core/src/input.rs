@@ -123,47 +123,64 @@ pub fn inert_input_mirror(
     )
 }
 
-/// Render a localized Studio text input, automatically degrading to an inert mirror when covered.
-pub fn studio_input_with_inert(
-    state: &Entity<InputState>,
+/// A localized, single-line Studio field backed by Kit. Search and optional text
+/// can opt into clearing; required values and structured editors do not.
+pub struct StudioInput<'a> {
+    state: &'a Entity<InputState>,
     label: &'static str,
     placeholder: &'static str,
+    clearable: bool,
     disabled: bool,
-    inert: bool,
-    size: gpui_component::Size,
-    window: &mut Window,
-    cx: &mut App,
-) -> gpui::AnyElement {
-    if inert || modal_open(window, cx) {
-        return inert_input_mirror(state, placeholder, disabled, size, cx).into_any_element();
-    }
-    sync_input_placeholder(state, placeholder, window, cx);
-    KitInput::new(state)
-        .with_size(size)
-        .aria_label(tr(label))
-        .disabled(disabled)
-        .into_any_element()
 }
 
-/// Render a standard medium-sized localized Studio text input.
-pub fn studio_input(
-    state: &Entity<InputState>,
-    label: &'static str,
-    placeholder: &'static str,
-    disabled: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> gpui::AnyElement {
-    studio_input_with_inert(
-        state,
-        label,
-        placeholder,
-        disabled,
-        false,
-        gpui_component::Size::Medium,
-        window,
-        cx,
-    )
+impl<'a> StudioInput<'a> {
+    #[must_use]
+    pub const fn new(state: &'a Entity<InputState>, label: &'static str) -> Self {
+        Self {
+            state,
+            label,
+            placeholder: label,
+            clearable: false,
+            disabled: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn placeholder(mut self, placeholder: &'static str) -> Self {
+        self.placeholder = placeholder;
+        self
+    }
+
+    #[must_use]
+    pub const fn clearable(mut self, clearable: bool) -> Self {
+        self.clearable = clearable;
+        self
+    }
+
+    #[must_use]
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn render(self, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
+        if modal_open(window, cx) {
+            return inert_input_mirror(
+                self.state,
+                self.placeholder,
+                self.disabled,
+                gpui_component::Size::Medium,
+                cx,
+            )
+            .into_any_element();
+        }
+        sync_input_placeholder(self.state, self.placeholder, window, cx);
+        KitInput::new(self.state)
+            .aria_label(tr(self.label))
+            .disabled(self.disabled)
+            .cleanable(self.clearable)
+            .into_any_element()
+    }
 }
 
 /// Secret credential input built on GPUI Kit's `InputContentType::Password`.

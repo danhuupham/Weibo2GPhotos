@@ -3,7 +3,7 @@ use gpui::prelude::*;
 use gpui::{ClipboardItem, Context, Div, Role, Stateful, Window, div, px};
 use gpui_component::ActiveTheme as _;
 use w2g_studio_core::icons;
-use w2g_studio_core::input::studio_input;
+use w2g_studio_core::input::StudioInput;
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::motion::HoverIconExt as _;
 use w2g_studio_core::theme::eyebrow;
@@ -42,14 +42,9 @@ impl AlbumsPane {
         let target = self.unbound_binding_target();
         let refreshing = self.loading || self.covers.loading;
         let destination_input = target.map(|_| {
-            studio_input(
-                &self.destination,
-                "Google Photos album ID",
-                "Google Photos album ID",
-                self.writing,
-                window,
-                cx,
-            )
+            StudioInput::new(&self.destination, "Google Photos album ID")
+                .disabled(self.writing)
+                .render(window, cx)
         });
         let destination_nonempty = !self.destination.read(cx).value().trim().is_empty();
         let recheck = self.probe_button(cx);

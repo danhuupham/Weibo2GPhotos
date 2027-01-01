@@ -625,6 +625,7 @@ fn loupe_readable_inspector_fits_compact_and_wide_and_discloses_technical_detail
         let detail = pane.loupe.detail.as_mut().unwrap();
         detail.item.filename = Some("100_post_1.jpg".to_owned());
         detail.item.final_bytes = Some(1_572_864);
+        detail.item.photo_score = 100.0;
         detail.item.width = Some(480);
         detail.item.height = Some(800);
         detail.phash = Some("0123456789abcdef".to_owned());
@@ -681,6 +682,7 @@ fn loupe_readable_inspector_fits_compact_and_wide_and_discloses_technical_detail
         assert!(visible_text(cx, "100_post_1.jpg"));
         assert!(visible_text(cx, "1.50 MiB"));
         assert!(!visible_text(cx, "0123456789abcdef"));
+        assert!(!visible_text(cx, "100.0"));
         let technical = pane.read_with(cx, |pane, _| pane.loupe_details_scroll.actions[2].clone());
         if width > 1000. {
             let toggle = cx.debug_bounds("photos-loupe-technical").unwrap();
@@ -691,6 +693,8 @@ fn loupe_readable_inspector_fits_compact_and_wide_and_discloses_technical_detail
             activate_focused_control(cx).unwrap();
         }
         assert!(visible_text(cx, "0123456789abcdef"));
+        assert!(visible_text(cx, language.translate("Photo score")));
+        assert!(visible_text(cx, "100.0"));
         assert!(visible_text(cx, "1,572,864"));
         let toggle = cx.debug_bounds("photos-loupe-technical").unwrap();
         assert_eq!(rail.intersect(&toggle), toggle);
