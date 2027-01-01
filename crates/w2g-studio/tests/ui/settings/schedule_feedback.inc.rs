@@ -167,7 +167,7 @@ fn check_cleanup_mode_select_and_revert(cx: &mut TestAppContext) -> Option<()> {
     pane.update_in(cx, SettingsPane::refresh);
     redraw(cx);
     assert!(
-        tree(cx)?.contains("1 search source active across all tracked albums."),
+        tree(cx)?.contains("Using 1/1 source · 1 across all tracked albums"),
         "initial scope summary should report the active source"
     );
     assert!(
@@ -224,7 +224,7 @@ fn check_cleanup_mode_select_and_revert(cx: &mut TestAppContext) -> Option<()> {
     });
     redraw(cx);
     assert!(
-        tree(cx)?.contains("1 nguồn tìm kiếm đang hoạt động trên mọi album đang theo dõi."),
+        tree(cx)?.contains("Dùng 1/1 nguồn · 1 trên mọi album đang theo dõi"),
         "Vietnamese scope summary should update after language switch"
     );
     assert!(
@@ -648,8 +648,8 @@ fn check_manual_schedule_actions(cx: &mut TestAppContext) -> Option<()> {
     })?;
     let description = alert["aria"]["description"].as_str()?;
     assert!(description.contains("may move photos to Trash"));
-    assert!(description.contains("Search sources: 1 active out of 1;"));
-    assert!(description.contains("1 across all tracked albums, 0 with album filters; 0 skipped."));
+    assert!(description.contains("Using 1/1 source · 1 across all tracked albums"));
+    assert!(!description.contains("skipped"));
     assert!(description.contains(ARCHIVE_WARNING));
     let focused = &dialog["nodes"][dialog["gpui_focus"].as_str()?]["aria"];
     assert_eq!(focused["role"], "Button");

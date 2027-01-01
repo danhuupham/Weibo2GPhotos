@@ -261,8 +261,11 @@ preference alone.
 2. Limit the search to specific albums. Enter one album per line. An empty
    include list matches no albums. Switching off **Limit to included albums**
    removes that limit. Exclusions win and keyword filters can narrow the scope.
-3. Check the counts for manual and scheduled searches. These count eligible
-   sources, not photos. Allow unrestricted scheduled searches only if intended.
+3. Check the counts for manual and scheduled searches. **Cleanup**,
+   **Sync & schedules** and the **Cleanup now** confirmation count search
+   sources, not photos. A skipped source does not narrow another source:
+   **1 across all tracked albums** can still match photos in any tracked
+   album. Allow unrestricted scheduled searches only if intended.
    Save the rules, then use **Edit schedule** to set the mode and timing.
 
 While Search & Trash runs, its activity row shows the search phase and

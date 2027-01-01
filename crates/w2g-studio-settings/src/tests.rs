@@ -375,10 +375,19 @@ fn cleanup_confirmation_discloses_effective_scope_even_with_skipped_sources() {
     let mode = scope.allowed_mode.unwrap();
     assert_eq!(mode, ScheduledCleanup::SearchAndTrash);
     let en = cleanup_confirmation_description(mode, scope, Language::En);
-    assert!(en.contains("Search sources: 1 active out of 2; 1 across all tracked albums, 0 with album filters; 1 skipped."));
+    assert!(en.contains("Using 1/2 sources · 1 across all tracked albums · 1 skipped"));
     assert!(!en.contains(ARCHIVE_WARNING));
     let vi = cleanup_confirmation_description(mode, scope, Language::Vi);
-    assert!(vi.contains("Nguồn tìm kiếm: dùng 1/2 nguồn; 1 trên mọi album đang theo dõi, 0 có bộ lọc album; bỏ qua 1."));
+    assert!(vi.contains("Dùng 1/2 nguồn · 1 trên mọi album đang theo dõi · Bỏ qua 1"));
+    let mut app = fixture();
+    app.schedule.auto_trash_enabled = true;
+    app.schedule.cleanup_scope = Some(scope);
+    let schedule = cleanup_view(Some(&app), mode, true, false);
+    assert!(schedule.state_warning);
+    assert_eq!(
+        schedule.state,
+        "Using 1/2 sources · 1 across all tracked albums · 1 skipped"
+    );
 
     rules.keywords.insert(
         "Mira Song".into(),
@@ -395,10 +404,14 @@ fn cleanup_confirmation_discloses_effective_scope_even_with_skipped_sources() {
     let mode = scope.allowed_mode.unwrap();
     assert_eq!(mode, ScheduledCleanup::Both);
     let en = cleanup_confirmation_description(mode, scope, Language::En);
-    assert!(en.contains("Search sources: 2 active out of 3; 1 across all tracked albums, 1 with album filters; 1 skipped."));
+    assert!(en.contains(
+        "Using 2/3 sources · 1 across all tracked albums · 1 with album filters · 1 skipped"
+    ));
     assert!(en.contains(ARCHIVE_WARNING));
     let vi = cleanup_confirmation_description(mode, scope, Language::Vi);
-    assert!(vi.contains("Nguồn tìm kiếm: dùng 2/3 nguồn; 1 trên mọi album đang theo dõi, 1 có bộ lọc album; bỏ qua 1."));
+    assert!(vi.contains(
+        "Dùng 2/3 nguồn · 1 trên mọi album đang theo dõi · 1 có bộ lọc album · Bỏ qua 1"
+    ));
     assert!(vi.contains(Language::Vi.translate(ARCHIVE_WARNING)));
 
     rules.scheduled_cleanup = ScheduledCleanup::ArchiveToTrash;
@@ -408,7 +421,10 @@ fn cleanup_confirmation_discloses_effective_scope_even_with_skipped_sources() {
     let mode = scope.allowed_mode.unwrap();
     assert_eq!(mode, ScheduledCleanup::ArchiveToTrash);
     let en = cleanup_confirmation_description(mode, scope, Language::En);
-    assert!(!en.contains("Search sources:"));
+    assert!(!en.contains("Using "));
+    let vi = cleanup_confirmation_description(mode, scope, Language::Vi);
+    assert!(!vi.contains("Dùng "));
+    assert!(vi.contains(Language::Vi.translate(ARCHIVE_WARNING)));
     assert!(en.contains(ARCHIVE_WARNING));
 
     rules.scheduled_cleanup = ScheduledCleanup::SearchAndTrash;
@@ -419,7 +435,40 @@ fn cleanup_confirmation_discloses_effective_scope_even_with_skipped_sources() {
     let mode = scope.allowed_mode.unwrap();
     assert_eq!(mode, ScheduledCleanup::SearchAndTrash);
     let en = cleanup_confirmation_description(mode, scope, Language::En);
-    assert!(en.contains("Search sources: 1 active out of 3; 0 across all tracked albums, 1 with album filters; 2 skipped."));
+    assert!(en.contains("Using 1/3 sources · 1 with album filters · 2 skipped"));
+    assert!(!en.contains("across all tracked albums"));
+}
+
+#[test]
+fn search_reach_distinguishes_filters_from_skipped_sources_in_both_languages() {
+    use crate::view::schedule::search_reach;
+    for (active, total, all, en, vi) in [
+        (0, 0, 0, "Using 0/0 sources", "Dùng 0/0 nguồn"),
+        (
+            0,
+            1,
+            0,
+            "Using 0/1 source · 1 skipped",
+            "Dùng 0/1 nguồn · Bỏ qua 1",
+        ),
+        (
+            1,
+            1,
+            0,
+            "Using 1/1 source · 1 with album filters",
+            "Dùng 1/1 nguồn · 1 có bộ lọc album",
+        ),
+        (
+            1,
+            1,
+            1,
+            "Using 1/1 source · 1 across all tracked albums",
+            "Dùng 1/1 nguồn · 1 trên mọi album đang theo dõi",
+        ),
+    ] {
+        assert_eq!(search_reach(active, total, all, Language::En), en);
+        assert_eq!(search_reach(active, total, all, Language::Vi), vi);
+    }
 }
 
 #[test]
@@ -455,7 +504,10 @@ fn cleanup_view_reports_mode_sources_and_blockers() {
         archive_allowed: false,
     });
     let partial = cleanup_view(Some(&app), ScheduledCleanup::SearchAndTrash, true, false);
-    assert!(partial.state.contains("16 of 17 search sources active"));
+    assert_eq!(
+        partial.state,
+        "Using 16/17 sources · 16 with album filters · 1 skipped"
+    );
     assert!(partial.state_warning && !partial.archive_warning);
 
     app.schedule.cleanup_scope = Some(CleanupScopeDto {
@@ -471,7 +523,7 @@ fn cleanup_view_reports_mode_sources_and_blockers() {
     let all_active = cleanup_view(Some(&app), ScheduledCleanup::SearchAndTrash, true, false);
     assert_eq!(
         all_active.state,
-        "17 search sources active across all tracked albums."
+        "Using 17/17 sources · 17 across all tracked albums"
     );
     assert!(!all_active.state_warning && !all_active.archive_warning);
 
@@ -480,12 +532,16 @@ fn cleanup_view_reports_mode_sources_and_blockers() {
         scope.unrestricted_search_sources = 5;
     }
     let mixed = cleanup_view(Some(&app), ScheduledCleanup::SearchAndTrash, true, false);
-    assert!(mixed.state.contains("5 span all tracked albums"));
+    assert!(
+        mixed
+            .state
+            .contains("5 across all tracked albums · 12 with album filters")
+    );
     assert!(mixed.state_warning);
     let scope = app.schedule.cleanup_scope.as_mut().unwrap();
     scope.unrestricted_search_sources = 1;
     let (one, warning) = cleanup_search_state(scope, false);
-    assert!(one.contains("1 spans all tracked albums") && warning);
+    assert!(one.contains("1 across all tracked albums · 16 with album filters") && warning);
 
     if let Some(scope) = &mut app.schedule.cleanup_scope {
         scope.configured_mode = ScheduledCleanup::ArchiveToTrash;

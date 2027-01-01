@@ -47,17 +47,12 @@ pub(super) fn cleanup_confirmation_description(
         [language.translate(label)],
     );
     if mode.includes_search() {
-        let filtered = scope.active_search_sources - scope.unrestricted_search_sources;
         description.push_str("\n\n");
-        description.push_str(&interpolate_message(
-            language.translate("Search sources: {} active out of {}; {} across all tracked albums, {} with album filters; {} skipped."),
-            [
-                scope.active_search_sources,
-                scope.configured_search_sources,
-                scope.unrestricted_search_sources,
-                filtered,
-                scope.skipped_search_sources,
-            ],
+        description.push_str(&crate::view::schedule::search_reach(
+            scope.active_search_sources,
+            scope.configured_search_sources,
+            scope.unrestricted_search_sources,
+            language,
         ));
     }
     if mode.includes_archive() {

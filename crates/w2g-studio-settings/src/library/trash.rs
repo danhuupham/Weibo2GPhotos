@@ -387,6 +387,15 @@ fn search_summary(search: &SearchTrashConfig, cx: &App) -> Div {
     if !selected {
         return result.child(note(gpui::text!(tr("The current mode only moves archived photos. Search rules apply to manual searches.")),cx));
     }
+    result = result.child(note(
+        gpui::text!(crate::view::schedule::search_reach(
+            scheduled.active_sources,
+            scheduled.configured_sources,
+            scheduled.unrestricted_search_sources,
+            w2g_studio_core::theme::language(),
+        )),
+        cx,
+    ));
     let blocked = manual
         .active_sources
         .saturating_sub(scheduled.active_sources);

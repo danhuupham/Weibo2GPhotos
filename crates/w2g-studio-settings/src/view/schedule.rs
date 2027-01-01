@@ -120,55 +120,53 @@ pub(crate) fn cleanup_search_state(
             tr("Cleanup blocked: scheduled search rules in config.toml do not allow any source.")
         };
         (text.to_owned(), true)
-    } else if scope.restricted_albums && scope.unrestricted_search_sources > 0 {
-        let text = if scope.unrestricted_search_sources == 1 {
-            message(
-                "{} of {} search sources active; 1 spans all tracked albums and the other active sources are filtered.",
-                &[
-                    &scope.active_search_sources,
-                    &scope.configured_search_sources,
-                ],
-            )
-        } else {
-            message(
-                "{} of {} search sources active; {} span all tracked albums and the other active sources are filtered.",
-                &[
-                    &scope.active_search_sources,
-                    &scope.configured_search_sources,
-                    &scope.unrestricted_search_sources,
-                ],
-            )
-        };
-        (text, true)
-    } else if scope.skipped_search_sources > 0 {
-        (
-            message(
-                "{} of {} search sources active ({} skipped by scheduled search rules in config.toml).",
-                &[
-                    &scope.active_search_sources,
-                    &scope.configured_search_sources,
-                    &scope.skipped_search_sources,
-                ],
-            ),
-            true,
-        )
     } else {
-        let text = match (scope.active_search_sources, scope.restricted_albums) {
-            (1, true) => {
-                tr("1 search source active (filtered by album rules in config.toml).").to_owned()
-            }
-            (1, false) => tr("1 search source active across all tracked albums.").to_owned(),
-            (count, true) => message(
-                "{} search sources active (filtered by album rules in config.toml).",
-                &[&count],
+        (
+            search_reach(
+                scope.active_search_sources,
+                scope.configured_search_sources,
+                scope.unrestricted_search_sources,
+                w2g_studio_core::theme::language(),
             ),
-            (count, false) => message(
-                "{} search sources active across all tracked albums.",
-                &[&count],
-            ),
-        };
-        (text, false)
+            scope.skipped_search_sources > 0
+                || (scope.restricted_albums && scope.unrestricted_search_sources > 0),
+        )
     }
+}
+
+/// A skipped source never narrows the reach of the remaining sources.
+pub(crate) fn search_reach(
+    active: usize,
+    total: usize,
+    unrestricted: usize,
+    language: crate::Language,
+) -> String {
+    use w2g_desktop::types::interpolate_message;
+    let count = if total == 1 {
+        language.translate("Using {}/{} source")
+    } else {
+        language.translate("Using {}/{} sources")
+    };
+    let mut parts = vec![interpolate_message(count, [active, total])];
+    if unrestricted > 0 {
+        parts.push(interpolate_message(
+            language.translate("{} across all tracked albums"),
+            [unrestricted],
+        ));
+    }
+    if active > unrestricted {
+        parts.push(interpolate_message(
+            language.translate("{} with album filters"),
+            [active - unrestricted],
+        ));
+    }
+    if total > active {
+        parts.push(interpolate_message(
+            language.translate("{} skipped"),
+            [total - active],
+        ));
+    }
+    parts.join(" · ")
 }
 
 pub(crate) fn watch_check_summary(status: &LiveWatchStatusDto) -> String {
