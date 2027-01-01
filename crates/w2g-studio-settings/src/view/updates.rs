@@ -2,9 +2,9 @@
 use super::{note, title};
 use crate::search::SectionExt;
 use crate::{Section, SettingsPane};
-use gpui::{Context, Div, PathPromptOptions, Window, prelude::*};
+use gpui::{Context, Div, PathPromptOptions, Pixels, TextRun, Window, prelude::*};
 use gpui_component::{
-    Disableable, IconName, Sizable,
+    Disableable, IconName, Sizable, Theme,
     button::{Button, ButtonVariants as _},
     h_flex,
     spinner::Spinner,
@@ -115,6 +115,38 @@ fn error_label(error: UpdateError) -> &'static str {
     }
 }
 
+/// Keep a shared leading action slot, sized for the longest localized label
+/// in the current font. Kit's medium button uses small text, a 1rem icon,
+/// 0.5rem gap, and 0.625rem padding per side; allow both 1px borders as well.
+fn leading_command_width(window: &mut Window, cx: &gpui::App) -> Pixels {
+    let rem = window.rem_size();
+    let font = gpui::font(Theme::global(cx).font_family.clone());
+    [
+        tr("Check for updates"),
+        tr("Update & restart"),
+        tr("Download update"),
+    ]
+    .into_iter()
+    .map(|label| {
+        let run = TextRun {
+            len: label.len(),
+            font: font.clone(),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(label.into(), rem * 0.875, &[run], None)
+            .width
+            + rem * 2.75
+            + gpui::px(2.)
+    })
+    .fold(rem * 15., Pixels::max)
+    .ceil()
+}
+
 impl SettingsPane {
     /// Only a known offer for this running installation may authorize a restart.
     fn restart_offer(&self) -> Option<&Package> {
@@ -139,7 +171,8 @@ impl SettingsPane {
         let manual = !restart && self.updates.package().is_some();
         // Keep the leading command slot and status area stable as checking,
         // progress and an offer replace one another. Long recovery copy may wrap.
-        let command = |button: Button| button.w(gpui::rems(15.)).max_w_full();
+        let command_width = leading_command_width(window, cx);
+        let command = |button: Button| button.w(command_width).max_w_full();
         let check = |cx: &Context<'_, Self>| {
             Button::new("studio-update-check")
                 .debug_selector(|| "studio-update-check".into())

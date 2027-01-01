@@ -320,6 +320,11 @@ def pack(root, binaries, output, kind, commit, version, *, verify=True, model=No
                 mode = ["--legacy-imports"] if kind == "windows-legacy" else []
                 subprocess.run([sys.executable, "-I", "-B", str(root / ".github/scripts/check-windows-distribution.py"),
                                 *mode, str(target / name / "weibo2gphotos.exe")], check=True)
+            if kind == "windows":
+                subprocess.run([sys.executable, "-I", "-B",
+                                str(root / ".github/scripts/smoke-packaged-windows-studio.py"),
+                                str(target / name / "weibo2gphotos.exe"), commit, version],
+                               check=True, timeout=180)
     archive.with_suffix(archive.suffix + ".sha256").write_text(f"{file_digest(archive)}  {archive.name}\n", encoding="ascii", newline="\n")
     return archive
 

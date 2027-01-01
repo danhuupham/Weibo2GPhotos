@@ -180,6 +180,11 @@ Then:
 
 ### Windows update and restart acceptance (developers)
 
+The full distribution snapshot opens the finalized modern Windows single EXE
+from its actual package in an isolated synthetic home, checks the owned native
+window and authenticated IPC, quits cleanly and verifies that the executable
+and fixture are unchanged. This is not an Internet-marked update acceptance.
+
 The [native Windows preflight](../.github/workflows/windows-desktop-preflight.yml)
 runs the six native updater safety cases and the independent, fresh local
 Shell activation control using `--hosted-safety-controls`. Real file

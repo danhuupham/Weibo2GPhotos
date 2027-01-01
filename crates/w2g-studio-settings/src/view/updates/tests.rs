@@ -69,6 +69,110 @@ fn storage_shows_localized_update_control_and_distinguishes_saved_from_installed
 }
 
 #[gpui::test]
+fn localized_update_actions_fit_and_keep_the_leading_slot_at_each_text_size(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{TextRun, VisualTestContext, font, px, size};
+    use gpui_component::{Root, Theme};
+    use w2g_studio_core::preferences::FontCatalog;
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+        });
+    }
+
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    let tmp = tempfile::tempdir().unwrap();
+    let runtime = DesktopRuntime::with_credential_store(
+        tmp.path().into(),
+        tmp.path().join("config.toml"),
+        tmp.path().join("fixture.sqlite3"),
+        Arc::new(MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    cx.update(w2g_studio_core::theme::init_kit);
+    let (root, cx) = cx.add_window_view(|window, app| {
+        let pane = app.new(|cx| SettingsPane::new(runtime, window, cx));
+        Root::new(pane, window, app)
+    });
+    let pane = root.read_with(cx, |root, _| {
+        root.view().clone().downcast::<SettingsPane>().unwrap()
+    });
+    let offered = Package::restart_offer_test_fixture("v9.7.0");
+    pane.update_in(cx, |pane, window, cx| {
+        pane.open_section(Section::Storage, window, cx);
+        pane.one_click_updates = true;
+        cx.notify();
+    });
+    let fitting_bounds = |id, key, lang: Language, cx: &mut VisualTestContext| {
+        draw(cx);
+        let bounds = cx.debug_bounds(id).expect("visible action");
+        let row = cx.debug_bounds("studio-update-actions").unwrap();
+        let label = lang.translate(key);
+        let required = cx.update(|window, app| {
+            let run = TextRun {
+                len: label.len(),
+                font: font(Theme::global(app).font_family.clone()),
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            // Default Kit Button: 0.875rem text, 1rem icon, 0.5rem gap,
+            // two 0.625rem horizontal paddings, and a possible 1px border each side.
+            let rem = window.rem_size();
+            window
+                .text_system()
+                .shape_line(label.into(), rem * 0.875, &[run], None)
+                .width
+                + rem * 2.75
+                + px(2.)
+        });
+        assert!(
+            bounds.size.width + px(0.5) >= required,
+            "{lang:?} {key}: button width {:?} is smaller than full text, icon and padding {required:?}",
+            bounds.size.width
+        );
+        assert!(bounds.left() >= row.left() && bounds.right() <= row.right() + px(0.5));
+        bounds
+    };
+    for lang in [Language::Vi, Language::En] {
+        for text_size in [16, 14, 18] {
+            cx.update(|window, app| {
+                let mut style = Style::current(app);
+                style.font = FontCatalog::get(app)
+                    .choices()
+                    .find(|face| face.family().as_ref() == "Space Mono")
+                    .unwrap();
+                style.language = lang;
+                style.size = text_size;
+                style.reduce_motion = true;
+                w2g_studio_core::theme::update(app, style, window.appearance());
+            });
+            for (width, height) in [(1280., 720.), (1600., 900.)] {
+                cx.simulate_resize(size(px(width), px(height)));
+                pane.update(cx, |p, cx| {
+                    p.updates = UpdateState::Idle;
+                    cx.notify();
+                });
+                let check = fitting_bounds("studio-update-check", "Check for updates", lang, cx);
+                pane.update(cx, |p, cx| {
+                    p.updates = UpdateState::Available(offered.clone());
+                    cx.notify();
+                });
+                let restart = fitting_bounds("studio-update-restart", "Update & restart", lang, cx);
+                assert_eq!(restart.left(), check.left());
+                assert_eq!(restart.size.width, check.size.width);
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn check_only_offers_known_update_then_one_click_verifies_and_hands_off_once(
     cx: &mut gpui::TestAppContext,
 ) {
