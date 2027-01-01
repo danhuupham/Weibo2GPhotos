@@ -6,7 +6,9 @@ use gpui::prelude::*;
 use gpui::{App, Context, Window};
 use gpui_component::{WindowExt as _, button::ButtonVariant};
 use w2g_core::config_profiles::SearchTrashConfig;
-use w2g_desktop::config_service::CLEANUP_SETTINGS_CHANGED;
+use w2g_desktop::config_service::{
+    CLEANUP_SETTINGS_CHANGED, SYNC_CLOCK_CHANGED, WATCH_INTERVAL_CHANGED,
+};
 use w2g_desktop::runtime::{CLEANUP_SCOPE_CHANGED, CLEANUP_SCOPE_UNAUTHORIZED, with_cleanup_scope};
 use w2g_desktop::types::SyncStartReq;
 use w2g_desktop::types::{
@@ -232,6 +234,7 @@ impl SettingsPane {
             });
         timer_req(
             self.flags,
+            self.watch_sync_saved.clone(),
             cleanup_change,
             self.timers.each_ref().map(|input| input.read(cx).value()),
             [self.anchor_request(0, cx)?, self.anchor_request(1, cx)?],
@@ -254,7 +257,10 @@ impl SettingsPane {
             }
         };
         self.schedule_error = None;
-        let mode = req.cleanup_change.as_ref().and_then(|edit| edit.mode);
+        let mode = req
+            .cleanup_change
+            .as_ref()
+            .and_then(|edit| edit.mode.map(|mode| (mode, edit.expected.mode)));
         self.begin_settings_save(Section::Schedule, cx);
         let runtime = self.runtime.clone();
         let task = cx.background_spawn(async move { runtime.update_schedule_sync(&req) });
@@ -264,8 +270,8 @@ impl SettingsPane {
                 this.finish_settings_save(cx);
                 match result {
                     Ok(dto) => {
-                        if let Some(mode) = mode {
-                            this.adopt_cleanup_mode(mode, cx);
+                        if let Some((mode, expected)) = mode {
+                            this.adopt_cleanup_mode(mode, expected, cx);
                         }
                         this.reconcile_general(&dto, true);
                         this.bind_schedule(&dto, window, cx);
@@ -274,11 +280,19 @@ impl SettingsPane {
                         }
                         show_notice(NoticeSource::Schedule, "Schedule saved.", cx);
                     }
-                    Err(err) if err.kind == BackendErrorKind::Conflict
-                        && err.message == CLEANUP_SETTINGS_CHANGED => {
-                        this.schedule_error = Some(ScheduleProblem::Label(
-                            "Saved cleanup settings changed. Revert the draft, then choose the cleanup settings again.",
-                        ));
+                    Err(err) if err.kind == BackendErrorKind::Conflict => {
+                        this.schedule_error = Some(match err.message.as_str() {
+                            CLEANUP_SETTINGS_CHANGED => ScheduleProblem::Label(
+                                "Saved cleanup settings changed. Revert the draft, then choose the cleanup settings again.",
+                            ),
+                            SYNC_CLOCK_CHANGED => ScheduleProblem::Label(
+                                "Sync timing changed elsewhere. Revert the draft to review the saved schedule.",
+                            ),
+                            WATCH_INTERVAL_CHANGED => ScheduleProblem::Label(
+                                "The Live Feed Watch interval changed elsewhere. Revert the draft to review the saved interval.",
+                            ),
+                            _ => ScheduleProblem::Backend(err.message),
+                        });
                     }
                     Err(err) => this.schedule_error = Some(ScheduleProblem::Backend(err.message)),
                 }

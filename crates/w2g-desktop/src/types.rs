@@ -30,6 +30,7 @@ pub use settings::{
     AuthStatusDto, CleanupScheduleChange, CleanupScheduleSnapshot, CleanupScopeDto,
     ConnectionStatus, CredentialsUpdateReq, CredentialsUpdateResp, GeneralSettings,
     GeneralUpdateReq, LiveWatchState, LiveWatchStatusDto, ScheduleDto, ScheduleUpdateReq,
+    WatchSyncSnapshot,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

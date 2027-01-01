@@ -20,7 +20,7 @@ use w2g_desktop::config_service::validate_schedule_req;
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_desktop::types::{
     CleanupScheduleChange, CleanupScheduleSnapshot, GeneralSettings, ScheduleDto,
-    ScheduleUpdateReq, ScheduledCleanup,
+    ScheduleUpdateReq, ScheduledCleanup, WatchSyncSnapshot,
 };
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
 use w2g_desktop::types::{CredentialsUpdateResp, GeneralUpdateReq};
@@ -194,6 +194,7 @@ impl ScheduleProblem {
 
 pub(super) fn timer_req(
     flags: SettingsFlags,
+    expected: WatchSyncSnapshot,
     cleanup_change: Option<CleanupScheduleChange>,
     text: [impl AsRef<str>; 5],
     starts: [Option<String>; 2],
@@ -221,6 +222,7 @@ pub(super) fn timer_req(
     };
     let [auto_sync_interval_start, auto_trash_interval_start] = starts;
     let raw = ScheduleUpdateReq {
+        expected,
         auto_sync_interval_start,
         auto_trash_interval_start,
         auto_sync_enabled: flags.sync,
@@ -462,6 +464,7 @@ impl SettingsPane {
             flags: SettingsFlags::default(),
             cleanup_mode_choice: ScheduledCleanup::default(),
             confirm_archive_mode: false,
+            watch_sync_saved: WatchSyncSnapshot::default(),
             cleanup_saved: CleanupScheduleSnapshot::default(),
             cleanup_mode_select,
             cleanup_mode_language,
@@ -565,18 +568,33 @@ impl SettingsPane {
                     self.flags.set(toggle, next.selected(toggle));
                 }
             }
+            // The latest status can advance without changing an edited field's baseline.
+            self.watch_sync_saved.live_watch_enabled = dto.live_watch_enabled;
+            self.watch_sync_saved.auto_sync_enabled = dto.auto_sync_enabled;
             let previous_values = timer_values(previous);
             let next_values = timer_values(dto);
             let watch = TimerField::WatchMinutes as usize;
-            if self.timers[watch].read(cx).value() == previous_values[watch] {
+            let minutes = self.timers[watch].read(cx).value();
+            if minutes == previous_values[watch] || minutes == next_values[watch] {
+                self.watch_sync_saved.live_watch_interval_minutes = dto.live_watch_interval_minutes;
                 adopt_timer(&self.timers[watch], &next_values[watch], window, cx);
             }
-            if self.timers[TimerField::SyncTimes as usize].read(cx).value()
-                == previous_values[TimerField::SyncTimes as usize]
-                && self.timers[TimerField::SyncHours as usize].read(cx).value()
-                    == previous_values[TimerField::SyncHours as usize]
-                && self.anchor_matches(0, previous.auto_sync_interval_start.as_deref(), cx)
-            {
+            let matches_clock = |values: &[String; 5], saved: &ScheduleDto| {
+                [TimerField::SyncTimes, TimerField::SyncHours]
+                    .iter()
+                    .all(|&field| {
+                        self.timers[field as usize].read(cx).value() == values[field as usize]
+                    })
+                    && self.anchor_matches(0, saved.auto_sync_interval_start.as_deref(), cx)
+            };
+            if matches_clock(&previous_values, previous) || matches_clock(&next_values, dto) {
+                self.watch_sync_saved
+                    .auto_sync_times
+                    .clone_from(&dto.auto_sync_times);
+                self.watch_sync_saved.auto_sync_interval_hours = dto.auto_sync_interval_hours;
+                self.watch_sync_saved
+                    .auto_sync_interval_start
+                    .clone_from(&dto.auto_sync_interval_start);
                 self.bind_anchor(0, dto.auto_sync_interval_start.as_deref(), window, cx);
                 for field in [TimerField::SyncTimes, TimerField::SyncHours] {
                     let i = field as usize;
@@ -651,6 +669,7 @@ impl SettingsPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.watch_sync_saved = WatchSyncSnapshot::from(dto);
         self.flags.watch = dto.live_watch_enabled;
         self.flags.sync = dto.auto_sync_enabled;
         self.bind_cleanup(dto);

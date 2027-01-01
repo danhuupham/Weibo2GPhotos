@@ -1,6 +1,7 @@
 //! GPUI UI tests for Settings pending placeholders and schedule controls.
 
 mod anchor;
+mod saves;
 
 use std::{cell::Cell, rc::Rc, sync::Arc};
 

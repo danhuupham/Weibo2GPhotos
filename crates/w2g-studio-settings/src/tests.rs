@@ -591,6 +591,7 @@ fn schedule_validation_and_hidden_tray_values_are_preserved() {
     };
     let req = timer_req(
         flags,
+        Default::default(),
         None,
         ["5", "", "0", "03:00, 03:00", "6"],
         [None, None],
@@ -608,15 +609,21 @@ fn schedule_validation_and_hidden_tray_values_are_preserved() {
         let mut draft = ["5", "", "0", "03:00", "6"];
         draft[field] = "not an integer";
         assert_eq!(
-            timer_req(flags, None, draft, [None, None])
+            timer_req(flags, Default::default(), None, draft, [None, None])
                 .unwrap_err()
                 .display(),
             format!("{label} must be a whole number.")
         );
     }
-    let invalid = timer_req(flags, None, ["5", "", "0", "25:00", "6"], [None, None])
-        .unwrap_err()
-        .display();
+    let invalid = timer_req(
+        flags,
+        Default::default(),
+        None,
+        ["5", "", "0", "25:00", "6"],
+        [None, None],
+    )
+    .unwrap_err()
+    .display();
     assert!(invalid.contains("HH:MM") && invalid.contains("25:00"));
 }
 

@@ -278,8 +278,40 @@ pub struct CleanupScheduleChange {
     pub update_interval: bool,
 }
 
+/// Watch and Sync values shown before edits, independent of runtime status and Cleanup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WatchSyncSnapshot {
+    pub live_watch_enabled: bool,
+    pub live_watch_interval_minutes: u32,
+    pub auto_sync_enabled: bool,
+    pub auto_sync_times: Vec<String>,
+    pub auto_sync_interval_hours: u32,
+    pub auto_sync_interval_start: Option<String>,
+}
+
+impl From<&ScheduleDto> for WatchSyncSnapshot {
+    fn from(saved: &ScheduleDto) -> Self {
+        Self {
+            live_watch_enabled: saved.live_watch_enabled,
+            live_watch_interval_minutes: saved.live_watch_interval_minutes,
+            auto_sync_enabled: saved.auto_sync_enabled,
+            auto_sync_times: saved.auto_sync_times.clone(),
+            auto_sync_interval_hours: saved.auto_sync_interval_hours,
+            auto_sync_interval_start: saved.auto_sync_interval_start.clone(),
+        }
+    }
+}
+
+impl Default for WatchSyncSnapshot {
+    fn default() -> Self {
+        Self::from(&ScheduleDto::default())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduleUpdateReq {
+    pub expected: WatchSyncSnapshot,
     pub auto_sync_enabled: bool,
     pub auto_sync_times: Vec<String>,
     #[serde(default)]

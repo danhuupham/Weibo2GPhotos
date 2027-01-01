@@ -269,6 +269,7 @@ mod tests {
                 .unwrap_err(),
             runtime
                 .update_schedule_sync(&ScheduleUpdateReq {
+                    expected: Default::default(),
                     auto_sync_enabled: false,
                     auto_sync_times: vec![],
                     auto_sync_interval_hours: 0,

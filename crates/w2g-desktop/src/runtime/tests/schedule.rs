@@ -48,6 +48,7 @@ fn stale_cleanup_edit_cannot_restore_archive_or_touch_startup() {
 
     req.cleanup_change = None;
     req.run_at_login = None;
+    req.expected.live_watch_interval_minutes = 61;
     req.live_watch_interval_minutes = 62;
     runtime
         .update_schedule_with_startup(&req, true, startup)
@@ -85,6 +86,83 @@ fn watch_only_save_preserves_cleanup_edits_from_another_process() {
     assert_eq!(saved.search_trash.scheduled_cleanup, ScheduledCleanup::Both);
     assert!(saved.search_trash.scheduled_archive_allow_all_albums);
     assert_eq!(schedule.auto_trash_interval_hours, 24);
+}
+
+#[test]
+fn sync_edit_preserves_newer_watch_and_switch_and_rejects_a_divergent_clock() {
+    let (_home, config, runtime, mut req) = schedule_fixture();
+    req.cleanup_change = None;
+    req.close_to_tray = None;
+    req.live_watch_interval_minutes = req.expected.live_watch_interval_minutes;
+    req.expected.auto_sync_times = vec!["08:30".into()];
+    req.auto_sync_times = vec!["22:00".into()];
+    let raw = "[desktop]\nauto_sync_times = ['08:30']\nauto_sync_enabled = true\nlive_watch_enabled = true\nlive_watch_interval_minutes = 7 # newer\n";
+    std::fs::write(&config, raw).unwrap();
+    let saved = runtime
+        .update_schedule_with_startup(&req, false, |_| Ok(()))
+        .unwrap();
+    assert_eq!(saved.auto_sync_times, ["22:00"]);
+    assert!(saved.auto_sync_enabled && saved.live_watch_enabled);
+    assert_eq!(saved.live_watch_interval_minutes, 7);
+    let current = std::fs::read_to_string(&config).unwrap();
+    assert!(current.contains("live_watch_interval_minutes = 7 # newer"));
+    // A second writer choosing the same time is not a conflict.
+    runtime
+        .update_schedule_with_startup(&req, false, |_| Ok(()))
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), current);
+
+    req.auto_sync_times.clear();
+    req.auto_sync_interval_hours = 6;
+    req.auto_sync_interval_start = Some("2030-03-01T03:00:00Z".into());
+    req.run_at_login = Some(true);
+    let error = runtime
+        .update_schedule_with_startup(&req, false, |_| panic!("conflict before startup"))
+        .unwrap_err();
+    assert_eq!(error.kind, BackendErrorKind::Conflict);
+    assert_eq!(error.message, crate::config_service::SYNC_CLOCK_CHANGED);
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), current);
+}
+
+#[test]
+fn watch_interval_conflict_preserves_disk_and_skips_startup() {
+    let (_home, config, runtime, mut req) = schedule_fixture();
+    let changed = "[desktop]\nlive_watch_interval_minutes = 8\n";
+    std::fs::write(&config, changed).unwrap();
+    req.run_at_login = Some(true);
+    let error = runtime
+        .update_schedule_with_startup(&req, false, |_| panic!("conflict before startup"))
+        .unwrap_err();
+    assert_eq!(error.kind, BackendErrorKind::Conflict);
+    assert_eq!(error.message, crate::config_service::WATCH_INTERVAL_CHANGED);
+    assert_eq!(std::fs::read_to_string(config).unwrap(), changed);
+}
+
+#[test]
+fn tray_toggles_only_the_locked_watch_flag_even_with_a_stale_cache() {
+    let (_home, config, runtime, _) = schedule_fixture();
+    let initial = "[desktop]\nlive_watch_enabled = false\nlive_watch_interval_minutes = 61\nauto_sync_times = ['08:30']\n";
+    std::fs::write(&config, initial).unwrap();
+    assert!(!runtime.app_state_sync().schedule.live_watch_enabled);
+    // Keep the cache stamp identical, as on a coarse-mtime filesystem.
+    let stamp = std::fs::metadata(&config).unwrap().modified().unwrap();
+    let changed = initial
+        .replace("false", "true ")
+        .replace("61", "75")
+        .replace("08:30", "22:00");
+    std::fs::write(&config, &changed).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&config)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert!(!runtime.app_state_sync().schedule.live_watch_enabled);
+    assert!(!runtime.toggle_live_watch().unwrap());
+    let saved = load_config_doc(&config).unwrap().desktop;
+    assert!(!saved.live_watch_enabled);
+    assert_eq!(saved.live_watch_interval_minutes, 75);
+    assert_eq!(saved.auto_sync_times, ["22:00"]);
 }
 
 #[test]
@@ -126,11 +204,12 @@ fn general_save_changes_only_requested_fields_and_schedule_preserves_current_tra
         before.replace("close_to_tray = false", "close_to_tray = true")
     );
 
-    // The stale schedule draft may save its own values but never the
-    // hidden General draft. Read the latest tray value under the same lock.
+    // Edit the current Watch interval without bringing back the stale
+    // tray value and cleanup clock.
     schedule.cleanup_change = None;
     schedule.close_to_tray = None;
     schedule.run_at_login = None;
+    schedule.expected.live_watch_interval_minutes = 73;
     schedule.live_watch_interval_minutes = 75;
     let saved = runtime
         .update_schedule_with_startup(&schedule, true, |_| {

@@ -320,6 +320,7 @@ impl SettingsPane {
             })
             .child(
                 Checkbox::new("allow-scheduled-archive")
+                    .debug_selector(|| "allow-scheduled-archive".into())
                     .label(tr("Allow scheduled Archive to Trash across all albums"))
                     .checked(search.scheduled_archive_allow_all_albums)
                     .disabled(disabled)

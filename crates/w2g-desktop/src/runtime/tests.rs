@@ -35,6 +35,7 @@ pub(super) fn schedule_fixture() -> (
         Arc::new(|| {}),
     );
     let req = ScheduleUpdateReq {
+        expected: Default::default(),
         auto_sync_enabled: false,
         auto_sync_times: vec![],
         auto_sync_interval_hours: 0,

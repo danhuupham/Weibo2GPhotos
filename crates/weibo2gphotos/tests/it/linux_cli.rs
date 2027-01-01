@@ -392,6 +392,12 @@ fn studio_schedule_save_uses_the_same_validation_and_toml_editor() {
             Arc::new(|| {}),
         );
         let mut req = ScheduleUpdateReq {
+            expected: (&w2g_desktop::types::ScheduleDto {
+                auto_sync_times: vec!["08:00".into()],
+                live_watch_interval_minutes: current_watch_interval,
+                ..Default::default()
+            })
+                .into(),
             auto_sync_enabled: true,
             auto_sync_times: vec![],
             auto_sync_interval_hours: 0,

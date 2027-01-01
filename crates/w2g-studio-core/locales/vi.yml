@@ -670,6 +670,8 @@
 "Search themes": "Tìm chủ đề"
 "Toggle color scheme": "Chuyển chế độ màu"
 "Saved cleanup settings changed. Revert the draft, then choose the cleanup settings again.": "Cài đặt dọn ảnh đã thay đổi. Hãy hoàn tác bản nháp rồi chọn lại cài đặt dọn ảnh."
+"Sync timing changed elsewhere. Revert the draft to review the saved schedule.": "Lịch đồng bộ đã được thay đổi ở nơi khác. Hãy hoàn tác bản nháp để xem lại lịch đã lưu."
+"The Live Feed Watch interval changed elsewhere. Revert the draft to review the saved interval.": "Khoảng theo dõi bảng tin đã được thay đổi ở nơi khác. Hãy hoàn tác bản nháp để xem lại khoảng thời gian đã lưu."
 "Effective scope: Archive to Trash only. No search source is allowed by the scheduled search rules in config.toml.": "Phạm vi thực tế: chỉ chuyển ảnh lưu trữ vào thùng rác. Không có nguồn nào được phép tìm kiếm theo lịch trong config.toml."
 "Cleanup blocked: scheduled search rules in config.toml do not allow any source.": "Không thể dọn ảnh: quy tắc tìm kiếm theo lịch trong config.toml không cho phép nguồn nào."
 "Archive to Trash is blocked. Select an Archive mode and save to allow it.": "Chưa cho phép chuyển ảnh lưu trữ vào thùng rác. Hãy chọn chế độ dọn ảnh lưu trữ rồi lưu để cho phép."

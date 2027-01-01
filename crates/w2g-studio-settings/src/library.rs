@@ -12,6 +12,7 @@ use gpui::{App, Context, SharedString, Subscription, Window, prelude::*};
 use gpui_component::input::{AnyInputState, InputEvent, InputState, TextareaState};
 use w2g_core::config_profiles::{ConfigDocument, KeywordScope, split_comma_tokens};
 use w2g_desktop::config_service::ConfigGroup;
+use w2g_platform::desktop_config::CleanupModeSettings;
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::notices::NoticeSource;
 
@@ -350,18 +351,25 @@ impl SettingsPane {
     }
 
     // A mode selection also saves the archive permission shared with Trash rules.
-    pub(super) fn adopt_cleanup_mode(&mut self, mode: crate::ScheduledCleanup, cx: &App) {
+    pub(super) fn adopt_cleanup_mode(
+        &mut self,
+        mode: crate::ScheduledCleanup,
+        expected: CleanupModeSettings,
+        cx: &App,
+    ) {
         let Some(draft) = self
             .library
             .iter_mut()
-            .find(|d| d.group == ConfigGroup::Search && d.dirty)
+            .find(|d| d.group == ConfigGroup::Search)
         else {
             return;
         };
         let saved = &mut draft.saved.search_trash;
+        if CleanupModeSettings::from_config(saved) != expected {
+            return; // A competing rules edit was not part of this save.
+        }
         let edited = &mut draft.values.search_trash;
-        let grant =
-            w2g_platform::desktop_config::CleanupModeSettings::selected(mode).archive_allowed;
+        let grant = CleanupModeSettings::selected(mode).archive_allowed;
         if edited.scheduled_archive_allow_all_albums == saved.scheduled_archive_allow_all_albums {
             edited.scheduled_archive_allow_all_albums = grant;
         }
@@ -472,6 +480,13 @@ impl SettingsPane {
         };
         draft.error = None;
         let expected = draft.saved.clone();
+        // A rules save can change only the archive grant shared with Schedule.
+        // Never rebase a pending clock on a grant or mode changed elsewhere.
+        let previous = CleanupModeSettings::from_config(&expected.search_trash);
+        let grant = next.search_trash.scheduled_archive_allow_all_albums;
+        let grant_changed = group == ConfigGroup::Search
+            && previous == self.cleanup_saved.mode
+            && previous.archive_allowed != grant;
         self.begin_settings_save(Section::Library(group), cx);
         let runtime = self.runtime.clone();
         let task = cx.background_spawn(async move {
@@ -487,6 +502,13 @@ impl SettingsPane {
                     match result {
                         Ok(next) => {
                             *draft = Draft::new(group, &next, window, cx);
+                            if grant_changed {
+                                pane.cleanup_saved.mode.archive_allowed = grant;
+                                if grant {
+                                    pane.confirm_archive_mode = false;
+                                }
+                                pane.refresh_dirty(cx);
+                            }
                             let label = match group {
                                 ConfigGroup::Photos => "Photo defaults saved.",
                                 ConfigGroup::Duplicates => "Duplicate rules saved.",

@@ -35,18 +35,22 @@ impl DesktopRuntime {
             .jobs
             .begin_inline_work()
             .map_err(|err| DesktopJobError::Settings(err.message))?;
-        let (mut doc, _) = self.inner.config.load_cached();
-        doc.desktop.live_watch_enabled = !doc.desktop.live_watch_enabled;
-        let next = doc.desktop.live_watch_enabled;
         self.inner
             .config
-            .save_desktop_settings(&doc.desktop)
-            .map_err(|e| DesktopJobError::Settings(e.message))?;
-        self.inner
-            .watcher
-            .sync_config_snapshot(next, doc.desktop.live_watch_interval_minutes);
-        (self.inner.notify_ui)();
-        Ok(next)
+            .require_live()
+            .map_err(|err| DesktopJobError::Settings(err.message))?;
+        self.with_startup_edit(|| {
+            let saved = self
+                .inner
+                .config
+                .save_settings(SettingsEdit::ToggleWatch, || Ok(()))
+                .map_err(|err| DesktopJobError::Settings(err.message))?;
+            self.inner
+                .watcher
+                .sync_config_snapshot(saved.live_watch_enabled, saved.live_watch_interval_minutes);
+            (self.inner.notify_ui)();
+            Ok(saved.live_watch_enabled)
+        })
     }
 
     /// Trigger an immediate Live Feed Watch check on the background watcher thread.
@@ -129,6 +133,7 @@ impl DesktopRuntime {
         let (desktop, _) = validate_schedule_req(req).map_err(BackendError::bad_request)?;
         let (desktop, run_at_login) = self.save_settings_with_startup(
             SettingsEdit::Schedule {
+                expected: &req.expected,
                 desktop: &desktop,
                 cleanup: req.cleanup_change.as_ref(),
                 close_to_tray: req.close_to_tray,
@@ -215,7 +220,7 @@ impl DesktopRuntime {
     ) -> Result<(DesktopSettings, bool), BackendError> {
         let label = match &edit {
             SettingsEdit::General { .. } => "general settings were",
-            SettingsEdit::Schedule { .. } => "schedule was",
+            SettingsEdit::Schedule { .. } | SettingsEdit::ToggleWatch => "schedule was",
         };
         let run_at_login = requested_startup.unwrap_or(current_startup);
         let mut startup_changed = false;

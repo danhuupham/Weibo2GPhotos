@@ -445,8 +445,14 @@ list. Defaults and Duplicates share the **Photo rules** prefix; Performance
 and Files & diagnostics share **System**.
 Cleanup remains separate. Each page has its own draft, Save and Revert
 controls, and scoped Ctrl/Cmd+S. **Edit schedule** and **Edit cleanup rules**
-link the two cleanup pages. Saving a mode also updates the shared archive
-permission while keeping other draft edits.
+link the two cleanup pages. Studio merges Watch and Sync changes with the
+current file under the configuration lock. Each switch and the Watch interval
+are independent; the Sync frequency, times and start form one clock. If another
+writer chose different values for the same group, Studio keeps the draft and
+asks you to review it. The tray toggles only the saved Watch switch.
+Saving a mode also updates the shared archive permission. A successful local
+save on either page updates just that shared state in the other draft without
+accepting unrelated external edits.
 **System · Files & diagnostics** shows the local database path, the read-only
 configuration file path (quit Studio before editing it), and the same sanitized
 diagnostics report as Activity.

@@ -112,6 +112,7 @@ pub struct SettingsPane {
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     cleanup_mode_choice: ScheduledCleanup,
     confirm_archive_mode: bool,
+    watch_sync_saved: w2g_desktop::types::WatchSyncSnapshot,
     cleanup_saved: CleanupScheduleSnapshot,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub cleanup_mode_select: Entity<SelectState<CleanupModeList>>,

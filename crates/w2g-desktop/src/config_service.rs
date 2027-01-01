@@ -11,7 +11,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::types::{
     AlbumConfigDto, AlbumUpsertReq, BackendError, CleanupScheduleChange, ConfigViewDto,
-    ScheduleUpdateReq,
+    ScheduleUpdateReq, WatchSyncSnapshot,
 };
 use w2g_core::config::{
     LoadSettingsArgs, Settings, load_config_doc, load_settings_with_albums_and_store,
@@ -38,7 +38,9 @@ pub(super) enum SettingsEdit<'a> {
     General {
         close_to_tray: Option<bool>,
     },
+    ToggleWatch,
     Schedule {
+        expected: &'a WatchSyncSnapshot,
         desktop: &'a DesktopSettings,
         cleanup: Option<&'a CleanupScheduleChange>,
         close_to_tray: Option<bool>,
@@ -46,6 +48,8 @@ pub(super) enum SettingsEdit<'a> {
 }
 
 pub const CLEANUP_SETTINGS_CHANGED: &str = "Cleanup settings changed on disk.";
+pub const SYNC_CLOCK_CHANGED: &str = "Sync timing changed on disk.";
+pub const WATCH_INTERVAL_CHANGED: &str = "Live Feed Watch interval changed on disk.";
 
 #[derive(Clone, Copy)]
 pub(crate) enum AlbumSave {
@@ -375,21 +379,6 @@ impl ConfigService {
         Ok(self.build_config_view())
     }
 
-    pub(crate) fn save_desktop_settings(
-        &self,
-        desktop: &DesktopSettings,
-    ) -> Result<(), BackendError> {
-        self.save_settings(
-            SettingsEdit::Schedule {
-                desktop,
-                cleanup: None,
-                close_to_tray: None,
-            },
-            || Ok(()),
-        )
-        .map(|_| ())
-    }
-
     pub(super) fn save_settings(
         &self,
         edit: SettingsEdit<'_>,
@@ -397,31 +386,31 @@ impl ConfigService {
     ) -> Result<DesktopSettings, BackendError> {
         let _cfg_guard = w2g_core::lock_mutex(&self.write_lock);
         let _os_guard = self.config_os_lock()?;
-        let mut cleanup_conflict = false;
         let (saved, _, _) = edit_schedule_before_commit(
             &self.config_path,
             |old, old_cleanup| {
-                let (desktop, cleanup, close_to_tray) = match edit {
+                let mut next = old.clone();
+                let (desktop, cleanup) = match edit {
                     SettingsEdit::General { close_to_tray } => {
-                        let mut next = old.clone();
                         next.close_to_tray = close_to_tray.unwrap_or(old.close_to_tray);
                         return Ok((next, old_cleanup));
                     }
+                    SettingsEdit::ToggleWatch => {
+                        next.live_watch_enabled = !old.live_watch_enabled;
+                        return Ok((next, old_cleanup));
+                    }
                     SettingsEdit::Schedule {
+                        expected,
                         desktop,
                         cleanup,
                         close_to_tray,
-                    } => (desktop, cleanup, close_to_tray),
+                    } => {
+                        next.close_to_tray = close_to_tray.unwrap_or(old.close_to_tray);
+                        merge_watch_sync(&mut next, expected, desktop)?;
+                        (desktop, cleanup)
+                    }
                 };
-                let mut next = desktop.clone();
-                next.close_to_tray = close_to_tray.unwrap_or(old.close_to_tray);
-                preserve_unedited_times(&old.auto_sync_times, &mut next.auto_sync_times);
                 let mut next_cleanup = old_cleanup;
-                next.auto_trash_enabled = old.auto_trash_enabled;
-                next.auto_trash_times.clone_from(&old.auto_trash_times);
-                next.auto_trash_interval_hours = old.auto_trash_interval_hours;
-                next.auto_trash_interval_start
-                    .clone_from(&old.auto_trash_interval_start);
                 if let Some(change) = cleanup {
                     if change.expected.mode != old_cleanup
                         || change.expected.enabled != old.auto_trash_enabled
@@ -429,7 +418,6 @@ impl ConfigService {
                         || change.expected.interval_hours != old.auto_trash_interval_hours
                         || change.expected.interval_start != old.auto_trash_interval_start
                     {
-                        cleanup_conflict = true;
                         return Err(ConfigError::Validation(CLEANUP_SETTINGS_CHANGED.to_owned()));
                     }
                     if let Some(mode) = change.mode {
@@ -458,12 +446,19 @@ impl ConfigService {
             },
             before_commit,
         )
-        .map_err(|e| {
-            if cleanup_conflict {
-                BackendError::conflict(e.to_string())
-            } else {
-                BackendError::bad_request(e.to_string())
+        .map_err(|error| match error {
+            ConfigError::Validation(message)
+                if matches!(
+                    message.as_str(),
+                    CLEANUP_SETTINGS_CHANGED | SYNC_CLOCK_CHANGED | WATCH_INTERVAL_CHANGED
+                ) =>
+            {
+                // Review and Revert must see the competing write even if the
+                // filesystem stamp was too coarse for the status cache.
+                self.invalidate_cache();
+                BackendError::conflict(message)
             }
+            other => BackendError::bad_request(other.to_string()),
         })?;
         self.close_to_tray
             .store(saved.close_to_tray, Ordering::Relaxed);
@@ -518,6 +513,66 @@ pub fn normalize_schedule_times(raw_times: &[String]) -> Result<Vec<String>, Str
         }
     }
     Ok(valid_times)
+}
+
+/// Apply only the groups edited in Studio. A concurrent edit to the same
+/// group is harmless if both writers chose the same value.
+fn merge_watch_sync(
+    current: &mut DesktopSettings,
+    expected: &WatchSyncSnapshot,
+    draft: &DesktopSettings,
+) -> Result<(), ConfigError> {
+    if draft.live_watch_enabled != expected.live_watch_enabled {
+        current.live_watch_enabled = draft.live_watch_enabled;
+    }
+    if draft.live_watch_interval_minutes != expected.live_watch_interval_minutes {
+        if current.live_watch_interval_minutes != expected.live_watch_interval_minutes
+            && current.live_watch_interval_minutes != draft.live_watch_interval_minutes
+        {
+            return Err(ConfigError::Validation(WATCH_INTERVAL_CHANGED.to_owned()));
+        }
+        current.live_watch_interval_minutes = draft.live_watch_interval_minutes;
+    }
+    if draft.auto_sync_enabled != expected.auto_sync_enabled {
+        current.auto_sync_enabled = draft.auto_sync_enabled;
+    }
+
+    // The request is normalized, but a saved clock can have duplicate slots or
+    // a non-UTC offset. Neither changes its meaning or warrants rewriting it.
+    let matches_draft = |times: &[String], hours: u32, start: Option<&str>| {
+        hours == draft.auto_sync_interval_hours
+            && normalize_schedule_times(times).is_ok_and(|times| times == draft.auto_sync_times)
+            && w2g_core::config_profiles::validate_interval_start(times, hours, start)
+                .is_ok_and(|start| start == draft.auto_sync_interval_start)
+    };
+    if !matches_draft(
+        &expected.auto_sync_times,
+        expected.auto_sync_interval_hours,
+        expected.auto_sync_interval_start.as_deref(),
+    ) && !matches_draft(
+        &current.auto_sync_times,
+        current.auto_sync_interval_hours,
+        current.auto_sync_interval_start.as_deref(),
+    ) {
+        if current.auto_sync_times != expected.auto_sync_times
+            || current.auto_sync_interval_hours != expected.auto_sync_interval_hours
+            || current.auto_sync_interval_start != expected.auto_sync_interval_start
+        {
+            return Err(ConfigError::Validation(SYNC_CLOCK_CHANGED.to_owned()));
+        }
+        current.auto_sync_times.clone_from(&draft.auto_sync_times);
+        preserve_unedited_times(&expected.auto_sync_times, &mut current.auto_sync_times);
+        current.auto_sync_interval_hours = draft.auto_sync_interval_hours;
+        current
+            .auto_sync_interval_start
+            .clone_from(&draft.auto_sync_interval_start);
+    }
+    validate_schedule_trigger(
+        "Sync",
+        current.auto_sync_enabled,
+        &current.auto_sync_times,
+        current.auto_sync_interval_hours,
+    )
 }
 
 fn preserve_unedited_times(old: &[String], next: &mut Vec<String>) {
@@ -593,6 +648,7 @@ pub fn validate_schedule_req(
         live_watch_interval_minutes,
     };
     let normalized = ScheduleUpdateReq {
+        expected: req.expected.clone(),
         auto_sync_enabled: req.auto_sync_enabled,
         auto_sync_times,
         auto_sync_interval_hours,
@@ -686,6 +742,7 @@ mod tests {
 
         svc.save_settings(
             SettingsEdit::Schedule {
+                expected: &WatchSyncSnapshot::default(),
                 desktop: &doc.desktop,
                 close_to_tray: None,
                 cleanup: Some(&CleanupScheduleChange {
