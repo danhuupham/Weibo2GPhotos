@@ -42,8 +42,10 @@ Building locally is optional.
 
 | Need | Command |
 | :--- | :--- |
+| Development prerequisites (read-only) | `python -B .github/scripts/dev-check.py doctor --studio` |
 | Format Rust (including `include!` groups) | `cargo xtask fmt` (`--check` to verify) |
 | Type-check a package | `cargo check --locked -p w2g-db` |
+| Lint Studio feature targets (same profile as CI) | `python -B .github/scripts/dev-check.py lint --studio` |
 | Focused regression | `python -B .github/scripts/dev-check.py test w2g-sync blocked_binding_never_stages --test it` |
 | Studio regression | `python -B .github/scripts/dev-check.py studio ui_tests::albums` |
 | Full synthetic Studio suite | `python -B .github/scripts/dev-check.py studio --all` |
@@ -51,10 +53,21 @@ Building locally is optional.
 | Script and workflow checks | `bash .github/scripts/check-modern-syntax.sh` |
 | Optional portable/full local gate | `cargo gate --fast` / `cargo gate` |
 
-The scoped helper fails if no tests pass. Add `--studio` to a single-target
-`test` or `check` for `gpui-ui-test,studio-demo`; use an actual `#[gpui::test]`
-for rendered behavior. Full local gates need `cargo-machete` and `cargo-deny`;
-script checks support `bootstrap` on Linux x86-64. Reuse the same checkout, toolchain and
+The scoped test helper fails if no tests pass. Add `--studio` to a single-package
+`test`, `check` or `lint` for `gpui-ui-test,studio-demo`; `lint --studio`
+checks all seven Studio/CLI packages without changing your build environment.
+Use an actual `#[gpui::test]` for rendered behavior.
+With `cargo-nextest` installed, add `--nextest` to `studio --all` or a Studio
+filter for per-test process isolation. The helper validates the listed scope
+against the successful run count, disables retries and rejects zero tests.
+Cargo remains the default locally and in CI.
+Doctor checks the pinned installed Rust binaries and matching rustfmt/Clippy
+compiler revisions (without invoking rustup shims or resolving directory
+overrides), Linux native dependencies or Windows MSVC
+tools, and the checkout's pinned synthetic YuNet model. It inspects Linux ORT
+build records only when `ORT_CACHE_DIR` is explicitly set. It never installs,
+repairs, reads application data or verifies physical GPU availability.
+Full local gates need `cargo-machete` and `cargo-deny`; script checks support `bootstrap` on Linux x86-64. Reuse the same checkout, toolchain and
 feature set to retain Cargo caches. See [quality gate](docs/design/architecture.md#quality-gate)
 for exact commands and optional [fuzz/mutation audits](docs/design/architecture.md#deeper-diagnostics).
 

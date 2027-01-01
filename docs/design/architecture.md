@@ -47,7 +47,8 @@ Production code is Rust; Studio uses GPUI. Prefer the standard library and
 stable, compatible dependencies. Developer scripts may use Python or
 native shell tools. Use the workspace dependencies in
 [`Cargo.toml`](../../Cargo.toml), commit [`Cargo.lock`](../../Cargo.lock),
-and use the stable toolchain in [`rust-toolchain.toml`](../../rust-toolchain.toml).
+and use the exact stable toolchain pinned in
+[`rust-toolchain.toml`](../../rust-toolchain.toml).
 
 [Dependabot](../../.github/dependabot.yml) proposes routine Cargo and GitHub
 Actions updates. Review actual compatibility, security, and lockfile changes;
@@ -55,10 +56,12 @@ different parent requirements can legitimately select different versions of a
 crate. A prerelease needs a concrete reason, such as the `ort` release
 candidate for ONNX Runtime accelerator support. Upgrade blockers belong next to the requirement.
 
-Use `rustup update stable` and `cargo update --dry-run -v` to investigate
-versions. Change version requirements and run `cargo update` when an upgrade
-is justified, then test the result. A newer release by itself need not block
-unrelated work.
+Review each stable Rust release (roughly every six weeks), including patch
+releases, and upgrade the workspace pin and matching workflow toolchain
+inputs together in a tested PR. The fuzz workflow keeps its separate nightly
+pin. Use `cargo update --dry-run -v` to investigate dependency updates;
+change version requirements and run `cargo update` when justified, then
+test the result. A newer release by itself need not block unrelated work.
 
 ## Crate layer topology
 

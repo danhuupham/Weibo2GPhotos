@@ -34,7 +34,8 @@ If verification or extraction fails, stop. Otherwise, continue to
 desktop package, run `"$w2g" app` after selecting your app home.
 
 Alternatively, install Git, `build-essential`, `pkg-config` and `libssl-dev` on
-Debian or Ubuntu, plus the stable Rust toolchain, and build from source:
+Debian or Ubuntu, plus the Rust toolchain pinned in
+[`rust-toolchain.toml`](../rust-toolchain.toml), and build from source:
 
 ```bash
 git clone https://github.com/danhuupham/Weibo2GPhotos.git
@@ -118,7 +119,7 @@ Give the service the same app home and runtime environment as your shell.
 
 [Download prebuilt Linux Studio](distributions.md) or build it from source with the `gpui-studio` feature. It needs
 a graphical session and a working Vulkan driver. On Ubuntu 24.04 x86_64, install
-a stable Rust toolchain and these packages:
+the repository's pinned Rust toolchain and these packages:
 
 ```bash
 sudo apt-get install git build-essential pkg-config libssl-dev libfontconfig1-dev \
