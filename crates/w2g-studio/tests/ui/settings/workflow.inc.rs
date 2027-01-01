@@ -161,6 +161,48 @@ fn workflow_reentry_during_a_read_never_publishes_the_old_note(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn workflow_discarded_revert_cannot_settle_a_new_read(cx: &mut TestAppContext) {
+    let (studio, cx, home) = compact_settings(cx, Language::En).unwrap();
+    let pane = studio
+        .read_with(cx, |root, _| root.settings.clone())
+        .unwrap();
+    let saved = home.path().join("personal-workflow.md");
+    std::fs::write(&saved, "Initial note").unwrap();
+    select_page(cx, Section::Assistant);
+    assert!(tree(cx).unwrap().contains("Initial note"));
+
+    for (old_first, latest) in [(true, "New revision"), (false, "Final revision")] {
+        click(cx, "workflow-editor").unwrap();
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("Discard this draft");
+        std::fs::write(&saved, "Abandoned revert").unwrap();
+        let old = pane.update(cx, |pane, _| pane.hold_next_workflow_read_for_test());
+        click(cx, "workflow-revert").unwrap();
+        old.try_recv().expect("revert read captured its snapshot");
+        cx.simulate_keystrokes("alt-1");
+        assert!(tree(cx).unwrap().contains("Discard unsaved changes?"));
+        click(cx, "discard").unwrap();
+        assert!(cx.debug_bounds("workflow-editor").is_none());
+
+        std::fs::write(&saved, latest).unwrap();
+        let new = pane.update(cx, |pane, _| pane.hold_next_workflow_read_for_test());
+        cx.simulate_keystrokes("6");
+        redraw(cx);
+        new.try_recv().expect("re-entry captured the latest note");
+        let (first, last) = if old_first { (old, new) } else { (new, old) };
+        drop(first);
+        let view = tree(cx).unwrap();
+        assert!(!view.contains("Abandoned revert"));
+        assert!(view.contains(if old_first { "Loading…" } else { latest }));
+        drop(last);
+        let view = tree(cx).unwrap();
+        assert!(view.contains(latest) && !view.contains("Abandoned revert"));
+        assert!(!studio.read_with(cx, |root, app| root.has_unsaved_form(app)));
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), latest);
+    }
+}
+
+#[gpui::test]
 fn workflow_discloses_sharing_and_explains_recovery_in_vietnamese(cx: &mut TestAppContext) {
     let (_studio, cx, home) = compact_settings(cx, Language::Vi).unwrap();
     let saved = home.path().join("personal-workflow.md");

@@ -57,6 +57,7 @@ pub(super) struct Draft {
     saved: Option<String>,
     pub(super) dirty: bool,
     status: Status,
+    read_generation: u64,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     read_gate: Option<async_channel::Sender<()>>,
 }
@@ -79,6 +80,7 @@ impl Draft {
             saved: None,
             dirty: false,
             status: Status::Unloaded,
+            read_generation: 0,
             #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
             read_gate: None,
         }
@@ -130,6 +132,8 @@ impl SettingsPane {
             *reload = true;
             return;
         }
+        self.workflow.read_generation = self.workflow.read_generation.wrapping_add(1);
+        let generation = self.workflow.read_generation;
         self.workflow.status = Status::Loading { reload: false };
         let path = self.runtime.workflow_path();
         let task = cx.background_spawn(async move { workflow::load(&path) });
@@ -144,6 +148,10 @@ impl SettingsPane {
             }
             let _ = view.update_in(cx, |pane, window, cx| {
                 let draft = &mut pane.workflow;
+                // Discard can cancel a Revert and a later visit can already be loading again.
+                if generation != draft.read_generation {
+                    return;
+                }
                 let Status::Loading { reload } = draft.status else {
                     return;
                 };
