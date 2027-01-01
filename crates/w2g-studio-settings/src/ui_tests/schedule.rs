@@ -3,8 +3,8 @@
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui::{
-    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, VisualTestContext, Window, div, point,
-    prelude::*, px,
+    Focusable, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, VisualTestContext, Window, div,
+    point, prelude::*, px,
 };
 use w2g_core::credentials::MemoryCredentialStore;
 use w2g_desktop::types::{
