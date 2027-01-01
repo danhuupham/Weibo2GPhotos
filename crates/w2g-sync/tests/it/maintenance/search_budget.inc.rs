@@ -152,17 +152,34 @@ fn per_keyword_reports_share_settled_and_failed_targets_without_double_mutation(
     settings.search_trash.keywords = [
         ("Aster Vale".to_owned(), KeywordScope::All),
         ("Bảo Lam".to_owned(), KeywordScope::All),
-    ].into();
+    ]
+    .into();
     let keys = (0..51).map(bulk_search_key).collect::<Vec<_>>();
     record_bulk_search_fixture(&db, &keys);
     let (backend, client) = search_fixture_backend(KeywordFixture::BulkLastBatchFailure);
-    let run = |dry_run| search_and_trash_pass_with_sleep(
-        &settings, &db.db_path, Some(&client), dry_run, None, false,
-    ).unwrap();
+    let run = |dry_run| {
+        search_and_trash_pass_with_sleep(
+            &settings,
+            &db.db_path,
+            Some(&client),
+            dry_run,
+            None,
+            false,
+        )
+        .unwrap()
+    };
 
     let preview = run(true);
-    assert_eq!((preview.matched, preview.trashed, preview.failed), (51, 0, 0));
-    assert!(preview.source_results.iter().all(|s| s.found == 51 && s.eligible == 51 && s.applied == 0));
+    assert_eq!(
+        (preview.matched, preview.trashed, preview.failed),
+        (51, 0, 0)
+    );
+    assert!(
+        preview
+            .source_results
+            .iter()
+            .all(|s| s.found == 51 && s.eligible == 51 && s.applied == 0)
+    );
     assert!(backend.trashed.lock().unwrap().is_empty());
     set_recent_budget_usage(dir.path(), 0);
 
@@ -174,8 +191,14 @@ fn per_keyword_reports_share_settled_and_failed_targets_without_double_mutation(
     for (source, name) in result.source_results.iter().zip(["Aster Vale", "Bảo Lam"]) {
         assert_eq!(source.label, name);
         assert_eq!(source.status, SearchSourceStatus::Planned);
-        assert_eq!((source.found, source.uploaded, source.eligible), (51, 51, 51));
-        assert_eq!((source.applied, source.failed, source.not_completed), (50, 1, 0));
+        assert_eq!(
+            (source.found, source.uploaded, source.eligible),
+            (51, 51, 51)
+        );
+        assert_eq!(
+            (source.applied, source.failed, source.not_completed),
+            (50, 1, 0)
+        );
     }
     assert_eq!(backend.trashed.lock().unwrap().as_slice(), &keys[..50]);
     assert!(db.read_view().has_uploaded_dedup_key(&keys[50]).unwrap());
@@ -231,9 +254,10 @@ fn search_budget_distinguishes_empty_deferred_and_partial_then_retries_safely() 
     let empty = run(false);
     assert_scan(&empty, Complete, (2, 0, 0));
     assert_eq!(empty.source_results.len(), 2);
-    assert!(empty.source_results.iter().all(|source|
-        source.status == w2g_sync::maint::search_trash::SearchSourceStatus::Planned
-        && source.eligible == 0 && source.applied == 0));
+    assert!(empty.source_results.iter().all(|source| source.status
+        == w2g_sync::maint::search_trash::SearchSourceStatus::Planned
+        && source.eligible == 0
+        && source.applied == 0));
     assert_eq!(empty.required_pages_read, 3);
     let calls = backend.search_calls.load(Ordering::SeqCst);
     assert_eq!(calls, 3);
@@ -243,8 +267,9 @@ fn search_budget_distinguishes_empty_deferred_and_partial_then_retries_safely() 
     let deferred = run(false);
     assert_scan(&deferred, Deferred, (0, 0, 0));
     assert_eq!(deferred.required_pages_read, 0);
-    assert!(deferred.source_results.iter().all(|source|
-        source.status == w2g_sync::maint::search_trash::SearchSourceStatus::Incomplete));
+    assert!(deferred.source_results.iter().all(
+        |source| source.status == w2g_sync::maint::search_trash::SearchSourceStatus::Incomplete
+    ));
     assert_eq!(
         serde_json::to_value(&deferred).unwrap()["status"],
         "deferred"
@@ -259,10 +284,16 @@ fn search_budget_distinguishes_empty_deferred_and_partial_then_retries_safely() 
         let partial = run(dry_run);
         assert_scan(&partial, Partial, (1, 1, 0));
         assert_eq!(partial.required_pages_read, 1);
-        assert_eq!(partial.source_results[0].status, w2g_sync::maint::search_trash::SearchSourceStatus::ObservedOnly);
+        assert_eq!(
+            partial.source_results[0].status,
+            w2g_sync::maint::search_trash::SearchSourceStatus::ObservedOnly
+        );
         assert_eq!(partial.source_results[0].eligible, 1);
         assert_eq!(partial.source_results[0].applied, 0);
-        assert_eq!(partial.source_results[1].status, w2g_sync::maint::search_trash::SearchSourceStatus::Incomplete);
+        assert_eq!(
+            partial.source_results[1].status,
+            w2g_sync::maint::search_trash::SearchSourceStatus::Incomplete
+        );
         assert_eq!(*backend.trashed.lock().unwrap(), Vec::<String>::new());
         assert!(db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
     }
@@ -274,7 +305,12 @@ fn search_budget_distinguishes_empty_deferred_and_partial_then_retries_safely() 
     set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - 3);
     let complete = run(false);
     assert_scan(&complete, Complete, (2, 1, 1));
-    assert!(complete.source_results.iter().all(|source| source.eligible == 1 && source.applied == 1));
+    assert!(
+        complete
+            .source_results
+            .iter()
+            .all(|source| source.eligible == 1 && source.applied == 1)
+    );
     assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk-a"]);
     assert!(!db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
     assert!(

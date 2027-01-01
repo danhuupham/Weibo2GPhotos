@@ -520,14 +520,16 @@ impl JobRunner {
         let details = outcome.details;
         let counts = details.map_or(JobOutcomeCounts::default(), |value| value.counts);
         let saturate = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
-        // Search reports are localized receipts even when only some work completed.
+        // Cleanup reports are localized receipts even when only some work completed.
         // Keep unclassified provider diagnostics behind History's explicit disclosure.
         let error = outcome.error.as_ref().filter(|error| {
-            !(outcome.kind == JobKind::SearchAndTrash
-                && outcome
-                    .local_summary
-                    .as_deref()
-                    .is_some_and(|text| text.english() == **error))
+            !(matches!(
+                outcome.kind,
+                JobKind::SearchAndTrash | JobKind::SearchAndArchive | JobKind::ArchiveToTrash
+            ) && outcome
+                .local_summary
+                .as_deref()
+                .is_some_and(|text| text.english() == **error))
         });
         let run = NewJobRun {
             kind: outcome.kind.as_str().to_owned(),

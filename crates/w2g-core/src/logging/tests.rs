@@ -146,3 +146,45 @@ fn logger_redacts_url_fields_and_message_and_reports_real_file_writes() {
     );
     assert_eq!(fs::read_to_string(path).unwrap(), format!("{line}\n"));
 }
+
+#[test]
+fn full_url_queries_are_redacted_in_both_log_outputs() {
+    let dir = tempdir().unwrap();
+    let mut logger = FileLogger::open(dir.path(), LogLevel::Debug, true).unwrap();
+    for query in [
+        "size=small;token=fixture-secret",
+        "size=[small]&token=fixture-secret",
+        "size=(small)&token=fixture-secret",
+        "size=small'quote&token=fixture-secret",
+        "size=small&token=fixture-secret",
+    ] {
+        let url = format!("https://example.invalid/file?{query}");
+        let message = format!("Read ({url}) next");
+        let (written, stderr) = logger.write_file_and_format_stderr(
+            LogLevel::Info,
+            "test",
+            Some("query_redaction"),
+            &[("url", LogFieldValue::from(url))],
+            &message,
+            false,
+        );
+        let written = written.unwrap();
+        let stderr = stderr.unwrap();
+        assert!(!written.contains("fixture-secret"), "{written}");
+        assert!(!stderr.contains("fixture-secret"), "{stderr}");
+        assert!(stderr.ends_with("Read (https://example.invalid/file) next"));
+        let entry = parse_log_line(&written);
+        assert_eq!(entry.field("url"), Some("https://example.invalid/file"));
+        assert_eq!(entry.message, "Read (https://example.invalid/file) next");
+    }
+    let contents = fs::read_to_string(logger.log_path()).unwrap();
+    assert!(!contents.contains("fixture-secret"));
+    assert_eq!(
+        redact_url_query(r#"Read "https://example.invalid/file?one=1;token=fixture-secret" next"#),
+        r#"Read "https://example.invalid/file" next"#
+    );
+    assert_eq!(
+        redact_url_query("session ?upload_id=fixture-secret[opaque];suffix&other=1"),
+        "session ?upload_id=<redacted>&other=1"
+    );
+}

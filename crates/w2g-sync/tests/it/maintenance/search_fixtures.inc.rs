@@ -154,7 +154,10 @@ impl RpcBackend for MultiItemSearchBackend {
             });
         }
         if args[6].as_i64() == Some(1) {
-            if matches!(self.keyword_fixture, KeywordFixture::BulkMatches | KeywordFixture::BulkLastBatchFailure) {
+            if matches!(
+                self.keyword_fixture,
+                KeywordFixture::BulkMatches | KeywordFixture::BulkLastBatchFailure
+            ) {
                 let items = (0..51)
                     .map(|i| json!(["fixture", null, null, bulk_search_key(i)]))
                     .collect::<Vec<_>>();

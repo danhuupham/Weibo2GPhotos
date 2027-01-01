@@ -177,7 +177,10 @@ fn restore_rejects_malformed_bin_row_object_before_any_mutation() {
 #[test]
 fn restore_rejects_malformed_bin_row_key_before_any_mutation() {
     for invalid in [json!(42), json!(" \t"), json!(" fixture-b ")] {
-        assert_malformed_bin_page_stops_restore(&json!([[["fixture-photo-b", null, null, invalid]], null]));
+        assert_malformed_bin_page_stops_restore(&json!([
+            [["fixture-photo-b", null, null, invalid]],
+            null
+        ]));
     }
 }
 
@@ -263,6 +266,77 @@ fn restore_listing_dry_run_counts_unique_candidates_without_remote_reads() {
     assert_eq!(backend.restore_calls.load(Ordering::SeqCst), 0);
     assert!(backend.restored.lock().unwrap().is_empty());
     assert_eq!(restore_listing_snapshot(&settings.db_path), before);
+}
+
+#[test]
+fn restore_db_failure_logs_acknowledged_count_without_remote_keys() {
+    use w2g_sync::maint::MaintError;
+
+    let dir = TempDir::new().unwrap();
+    let settings = restore_listing_fixture(dir.path());
+    let before = restore_listing_snapshot(&settings.db_path);
+    // Acknowledge two unique remote keys (three local aliases), then abort the
+    // SQLite transaction after processing begins. The failure must not leak
+    // remote identifiers or misreport committed local rows.
+    let guard = rusqlite::Connection::open(&settings.db_path).unwrap();
+    guard
+        .execute_batch(
+            "CREATE TRIGGER fixture_restore_cut BEFORE INSERT ON photos \
+         WHEN NEW.pid='fixture-photo-b' BEGIN SELECT RAISE(ABORT,'fixture restore cut'); END",
+        )
+        .unwrap();
+    let backend = scripted_restore_backend(
+        [(
+            None,
+            json!([
+                [
+                    ["fixture-photo-a", null, null, "fixture-a"],
+                    ["fixture-photo-b", null, null, "fixture-b"]
+                ],
+                null
+            ]),
+        )]
+        .into(),
+    );
+    let gp = mock_gp_client(&backend);
+    let (result, log) =
+        crate::support::capture_fixture_log(dir.path(), "restore_persist_privacy", || {
+            restore_test_source(&settings, &gp, RESTORE_LISTING_SOURCE, false)
+        });
+    assert!(matches!(
+        result,
+        Err(MaintError::ApplyIncomplete {
+            action: "Restore",
+            applied: 0,
+            source,
+        }) if matches!(*source, MaintError::Db(_))
+    ));
+    assert_bin_script_drained(&backend);
+    assert_eq!(backend.restore_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        backend.restored.lock().unwrap().as_slice(),
+        ["fixture-a", "fixture-b"]
+    );
+    assert_eq!(restore_listing_snapshot(&settings.db_path), before);
+    let own_lines: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("regression=restore_persist_privacy"))
+        .collect();
+    let failure: Vec<_> = own_lines
+        .iter()
+        .filter(|line| line.contains("event=restore_db_persist_failed"))
+        .collect();
+    assert_eq!(
+        failure.len(),
+        1,
+        "restore persistence failure must be logged"
+    );
+    assert!(failure[0].contains("remote_acknowledged=2"));
+    assert!(failure[0].contains("persisted=0"));
+    assert!(failure[0].contains("fixture restore cut"));
+    assert!(own_lines.iter().all(|line| {
+        !line.contains("remote_keys=") && !line.contains("fixture-a") && !line.contains("fixture-b")
+    }));
 }
 
 #[test]

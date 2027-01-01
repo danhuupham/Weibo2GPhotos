@@ -704,7 +704,7 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
                                 &[
                                     ("action", LogFieldValue::from("restore")),
                                     ("persisted", LogFieldValue::from(report.updated_rows)),
-                                    ("remote_keys", LogFieldValue::from(chunk.join(", "))),
+                                    ("remote_acknowledged", LogFieldValue::from(chunk.len())),
                                     ("error", LogFieldValue::from(db_err.to_string())),
                                 ],
                                 &format!(

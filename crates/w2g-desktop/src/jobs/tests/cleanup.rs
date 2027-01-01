@@ -65,7 +65,7 @@ fn search_and_trash_history_preserves_measured_scan_results_and_private_errors()
 
     let dir = TempDir::new().unwrap();
     let runner = make_test_runner(dir.path());
-    let db = SyncDatabase::open(&runner.db_path).unwrap();
+    SyncDatabase::open(&runner.db_path).unwrap().close();
     let kind = JobKind::SearchAndTrash;
     for private_error in [false, true] {
         let slot = runner
@@ -128,7 +128,12 @@ fn search_and_trash_history_preserves_measured_scan_results_and_private_errors()
         release.send(()).unwrap();
         runner.drain_worker_blocking();
     }
-    let rows = db.job_runs.recent(2).unwrap();
+    let path = runner.db_path.clone();
+    drop(runner);
+    let rows = w2g_db::ReadOnlyDb::open(&path)
+        .unwrap()
+        .get_recent_job_runs(2)
+        .unwrap();
     assert_eq!(rows[0].error.as_deref(), Some("private provider detail"));
     assert!(rows[0].summary.is_empty());
     let partial = &rows[1];
@@ -152,6 +157,165 @@ fn search_and_trash_history_preserves_measured_scan_results_and_private_errors()
         partial.error.is_none(),
         "a structured receipt is not a raw diagnostic"
     );
+}
+
+#[test]
+fn partial_archive_cleanup_history_preserves_receipts_after_restart() {
+    use std::num::NonZeroUsize;
+    use w2g_gphotos::search::SearchSourceKind;
+    use w2g_sync::maint::search_trash::{
+        ArchiveTrashSummary, SearchArchiveSummary, SearchScanStatus, SearchSourceStatus,
+        SearchSourceSummary,
+    };
+
+    const PROVIDER_ERROR: &str = "private provider detail";
+    // Manual Search & Archive, manual Archive to Trash, and the scheduled
+    // Archive-only pass (which occupies the Search & Trash worker slot).
+    for (kind, phase, persisted_kind) in [
+        (
+            JobKind::SearchAndArchive,
+            JobPhase::SearchAndArchive,
+            JobKind::SearchAndArchive,
+        ),
+        (
+            JobKind::ArchiveToTrash,
+            JobPhase::ArchiveToTrash,
+            JobKind::ArchiveToTrash,
+        ),
+        (
+            JobKind::SearchAndTrash,
+            JobPhase::ArchiveToTrash,
+            JobKind::ArchiveToTrash,
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let path = runner.db_path.clone();
+        SyncDatabase::open(&path).unwrap().close();
+        let mut receipts = Vec::new();
+        let cases: &[_] = if phase == JobPhase::SearchAndArchive {
+            &[
+                (Some(SearchScanStatus::Partial), JobOutcomeKind::RateLimited),
+                (
+                    Some(SearchScanStatus::Complete),
+                    JobOutcomeKind::ApplyIncomplete,
+                ),
+                (None, JobOutcomeKind::Failed),
+            ]
+        } else {
+            &[
+                (
+                    Some(SearchScanStatus::Complete),
+                    JobOutcomeKind::ApplyIncomplete,
+                ),
+                (None, JobOutcomeKind::Failed),
+            ]
+        };
+        for &(status, expected) in cases {
+            let slot = runner
+                .reserve_slot(
+                    JobSlotTarget::Maint {
+                        lane: MaintLane::GphotosSearch,
+                        kind,
+                    },
+                    false,
+                )
+                .unwrap();
+            let release = start_held_fixture(&runner, slot, kind, phase, move || {
+                let Some(status) = status else {
+                    return Err(DesktopJobError::Message(PROVIDER_ERROR.into()));
+                };
+                let remaining = status.is_complete().then_some(NonZeroUsize::MIN);
+                match phase {
+                    JobPhase::SearchAndArchive => JobRunner::search_archive_job_result(
+                        &SearchArchiveSummary {
+                            status,
+                            sources_checked: if status.is_complete() { 1 } else { 2 },
+                            completed_sources: 1,
+                            matched: 4,
+                            archived: 4 - usize::from(remaining.is_some()),
+                            not_completed: remaining,
+                            unique_skipped: Some(2),
+                            source_results: vec![SearchSourceSummary {
+                                kind: SearchSourceKind::Keyword,
+                                label: "Bảo Lam".into(),
+                                status: SearchSourceStatus::Planned,
+                                found: 6,
+                                uploaded: 4,
+                                excluded: 0,
+                                already_archived: 0,
+                                eligible: 4,
+                                applied: 4 - usize::from(remaining.is_some()),
+                                failed: 0,
+                                not_completed: usize::from(remaining.is_some()),
+                            }],
+                            ..Default::default()
+                        },
+                        false,
+                    ),
+                    JobPhase::ArchiveToTrash => JobRunner::archive_trash_job_result(
+                        &ArchiveTrashSummary {
+                            archived_remote: 6,
+                            matched_uploaded: 4,
+                            trashed: 3,
+                            not_completed: Some(NonZeroUsize::MIN),
+                            skipped_untracked: 1,
+                            skipped_not_uploaded: 1,
+                            ..Default::default()
+                        },
+                        false,
+                    ),
+                    _ => unreachable!(),
+                }
+            });
+            release.send(()).unwrap();
+            runner.drain_worker_blocking();
+            let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+            assert_eq!(outcome.kind, persisted_kind);
+            assert!(outcome.is_failure());
+            assert_eq!(outcome.outcome_kind(), expected);
+            receipts.push((
+                outcome.outcome_kind(),
+                outcome.local_summary,
+                outcome.error,
+                outcome.details.unwrap().counts,
+            ));
+        }
+        // No in-memory outcome/runner or open writer is used for these reads.
+        drop(runner);
+        let rows = w2g_db::ReadOnlyDb::open(&path)
+            .unwrap()
+            .get_recent_job_runs(10)
+            .unwrap();
+        assert_eq!(rows.len(), receipts.len());
+        for (row, (kind, receipt, error, counts)) in rows.iter().rev().zip(receipts) {
+            assert_eq!(row.kind, persisted_kind.as_str());
+            assert_eq!(row.outcome, kind.as_str());
+            assert_eq!(row.phase.as_deref(), Some(phase.as_str()));
+            assert_eq!(row.processed, counts.processed.map(|n| n as i64));
+            assert_eq!(row.skipped, counts.skipped.map(|n| n as i64));
+            assert_eq!(row.remaining, counts.remaining.map(|n| n as i64));
+            if let Some(receipt) = receipt {
+                let decoded: JobText = serde_json::from_str(&row.summary)
+                    .expect("non-success cleanup receipt must remain typed");
+                assert_eq!(decoded, *receipt);
+                assert_eq!(Some(decoded.english()), error);
+                assert!(row.error.is_none(), "summary must not be a raw diagnostic");
+                if persisted_kind == JobKind::SearchAndArchive {
+                    assert!(decoded.english().contains("Keyword \"Bảo Lam\""));
+                } else {
+                    assert!(decoded.english().contains("Archive skipped: 1 with no matching local key · 1 not uploaded · 0 already marked trashed locally"));
+                }
+                assert!(matches!(
+                    kind,
+                    JobOutcomeKind::RateLimited | JobOutcomeKind::ApplyIncomplete
+                ));
+            } else {
+                assert_eq!(row.error.as_deref(), Some(PROVIDER_ERROR));
+                assert!(row.summary.is_empty());
+            }
+        }
+    }
 }
 
 #[test]
