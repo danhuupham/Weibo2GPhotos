@@ -200,6 +200,7 @@ pub struct Loupe {
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(super) error: Option<LoupeDetailError>,
     tile_album: Option<String>,
+    tile_dimensions: Option<(u32, u32)>,
     pub(super) detail_refreshing: bool,
     pub(super) action_revision: u64,
     pub(super) technical_expanded: bool,
@@ -229,6 +230,18 @@ impl Loupe {
         }
         .filter(|name| !name.trim().is_empty())
     }
+
+    pub(super) fn recorded_dimensions(&self) -> Option<(u32, u32)> {
+        self.detail.as_ref().map_or(self.tile_dimensions, |detail| {
+            recorded_dimensions(&detail.item)
+        })
+    }
+}
+
+fn recorded_dimensions(photo: &w2g_db::queries::PhotoItem) -> Option<(u32, u32)> {
+    let width = u32::try_from(photo.width?).ok()?;
+    let height = u32::try_from(photo.height?).ok()?;
+    (width > 0 && height > 0).then_some((width, height))
 }
 
 impl std::fmt::Debug for Loupe {
@@ -449,11 +462,15 @@ impl PhotosPane {
         }
         self.loupe.step_epoch = previous.step_epoch;
         self.loupe.step_direction = previous.step_direction;
-        self.loupe.tile_album = self
+        if let Some((album, dimensions)) = self
             .page_items()
             .iter()
             .find(|item| item.uid == uid && item.pid == pid)
-            .and_then(|item| item.album_name.clone());
+            .map(|item| (item.album_name.clone(), recorded_dimensions(item)))
+        {
+            self.loupe.tile_album = album;
+            self.loupe.tile_dimensions = dimensions;
+        }
         self.loupe.target = Some((uid, pid));
         self.retained_loupe_refresh |= self.retaining_refresh;
         self.loupe.technical_expanded = previous.technical_expanded;

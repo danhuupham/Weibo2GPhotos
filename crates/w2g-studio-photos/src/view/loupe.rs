@@ -39,6 +39,24 @@ pub const LOUPE_COPY_SELECTORS: [&str; 3] = [
     "photos-loupe-media-key",
 ];
 
+fn dialog_size(viewport: gpui::Size<gpui::Pixels>) -> gpui::Size<gpui::Pixels> {
+    gpui::size(
+        (viewport.width * 0.95).min(px(1200.)),
+        viewport.height * 0.85,
+    )
+}
+
+fn strip_width(well_width: gpui::Pixels, useful_width: u32, window: &Window) -> gpui::Pixels {
+    let scale = window.scale_factor();
+    window
+        .pixel_snap(
+            well_width
+                .min(px(640.))
+                .min(px(useful_width as f32 / scale)),
+        )
+        .clamp(px(1. / scale), well_width)
+}
+
 impl PhotosPane {
     pub(crate) fn loupe_dialog(
         &self,
@@ -50,17 +68,13 @@ impl PhotosPane {
     ) -> Dialog {
         let _palette = paint_scope(cx);
         let pane = cx.weak_entity();
-        let viewport = content_viewport(window);
-        // In fullscreen let Kit apply only its required window-edge margins.
-        let (width, height) = if self.immersive_gallery(window) {
-            (1., 1.)
-        } else {
-            (0.95, 0.92)
-        };
+        // Fullscreen Photos still gets the full gallery; the inspector stays
+        // a modest dialog even on very wide displays.
+        let size = dialog_size(content_viewport(window));
         dialog
             .title(tr("Photo preview"))
-            .w(viewport.width * width)
-            .h(viewport.height * height)
+            .w(size.width)
+            .h(size.height)
             .p_4()
             .centered()
             .entrance(DialogEntrance::FadeSlide)
@@ -117,7 +131,7 @@ impl PhotosPane {
         let active = snapshot.is_none();
         let photo = snapshot.map_or(&self.loupe, |snapshot| &snapshot.photo);
         let nav = [(-1, tr("Previous"), "←"), (1, tr("Next"), "→")];
-        let compact = content_viewport(window).width < window.rem_size() * 44.;
+        let compact = dialog_size(content_viewport(window)).width < window.rem_size() * 44.;
         div()
             .id("photo-loupe")
             .when(active, |body| {
@@ -665,57 +679,97 @@ fn loupe_media_well(
         let underlay = thumbnail.filter(|_| opacity < 1.).cloned();
         let image = Arc::clone(image);
         let source = image.size(0);
+        let provisional = preview.is_none();
+        let known_long_width = photo
+            .recorded_dimensions()
+            .filter(|&(w, h)| h > w.saturating_mul(2))
+            .map(|(w, _)| w);
         let scroll = photo.media_scroll.clone();
         let frame = gpui::container_query(move |well, window, cx| {
-            let pixel = px(1. / window.scale_factor());
+            let scale = window.scale_factor();
+            let pixel = px(1. / scale);
             if well.width < pixel || well.height < pixel {
                 return div().size_full();
             }
+            if source.width.0 <= 0 || source.height.0 <= 0 {
+                return div().size_full();
+            }
             let step_opacity = (0.25 + 0.75 * step.opacity).min(1.);
-            // Both layers share the same width and scroll origin. The tile covers only
-            // the start of a long strip; stretching it over the whole preview would jump.
-            let scaled_height = |size: gpui::Size<gpui::DevicePixels>| {
-                window.pixel_snap(well.width * (size.height.0 as f32 / size.width.0 as f32))
+            // A gallery tile may only show the beginning of a strip. Use its
+            // recorded original width while loading; a settled preview may
+            // be smaller, so never enlarge that raster beyond its device pixels.
+            let long = source.height.0 > source.width.0.saturating_mul(2)
+                || (provisional && known_long_width.is_some());
+            let useful_width = if provisional {
+                known_long_width.unwrap_or(source.width.0 as u32)
+            } else {
+                source.width.0 as u32
             };
-            let scrolling =
-                source.height.0 > 2 * source.width.0 && scaled_height(source) > well.height;
+            let strip_width = strip_width(well.width, useful_width, window);
+            let scaled_height = |size: gpui::Size<gpui::DevicePixels>| {
+                window
+                    .pixel_snap(strip_width * (size.height.0 as f32 / size.width.0 as f32))
+                    .max(pixel)
+            };
             let underlay = underlay.map(|thumb| {
-                let height = scrolling.then(|| scaled_height(thumb.size(0)).max(pixel));
+                let height = long.then(|| scaled_height(thumb.size(0)));
                 (thumb, height)
             });
-            let media = |width: gpui::Pixels, height: gpui::Pixels| {
-                div()
-                    .relative()
-                    .flex_none()
-                    .w(width)
-                    .h(height)
-                    .when_some(underlay, |frame, (thumb, thumb_height)| {
-                        let thumb_height = thumb_height.unwrap_or(height).min(height);
-                        frame.child(
-                            img(thumb)
-                                .debug_selector(|| "photos-loupe-underlay".to_owned())
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .w(width)
-                                .h(thumb_height)
-                                .aspect_ratio(width / thumb_height)
-                                .object_fit(ObjectFit::Fill),
+            let media =
+                |width: gpui::Pixels, height: gpui::Pixels, window: &mut Window, cx: &mut App| {
+                    let raster =
+                        super::loupe_raster::display_still(&image, width, height, window, cx);
+                    div()
+                        .relative()
+                        .flex_none()
+                        .w(width)
+                        .h(height)
+                        .overflow_hidden()
+                        .when_some(underlay, |frame, (thumb, thumb_height)| {
+                            let strip = thumb_height.is_some();
+                            let thumb_height = thumb_height.unwrap_or(height);
+                            frame.child(
+                                img(thumb)
+                                    .debug_selector(|| "photos-loupe-underlay".to_owned())
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .w(width)
+                                    .h(thumb_height)
+                                    .aspect_ratio(width / thumb_height)
+                                    .object_fit(if strip {
+                                        ObjectFit::Fill
+                                    } else {
+                                        ObjectFit::Contain
+                                    }),
+                            )
+                        })
+                        .child(
+                            // A keyed image lets GPUI advance GIF frames and reset on selection.
+                            img(raster)
+                                .id(("photos-loupe-media", version))
+                                .size_full()
+                                .aspect_ratio(width / height)
+                                .object_fit(ObjectFit::Fill)
+                                .opacity(opacity)
+                                .debug_selector(|| LOUPE_IMAGE_SELECTOR.to_owned()),
                         )
-                    })
-                    .child(
-                        // A keyed image lets GPUI advance GIF frames and reset on selection.
-                        img(image)
-                            .id(("photos-loupe-media", version))
-                            .size_full()
-                            .aspect_ratio(width / height)
-                            .object_fit(ObjectFit::Fill)
-                            .opacity(opacity)
-                            .debug_selector(|| LOUPE_IMAGE_SELECTOR.to_owned()),
-                    )
-            };
-            if scrolling {
+                };
+            if long {
                 let height = scaled_height(source);
+                let anchor_width =
+                    window.use_keyed_state(("loupe-strip-width", version), cx, |_, _| strip_width);
+                let previous_width = *anchor_width.read(cx);
+                if previous_width != strip_width {
+                    // A smaller fallback or a changed display scale should
+                    // keep the same source row at the top, rather than the
+                    // old logical-pixel offset. The scroll layout clamps it.
+                    scroll.set_offset(point(
+                        px(0.),
+                        scroll.offset().y * (strip_width / previous_width),
+                    ));
+                    anchor_width.update(cx, |width, _| *width = strip_width);
+                }
                 return div()
                     .relative()
                     .size_full()
@@ -726,9 +780,12 @@ fn loupe_media_well(
                             .role(Role::Region)
                             .aria_label(tr("Photo preview"))
                             .size_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
                             .overflow_y_scroll()
                             .track_scroll(&scroll)
-                            .child(media(well.width, height)),
+                            .child(media(strip_width, height, window, cx)),
                     )
                     .vertical_scrollbar(&scroll);
             }
@@ -760,7 +817,7 @@ fn loupe_media_well(
                 .items_center()
                 .justify_center()
                 .opacity(step_opacity)
-                .child(media(width, height))
+                .child(media(width, height, window, cx))
         })
         .absolute()
         .inset_0()
@@ -1126,5 +1183,17 @@ fn loupe_media_well_respects_zero_and_one_device_pixel_viewports(cx: &mut gpui::
                 }
             }
         }
+    }
+
+    // A very wide well must not enlarge a narrow 551px source, and a
+    // higher-resolution strip is intentionally capped at a reading width.
+    for scale in [1., 1.25, 1.5, 2.] {
+        cx.simulate_scale_factor_change(scale);
+        cx.update(|window, _| {
+            let width = strip_width(px(1458.), 551, window);
+            assert!((f32::from(width) * scale - 551.).abs() < 0.01);
+            assert_eq!(strip_width(px(1458.), 2000, window), px(640.));
+            assert_eq!(strip_width(px(200.), 2000, window), px(200.));
+        });
     }
 }

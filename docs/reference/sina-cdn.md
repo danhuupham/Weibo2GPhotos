@@ -37,8 +37,8 @@ https://wx1.sinaimg.cn/<size>/<pid><ext>
 | :--- | :--- | :--- |
 | `thumb300` | 300 × 300 square | **Albums** cover tiles |
 | `orj360` | Up to 360 px wide; tall photos may be cropped | Last resort for the **Photos** gallery only |
-| `mw690` | Proportional, up to 690 px wide | **Photos** gallery and final fallback for **Photo Loupe** |
-| `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`), CLI photo preview, first choice for long **Photo Loupe** previews and fallback for others |
+| `mw690` | Proportional, up to 690 px wide | **Photos** gallery; **Photo Loupe** when the native JPEG width fits, and fallback |
+| `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`), CLI photo preview; **Photo Loupe** for long photos, native widths over 690 and up to 1024 px, and fallback |
 | `mw2000` | Proportional, up to 2000 px wide | **Photo Loupe** for other photos, including those with unknown dimensions |
 | `large` | Untouched original | Download, fallback screening (`large_url`), `pic_ids` expansion fallback and explicitly opened GIF animation |
 
@@ -46,16 +46,26 @@ https://wx1.sinaimg.cn/<size>/<pid><ext>
 crops oriented `mw690` images locally from the top at a minimum 3:10 aspect
 ratio, not a fixed pixel size. A Lanczos3 downscale targets the column width
 in device pixels, allowing room for fullscreen. The Loupe never applies the
-gallery crop. It requests `mw1024` when the stored height exceeds twice the
-width, otherwise `mw2000`. Selection and prefetch use the same rule.
+gallery crop. If the JPEG photo ID and recorded dimensions agree in the same
+orientation and fit the decoder limits, the Loupe starts at `mw690` or
+`mw1024` when the native width fits. Otherwise it requests
+`mw1024` when the stored height exceeds twice the width, or `mw2000` for
+ordinary photos. Selection and prefetch use the same rule. The smaller
+native-width route rejects incompatible aspect ratios and insufficient
+decoded detail, allowing a larger proportional preview to recover from a
+rotation or poor rendition. Resizing the window or changing DPI resamples
+retained pixels locally without requesting another CDN rendition.
 
 **Download limits.** Gallery thumbnails, CLI photo previews and speculative
 Loupe requests allow 2 MiB per response. An explicitly opened Loupe still
 allows 8 MiB. An oversized prefetch waits for selection rather than caching a
 lower-resolution substitute. For missing, oversized or undecodable selected
 previews, the Loupe tries `mw2000` → `mw1024` → `mw690`, starting at `mw1024`
-for long photos. The gallery can fall back from `mw690` to `orj360`. A valid
-response ends the chain. Access denials, throttling, connection errors and
+for long photos. A missing or unusable native-width `mw690` route can try
+`mw1024` and then `mw2000`; native-width `mw1024` can try `mw2000` then
+`mw690`. A native-width response that exceeds its byte limit does not trigger
+a larger width request. The gallery can fall back from `mw690` to `orj360`.
+A valid response ends the chain. Access denials, throttling, connection errors and
 service failures never trigger a different size. GIF animation has separate
 limits and is requested only for the opened photo with motion enabled.
 
