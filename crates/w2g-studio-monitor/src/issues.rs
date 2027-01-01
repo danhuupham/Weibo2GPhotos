@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use w2g_studio_core::icons;
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText};
 
 use gpui::{App, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, rems};
 use gpui_component::{
@@ -55,7 +56,6 @@ pub struct IssuesPane {
     report: Option<IssuesReport>,
     entrance: ListEntrance,
     error: Option<String>,
-    retry_result: Option<Result<(), String>>,
     task: Option<Task<()>>,
     pending: bool,
     expanded_groups: HashSet<String>,
@@ -70,6 +70,7 @@ impl std::fmt::Debug for IssuesPane {
 }
 
 impl gpui::EventEmitter<StudioRoute> for IssuesPane {}
+impl gpui::EventEmitter<NoticeEvent> for IssuesPane {}
 
 impl IssuesPane {
     pub fn new(runtime: DesktopRuntime, _: &mut Window, cx: &mut Context<'_, Self>) -> Self {
@@ -81,7 +82,6 @@ impl IssuesPane {
             report: None,
             entrance: ListEntrance::default(),
             error: None,
-            retry_result: None,
             task: None,
             pending: false,
             expanded_groups: HashSet::new(),
@@ -384,7 +384,14 @@ impl IssuesPane {
                             .background_spawn(async move { runtime.retry_failed_sync(&target) })
                             .await;
                         let _ = this.update(cx, |pane, cx| {
-                            pane.retry_result = Some(result);
+                            let (level, detail) = match result {
+                                Ok(()) => (
+                                    NoticeLevel::Success,
+                                    NoticeText::Label("Photo queued for the next sync."),
+                                ),
+                                Err(error) => (NoticeLevel::Error, error.into()),
+                            };
+                            cx.emit(NoticeEvent::Show(NoticeSource::Issues, level, detail));
                             pane.loaded_version = None;
                             pane.refresh(cx);
                             cx.notify();
@@ -494,13 +501,6 @@ impl IssuesPane {
 
     fn status_banners(&self, entity: &Entity<Self>) -> Vec<Banner> {
         let mut banners = Vec::new();
-        if let Some(result) = &self.retry_result {
-            let banner = match result {
-                Ok(()) => Alert::success("retry-result", tr("Photo queued for the next sync.")),
-                Err(message) => Alert::error("retry-result", message.clone()),
-            };
-            banners.push(Banner::new("issues-retry-presence", banner.small()));
-        }
         if let Some(app) = &self.app {
             if let Some(job) = app
                 .active_job
@@ -860,6 +860,83 @@ mod tests {
         }
         assert!(routes.try_recv().unwrap_err().is_empty());
         assert!(cx.pending_prompt().is_none());
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn retry_emits_one_receipt_only_after_confirmation_and_database_result(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::ui_tests::{runtime, tick};
+        use std::{cell::RefCell, rc::Rc};
+
+        let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+        cx.update(gpui_component::init);
+        for stale in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let runtime = runtime(home.path());
+            let db_path = runtime.db_path().to_owned();
+            seed_failed_photo(&db_path);
+            let (pane, cx) = cx.add_window_view(|window, cx| {
+                let mut style = w2g_studio_core::preferences::Style::current(cx);
+                style.language = w2g_studio_core::preferences::Language::En;
+                style.reduce_motion = true;
+                w2g_studio_core::theme::update(cx, style, window.appearance());
+                IssuesPane::new(runtime, window, cx)
+            });
+            let receipts = Rc::new(RefCell::new(Vec::new()));
+            let received = Rc::clone(&receipts);
+            let _subscription = cx.update(|_, app| {
+                app.subscribe(&pane, move |_, event: &NoticeEvent, _| match event {
+                    NoticeEvent::Show(
+                        NoticeSource::Issues,
+                        NoticeLevel::Success,
+                        NoticeText::Label("Photo queued for the next sync."),
+                    ) => received.borrow_mut().push(true),
+                    NoticeEvent::Show(
+                        NoticeSource::Issues,
+                        NoticeLevel::Error,
+                        NoticeText::Verbatim(error),
+                    ) if error.contains("failure changed") => received.borrow_mut().push(false),
+                    other => panic!("unexpected retry event: {other:?}"),
+                })
+            });
+            cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+            cx.simulate_accessibility_activation();
+            cx.run_until_parked();
+            tick(cx, 550);
+            let group = cx.debug_bounds("issue-group-http 503").unwrap();
+            cx.simulate_click(group.center(), gpui::Modifiers::none());
+            tick(cx, 550);
+            let button = cx
+                .debug_bounds("retry-failed-fixture-user-fixture-photo")
+                .unwrap();
+            for answer in ["Cancel", "Queue retry"] {
+                cx.simulate_click(button.center(), gpui::Modifiers::none());
+                assert!(cx.pending_prompt().is_some());
+                assert!(receipts.borrow().is_empty());
+                if stale && answer == "Queue retry" {
+                    // Another actor resolved this exact failure while confirmation was open.
+                    let failures = IssuesReport::read(&db_path).unwrap().failures.unwrap();
+                    let db = SyncDatabase::open(&db_path).unwrap();
+                    db.photos
+                        .retry_failed_photo(&failures.classes[0].examples[0])
+                        .unwrap();
+                    db.close();
+                }
+                cx.simulate_prompt_answer(answer);
+                cx.run_until_parked();
+            }
+            assert_eq!(receipts.borrow().as_slice(), [!stale]);
+            let refreshed = IssuesReport::read(&db_path).unwrap().failures.unwrap();
+            assert_eq!(refreshed.dead_total, 0);
+            let tree = cx.update(|window, app| {
+                window.draw(app).clear(app);
+                window.debug_a11y_tree_json().unwrap()
+            });
+            assert!(!tree.contains("Photo queued for the next sync."));
+            assert!(!tree.contains("failure changed"));
+        }
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]

@@ -221,6 +221,20 @@ fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
         w2g_studio_core::theme::update(cx, style, window.appearance());
         SettingsPane::new(runtime, window, cx)
     });
+    let receipts = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observed = std::rc::Rc::clone(&receipts);
+    let _observe = cx.update(|_, app| {
+        app.subscribe(&pane, move |_, event: &crate::NoticeEvent, _| {
+            if let crate::NoticeEvent::Show(
+                crate::NoticeSource::Library,
+                crate::NoticeLevel::Success,
+                crate::NoticeText::Label(key),
+            ) = event
+            {
+                observed.borrow_mut().push(*key);
+            }
+        })
+    });
     cx.simulate_resize(size(px(1200.), px(1600.)));
     cx.simulate_accessibility_activation();
     draw(cx);
@@ -245,6 +259,10 @@ fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
     assert!(pane.read_with(cx, |p, _| {
         p.library.iter().any(|d| d.error.is_some() && d.dirty)
     }));
+    assert!(
+        receipts.borrow().is_empty(),
+        "invalid draft has no success receipt"
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     edit_number(cx, "face_confidence_threshold", "0 . 8 1");
     click(cx, "metadata-mode");
@@ -252,6 +270,12 @@ fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
     click(cx, "solo_only");
     click(cx, "best_photos");
     click(cx, "library-save");
+    assert_eq!(*receipts.borrow(), ["Photo defaults saved."]);
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(
+        !tree.contains("Changes saved"),
+        "no duplicate inline receipt"
+    );
     let saved = load_config_doc(&path).unwrap();
     assert!(!saved.screening.uses_face_screening());
     assert_eq!(saved.metadata.mode, MetadataMode::Original);

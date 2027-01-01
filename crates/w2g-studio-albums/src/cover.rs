@@ -6,15 +6,12 @@ mod feedback;
 pub(crate) mod grid;
 mod probe;
 
-use feedback::cover_feedback_line;
-use gpui::{Div, ElementId, RenderImage, Stateful, StatefulInteractiveElement as _};
-use gpui_component::ActiveTheme as _;
+use gpui::{ElementId, RenderImage};
 use grid::cover_tile_id;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use w2g_db::records::CoverSlotKey;
 use w2g_desktop::dashboard_cache::DashboardState;
-use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::thumbnails::cdn_fetcher;
 use w2g_sync::maint::cover_picker::{PickerAlbum, PickerAlbumsPayload, PickerCell};
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
@@ -64,38 +61,6 @@ impl ThumbnailSource {
     }
 }
 
-enum CoverNotice {
-    Picked(String),
-    AlbumRequired,
-    UpdateStarted,
-    Failure(String),
-}
-
-impl CoverNotice {
-    fn line(&self, cx: &gpui::App) -> Stateful<Div> {
-        let (color, text) = match self {
-            Self::Picked(title) => (
-                cx.theme().success,
-                message("Saved cover selection for {}.", &[title]),
-            ),
-            Self::AlbumRequired => (
-                cx.theme().danger,
-                tr("Select a loaded album before applying its covers.").to_owned(),
-            ),
-            Self::UpdateStarted => {
-                return cover_feedback_line(
-                    "cover-job-notice",
-                    cx.theme().success,
-                    tr("Cover update started.").to_owned(),
-                )
-                .aria_label(tr("Google Photos cover update started."));
-            }
-            Self::Failure(detail) => (cx.theme().danger, detail.clone()),
-        };
-        cover_feedback_line("cover-job-notice", color, text)
-    }
-}
-
 pub struct CoverSheet {
     pub(super) roster: PickerAlbumsPayload,
     dashboard: DashboardState,
@@ -106,7 +71,6 @@ pub struct CoverSheet {
     focused: FocusedCovers,
     focus_name: Option<String>,
     pub(crate) focus_error: Option<String>,
-    notice: Option<CoverNotice>,
     pub(crate) feedback_scroll: gpui::ScrollHandle,
     grid: Option<grid::CoverGrid>,
     pub(crate) generation: u64,
@@ -149,7 +113,6 @@ impl CoverSheet {
             focused: FocusedCovers::default(),
             focus_name: None,
             focus_error: None,
-            notice: None,
             feedback_scroll: gpui::ScrollHandle::new(),
             grid: None,
             generation: 0,
@@ -173,10 +136,6 @@ impl CoverSheet {
             #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
             job_result: None,
         }
-    }
-
-    pub(super) fn has_notice(&self) -> bool {
-        self.notice.is_some()
     }
 
     pub(super) fn picked_album_titles(&self) -> HashSet<&str> {

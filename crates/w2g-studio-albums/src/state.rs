@@ -136,22 +136,29 @@ impl Field {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[doc(hidden)]
-pub enum AlbumReceipt {
-    Label(&'static str),
-    Preview { name: String, report: AlbumPreview },
+pub struct AlbumPreviewReceipt {
+    pub name: String,
+    pub report: AlbumPreview,
 }
 
-impl AlbumReceipt {
+impl AlbumPreviewReceipt {
     #[must_use]
     pub fn text(&self) -> String {
-        match self {
-            Self::Label(key) => tr(key).to_owned(),
-            Self::Preview { name, report } => preview_summary(name, *report),
-        }
+        preview_summary(&self.name, self.report)
     }
 }
 
 impl AlbumsPane {
+    /// Clip action receipts below the active album controls, not the shell toolbar.
+    #[must_use]
+    pub fn with_notices(
+        mut self,
+        notices: gpui::Entity<w2g_studio_core::notices::Notices>,
+    ) -> Self {
+        self.notices = Some(notices);
+        self
+    }
+
     pub fn new(runtime: DesktopRuntime, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let sync_runtime = runtime.clone();
         Self::with_sync_starter(
@@ -214,6 +221,7 @@ impl AlbumsPane {
         let preview_runtime = runtime.clone();
         let mut this = Self {
             runtime,
+            notices: None,
             start_sync,
             sync_starting: false,
             preview: Arc::new(move |name, sources, stop, cx| {
@@ -225,9 +233,12 @@ impl AlbumsPane {
             roster,
             workspace_active: true,
             workspace_generation: 0,
+            workspace_epoch: 0,
+            selection_epoch: 0,
             roster_epoch: 0,
             stage_epoch: 0,
             stage_direction: 0,
+            cover_target_epoch: 0,
             cover_page_epoch: 0,
             cover_pick_pulse: None,
             hovered_cover: None,
@@ -322,6 +333,8 @@ impl AlbumsPane {
 
     pub fn leave_workspace(&mut self, cx: &mut Context<'_, Self>) {
         self.workspace_active = false;
+        self.workspace_epoch = self.workspace_epoch.wrapping_add(1);
+        Self::clear_action_receipts(cx);
         self.profile_pickers = None;
         self.hovered_cover = None;
         self.cover_pick_pulse = None;
@@ -444,7 +457,12 @@ impl AlbumsPane {
         cx: &mut Context<'_, Self>,
     ) {
         if self.selected != name || self.creating {
-            self.clear_cover_notice();
+            self.selection_epoch = self.selection_epoch.wrapping_add(1);
+            Self::clear_action_receipts(cx);
+            self.invalidate_workspace_actions(cx);
+            self.covers
+                .feedback_scroll
+                .set_offset(gpui::Point::default());
             self.cancel_preview();
             self.destination
                 .update(cx, |input, cx| input.set_value("", window, cx));

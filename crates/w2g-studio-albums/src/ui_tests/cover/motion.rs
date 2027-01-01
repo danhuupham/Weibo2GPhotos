@@ -161,12 +161,16 @@ fn cover_badge_waits_for_the_refreshed_pick_in_both_spring_directions(cx: &mut T
         }
         assert!(pane.read_with(cx, |pane, _| pane.covers.loading && !pane.covers.picking));
         draw_album_frame(cx);
-        // Let the working indicator and feedback entrance finish without running the read.
-        clock.advance(Duration::from_millis(160));
-        cx.update(|window, app| window.simulate_next_frame(app));
-        draw_album_frame(cx);
-        assert_eq!(cx.debug_bounds("cover-picked-badge"), previous);
-        assert!(cx.debug_bounds("cover-pick-ring").is_none());
+        // Kit measures the new receipt on one frame and springs to its
+        // measured height on subsequent frames. Drive the real frame cadence
+        // without running the queued read; the badge must stay put throughout.
+        for _ in 0..50 {
+            clock.advance(Duration::from_millis(20));
+            cx.update(|window, app| window.simulate_next_frame(app));
+            draw_album_frame(cx);
+            assert_eq!(cx.debug_bounds("cover-picked-badge"), previous);
+            assert!(cx.debug_bounds("cover-pick-ring").is_none());
+        }
         assert_eq!(cx.update(|window, app| window.simulate_next_frame(app)), 0);
 
         clock.advance(Duration::from_millis(500));
@@ -295,6 +299,12 @@ fn cover_review_exits_inert_and_working_pulse_stops_on_completion(cx: &mut TestA
     assert_eq!(bounds(cx, "album-stage-content"), stage);
     tick(cx, 500);
     assert!(cx.debug_bounds("cover-pick-ring").is_none());
+    // The native receipt may finish its own enter/exit after the ring. Test
+    // a quiescent window after the five-second receipt has actually expired.
+    cx.simulate_mouse_move(point(px(0.), px(0.)), None, Modifiers::none());
+    tick(cx, 5500);
+    tick(cx, 250);
+    assert!(cx.debug_bounds("studio-notice-cover").is_none());
     assert_eq!(tick(cx, 2000), 0);
 }
 

@@ -1,4 +1,4 @@
-use crate::state::{AlbumReceipt, Confirmation, Destination, Stage};
+use crate::state::{AlbumPreviewReceipt, Confirmation, Destination, Stage};
 use crate::{AlbumDraft, AlbumProblem, AlbumsPane};
 use gpui::prelude::*;
 use gpui::{Context, Focusable, Window};
@@ -6,10 +6,27 @@ use gpui_component::WindowExt as _;
 use std::sync::Arc;
 use w2g_core::shutdown::StopEvent;
 use w2g_desktop::types::{AlbumDeleteReq, BackendError, SyncStartReq};
+use w2g_studio_core::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText};
 use w2g_studio_core::route::StudioRoute;
 use w2g_studio_core::sync_plan;
 
 impl AlbumsPane {
+    pub(super) fn album_receipt(
+        &self,
+        level: NoticeLevel,
+        text: NoticeText,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.workspace_active {
+            cx.emit(NoticeEvent::Show(NoticeSource::Albums, level, text));
+        }
+    }
+
+    pub(super) fn clear_action_receipts(cx: &mut Context<'_, Self>) {
+        cx.emit(NoticeEvent::Clear(NoticeSource::Albums));
+        cx.emit(NoticeEvent::Clear(NoticeSource::Cover));
+    }
+
     pub(super) fn request_destination(
         &mut self,
         dest: Destination,
@@ -39,6 +56,9 @@ impl AlbumsPane {
             Destination::Existing(name) => self.select(Some(name), window, cx),
             Destination::New => {
                 self.cancel_preview();
+                Self::clear_action_receipts(cx);
+                self.selection_epoch = self.selection_epoch.wrapping_add(1);
+                self.invalidate_workspace_actions(cx);
                 self.creating = true;
                 self.stage_scroll.set_offset(gpui::Point::default());
                 self.set_stage(Stage::Profile);
@@ -70,6 +90,7 @@ impl AlbumsPane {
         if self.writing || self.config_error.is_some() || (!self.is_dirty() && !self.creating) {
             return;
         }
+        cx.emit(NoticeEvent::Clear(NoticeSource::Albums));
         let req = match self.draft.to_upsert_req() {
             Ok(req) => req,
             Err(error) => {
@@ -97,10 +118,18 @@ impl AlbumsPane {
                     Ok(view) => {
                         pane.revert(window, cx);
                         pane.set_roster(view, Some(name), window, cx);
-                        pane.notice = Some(Ok(AlbumReceipt::Label("Album profile saved.")));
+                        pane.notice = None;
+                        pane.album_receipt(
+                            NoticeLevel::Success,
+                            NoticeText::Label("Album profile saved."),
+                            cx,
+                        );
                         pane.refresh(window, cx);
                     }
-                    Err(err) => pane.notice = Some(Err(AlbumProblem::Verbatim(err.message))),
+                    Err(err) if err.kind == w2g_desktop::types::BackendErrorKind::BadRequest => {
+                        pane.notice = Some(Err(AlbumProblem::Verbatim(err.message)));
+                    }
+                    Err(err) => pane.album_receipt(NoticeLevel::Error, err.message.into(), cx),
                 }
                 cx.notify();
             });
@@ -121,12 +150,17 @@ impl AlbumsPane {
                     Ok(view) => {
                         pane.revert(window, cx);
                         pane.set_roster(view, None, window, cx);
-                        pane.notice = Some(Ok(AlbumReceipt::Label(
-                            "Album profile removed. Google Photos was not changed.",
-                        )));
+                        pane.notice = None;
+                        pane.album_receipt(
+                            NoticeLevel::Success,
+                            NoticeText::Label(
+                                "Album profile removed. Google Photos was not changed.",
+                            ),
+                            cx,
+                        );
                         pane.refresh(window, cx);
                     }
-                    Err(err) => pane.notice = Some(Err(AlbumProblem::Verbatim(err.message))),
+                    Err(err) => pane.album_receipt(NoticeLevel::Error, err.message.into(), cx),
                 }
                 cx.notify();
             });
@@ -234,16 +268,20 @@ impl AlbumsPane {
             let result = task.await;
             let _ = this.update_in(cx, |pane, window, cx| {
                 pane.set_writing(false, cx);
-                if result.is_ok() {
-                    pane.destination
-                        .update(cx, |input, cx| input.set_value("", window, cx));
-                    pane.load_covers(cx);
+                match result {
+                    Ok(()) => {
+                        pane.destination
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        pane.load_covers(cx);
+                        pane.notice = None;
+                        pane.album_receipt(
+                            NoticeLevel::Success,
+                            NoticeText::Label("Primary destination saved."),
+                            cx,
+                        );
+                    }
+                    Err(detail) => pane.notice = Some(Err(AlbumProblem::Verbatim(detail))),
                 }
-                pane.notice = Some(
-                    result
-                        .map(|()| AlbumReceipt::Label("Primary destination saved."))
-                        .map_err(AlbumProblem::Verbatim),
-                );
                 cx.notify();
             });
         })
@@ -292,7 +330,7 @@ impl AlbumsPane {
                 {
                     pane.notice = Some(
                         result
-                            .map(|report| AlbumReceipt::Preview { name, report })
+                            .map(|report| AlbumPreviewReceipt { name, report })
                             .map_err(album_command_error),
                     );
                 }
@@ -322,6 +360,11 @@ impl AlbumsPane {
             return;
         };
         let sources = album.uids.clone();
+        let saved_album = album.clone();
+        let workspace = self.workspace_epoch;
+        let selection = self.selection_epoch;
+        let stage = self.stage_epoch;
+        cx.emit(NoticeEvent::Clear(NoticeSource::Albums));
         self.sync_starting = true;
         let start = Arc::clone(&self.start_sync);
         let task = cx.background_spawn(async move { start(request, &sources) });
@@ -329,11 +372,23 @@ impl AlbumsPane {
             let result = task.await;
             let _result = this.update(cx, |pane, cx| {
                 pane.sync_starting = false;
-                pane.notice = Some(
-                    result
-                        .map(|()| AlbumReceipt::Label("Sync started"))
-                        .map_err(album_command_error),
-                );
+                if pane.workspace_active
+                    && pane.workspace_epoch == workspace
+                    && pane.selection_epoch == selection
+                    && pane.stage_epoch == stage
+                    && pane.selected.as_ref() == Some(&saved_album.name)
+                    && pane.albums.contains(&saved_album)
+                {
+                    let (level, text) = match result {
+                        Ok(()) => (NoticeLevel::Success, NoticeText::Label("Sync started")),
+                        Err(error) => (
+                            NoticeLevel::Error,
+                            sync_plan::album_command_error_key(&error)
+                                .map_or(NoticeText::Verbatim(error.message), NoticeText::Label),
+                        ),
+                    };
+                    pane.album_receipt(level, text, cx);
+                }
                 cx.notify();
             });
         })

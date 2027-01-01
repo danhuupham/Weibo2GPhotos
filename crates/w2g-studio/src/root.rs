@@ -259,7 +259,7 @@ impl StudioRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let scope = "Studio && !StudioLauncher && !StudioPhotoDialog";
+        let scope = "Studio && !StudioLauncher && !StudioPhotoDialog && !StudioNotice";
         let (refresh_key, save_key, launcher_key) = if cfg!(target_os = "macos") {
             ("cmd-r", "cmd-s", "cmd-k")
         } else {
@@ -277,7 +277,6 @@ impl StudioRoot {
                 ToggleLauncher,
                 Some("Studio && !StudioPhotoDialog"),
             ),
-            KeyBinding::new(launcher_key, ToggleLauncher, Some("StudioNotice")),
             KeyBinding::new("tab", FocusNext, focus_scope),
             KeyBinding::new("shift-tab", FocusPrev, focus_scope),
             KeyBinding::new("ctrl-j", ToggleActivity, scope),
@@ -314,7 +313,7 @@ impl StudioRoot {
             discard_dialog: None,
             discard_keep_focus: cx.focus_handle().tab_stop(true),
             dashboard,
-            notices: cx.new(|_| Notices::new(focus)),
+            notices: cx.new(|cx| Notices::new(focus, window, cx)),
             albums: None,
             status: None,
             issues: None,

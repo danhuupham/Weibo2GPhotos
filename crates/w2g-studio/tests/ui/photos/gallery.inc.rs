@@ -630,10 +630,33 @@ fn selection_floats_without_displacing_query_tools_or_photos(cx: &mut TestAppCon
             });
             settle_gallery_layout(cx);
             let notice = cx.debug_bounds("studio-notice-photos").unwrap();
-            assert!(!notice.intersects(&back) && !notice.intersects(&strip));
+            assert!(
+                !notice.intersects(&back) && !notice.intersects(&strip),
+                "notice={notice:?} back={back:?} strip={strip:?} body={body:?} tools={tools:?}"
+            );
             assert!(notice.top() >= cx.debug_bounds("studio-toolbar").unwrap().bottom());
             assert_eq!(cx.debug_bounds("photos-back-to-top"), Some(back));
             assert_eq!(cx.debug_bounds("photos-selection-bar"), Some(strip));
+            let safe = cx.debug_bounds("studio-notice-viewport").unwrap();
+            assert_eq!(
+                notice.intersect(&safe),
+                notice,
+                "whole receipt remains usable"
+            );
+            assert!(
+                cx.debug_bounds("studio-notice-message-photos")
+                    .unwrap()
+                    .size
+                    .height
+                    >= px(36.)
+            );
+            click_cleanup_control(cx, "photos-back-to-top").unwrap();
+            settle_gallery_layout(cx);
+            assert_eq!(
+                pane.read_with(cx, |pane, _| pane.gallery_scroll.offset().y),
+                px(0.)
+            );
+            assert!(cx.debug_bounds("studio-notice-photos").is_some());
             click_cleanup_control(cx, "dismiss-studio-notice-photos").unwrap();
             settle_gallery_layout(cx);
         }
@@ -724,6 +747,7 @@ fn check_photo_notice(cx: &mut VisualTestContext, pane: &Entity<PhotosPane>, fix
     crate::advance_motion(cx, 450);
     let notice = cx.debug_bounds("studio-notice-photos").unwrap();
     assert!(notice.size.height > px(80.));
+    assert!(notice.top() > cx.debug_bounds("photos-fullscreen").unwrap().bottom());
     assert!(notice.bottom() < cx.debug_bounds("studio-status-bar").unwrap().top());
     assert_eq!(
         geometry(cx),

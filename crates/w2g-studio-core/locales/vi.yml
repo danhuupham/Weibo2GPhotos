@@ -1078,3 +1078,9 @@
 
 
 "Search sources: {} active out of {}; {} across all tracked albums, {} with album filters; {} skipped.": "Nguồn tìm kiếm: dùng {}/{} nguồn; {} trên mọi album đang theo dõi, {} có bộ lọc album; bỏ qua {}."
+"Photo defaults saved.": "Đã lưu mặc định cho ảnh."
+"Duplicate rules saved.": "Đã lưu quy tắc ảnh trùng."
+"Cleanup rules saved.": "Đã lưu quy tắc dọn dẹp."
+"Performance settings saved.": "Đã lưu cài đặt hiệu năng."
+"Path copied.": "Đã sao chép đường dẫn."
+"Copied {}": "Đã sao chép {}"

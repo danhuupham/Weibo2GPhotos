@@ -32,12 +32,12 @@ use w2g_desktop::types::{AlbumConfigDto, BackendError, SyncStartReq};
 use w2g_studio_core::route::StudioRoute;
 use w2g_studio_core::theme::paint_scope;
 
-pub use state::{AlbumReceipt, Confirmation, Destination, Field, Stage};
+pub use state::{AlbumPreviewReceipt, Confirmation, Destination, Field, Stage};
 
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
 pub mod test_support {
     pub use super::{
-        AlbumDraft, AlbumProblem, AlbumReceipt, Confirmation, Destination, Field, Stage,
+        AlbumDraft, AlbumPreviewReceipt, AlbumProblem, Confirmation, Destination, Field, Stage,
         StartScopedSync, scoped_sync_request,
     };
 }
@@ -153,6 +153,7 @@ impl SaveFocusTargets {
 
 pub struct AlbumsPane {
     runtime: DesktopRuntime,
+    notices: Option<gpui::Entity<w2g_studio_core::notices::Notices>>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub start_sync: StartScopedSync,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
@@ -176,9 +177,13 @@ pub struct AlbumsPane {
     roster: gpui::Entity<ListState<AlbumRoster>>,
     workspace_active: bool,
     workspace_generation: u64,
+    // Modal open/close invalidates input actions, not completed operation receipts.
+    workspace_epoch: u64,
+    selection_epoch: u64,
     roster_epoch: u64,
     stage_epoch: u64,
     stage_direction: i8,
+    cover_target_epoch: u64,
     cover_page_epoch: u64,
     cover_pick_pulse: Option<(String, u64)>,
     hovered_cover: Option<gpui::ElementId>,
@@ -232,9 +237,9 @@ pub struct AlbumsPane {
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     destination: gpui::Entity<InputState>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub notice: Option<Result<AlbumReceipt, AlbumProblem>>,
+    pub notice: Option<Result<AlbumPreviewReceipt, AlbumProblem>>,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    notice: Option<Result<AlbumReceipt, AlbumProblem>>,
+    notice: Option<Result<AlbumPreviewReceipt, AlbumProblem>>,
     config_error: Option<String>,
     search: gpui::Entity<InputState>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
@@ -256,6 +261,7 @@ pub struct AlbumsPane {
 }
 
 impl EventEmitter<StudioRoute> for AlbumsPane {}
+impl EventEmitter<w2g_studio_core::notices::NoticeEvent> for AlbumsPane {}
 
 impl Drop for AlbumsPane {
     fn drop(&mut self) {

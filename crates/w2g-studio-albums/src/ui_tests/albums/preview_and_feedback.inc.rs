@@ -60,7 +60,9 @@ async fn check_cancel_pending_preview(
     cx.run_until_parked();
     window.update(&mut cx, |pane, window, cx| {
         pane.show_album("Fixture".to_owned(), window, cx);
-        pane.notice = Some(Ok(AlbumReceipt::Label("Album profile saved.")));
+        pane.notice = Some(Err(AlbumProblem::Label(
+            "At least one Weibo UID is required.",
+        )));
     })?;
     click_album_action(&mut cx, "preview-selected-album")?;
     assert!(window.read_with(&cx, |pane, _| pane.notice.is_none()
@@ -71,9 +73,10 @@ async fn check_cancel_pending_preview(
     cx.run_until_parked();
     assert!(completion.try_recv()?);
     assert!(cx.debug_bounds("cancel-album-preview").is_none());
-    assert_eq!(
-        window.read_with(&cx, |pane, _| pane.notice.clone())?,
-        Some(Ok(AlbumReceipt::Label("Check cancelled."))),
+    assert!(window.read_with(&cx, |pane, _| pane.notice.is_none())?);
+    assert!(
+        cx.debug_bounds("studio-notice-albums").is_some(),
+        "cancelled check is an action receipt"
     );
     assert!(cx.debug_bounds("preview-selected-album").is_some());
     assert!(

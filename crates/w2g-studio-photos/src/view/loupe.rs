@@ -1,10 +1,10 @@
 use super::{photo_status_label, row};
 use crate::PhotosPane;
-use crate::loupe::{Loupe, LoupeSnapshot};
+use crate::loupe::{CoverPickResult, Loupe, LoupeSnapshot};
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, ClipboardItem, Context, Div, FocusHandle, FontWeight, KeyDownEvent, ObjectFit,
-    Role, ScrollHandle, SharedString, Stateful, Window, div, img, point, px,
+    App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, ObjectFit, Role,
+    ScrollHandle, SharedString, Stateful, Window, div, img, point, px,
 };
 use gpui_component::alert::Alert;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -18,6 +18,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 use w2g_db::queries::PhotoDetail;
+use w2g_studio_core::clipboard::CopyFeedback;
 use w2g_studio_core::icons;
 use w2g_studio_core::input::{content_viewport, number};
 use w2g_studio_core::locale::{message, tr};
@@ -423,7 +424,7 @@ impl PhotosPane {
                     .max_w(gpui::relative(0.58))
                     .h_full()
                     .flex_none()
-                    .child(self.loupe_details(photo, scroll, active, cx))
+                    .child(self.loupe_details(photo, scroll, active, window, cx))
                     .when(active, |panel| panel.vertical_scrollbar(scroll)),
             )
     }
@@ -433,6 +434,7 @@ impl PhotosPane {
         loupe: &Loupe,
         scroll: &ScrollHandle,
         active: bool,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Stateful<Div> {
         let panel = div()
@@ -566,9 +568,10 @@ impl PhotosPane {
                     .flex_col()
                     .flex_none()
                     .gap_2()
-                    .when_some(loupe.cover_result.as_ref(), |row, outcome| {
-                        row.child(gpui::text!(outcome.text()))
-                    })
+                    .when_some(
+                        loupe.cover_result.as_ref().filter(|_| active),
+                        |row, outcome| row.child(cover_feedback(outcome)),
+                    )
                     .when_some(loupe.error.as_ref(), |row, error| {
                         row.child(
                             Alert::error("photos-loupe-refresh-error", error.text().to_owned())
@@ -633,6 +636,9 @@ impl PhotosPane {
                     .children(ledger_copy_rows(
                         detail,
                         active.then_some(&self.loupe_details_scroll.copies),
+                        window.use_keyed_state(("loupe-copy-feedback", revision), cx, |_, _| {
+                            CopyFeedback::default()
+                        }),
                         revision,
                         cx,
                     ))
@@ -948,9 +954,37 @@ fn ledger_metadata(detail: &PhotoDetail, technical: bool, cx: &App) -> Descripti
         )
 }
 
+// Keep the possibly partial outcome with its action in the modal, not in a hidden shell toast.
+fn cover_feedback(outcome: &CoverPickResult) -> Div {
+    let text = outcome.text();
+    let message = match outcome {
+        CoverPickResult::Applying(_) => div()
+            .id("loupe-cover-started")
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .text_sm()
+            .child(gpui::text!(text))
+            .into_any_element(),
+        CoverPickResult::Moved
+        | CoverPickResult::NoDestination(_)
+        | CoverPickResult::NoMatch(_) => Alert::warning("loupe-cover-warning", text)
+            .small()
+            .into_any_element(),
+        CoverPickResult::ApplyFailed { .. } | CoverPickResult::PickFailed(_) => {
+            Alert::error("loupe-cover-error", text)
+                .small()
+                .into_any_element()
+        }
+    };
+    div()
+        .debug_selector(|| "photos-loupe-cover-receipt".into())
+        .child(message)
+}
+
 fn ledger_copy_rows(
     detail: &PhotoDetail,
     handles: Option<&[FocusHandle; 3]>,
+    receipt: Entity<CopyFeedback>,
     revision: u64,
     cx: &Context<'_, PhotosPane>,
 ) -> impl Iterator<Item = gpui::AnyElement> {
@@ -966,6 +1000,8 @@ fn ledger_copy_rows(
     .enumerate()
     .filter_map(move |(ix, ((label, value), selector))| {
         let value = value?.clone();
+        let receipt = receipt.clone();
+        let copied = handles.is_some() && receipt.read(cx).copied(selector);
         Some(
             Button::new((selector, revision))
                 .small()
@@ -975,7 +1011,14 @@ fn ledger_copy_rows(
                 .when_some(handles, |button, handles| button.track_focus(&handles[ix]))
                 .debug_selector(move || selector.to_owned())
                 .accessibility_label(message("Copy {}: {}", &[&label, &value]))
-                .label(message("Copy {}", &[&label]))
+                .when_else(
+                    copied,
+                    |button| {
+                        let status = message("Copied {}", &[&label]);
+                        button.label(status.clone()).accessible_description(status)
+                    },
+                    |button| button.label(message("Copy {}", &[&label])),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -990,11 +1033,11 @@ fn ledger_copy_rows(
                         if this.loupe.action_revision == revision
                             && this.loupe_is_active(window, cx)
                         {
-                            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                            receipt.update(cx, |state, cx| state.copy(selector, value.clone(), cx));
                         }
                     }))
                 })
-                .hover_icon(icons::COPY),
+                .hover_icon(if copied { IconName::Check } else { icons::COPY }),
         )
     })
 }

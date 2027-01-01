@@ -149,6 +149,7 @@ struct GalleryFullscreenRequest {
 }
 
 pub struct PhotosPane {
+    notices: Option<Entity<w2g_studio_core::notices::Notices>>,
     runtime: DesktopRuntime,
     data: Arc<DashboardState>,
     loupe_reader: ReadOnlyPool,

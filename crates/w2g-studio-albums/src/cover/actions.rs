@@ -1,4 +1,4 @@
-use super::{CoverNotice, FocusedCovers, ThumbnailSource};
+use super::{FocusedCovers, ThumbnailSource};
 use crate::{AlbumsPane, Confirmation, Stage, matches_query};
 use gpui::prelude::*;
 use gpui::{Context, Window};
@@ -7,23 +7,12 @@ use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_db::ReadOnlyDb;
 use w2g_db::records::CoverSlotKey;
 use w2g_desktop::types::JobStartReq;
+use w2g_studio_core::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText};
 use w2g_studio_core::thumbnails::load_thumbnail;
 use w2g_sync::maint::cover_picker::{PickerCell, albums_payload};
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
 impl AlbumsPane {
-    pub(crate) fn clear_cover_notice(&mut self) {
-        self.covers.notice = None;
-        self.covers
-            .feedback_scroll
-            .set_offset(gpui::Point::default());
-    }
-
-    fn set_cover_notice(&mut self, result: CoverNotice) {
-        self.clear_cover_notice();
-        self.covers.notice = Some(result);
-    }
-
     pub(super) fn cover_page_changed(&mut self) {
         self.cover_page_epoch = self.cover_page_epoch.wrapping_add(1);
         self.hovered_cover = None;
@@ -134,6 +123,9 @@ impl AlbumsPane {
         }
         let slot_changed = target != previous_target
             || (previous_album.is_some() && previous_album != self.covers.focused.album_num);
+        if slot_changed {
+            self.cover_target_epoch = self.cover_target_epoch.wrapping_add(1);
+        }
         if slot_changed || self.covers.page != previous_page {
             self.cover_page_changed();
         }
@@ -152,6 +144,7 @@ impl AlbumsPane {
             return;
         }
         self.covers.target = Some(year);
+        self.cover_target_epoch = self.cover_target_epoch.wrapping_add(1);
         self.cover_page_changed();
         self.check_visible_destination(cx);
         self.covers.page = 0;
@@ -269,10 +262,14 @@ impl AlbumsPane {
             return;
         }
         self.dismiss_review(cx);
-        self.clear_cover_notice();
+        cx.emit(NoticeEvent::Clear(NoticeSource::Cover));
         self.covers.picking = true;
         let generation_at_pick = self.covers.generation;
-        let workspace_at_pick = self.workspace_generation;
+        let workspace_at_pick = self.workspace_epoch;
+        let selection_at_pick = self.selection_epoch;
+        let stage_at_pick = self.stage_epoch;
+        let target_epoch_at_pick = self.cover_target_epoch;
+        let action_generation = self.workspace_generation;
         let focus_at_pick = self.covers.focus_name.clone();
         let target_at_pick = self.covers.target;
         let picker = self.runtime.picker();
@@ -283,24 +280,40 @@ impl AlbumsPane {
             let result = task.await;
             let _result = this.update_in(cx, |pane, window, cx| {
                 pane.covers.picking = false;
+                let current = pane.workspace_active
+                    && pane.workspace_epoch == workspace_at_pick
+                    && pane.selection_epoch == selection_at_pick
+                    && pane.stage == Stage::Covers
+                    && pane.stage_epoch == stage_at_pick
+                    && pane.covers.focus_name == focus_at_pick
+                    && pane.cover_target_epoch == target_epoch_at_pick
+                    && pane.covers.target == target_at_pick;
                 match result {
                     Ok((target, roster)) => {
                         pane.covers.roster = roster;
-                        // The pick is durable, but only its original gallery may advance.
-                        if pane.workspace_active
-                            && pane.workspace_generation == workspace_at_pick
-                            && pane.stage == Stage::Covers
-                            && pane.covers.generation == generation_at_pick
-                            && pane.covers.focus_name == focus_at_pick
-                            && pane.covers.target == target_at_pick
-                        {
-                            pane.pulse_cover(target.record.pid);
-                            pane.advance_cover(window, cx);
+                        if current {
+                            // A refresh of this same slot may replace the gallery; the
+                            // saved receipt is still true but automatic navigation is not.
+                            if pane.workspace_generation == action_generation
+                                && pane.covers.generation == generation_at_pick
+                            {
+                                pane.pulse_cover(target.record.pid);
+                                pane.advance_cover(window, cx);
+                            }
+                            cx.emit(NoticeEvent::Show(
+                                NoticeSource::Cover,
+                                NoticeLevel::Success,
+                                NoticeText::CoverPicked(target.title),
+                            ));
                         }
-                        pane.set_cover_notice(CoverNotice::Picked(target.title));
                         pane.load_covers(cx);
                     }
-                    Err(error) => pane.set_cover_notice(CoverNotice::Failure(error.to_string())),
+                    Err(error) if current => cx.emit(NoticeEvent::Show(
+                        NoticeSource::Cover,
+                        NoticeLevel::Error,
+                        error.to_string().into(),
+                    )),
+                    Err(_) => {}
                 }
                 cx.notify();
             });
@@ -323,6 +336,7 @@ impl AlbumsPane {
             .or_else(|| siblings().next());
         if let Some(next) = next {
             self.covers.target = Some(next.start_year);
+            self.cover_target_epoch = self.cover_target_epoch.wrapping_add(1);
             self.cover_page_changed();
             self.check_visible_destination(cx);
             self.covers.page = 0;
@@ -360,7 +374,9 @@ impl AlbumsPane {
             let (Some(name), Some(album_num)) =
                 (self.selected.clone(), self.covers.focused.album_num)
             else {
-                self.set_cover_notice(CoverNotice::AlbumRequired);
+                self.notice = Some(Err(crate::AlbumProblem::Label(
+                    "Select a loaded album before applying its covers.",
+                )));
                 cx.notify();
                 return;
             };
@@ -393,10 +409,15 @@ impl AlbumsPane {
             return;
         }
         let runtime = self.runtime.clone();
+        let workspace_at_start = self.workspace_epoch;
+        let selection_at_start = self.selection_epoch;
+        let stage_at_start = self.stage_epoch;
+        let action_generation = self.workspace_generation;
         let selected_at_start = self.selected.clone();
         let page_at_start = self.cover_page_epoch;
         let scoped = scope.is_some();
-        self.clear_cover_notice();
+        let album_num_at_start = self.covers.focused.album_num;
+        cx.emit(NoticeEvent::Clear(NoticeSource::Cover));
         self.covers.applying = true;
         #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
         let job_result = self.covers.job_result.take();
@@ -422,11 +443,18 @@ impl AlbumsPane {
             let result = task.await;
             let _result = this.update(cx, |pane, cx| {
                 pane.covers.applying = false;
-                if !scoped || selected_at_start == pane.selected {
+                if pane.workspace_active
+                    && pane.workspace_epoch == workspace_at_start
+                    && pane.stage_epoch == stage_at_start
+                    && (!scoped
+                        || (pane.selection_epoch == selection_at_start
+                            && selected_at_start == pane.selected
+                            && album_num_at_start == pane.covers.focused.album_num))
+                {
                     // Acceptance starts the job; it does not mean a remote cover changed.
-                    let notice = match result {
+                    let (level, text) = match result {
                         Ok(_) => {
-                            if pane.workspace_active
+                            if pane.workspace_generation == action_generation
                                 && pane.stage == Stage::Covers
                                 && selected_at_start == pane.selected
                                 && page_at_start == pane.cover_page_epoch
@@ -437,11 +465,14 @@ impl AlbumsPane {
                             {
                                 pane.pulse_cover(saved.pid.clone());
                             }
-                            CoverNotice::UpdateStarted
+                            (
+                                NoticeLevel::Success,
+                                NoticeText::Label("Google Photos cover update started."),
+                            )
                         }
-                        Err(detail) => CoverNotice::Failure(detail),
+                        Err(detail) => (NoticeLevel::Error, detail.into()),
                     };
-                    pane.set_cover_notice(notice);
+                    cx.emit(NoticeEvent::Show(NoticeSource::Cover, level, text));
                 }
                 cx.notify();
             });

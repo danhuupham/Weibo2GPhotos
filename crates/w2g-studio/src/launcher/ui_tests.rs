@@ -415,7 +415,51 @@ fn han_viet_lookup_keeps_results_and_copy_in_place(cx: &mut TestAppContext) {
         cx.simulate_click(copy.center(), Modifiers::default());
         let copied = cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(copied.as_deref(), Some(long.as_str()));
+        let receipt = if language == Language::Vi {
+            "Đã sao chép"
+        } else {
+            "Copied"
+        };
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.update(|window, _| {
+            window
+                .debug_a11y_tree_json()
+                .is_some_and(|tree| tree.contains(receipt))
+        }));
+        assert_eq!(cx.debug_bounds("copy-han-viet"), Some(copy));
+        assert_eq!(launcher_geometry(cx).unwrap(), shell);
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_secs(3));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!cx.update(|window, _| {
+            window
+                .debug_a11y_tree_json()
+                .is_some_and(|tree| tree.contains(receipt))
+        }));
     }
+
+    // An old press must not copy the next result merely because it occupies
+    // the same button bounds. The empty term is deliberately offline.
+    let before = cx.debug_bounds("copy-han-viet").unwrap().center();
+    cx.simulate_mouse_down(before, MouseButton::Left, Modifiers::none());
+    cx.update(|window, app| {
+        let command = launcher.read(app).command.clone();
+        command.update(app, |command, cx| command.set_query("hv:", window, cx));
+    });
+    cx.run_until_parked();
+    let new_result = "Second synthetic result";
+    set_fixture_lookup(&launcher, cx, Lookup::Ready(new_result.into()));
+    let after = cx.debug_bounds("copy-han-viet").unwrap().center();
+    assert_eq!(before, after);
+    cx.simulate_mouse_up(after, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let clipboard = |cx: &mut VisualTestContext| {
+        cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()))
+    };
+    assert_eq!(clipboard(cx).as_deref(), Some(long.as_str()));
+    cx.simulate_click(after, Modifiers::none());
+    assert_eq!(clipboard(cx).as_deref(), Some(new_result));
 }
 
 #[cfg(debug_assertions)]

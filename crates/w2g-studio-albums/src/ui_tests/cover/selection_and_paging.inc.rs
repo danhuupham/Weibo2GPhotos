@@ -509,9 +509,12 @@ fn pending_cover_pick_saves_without_advancing_after_tab_changes(cx: &mut TestApp
             assert_eq!(pane.selected.as_deref(), Some(ALBUM));
             assert_eq!(pane.covers.target, Some(i32::MIN));
             assert!(!pane.covers.picking && !pane.covers.loading);
-            assert!(pane.covers.has_notice());
             assert_eq!(pane.covers.roster.picked, 1);
         });
+        assert!(
+            cx.debug_bounds("studio-notice-cover").is_none(),
+            "the pick persisted, but an old tab must not announce it"
+        );
         if stage == Stage::Profile {
             click_cover_control(cx, "album-stage-0");
         }
