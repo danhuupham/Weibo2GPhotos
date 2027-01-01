@@ -76,11 +76,12 @@ fn preparing_canceling_and_failing_an_update_never_writes_to_the_installed_exe()
     let exe = home.path().join(WINDOWS);
     fs::write(&exe, b"old synthetic exe").unwrap();
     let candidate = b"new synthetic exe";
-    let pkg = source_package(
+    let mut pkg = source_package(
         &serde_json::to_vec(&metadata("v2.0.0", candidate)).unwrap(),
         "2.0.0",
     )
     .unwrap();
+    pkg.restart_eligible = true;
     let stage = stage_candidate(&exe, &pkg, || Ok(candidate.as_slice())).unwrap();
     assert_eq!(fs::read(stage.path().join(WINDOWS)).unwrap(), candidate);
     assert_eq!(fs::read(&exe).unwrap(), b"old synthetic exe");
@@ -101,4 +102,72 @@ fn preparing_canceling_and_failing_an_update_never_writes_to_the_installed_exe()
     );
     assert_eq!(home.path().read_dir().unwrap().count(), 1);
     assert_eq!(fs::read(&exe).unwrap(), b"old synthetic exe");
+}
+
+#[test]
+fn manual_offer_cannot_enter_private_restart_stage() {
+    let home = tempfile::tempdir().unwrap();
+    let exe = home.path().join(WINDOWS);
+    let bytes = b"synthetic candidate";
+    let pkg = source_package(
+        &serde_json::to_vec(&metadata("v2.0.0", bytes)).unwrap(),
+        "2.0.0",
+    )
+    .unwrap();
+    assert!(!pkg.supports_restart());
+    assert_eq!(
+        stage_candidate::<&[u8]>(&exe, &pkg, || panic!(
+            "manual offer must not enter private restart download"
+        ))
+        .unwrap_err(),
+        UpdateError::ManualOnly
+    );
+    assert_eq!(home.path().read_dir().unwrap().count(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn private_restart_does_not_add_or_remove_zone_streams() {
+    use std::{fs, path::PathBuf};
+    fn zone(path: &std::path::Path) -> PathBuf {
+        let mut name = path.as_os_str().to_owned();
+        name.push(":Zone.Identifier");
+        PathBuf::from(name)
+    }
+    let home = tempfile::tempdir().unwrap();
+    let exe = home.path().join(WINDOWS);
+    fs::write(&exe, b"old synthetic executable").unwrap();
+    let bytes = b"synthetic candidate";
+    let mut pkg = source_package(
+        &serde_json::to_vec(&metadata("v2.0.0", bytes)).unwrap(),
+        "2.0.0",
+    )
+    .unwrap();
+    pkg.restart_eligible = true;
+    let stage = stage_candidate(&exe, &pkg, || Ok(bytes.as_slice())).unwrap();
+    assert!(!zone(&stage.path().join(WINDOWS)).try_exists().unwrap());
+    assert_eq!(fs::read(stage.path().join(WINDOWS)).unwrap(), bytes);
+    drop(stage);
+    // Simulate a marker written by the system while the download is staged.
+    let os_mark = b"[ZoneTransfer]\r\nZoneId=4\r\n";
+    let stage = stage_candidate(&exe, &pkg, || {
+        let folder = home
+            .path()
+            .read_dir()
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.file_type().unwrap().is_dir())
+            .unwrap()
+            .path();
+        let staging_file = folder.read_dir().unwrap().next().unwrap().unwrap().path();
+        fs::write(zone(&staging_file), os_mark).unwrap();
+        Ok(bytes.as_slice())
+    })
+    .unwrap();
+    assert_eq!(fs::read(stage.path().join(WINDOWS)).unwrap(), bytes);
+    assert_eq!(
+        fs::read(zone(&stage.path().join(WINDOWS))).unwrap(),
+        os_mark
+    );
+    assert_eq!(fs::read(&exe).unwrap(), b"old synthetic executable");
 }

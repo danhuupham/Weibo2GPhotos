@@ -26,11 +26,22 @@ impl Outcome {
     }
 }
 
-/// The image's data stream and Internet-zone stream remain guarded. The
-/// rename-access handle is the exact object from which the digest was read.
+/// The image's data stream and any existing Internet-zone stream remain guarded.
+/// The rename-access handle is the exact object from which the digest was read.
 pub(super) struct VerifiedImage<F> {
     image: F,
-    _zone: File,
+    zone: Option<ZoneReceipt>,
+}
+
+struct ZoneReceipt {
+    _file: File,
+    digest: [u8; 32],
+}
+
+impl<F> VerifiedImage<F> {
+    fn zone_digest(&self) -> Option<[u8; 32]> {
+        self.zone.as_ref().map(|zone| zone.digest)
+    }
 }
 
 fn verify<F: Borrow<File>>(
@@ -48,29 +59,37 @@ fn verify<F: Borrow<File>>(
             "release content no longer matches its verified receipt",
         ));
     }
-    // Sharing is per NTFS stream. Prevent writes to the Internet-zone stream
-    // too; FILE_SHARE_DELETE is necessary during the handle-bound rename.
-    let mut zone = path.as_os_str().to_owned();
-    zone.push(":Zone.Identifier");
-    let zone = OpenOptions::new()
+    // Private in-place staging no longer manufactures a zone stream. If one
+    // exists, leave it intact and retain the existing conservative validation.
+    // Sharing is per NTFS stream. FILE_SHARE_DELETE permits the handle rename.
+    let mut path = path.as_os_str().to_owned();
+    path.push(":Zone.Identifier");
+    let zone = match OpenOptions::new()
         .read(true)
         .share_mode(zone_share)
-        .open(&zone)?;
-    let mut text = String::new();
-    (&zone).take(4097).read_to_string(&mut text)?;
-    if text.len() > 4096
-        || !matches!(text.lines().next(), Some("[ZoneTransfer]"))
-        || !text
-            .lines()
-            .filter_map(|l| l.strip_prefix("ZoneId="))
-            .eq(["3"])
+        .open(&path)
     {
-        return Err(invalid("missing Internet zone on the verified executable"));
-    }
-    Ok(VerifiedImage {
-        image: file,
-        _zone: zone,
-    })
+        Ok(zone) => {
+            let mut text = String::new();
+            (&zone).take(4097).read_to_string(&mut text)?;
+            if text.len() > 4096
+                || !matches!(text.lines().next(), Some("[ZoneTransfer]"))
+                || !text
+                    .lines()
+                    .filter_map(|l| l.strip_prefix("ZoneId="))
+                    .eq(["3"])
+            {
+                return Err(invalid("invalid Internet zone on the verified executable"));
+            }
+            Some(ZoneReceipt {
+                _file: zone,
+                digest: Sha256::digest(text.as_bytes()).into(),
+            })
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err),
+    };
+    Ok(VerifiedImage { image: file, zone })
 }
 
 pub(super) fn verify_new(
@@ -91,21 +110,38 @@ pub(super) fn verify_new(
     verify(image, path, req, SHARE_READ | SHARE_DELETE)
 }
 
-fn verify_installed(path: &Path, req: &Request) -> io::Result<VerifiedImage<File>> {
-    verify(pinned(path)?, path, req, SHARE_READ)
+fn verify_installed(
+    path: &Path,
+    req: &Request,
+    original_zone: Option<[u8; 32]>,
+) -> io::Result<VerifiedImage<File>> {
+    let installed = verify(pinned(path)?, path, req, SHARE_READ)?;
+    if original_zone.is_some() && installed.zone_digest() != original_zone {
+        return Err(invalid(
+            "existing Internet zone changed during installation",
+        ));
+    }
+    Ok(installed)
 }
 
-fn wait_ready(process: &win::Process, lock: &Path) -> io::Result<bool> {
+pub(super) struct ReadyLaunch {
+    pub(super) process: win::Process,
+    pub(super) endpoint: crate::ipc::AppEndpoint,
+}
+
+fn wait_ready(process: &win::Process, lock: &Path) -> io::Result<Option<crate::ipc::AppEndpoint>> {
     let until = Instant::now() + Duration::from_secs(45);
     loop {
         if process.exited(0)? {
-            return Ok(false);
+            return Ok(None);
         }
-        if crate::ipc::probe_running_app(lock).is_some_and(|ep| ep.pid == process.id()) {
-            return Ok(!process.exited(0)?);
+        if let Some(endpoint) = crate::ipc::probe_running_app(lock)
+            && endpoint.pid == process.id()
+        {
+            return Ok((!process.exited(0)?).then_some(endpoint));
         }
         if Instant::now() >= until {
-            return Ok(false);
+            return Ok(None);
         }
         std::thread::sleep(POLL);
     }
@@ -200,13 +236,13 @@ pub(super) fn apply(
     old: File,
     req: &Request,
     expected_old: [u8; 32],
-) -> Outcome {
+) -> (Outcome, Option<ReadyLaunch>) {
     let mut diagnostics = Diagnostics::open(stage);
     // Candidate remained open from verification, through READY and the old
     // process exit. Commit directly from that handle, never re-resolve its
     // staging pathname. The destination directory was pinned before READY.
     let Some(basename) = target.file_name() else {
-        return Outcome::NotInstalled;
+        return (Outcome::NotInstalled, None);
     };
     if !matches!(
         diagnostics.check(
@@ -216,7 +252,7 @@ pub(super) fn apply(
         Ok(true)
     ) {
         diagnostics.event("commit-refused-permissions-changed");
-        return Outcome::InstallationChanged;
+        return (Outcome::InstallationChanged, None);
     }
     drop(old);
     if diagnostics
@@ -226,40 +262,49 @@ pub(super) fn apply(
         )
         .is_err()
     {
-        return Outcome::NotInstalled;
+        return (Outcome::NotInstalled, None);
     }
+    let original_zone = verified.zone_digest();
     drop(verified);
 
     // Reopen the newly named image read-only so the Windows Shell can open
     // it without inheriting the rename access. A later unrelated filesystem
     // change is not authority to execute or overwrite another pathname.
-    let Ok(installed) = diagnostics.check("commit-verify-installed", verify_installed(target, req))
-    else {
+    let Ok(installed) = diagnostics.check(
+        "commit-verify-installed",
+        verify_installed(target, req, original_zone),
+    ) else {
         // No new code was launched. If the image is still our candidate but
-        // its marked stream could not be confirmed, restore the old one.
-        return restore(
-            target,
-            directory,
-            stage,
-            expected_old,
-            req,
-            &mut diagnostics,
+        // its existing zone stream could not be confirmed, restore the old one.
+        return (
+            restore(
+                target,
+                directory,
+                stage,
+                expected_old,
+                req,
+                &mut diagnostics,
+            ),
+            None,
         );
     };
     let Ok(cwd) = diagnostics.check("restart-working-directory", std::env::current_dir()) else {
         drop(installed);
-        return restore(
-            target,
-            directory,
-            stage,
-            expected_old,
-            req,
-            &mut diagnostics,
+        return (
+            restore(
+                target,
+                directory,
+                stage,
+                expected_old,
+                req,
+                &mut diagnostics,
+            ),
+            None,
         );
     };
     let args: Vec<_> = req.args.iter().map(|s| OsString::from_wide(s)).collect();
     // Keep the actual verified image open, denying write/delete while
-    // Windows Shell decides whether to allow this Internet-marked program.
+    // Windows Shell decides whether to allow this program.
     let launch_path = target.to_owned();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let worker = std::thread::Builder::new()
@@ -270,53 +315,58 @@ pub(super) fn apply(
             let _ = tx.send(activation);
         });
     if diagnostics.check("restart-shell-thread", worker).is_err() {
-        return restore(
-            target,
-            directory,
-            stage,
-            expected_old,
-            req,
-            &mut diagnostics,
+        return (
+            restore(
+                target,
+                directory,
+                stage,
+                expected_old,
+                req,
+                &mut diagnostics,
+            ),
+            None,
         );
     }
     // An unanswered OS prompt must not hold workspace locks indefinitely.
     // On timeout neither cancel security UI nor guess whether launch happened.
     let Ok(activation) = rx.recv_timeout(Duration::from_secs(120)) else {
         diagnostics.event("restart-shell-unconfirmed-timeout");
-        return Outcome::RestartUnconfirmed;
+        return (Outcome::RestartUnconfirmed, None);
     };
     let db = PathBuf::from(OsString::from_wide(&req.db));
     let endpoint = crate::ipc::app_lock_path_for_db(&db);
     match diagnostics.check("restart-shell-open", activation) {
         Ok(Some(process)) => {
-            if matches!(
-                diagnostics.check("restart-wait-ready", wait_ready(&process, &endpoint)),
-                Ok(true)
-            ) {
+            if let Ok(Some(endpoint)) =
+                diagnostics.check("restart-wait-ready", wait_ready(&process, &endpoint))
+            {
                 diagnostics.event("restart-ready");
-                Outcome::Restarted
+                (Outcome::Restarted, Some(ReadyLaunch { process, endpoint }))
             } else {
                 diagnostics.event("restart-unconfirmed");
-                Outcome::RestartUnconfirmed
+                (Outcome::RestartUnconfirmed, None)
             }
         }
         Ok(None) => {
             diagnostics.event("restart-shell-no-process");
-            Outcome::RestartUnconfirmed
+            (Outcome::RestartUnconfirmed, None)
         }
         // A process which crashed before readiness may already have opened
         // or upgraded the library. Never silently downgrade in that case.
         // 1223 = ERROR_CANCELLED, 193 = ERROR_BAD_EXE_FORMAT: Windows
         // refused activation before executing any new instructions.
-        Err(error) if matches!(error.raw_os_error(), Some(1223 | 193)) => restore(
-            target,
-            directory,
-            stage,
-            expected_old,
-            req,
-            &mut diagnostics,
+        Err(error) if matches!(error.raw_os_error(), Some(1223 | 193)) => (
+            restore(
+                target,
+                directory,
+                stage,
+                expected_old,
+                req,
+                &mut diagnostics,
+            ),
+            None,
         ),
-        _ => Outcome::RestartUnconfirmed,
+        _ => (Outcome::RestartUnconfirmed, None),
     }
 }
 
@@ -345,6 +395,67 @@ mod tests {
             home: vec![],
             db: vec![],
         }
+    }
+
+    #[test]
+    fn native_verified_commit_preserves_present_zone_and_accepts_verified_unmarked_stage() {
+        for mark in [None, Some(NEW_ZONE)] {
+            let temp = tempfile::tempdir().unwrap();
+            let stage = temp.path().join(".w2g-update-test");
+            fs::create_dir(&stage).unwrap();
+            let staged = stage.join(TARGET);
+            let installed = temp.path().join(TARGET);
+            fs::write(&installed, OLD).unwrap();
+            fs::write(zone_path(&installed), OLD_ZONE).unwrap();
+            let previous = stage.join(PREVIOUS);
+            win::copy_image_new(&installed, &previous).unwrap();
+            fs::write(&staged, NEW).unwrap();
+            if let Some(mark) = mark {
+                fs::write(zone_path(&staged), mark).unwrap();
+            }
+            let directory = win::open_install_directory(temp.path()).unwrap();
+            let old = pinned(&installed).unwrap();
+            let req = candidate_receipt();
+            let candidate = verify_new(&staged, &req, &old, &directory).unwrap();
+            let original_zone = candidate.zone_digest();
+            assert_eq!(
+                original_zone,
+                mark.map(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)))
+            );
+            drop(old);
+            win::replace_image(&candidate.image, &directory, installed.file_name().unwrap())
+                .unwrap();
+            drop(candidate);
+            let installed_guard = verify_installed(&installed, &req, original_zone).unwrap();
+            assert_eq!(installed_guard.zone_digest(), original_zone);
+            if let Some(mark) = mark {
+                assert_eq!(fs::read(zone_path(&installed)).unwrap(), mark);
+            } else {
+                assert!(!zone_path(&installed).try_exists().unwrap());
+            }
+            assert_eq!(fs::read(&installed).unwrap(), NEW);
+            assert_eq!(fs::read(&previous).unwrap(), OLD);
+            assert_eq!(fs::read(zone_path(&previous)).unwrap(), OLD_ZONE);
+        }
+    }
+
+    #[test]
+    fn native_verification_rejects_wrong_bytes_and_changed_or_invalid_existing_zone() {
+        let temp = tempfile::tempdir().unwrap();
+        let installed = temp.path().join(TARGET);
+        fs::write(&installed, OLD).unwrap();
+        assert!(verify_installed(&installed, &candidate_receipt(), None).is_err());
+        fs::write(&installed, NEW).unwrap();
+        let original = Some(Sha256::digest(NEW_ZONE).into());
+        assert!(verify_installed(&installed, &candidate_receipt(), original).is_err());
+        fs::write(zone_path(&installed), OLD_ZONE).unwrap();
+        assert!(verify_installed(&installed, &candidate_receipt(), original).is_err());
+        fs::write(zone_path(&installed), b"[ZoneTransfer]\r\nZoneId=4\r\n").unwrap();
+        assert!(verify_installed(&installed, &candidate_receipt(), None).is_err());
+        assert_eq!(
+            fs::read(zone_path(&installed)).unwrap(),
+            b"[ZoneTransfer]\r\nZoneId=4\r\n"
+        );
     }
 
     #[test]

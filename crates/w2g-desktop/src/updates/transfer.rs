@@ -61,6 +61,31 @@ pub(super) fn stage<R: Read>(
     folder: &Path,
     fetch: impl FnOnce() -> Result<R, UpdateError>,
 ) -> Result<PathBuf, UpdateError> {
+    stage_verified(package, folder, fetch, true)
+}
+
+/// Only the verified, private in-place update path may omit generating a
+/// separate Internet-zone stream. Do not modify an existing stream.
+#[cfg(any(windows, test))]
+pub(super) fn stage_restart<R: Read>(
+    package: &Package,
+    folder: &Path,
+    fetch: impl FnOnce() -> Result<R, UpdateError>,
+) -> Result<PathBuf, UpdateError> {
+    if package.name != super::WINDOWS || !package.supports_restart() {
+        return Err(UpdateError::ManualOnly);
+    }
+    stage_verified(package, folder, fetch, false)
+}
+
+fn stage_verified<R: Read>(
+    package: &Package,
+    folder: &Path,
+    fetch: impl FnOnce() -> Result<R, UpdateError>,
+    add_download_zone: bool,
+) -> Result<PathBuf, UpdateError> {
+    #[cfg(not(windows))]
+    let _ = add_download_zone;
     // The installed binary and user data are never destinations. Only validated release
     // tags and compiled-in asset names form the filename; folders come from the OS picker.
     let final_path = folder.join(format!("{}-{}", package.tag, package.name));
@@ -96,10 +121,9 @@ pub(super) fn stage<R: Read>(
         .sync_all()
         .map_err(|_| UpdateError::Destination)?;
     #[cfg(windows)]
-    if package.name == super::WINDOWS {
-        // This file is a downloaded executable, not a locally built program.
-        // Mark the private staging file before its atomic, same-folder rename.
-        // A volume without alternate data streams must not receive an unmarked EXE.
+    if add_download_zone && package.name == super::WINDOWS {
+        // A manual EXE download retains its Internet-zone marker. Mark the
+        // temporary file before publishing, failing closed on unsupported volumes.
         let mut zone = tmp.path().as_os_str().to_os_string();
         zone.push(":Zone.Identifier");
         let mut stream =

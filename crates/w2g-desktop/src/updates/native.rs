@@ -15,10 +15,16 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use w2g_platform::update_native as win;
 
+mod cleanup;
 mod transaction;
+
+#[cfg(all(feature = "test-support", debug_assertions))]
+pub use cleanup::fixture_recovery_cleanup;
+pub use cleanup::start_recovery_cleanup;
 
 const TARGET: &str = "weibo2gphotos.exe";
 const PREVIOUS: &str = "previous.exe";
+const INSTALL_LOCK: &str = ".weibo2gphotos-update.lock";
 const HELPER: &str = "--portable-update-handoff";
 const MAX_FRAME: usize = 1_048_576;
 const PREPARE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -286,7 +292,7 @@ fn run_helper() -> io::Result<()> {
         .create_new(true)
         .share_mode(0)
         .custom_flags(DELETE_ON_CLOSE)
-        .open(target.with_file_name(".weibo2gphotos-update.lock"))?;
+        .open(target.with_file_name(INSTALL_LOCK))?;
     let locks = match crate::runtime::acquire_update_workspace_locks(&db, &home) {
         Ok(locks) => locks,
         Err(w2g_platform::lock::LockError::Contended(message)) => {
@@ -301,6 +307,9 @@ fn run_helper() -> io::Result<()> {
             .parent()
             .ok_or_else(|| invalid("missing installation folder"))?,
     )?;
+    // Keep the private stage directory identity stable while verifying its
+    // image and any existing zone stream, through the final receipt.
+    let _stage_directory = win::open_install_directory(stage)?;
     let staged = stage.join(TARGET);
     let verified = transaction::verify_new(&staged, &req, &old, &directory)?;
     // Neither side will change the target while Studio is still live.
@@ -312,14 +321,14 @@ fn run_helper() -> io::Result<()> {
         return Err(invalid("handoff cancelled"));
     }
 
-    let receipt = if !parent.exited(45_000)? {
-        transaction::Outcome::ParentStillRunning
+    let (receipt, ready) = if !parent.exited(45_000)? {
+        (transaction::Outcome::ParentStillRunning, None)
     } else if !parent.exited_successfully()?
         || w2g_platform::lock::ProcessLock::new(&endpoint).probe()
     {
         // A crash is not orderly consent to replace the installation. Do not
         // disturb a second Studio which already took the instance lock either.
-        transaction::Outcome::NotInstalled
+        (transaction::Outcome::NotInstalled, None)
     } else {
         transaction::apply(
             &target,
@@ -333,10 +342,17 @@ fn run_helper() -> io::Result<()> {
     };
     let ok = receipt == transaction::Outcome::Restarted;
     drop(locks);
-    drop(install_lock);
     let mut result = File::create_new(stage.join("update-result.txt"))?;
     writeln!(&mut result, "{}", receipt.label())?;
     result.sync_all()?;
+    drop(result);
+    if let Some(ready) = ready {
+        // Optional, backwards-compatible cleanup. The helper still owns its
+        // exact backup and installation lock. A missing/older receiver or
+        // failed proof must never turn an already successful restart into failure.
+        let _ = cleanup::offer(&ready, &req);
+    }
+    drop(install_lock);
     if ok {
         Ok(())
     } else {
