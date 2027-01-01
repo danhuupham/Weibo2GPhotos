@@ -299,6 +299,12 @@ pub struct AlbumListArgs {
         help = "Show at most N albums (JSON and TOON include the full matched total)"
     )]
     pub limit: Option<usize>,
+    #[arg(
+        long,
+        default_value_t = 0,
+        help = "Skip this many matching albums before applying --limit (zero-based)"
+    )]
+    pub offset: usize,
     #[command(flatten)]
     pub output: OutputArgs,
 }

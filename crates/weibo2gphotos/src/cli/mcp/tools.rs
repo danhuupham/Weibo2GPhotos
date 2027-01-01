@@ -32,6 +32,9 @@ struct Empty {}
 #[serde(deny_unknown_fields)]
 struct ListAlbums {
     filter: Option<String>,
+    /// Zero-based offset into matching albums (default 0).
+    #[serde(default)]
+    offset: u32,
     limit: Option<u16>,
 }
 
@@ -105,7 +108,7 @@ struct Sino {
 
 pub(super) enum Call {
     Stats,
-    List(Option<String>, usize),
+    List(Option<String>, usize, usize),
     Plan {
         album: Option<String>,
         uids: Option<String>,
@@ -148,7 +151,7 @@ impl Server {
             ),
             tool::<ListAlbums>(
                 "list_albums",
-                "List configured local albums and Weibo UIDs; optional text filter and limit (1–100). No remote reads.",
+                "List configured local albums and Weibo UIDs; optional text filter, limit (1–100, default 25) and offset. For more, use next_offset with the same filter. Each page reads current state. No remote reads.",
                 false,
                 false,
             ),
@@ -190,7 +193,11 @@ impl Server {
                 Call::Stats
             }
             "list_albums" => {
-                let ListAlbums { filter, limit } = decode(args)?;
+                let ListAlbums {
+                    filter,
+                    limit,
+                    offset,
+                } = decode(args)?;
                 if filter.as_ref().is_some_and(|s| !bounded(s, 256))
                     || limit.is_some_and(|n| !(1..=100).contains(&n))
                 {
@@ -198,7 +205,7 @@ impl Server {
                         "Use a nonempty short filter and a limit from 1 through 100.",
                     ));
                 }
-                Call::List(filter, usize::from(limit.unwrap_or(25)))
+                Call::List(filter, usize::from(limit.unwrap_or(25)), offset as usize)
             }
             "sync_plan" => {
                 let Plan {
@@ -301,13 +308,14 @@ impl Server {
                     .map_err(|_| local_unavailable())?;
                 Ok(json!({"initialized":true,"statistics":stats,"source":"local_database"}))
             }
-            Call::List(filter, limit) => {
+            Call::List(filter, limit, offset) => {
                 let mut buf = Vec::new();
                 commands::cmd_album_list(
                     &self.db,
                     Some(OutputFormat::Json),
                     filter.as_deref(),
                     Some(limit),
+                    offset,
                     &mut buf,
                 )
                 .map_err(|_| local_unavailable())?;

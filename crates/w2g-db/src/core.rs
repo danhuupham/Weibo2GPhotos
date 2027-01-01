@@ -292,7 +292,7 @@ impl FromStr for ResetMode {
 }
 
 fn missing_account_error(uid: &str) -> DbError {
-    DbError::NotFound(format!("Account UID(s) not found in state database: {uid}"))
+    DbError::RecordNotFound(format!("Account UID(s) not found in state database: {uid}"))
 }
 
 /// Outcome of [`SyncDatabase::reset_account`] or [`crate::ReadOnlyDb::preview_reset_account`].
@@ -490,7 +490,7 @@ impl SyncDatabase {
         dry_run: bool,
     ) -> Result<ResetAccountOutcome, DbError> {
         let Some(summary) = self.discovery.summarize_account(uid)? else {
-            return Err(DbError::NotFound(format!(
+            return Err(DbError::RecordNotFound(format!(
                 "Account UID(s) not found in state database: {uid}"
             )));
         };
@@ -533,7 +533,7 @@ impl SyncDatabase {
     /// Reset discovery or wipe posts/photos for multiple UIDs in one write transaction.
     ///
     /// Every UID is validated before any mutation: a missing UID fails the whole call with
-    /// [`DbError::NotFound`] and leaves the database unchanged.
+    /// [`DbError::RecordNotFound`] and leaves the database unchanged.
     pub fn reset_accounts(
         &self,
         uids: &[String],
@@ -556,7 +556,7 @@ impl SyncDatabase {
             }
         }
         if !missing.is_empty() {
-            return Err(DbError::NotFound(format!(
+            return Err(DbError::RecordNotFound(format!(
                 "Account UID(s) not found in state database: {}",
                 missing.join(", ")
             )));

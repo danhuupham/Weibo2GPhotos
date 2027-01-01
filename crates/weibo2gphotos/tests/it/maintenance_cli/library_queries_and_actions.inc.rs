@@ -109,6 +109,82 @@ fn toon_reports_match_json_and_keep_exit_codes() {
 }
 
 #[test]
+fn photo_not_found_reports_do_not_misdiagnose_missing_database() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_str().unwrap();
+    let db_path = dir.path().join("state.sqlite3");
+    let assert_error = |extra: &[&str], expected: &str, message: &str| {
+        let argv = ["weibo2gphotos", "--home", home]
+            .into_iter()
+            .chain(extra.iter().copied());
+        let (code, json, stderr) = run_json_cli(argv.clone().chain(["--json"]));
+        assert_eq!(code, 1);
+        assert!(stderr.is_empty(), "{stderr}");
+        assert_eq!(json["ok"], false);
+        assert_eq!(json["code"], expected);
+        assert!(json["error"].as_str().unwrap().contains(message), "{json}");
+        if expected != "database_not_found" {
+            assert!(
+                !json["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("State database not found")
+            );
+        }
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(
+            run_with_args_io(argv.chain(["--toon"]), &mut out, &mut err),
+            1
+        );
+        assert!(err.is_empty());
+        assert_eq!(
+            toon_format::decode_strict::<Value>(std::str::from_utf8(&out).unwrap()).unwrap(),
+            json
+        );
+    };
+
+    assert_error(
+        &["photo", "show", "--pid", "missing"],
+        "database_not_found",
+        "State database not found",
+    );
+    assert!(!db_path.exists());
+    drop(SyncDatabase::open(&db_path).unwrap());
+    assert_error(
+        &["photo", "show", "--pid", "missing"],
+        "photo_not_found",
+        "Photo PID not found",
+    );
+    assert_error(
+        &["photo", "show", "--uid", "123", "--pid", "missing"],
+        "photo_not_found",
+        "Photo 123:missing not found",
+    );
+    let preview = dir.path().join("never-created.jpg");
+    assert_error(
+        &[
+            "photo",
+            "preview",
+            "--uid",
+            "123",
+            "--pid",
+            "missing",
+            "--file",
+            preview.to_str().unwrap(),
+        ],
+        "photo_not_found",
+        "Photo 123:missing not found",
+    );
+    assert!(!dir.path().join("never-created.jpg").exists());
+    assert_error(
+        &["reset-account", "--uid", "123", "--dry-run"],
+        "record_not_found",
+        "Account UID(s) not found",
+    );
+}
+
+#[test]
 fn photo_list_brief_projects_only_identity_and_status_with_the_same_page() {
     let _log_guard = w2g_core::lock_mutex(LOG_TEST_LOCK);
     let (dir, _, _) = seed_photo_cli_workspace();
