@@ -6,6 +6,14 @@ copying the full commit log.
 
 ## [Unreleased]
 
+### Changed
+
+- Scheduled Sync and Cleanup use controlled daily-time or anchored interval
+  editors. Interval cadence persists across restarts; upcoming slots reflect
+  saved settings. Existing legacy schedules stay unchanged until explicitly
+  converted. Sync now and confirmed Cleanup now run immediately without
+  changing the cadence.
+
 ## [0.6.0]
 
 ### Changed

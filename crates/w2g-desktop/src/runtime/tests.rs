@@ -38,13 +38,16 @@ pub(super) fn schedule_fixture() -> (
         auto_sync_enabled: false,
         auto_sync_times: vec![],
         auto_sync_interval_hours: 0,
+        auto_sync_interval_start: None,
         auto_trash_enabled: true,
         auto_trash_times: vec![],
         auto_trash_interval_hours: 1,
+        auto_trash_interval_start: None,
         cleanup_change: Some(CleanupScheduleChange {
             expected: CleanupScheduleSnapshot {
                 enabled: true,
                 interval_hours: 1,
+                interval_start: None,
                 ..CleanupScheduleSnapshot::default()
             },
             mode: Some(ScheduledCleanup::Both),

@@ -227,40 +227,94 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
         cx.notify();
     });
 
-    let names = [
-        "Live Feed Watch interval in minutes",
-        "Daily sync times",
-        "Sync interval in hours",
-        "Daily cleanup times",
-        "Cleanup interval in hours",
-    ];
-    for values in [[""; 5], ["45", "09:15, 20:45", "6", "04:20", "12"]] {
-        pane.update_in(cx, |pane, window, cx| {
-            for (input, value) in pane.timers.iter().zip(values) {
-                input.update(cx, |input, cx| input.set_value(value, window, cx));
-            }
-            cx.notify();
-        });
-        cx.run_until_parked();
+    let mut app = fixture();
+    app.schedule.auto_sync_times = vec!["09:15".into(), "20:45".into()];
+    app.schedule.auto_sync_interval_hours = 6;
+    pane.update_in(cx, |pane, window, cx| {
+        pane.bind_schedule_for_test(&app.schedule, window, cx);
+        pane.app = Some(app);
+        pane.refresh_dirty_for_test(cx);
+        cx.notify();
+    });
+    redraw(cx);
+    let rendered = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap();
+    assert!(rendered.contains("Existing schedule"));
+    assert!(!pane.read_with(cx, |pane, _| pane.schedule_dirty));
+    let click = |cx: &mut VisualTestContext, id: &str| {
         redraw(cx);
-        let tree = cx
-            .update(|window, _| window.debug_a11y_tree_json())
-            .expect("capture the rendered schedule accessibility tree");
-        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-        let nodes = tree["nodes"].as_object().expect("find AccessKit nodes");
-        for (name, expected) in names.into_iter().zip(values) {
-            let present: Vec<_> = nodes
-                .values()
-                .filter_map(|node| node.get("aria"))
-                .filter(|aria| {
-                    aria["role"].as_str() == Some("TextInput")
-                        && aria["label"].as_str() == Some(name)
-                })
-                .map(|aria| aria["value"].as_str().unwrap_or_default())
-                .collect();
-            assert_eq!(present, [expected], "{name}");
-        }
-    }
+        let bounds = cx.debug_bounds(id).expect("schedule control");
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    };
+    click(cx, "sync-toggle-daily");
+    pane.read_with(cx, |pane, app| {
+        let req = pane.schedule_request_for_test(app).unwrap();
+        assert_eq!(req.auto_sync_interval_hours, 0);
+        assert_eq!(req.auto_sync_times, ["09:15", "20:45"]);
+        assert!(req.auto_sync_interval_start.is_none());
+    });
+    click(cx, "sync-toggle-add-time");
+    pane.read_with(cx, |pane, app| {
+        let req = pane.schedule_request_for_test(app).unwrap();
+        assert_eq!(req.auto_sync_times, ["00:00", "09:15", "20:45"]);
+    });
+    click(cx, "sync-toggle-interval");
+    pane.read_with(cx, |pane, app| {
+        let req = pane.schedule_request_for_test(app).unwrap();
+        assert!(req.auto_sync_times.is_empty());
+        assert_eq!(req.auto_sync_interval_hours, 1);
+        assert!(req.auto_sync_interval_start.is_some());
+    });
+    // The bounded NumberInput rejects nonnumeric/pasted out-of-range edits.
+    click(cx, "timer-2");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("999");
+    pane.read_with(cx, |pane, app| {
+        assert_eq!(
+            pane.timers[TimerField::SyncHours as usize]
+                .read(app)
+                .value(),
+            "1"
+        );
+    });
+    // The pinned date picker can clear its value with Delete even when
+    // its clear button is hidden. A missing date must never change modes.
+    pane.update_in(cx, |pane, window, cx| {
+        pane.start_picker_for_test(false).update(cx, |picker, cx| {
+            picker.set_date_time(
+                gpui_component::time::date_picker::DateTime::Single(None),
+                window,
+                cx,
+            );
+        });
+        pane.refresh_dirty_for_test(cx);
+        cx.notify();
+    });
+    pane.read_with(cx, |pane, app| {
+        assert!(pane.schedule_dirty);
+        assert!(matches!(
+            pane.schedule_request_for_test(app),
+            Err(ScheduleProblem::Label(
+                "Choose a start date and time for this interval."
+            ))
+        ));
+    });
+    redraw(cx);
+    let rendered = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap();
+    assert!(rendered.contains("Local start date and time"));
+    assert!(!rendered.contains("Existing schedule"));
+    pane.update_in(cx, |pane, window, cx| pane.revert_schedule(window, cx));
+    pane.read_with(cx, |pane, app| {
+        let req = pane.schedule_request_for_test(app).unwrap();
+        assert_eq!(req.auto_sync_interval_hours, 6);
+        assert_eq!(req.auto_sync_times, ["09:15", "20:45"]);
+        assert!(req.auto_sync_interval_start.is_none());
+        assert!(!pane.schedule_dirty);
+    });
     assert!(!config.exists() && !database.exists());
 }
 

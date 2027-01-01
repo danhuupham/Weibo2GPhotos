@@ -317,14 +317,33 @@ fn check_discard_navigation(cx: &mut TestAppContext) -> Option<()> {
         assert_eq!(active["label"], title);
     }
     cx.simulate_keystrokes("enter");
-    for field in [TimerField::WatchMinutes, TimerField::SyncTimes] {
-        let focus = pane.read_with(cx, |pane, app| {
-            pane.timers[field as usize].focus_handle(app)
-        });
-        tab_to_focus(cx, &focus, "tab")?;
-        let view: serde_json::Value = serde_json::from_str(&tree(cx)?).ok()?;
-        let active = &view["nodes"][view["gpui_focus"].as_str()?]["aria"];
-        assert_eq!(active["label"], field.name());
+    let focus = pane.read_with(cx, |pane, app| {
+        pane.timers[TimerField::WatchMinutes as usize].focus_handle(app)
+    });
+    tab_to_focus(cx, &focus, "tab")?;
+    let view: serde_json::Value = serde_json::from_str(&tree(cx)?).ok()?;
+    let active = &view["nodes"][view["gpui_focus"].as_str()?]["aria"];
+    assert_eq!(active["label"], TimerField::WatchMinutes.name());
+
+    let picker = pane.read_with(cx, |pane, _| pane.daily_picker_for_test(false));
+    let focus = picker.read_with(cx, |picker, app| picker.focus_handle(app));
+    tab_to_focus(cx, &focus, "tab")?;
+    let view: serde_json::Value = serde_json::from_str(&tree(cx)?).ok()?;
+    let active = &view["nodes"][view["gpui_focus"].as_str()?]["aria"];
+    assert_eq!(active["role"], "TimeInput");
+
+    // The segmented picker has a well-formed value and Add commits it to the
+    // draft; reaching the same button twice cannot create duplicate daily slots.
+    let slot = picker.read_with(cx, |picker, _| picker.time().strftime("%H:%M").to_string());
+    for _ in 0..2 {
+        click(cx, "sync-toggle-add-time")?;
+        let request = pane
+            .read_with(cx, SettingsPane::schedule_request_for_test)
+            .ok()?;
+        assert_eq!(request.auto_sync_times, [slot.clone()]);
+        assert_eq!(request.auto_sync_interval_hours, 0);
+        assert!(request.auto_sync_interval_start.is_none());
+        assert!(pane.read_with(cx, |pane, _| pane.schedule_dirty));
     }
     Some(())
 }

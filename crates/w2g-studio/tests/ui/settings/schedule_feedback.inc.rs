@@ -257,6 +257,8 @@ fn check_schedule_feedback_layout(cx: &mut TestAppContext) -> Option<()> {
             ..CleanupScopeDto::default()
         });
         app.schedule.auto_trash_enabled = true;
+        app.schedule.auto_trash_interval_hours = 1;
+        app.schedule.auto_trash_interval_start = Some("2027-01-01T00:00:00Z".into());
         app.schedule.live_watch_enabled = true;
         app.live_watch.enabled = true;
         pane.bind_schedule_for_test(&app.schedule, window, cx);
@@ -289,6 +291,31 @@ fn check_schedule_feedback_layout(cx: &mut TestAppContext) -> Option<()> {
     cx.simulate_input("x");
     redraw(cx);
     assert_eq!(schedule_anchors(cx)?, geometry);
+    assert_eq!(
+        pane.read_with(cx, |pane, app| {
+            pane.timers[TimerField::CleanupHours as usize]
+                .read(app)
+                .value()
+        }),
+        "1",
+        "letters cannot enter the interval input"
+    );
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("721");
+    redraw(cx);
+    assert_eq!(
+        pane.read_with(cx, |pane, app| {
+            pane.timers[TimerField::CleanupHours as usize]
+                .read(app)
+                .value()
+        }),
+        "1",
+        "interval cannot exceed 720 hours"
+    );
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("2");
+    redraw(cx);
+    assert_eq!(schedule_anchors(cx)?, geometry);
     assert!(tree(cx)?.contains("Thay đổi dọn dẹp chưa lưu."));
     assert!(cx.update(|window, _| focus.is_focused(window)));
 
@@ -319,6 +346,8 @@ fn check_invalid_cleanup_hours(
     } else {
         "ctrl-s"
     };
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_keystrokes("backspace");
     cx.simulate_keystrokes(save);
     redraw(cx);
     assert_eq!(&schedule_anchors(cx)?, geometry);
@@ -522,4 +551,115 @@ fn schedule_anchors(cx: &mut VisualTestContext) -> Option<[gpui::Bounds<Pixels>;
         cx.debug_bounds("settings-save-schedule")?,
         cx.debug_bounds("settings-revert-schedule")?,
     ])
+}
+
+#[gpui::test]
+fn cleanup_now_requires_confirmation_and_clean_saved_scope(cx: &mut TestAppContext) {
+    assert!(check_manual_schedule_actions(cx).is_some());
+}
+
+fn check_manual_schedule_actions(cx: &mut TestAppContext) -> Option<()> {
+    use w2g_desktop::types::{ActiveJobDto, JobKind, JobProgressDto};
+
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    let (studio, cx, temp) = compact_settings(cx, Language::En)?;
+    let config = temp.path().join("config.toml");
+    let db_path = temp.path().join("state.sqlite3");
+    let saved_bytes = b"[search_trash]\nscheduled_search_allow_all_albums = true\n[search_trash.keywords]\nposter = \"all\"\n";
+    std::fs::write(&config, saved_bytes).ok()?;
+    w2g_db::SyncDatabase::open(&db_path).ok()?;
+    cx.simulate_resize(size(px(1602.), px(932.)));
+    select_page(cx, Section::Schedule);
+    let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+    let runtime = studio.read_with(cx, |studio, _| studio.runtime.clone());
+    pane.update_in(cx, SettingsPane::refresh);
+    redraw(cx);
+
+    // Automatic schedules are off in this fixture. The separately confirmed
+    // immediate actions should still be available for valid saved rules.
+    let actions_enabled = |cx: &mut VisualTestContext, label: &str| -> Option<bool> {
+        let viewport = cx.debug_bounds("settings-form-viewport")?;
+        scroll_at(
+            cx,
+            viewport.center(),
+            if label == "Sync now" { 1_500. } else { -1_500. },
+        );
+        let tree: serde_json::Value = serde_json::from_str(&tree(cx)?).ok()?;
+        let node = tree["nodes"]
+            .as_object()?
+            .values()
+            .find(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == label)?;
+        Some(
+            node["aria"]["on_action"]
+                .as_array()
+                .is_some_and(|actions| actions.iter().any(|action| action == "Click")),
+        )
+    };
+    assert_eq!(actions_enabled(cx, "Sync now"), Some(true));
+    assert_eq!(actions_enabled(cx, "Cleanup now"), Some(true));
+
+    let viewport = cx.debug_bounds("settings-form-viewport")?;
+    scroll_at(cx, viewport.center(), -1_500.);
+    let cleanup = cx.debug_bounds("cleanup-toggle-run-now")?;
+    assert_eq!(cleanup.intersect(&viewport), cleanup);
+    let before = w2g_db::db_version_token(&db_path);
+    click(cx, "cleanup-toggle-run-now")?;
+    crate::settle_dialog_motion(cx);
+    let dialog_tree = tree(cx)?;
+    assert!(dialog_tree.contains("Run saved cleanup now?"));
+    assert!(dialog_tree.contains("may move photos to Trash"));
+    assert!(dialog_tree.contains("Cancel"));
+    cx.simulate_keystrokes("escape");
+    crate::settle_dialog_motion(cx);
+    assert!(!tree(cx)?.contains("Run saved cleanup now?"));
+    assert!(runtime.app_state_sync().activity_jobs().next().is_none());
+    assert_eq!(std::fs::read(&config).ok()?.as_slice(), saved_bytes);
+    assert_eq!(w2g_db::db_version_token(&db_path), before);
+    let db = w2g_db::ReadOnlyDb::open(&db_path).ok()?;
+    assert!(db.get_recent_job_runs(1).ok()?.is_empty());
+    assert!(db.get_recent_runs(1).ok()?.is_empty());
+
+    let saved = pane.read_with(cx, |pane, _| pane.app.clone())?;
+    pane.update(cx, |pane, cx| {
+        let mut blocked = saved.clone();
+        blocked
+            .schedule
+            .cleanup_scope
+            .as_mut()
+            .unwrap()
+            .allowed_mode = None;
+        pane.app = Some(blocked);
+        cx.notify();
+    });
+    assert_eq!(actions_enabled(cx, "Cleanup now"), Some(false));
+    assert_eq!(actions_enabled(cx, "Sync now"), Some(true));
+
+    pane.update(cx, |pane, cx| {
+        let mut busy = saved.clone();
+        busy.active_jobs.push(ActiveJobDto {
+            id: 1,
+            run_id: None,
+            kind: JobKind::Sync,
+            started_at: "fixture".into(),
+            stop_requested: false,
+            dry_run: false,
+            scope: None,
+            progress: JobProgressDto::default(),
+        });
+        pane.app = Some(busy);
+        cx.notify();
+    });
+    assert_eq!(actions_enabled(cx, "Sync now"), Some(false));
+    assert_eq!(actions_enabled(cx, "Cleanup now"), Some(false));
+
+    pane.update(cx, |pane, cx| {
+        pane.app = Some(saved);
+        pane.flags.cleanup = !pane.flags.cleanup;
+        pane.refresh_dirty_for_test(cx);
+        cx.notify();
+    });
+    assert!(pane.read_with(cx, |pane, _| pane.schedule_dirty));
+    assert_eq!(actions_enabled(cx, "Cleanup now"), Some(false));
+    assert_eq!(actions_enabled(cx, "Sync now"), Some(true));
+    Some(())
 }

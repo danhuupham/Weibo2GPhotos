@@ -37,6 +37,10 @@ pub use google_auth::{
     evaluate_google_account_decision, probe_google_auth_locks_busy,
 };
 pub use schedule::{build_schedule_dto, with_cleanup_scope};
+
+/// Stable Studio-owned messages for manual cleanup validation.
+pub const CLEANUP_SCOPE_CHANGED: &str = "Saved cleanup scope changed. Review it again.";
+pub const CLEANUP_SCOPE_UNAUTHORIZED: &str = "Scheduled cleanup has no authorized scope.";
 pub use update_restart::{
     UpdateRestartReservation, UpdateWorkspaceLocks, acquire_update_workspace_locks,
 };
@@ -168,6 +172,31 @@ impl DesktopRuntime {
         sources: &[String],
     ) -> Result<ActionRespDto, BackendError> {
         self.inner.jobs.start_sync_checked(req, Some(sources))
+    }
+
+    /// Start the saved scheduled cleanup scope immediately, without enabling its clock.
+    /// Refuse a changed or blocked scope, including changes made after confirmation.
+    pub fn start_scheduled_cleanup_sync(
+        &self,
+        expected: w2g_core::config_profiles::SearchTrashConfig,
+    ) -> Result<ActionRespDto, BackendError> {
+        self.inner.config.require_live()?;
+        // Read the current file rather than relying on the UI's cached snapshot.
+        let doc = w2g_core::config::load_config_doc(&self.inner.config_path)
+            .map_err(|e| BackendError::bad_request(e.to_string()))?;
+        let validated = w2g_core::config_profiles::validate_config_doc(&doc)
+            .map_err(|e| BackendError::bad_request(e.to_string()))?;
+        if !JobRunner::same_cleanup_scope(&expected, &doc.search_trash) {
+            return Err(BackendError::conflict(CLEANUP_SCOPE_CHANGED));
+        }
+        if !self.inner.config.has_trash_targets(&doc)
+            || !validated.search_trash.has_scheduled_targets()
+        {
+            return Err(BackendError::bad_request(CLEANUP_SCOPE_UNAUTHORIZED));
+        }
+        self.inner
+            .jobs
+            .start_confirmed_cleanup(validated.search_trash)
     }
 
     /// Request graceful or force stop on an active sync or maintenance job synchronously.

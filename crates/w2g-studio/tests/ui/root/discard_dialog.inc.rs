@@ -37,9 +37,9 @@ fn discard_hover_keeps_focused_surface(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.simulate_keystrokes("6");
     super::settings::select_page(cx, Section::Schedule);
-    click(cx, "timer-1");
+    click(cx, "timer-0");
     cx.simulate_keystrokes("ctrl-a");
-    cx.simulate_input("12:34");
+    cx.simulate_input("1234");
     assert!(!cx.simulate_close());
     cx.run_until_parked();
 
@@ -101,9 +101,9 @@ fn discard_dialog_is_centered_and_modal_for_close_and_navigation(cx: &mut TestAp
             cx.run_until_parked();
             cx.simulate_keystrokes("6");
             super::settings::select_page(cx, Section::Schedule);
-            click(cx, "timer-1");
+            click(cx, "timer-0");
             cx.simulate_keystrokes("ctrl-a");
-            cx.simulate_input("12:34");
+            cx.simulate_input("1234");
             assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
             let timer = cx.update(|window, cx| window.focused(cx).unwrap());
             cx.simulate_resize(size(px(width), px(height)));
@@ -115,7 +115,7 @@ fn discard_dialog_is_centered_and_modal_for_close_and_navigation(cx: &mut TestAp
                 .expect("verify dirty-navigation modal");
             cx.simulate_keystrokes("escape");
             cx.update(|window, _| assert!(timer.is_focused(window)));
-            assert!(screen(cx).is_some_and(|tree| tree.contains("12:34")));
+            assert!(screen(cx).is_some_and(|tree| tree.contains("1234")));
 
             crate::settle_dialog_motion(cx);
             // Use the real window-close guard too; only an explicit action may close.
@@ -131,7 +131,7 @@ fn discard_dialog_is_centered_and_modal_for_close_and_navigation(cx: &mut TestAp
                     && root.page == Workspace::Settings
                     && root.has_unsaved_form(app)
             }));
-            assert!(screen(cx).is_some_and(|tree| tree.contains("12:34")));
+            assert!(screen(cx).is_some_and(|tree| tree.contains("1234")));
 
             crate::settle_dialog_motion(cx);
             // A second actual navigation can discard, not save. Verify the destination.
@@ -153,9 +153,9 @@ fn discard_dialog_is_centered_and_modal_for_close_and_navigation(cx: &mut TestAp
             cx.simulate_resize(size(px(1440.), px(900.)));
             cx.simulate_keystrokes("6");
             super::settings::select_page(cx, Section::Schedule);
-            click(cx, "timer-1");
+            click(cx, "timer-0");
             cx.simulate_keystrokes("ctrl-a");
-            cx.simulate_input("12:34");
+            cx.simulate_input("1234");
             cx.simulate_resize(size(px(width), px(height)));
             assert!(!cx.simulate_close());
             assert_discard_modal(cx, &studio, language, true).expect("verify dirty-close modal");
@@ -183,9 +183,9 @@ fn stale_discard_callbacks_cannot_resolve_a_new_review(cx: &mut TestAppContext) 
     cx.run_until_parked();
     cx.simulate_keystrokes("6");
     super::settings::select_page(cx, Section::Schedule);
-    click(cx, "timer-1");
+    click(cx, "timer-0");
     cx.simulate_keystrokes("ctrl-a");
-    cx.simulate_input("12:34");
+    cx.simulate_input("1234");
     assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
 
     cx.simulate_keystrokes("alt-1");
@@ -304,9 +304,9 @@ fn dirty_close_restores_the_reprojected_notice_control_or_workspace(cx: &mut Tes
     cx.run_until_parked();
     cx.simulate_keystrokes("6");
     super::settings::select_page(cx, Section::Schedule);
-    click(cx, "timer-1");
+    click(cx, "timer-0");
     cx.simulate_keystrokes("ctrl-a");
-    cx.simulate_input("12:34");
+    cx.simulate_input("1234");
     assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
     let (settings, notices) = studio.read_with(cx, |root, _| {
         (root.settings.clone().unwrap(), root.notices.clone())
@@ -559,9 +559,9 @@ fn window_close_defaults_to_keep_editing_and_discards_only_after_confirmation(
     cx.run_until_parked();
     cx.simulate_keystrokes("6");
     super::settings::select_page(cx, Section::Schedule);
-    click(cx, "timer-1");
+    click(cx, "timer-0");
     cx.simulate_keystrokes("ctrl-a");
-    cx.simulate_input("12:34");
+    cx.simulate_input("1234");
     assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
     let timer = cx.update(|window, cx| window.focused(cx).unwrap());
 
@@ -590,7 +590,7 @@ fn window_close_defaults_to_keep_editing_and_discards_only_after_confirmation(
         assert!(!root.close_review_open() && root.has_unsaved_form(cx));
         assert!(timer.is_focused(window));
     });
-    assert!(screen(cx).is_some_and(|tree| tree.contains("12:34")));
+    assert!(screen(cx).is_some_and(|tree| tree.contains("1234")));
 
     let window = cx.update(|window, _| window.window_handle());
     assert!(!cx.simulate_close());

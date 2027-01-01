@@ -341,6 +341,15 @@ impl Draft {
 }
 
 impl SettingsPane {
+    pub(super) fn saved_cleanup_rules(
+        &self,
+    ) -> Option<&w2g_core::config_profiles::SearchTrashConfig> {
+        self.library
+            .iter()
+            .find(|draft| draft.group == ConfigGroup::Search && !draft.dirty)
+            .map(|draft| &draft.saved.search_trash)
+    }
+
     // A mode selection also saves the archive permission shared with Trash rules.
     pub(super) fn adopt_cleanup_mode(&mut self, mode: crate::ScheduledCleanup, cx: &App) {
         let Some(draft) = self

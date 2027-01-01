@@ -699,7 +699,7 @@ tray. The standalone `watch run` service does not start scheduled cleanup.
 Scheduled Sync, scheduled cleanup and Live Feed Watch start disabled. Setting
 a time or interval alone does not enable them. An enabled sync or cleanup
 needs at least one local `HH:MM` time or a nonzero whole-hour interval. An
-empty list clears fixed times; zero clears the hour interval. Saving these
+empty list clears fixed times; zero clears the hour interval. New interval schedules may set an absolute RFC3339 start (with offset) and must have no fixed times. They run every N elapsed hours from that instant; reopening the app does not reset the anchor, and missed minutes are not replayed. Existing unanchored or combined schedules keep their old behavior. Saving these
 settings preserves unrelated TOML and comments. See
 [`config.example.toml`](../../config.example.toml) and
 [`config_profiles.rs`](../../crates/w2g-core/src/config_profiles.rs) for keys
@@ -719,7 +719,7 @@ interval. Choose what that clock runs via **Settings** → **Sync & schedules** 
 | `archive_to_trash` | Archive cleanup only. |
 | `both` | Search & Trash, then Archive cleanup. |
 
-Scheduled Search & Trash uses the same sources and album filters as manual
+The Search & Trash pass of scheduled cleanup uses the same sources and album filters as manual
 Search, with a separate authorization for sources without an effective include
 list. Those sources are skipped unless
 `[search_trash].scheduled_search_allow_all_albums = true`. Changing the cleanup
@@ -744,8 +744,19 @@ independent: it defaults to off and requires
 backlog stays recorded while the policy is off.
 
 - The [scheduler](../../crates/w2g-desktop/src/scheduler.rs) runs a
-  fixed time at most once per minute slot and resets interval timing on fire
-  or skip. Next-run previews combine fixed times and active intervals.
+  legacy daily time at most once per minute slot within the running scheduler
+  and resets legacy interval timing on fire or skip. Legacy next-run previews
+  combine fixed times and active intervals. For anchored intervals, each job
+  kind's most recent occurrence is recorded before dispatch in a locked
+  `<database>.schedule-claims.json` sidecar beside the database. Preserve this
+  small file: restart, toggling a rule and clock rollback cannot replay a
+  claimed slot. A crash after claiming may skip that occurrence; a claim is
+  not a successful job. Unreadable, invalid or unwritable claims skip anchored
+  occurrences rather than allowing a duplicate.
+  The three upcoming saved slots are nominal future schedule times, not a
+  guarantee of job start. A due current-minute slot can still run, a busy
+  other lane may defer it, and same-kind work skips it. Anchored interval
+  previews include the local UTC offset to distinguish repeated local times.
 - [Live Watch](discovery-and-queue.md#two-phase-live-feed-watch) checks for new
   posts and retries pending photos. Studio can request an immediate poll only
   while Watch is enabled.

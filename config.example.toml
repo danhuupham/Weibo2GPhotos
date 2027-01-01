@@ -66,10 +66,12 @@ close_to_tray = true
 auto_sync_enabled = false
 auto_sync_times = []
 auto_sync_interval_hours = 0
+# Optional RFC3339 anchor (with offset), e.g. auto_sync_interval_start = "2027-01-01T03:00:00+07:00"; requires an interval and no daily times.
 # The cleanup clock defaults to Search & Trash only. Choose scope below.
 auto_trash_enabled = false
 auto_trash_times = []
 auto_trash_interval_hours = 0
+# Optional RFC3339 anchor: auto_trash_interval_start; same constraints as sync.
 live_watch_enabled = false
 live_watch_interval_minutes = 60
 

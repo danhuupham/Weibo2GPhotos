@@ -262,11 +262,13 @@ fn test_desktop_config_persistence() {
 
     let custom = DesktopSettings {
         auto_sync_enabled: true,
-        auto_sync_times: vec!["08:15".to_owned(), "20:45".to_owned()],
+        auto_sync_times: Vec::new(),
         auto_sync_interval_hours: 6,
+        auto_sync_interval_start: Some("2027-01-01T03:00:00Z".into()),
         auto_trash_enabled: true,
         auto_trash_times: vec!["01:30".to_owned(), "19:15".to_owned()],
         auto_trash_interval_hours: 12,
+        auto_trash_interval_start: None,
         live_watch_enabled: true,
         live_watch_interval_minutes: 10,
         close_to_tray: false,

@@ -27,7 +27,7 @@ pub use validation::{
     normalize_aspect_ratio_list, normalize_uids, parse_aspect_ratio_item, parse_csv_values,
     parse_uid_list_str, quoted_names, split_comma_tokens, validate_album_entry,
     validate_config_doc, validate_float, validate_hhmm, validate_interval_hours,
-    validate_watch_interval_minutes,
+    validate_interval_start, validate_watch_interval_minutes,
 };
 
 /// Upper bound on repeating schedule intervals in hours (30 days). `0` disables interval runs.

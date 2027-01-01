@@ -8237,6 +8237,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "image",
+ "jiff 1.1.1",
  "serde_json",
  "tempfile",
  "w2g-core",

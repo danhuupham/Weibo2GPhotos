@@ -102,7 +102,7 @@ printf '[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_w
 if [[ $mode == dirty-window-close ]]; then
   # Exercise legacy Small preferences on a constrained display. Standard is
   # restored from the old spelling, and the shell chooses its internal fallback.
-  printf 'auto_sync_times = ["08:30"]\n' >>"$home/config.toml"
+  printf 'live_watch_interval_minutes = 60\n' >>"$home/config.toml"
   printf '{"version":7,"color_scheme":"dark","light_theme":"default","dark_theme":"default","language":"%s","font":"sans","size":18,"reduce_motion":true,"window_size":"compact"}\n' \
     "$language" >"$home/studio-preferences.json"
   cp -- "$home/studio-preferences.json" "$home/preferences.before"

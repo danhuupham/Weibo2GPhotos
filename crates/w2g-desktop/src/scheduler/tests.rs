@@ -19,9 +19,11 @@ fn settings(
         auto_sync_enabled: sync_on,
         auto_sync_times: sync_times.iter().map(|s| (*s).to_owned()).collect(),
         auto_sync_interval_hours: sync_hours,
+        auto_sync_interval_start: None,
         auto_trash_enabled: trash_on,
         auto_trash_times: trash_times.iter().map(|s| (*s).to_owned()).collect(),
         auto_trash_interval_hours: trash_hours,
+        auto_trash_interval_start: None,
         ..DesktopSettings::default()
     }
 }
@@ -393,6 +395,35 @@ fn test_due_slot_for_already_running_job_kind_does_not_queue_duplicate() {
 }
 
 #[test]
+fn test_pending_occurrence_is_satisfied_by_running_same_kind() {
+    let mut tracker = SchedulerTracker::default();
+    let cfg = settings(true, &["16:35"], 0, true, &["20:00"], 0);
+
+    for (hour, minute, blocked, running, due) in [
+        (16, 35, SYNC_BLOCKED, SYNC_RUNNING, SYNC_DUE),
+        (20, 0, GPHOTOS_BUSY, TRASH_RUNNING, TRASH_DUE),
+    ] {
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, hour, minute, 0), blocked),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, hour, minute + 1, 0), running),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, hour, minute + 2, 0), IDLE),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 2, hour, minute, 0), IDLE),
+            due
+        );
+        tracker = SchedulerTracker::default();
+    }
+}
+
+#[test]
 fn test_disabling_schedule_clears_pending_trigger() {
     let mut tracker = SchedulerTracker::default();
     let enabled = settings(true, &["16:35"], 0, true, &["20:00"], 0);
@@ -633,4 +664,267 @@ fn test_out_of_range_interval_hours_ignored_without_panic() {
         NONE_DUE
     );
     assert_eq!(tracker.anchors(), (None, None));
+}
+
+#[test]
+fn anchored_interval_keeps_elapsed_slots_across_restart_and_missed_minutes() {
+    let mut cfg = settings(true, &[], 25, false, &[], 0);
+    cfg.auto_sync_interval_start = Some("2027-01-01T03:00:00Z".into());
+    let mut tracker = SchedulerTracker::default();
+    let mut poll = |stamp: &str, slots| {
+        let stamp = stamp.parse::<Timestamp>().unwrap();
+        tracker.poll_at(&cfg, false, scheduler_local_time(stamp), stamp, slots)
+    };
+    assert_eq!(poll("2027-01-01T02:59:59Z", IDLE), NONE_DUE);
+    assert_eq!(poll("2027-01-01T03:00:15Z", IDLE), SYNC_DUE);
+    assert_eq!(poll("2027-01-01T03:00:30Z", IDLE), NONE_DUE);
+    assert_eq!(poll("2027-01-02T04:01:00Z", IDLE), NONE_DUE);
+    assert_eq!(poll("2027-01-03T05:00:00Z", SYNC_RUNNING), NONE_DUE);
+    assert_eq!(poll("2027-01-03T05:00:20Z", IDLE), NONE_DUE);
+    let stamp = "2027-01-04T06:00:00Z".parse::<Timestamp>().unwrap();
+    assert_eq!(
+        SchedulerTracker::default().poll_at(&cfg, false, scheduler_local_time(stamp), stamp, IDLE),
+        SYNC_DUE
+    );
+}
+
+#[test]
+fn anchored_interval_preserves_due_slot_when_other_job_blocks() {
+    let mut cfg = settings(true, &[], 6, false, &[], 0);
+    cfg.auto_sync_interval_start = Some("2027-01-01T03:00:00Z".into());
+    let mut tracker = SchedulerTracker::default();
+    let mut poll = |raw: &str, slots| {
+        let stamp = raw.parse::<Timestamp>().unwrap();
+        tracker.poll_at(&cfg, false, scheduler_local_time(stamp), stamp, slots)
+    };
+    assert_eq!(poll("2027-01-01T09:00:15Z", SYNC_BLOCKED), NONE_DUE);
+    assert_eq!(poll("2027-01-01T09:06:00Z", IDLE), SYNC_DUE);
+    assert_eq!(poll("2027-01-01T09:06:15Z", IDLE), NONE_DUE);
+    assert_eq!(poll("2027-01-01T15:00:15Z", IDLE), SYNC_DUE);
+}
+
+#[test]
+fn anchored_cleanup_discards_blocked_slot_after_schedule_edit_or_same_kind_work() {
+    let mut cfg = settings(false, &[], 0, true, &[], 6);
+    cfg.auto_trash_interval_start = Some("2027-01-01T03:00:00Z".into());
+    let mut tracker = SchedulerTracker::default();
+    let poll = |tracker: &mut SchedulerTracker, cfg: &DesktopSettings, raw: &str, slots| {
+        let stamp = raw.parse::<Timestamp>().unwrap();
+        tracker.poll_at(cfg, true, scheduler_local_time(stamp), stamp, slots)
+    };
+    assert_eq!(
+        poll(&mut tracker, &cfg, "2027-01-01T09:00:15Z", SYNC_RUNNING),
+        NONE_DUE
+    );
+    cfg.auto_trash_interval_hours = 7;
+    assert_eq!(
+        poll(&mut tracker, &cfg, "2027-01-01T09:05:00Z", IDLE),
+        NONE_DUE
+    );
+    assert_eq!(
+        poll(&mut tracker, &cfg, "2027-01-01T10:00:15Z", SYNC_RUNNING),
+        NONE_DUE
+    );
+    assert_eq!(
+        poll(&mut tracker, &cfg, "2027-01-01T10:01:00Z", TRASH_RUNNING),
+        NONE_DUE
+    );
+    assert_eq!(
+        poll(&mut tracker, &cfg, "2027-01-01T10:05:00Z", IDLE),
+        NONE_DUE
+    );
+    assert_eq!(
+        poll(&mut tracker, &cfg, "2027-01-01T17:00:00Z", IDLE),
+        TRASH_DUE
+    );
+}
+
+#[test]
+fn upcoming_anchored_slots_show_future_not_current_due_minute() {
+    let mut cfg = settings(true, &[], 6, false, &[], 0);
+    let start = "2027-01-01T03:00:00Z";
+    cfg.auto_sync_interval_start = Some(start.into());
+    let stamp = "2027-01-01T09:00:15Z".parse::<Timestamp>().unwrap();
+    let now = scheduler_local_time(stamp);
+    let expected: Vec<_> = [
+        "2027-01-01T15:00:00Z",
+        "2027-01-01T21:00:00Z",
+        "2027-01-02T03:00:00Z",
+    ]
+    .into_iter()
+    .map(|raw| {
+        raw.parse::<Timestamp>()
+            .unwrap()
+            .to_zoned_datetime(local_time_zone())
+            .strftime("%Y-%m-%d %H:%M %:z")
+            .to_string()
+    })
+    .collect();
+    assert_eq!(
+        upcoming_runs(&[], 6, Some(start), None, now, stamp),
+        expected
+    );
+    assert_eq!(
+        SchedulerTracker::default().poll_at(&cfg, false, now, stamp, IDLE),
+        SYNC_DUE
+    );
+}
+
+#[test]
+fn anchored_claim_survives_restart_toggle_edit_and_clock_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite3.schedule-claims.json");
+    let mut cfg = settings(true, &[], 6, false, &[], 0);
+    cfg.auto_sync_interval_start = Some("2027-01-01T03:00:00Z".into());
+    let poll = |tracker: &mut SchedulerTracker, cfg: &DesktopSettings, raw: &str, slots| {
+        let stamp = raw.parse::<Timestamp>().unwrap();
+        tracker.poll_with_claims(
+            cfg,
+            true,
+            scheduler_local_time(stamp),
+            stamp,
+            slots,
+            |kind, start, hours, slot| claims::claim(&path, kind, start, hours, slot).unwrap(),
+        )
+    };
+
+    let mut tracker = SchedulerTracker::default();
+    assert_eq!(
+        poll(&mut tracker, &cfg, "2027-01-01T09:00:05Z", IDLE),
+        SYNC_DUE
+    );
+    let written = std::fs::read(&path).unwrap();
+    // Simulate an entirely new scheduler within the already consumed minute.
+    tracker = SchedulerTracker::default();
+    assert_eq!(
+        poll(&mut tracker, &cfg, "2027-01-01T09:00:15Z", IDLE),
+        NONE_DUE
+    );
+    cfg.auto_sync_enabled = false;
+    assert_eq!(
+        poll(&mut tracker, &cfg, "2027-01-01T09:00:20Z", IDLE),
+        NONE_DUE
+    );
+    cfg.auto_sync_enabled = true;
+    assert_eq!(
+        poll(&mut tracker, &cfg, "2027-01-01T09:00:30Z", IDLE),
+        NONE_DUE
+    );
+    // An edited rule with equivalent occurrence time (different anchor and hours)
+    // cannot lower the watermark; a clock rollback cannot replay an earlier slot.
+    cfg.auto_sync_interval_start = Some("2027-01-01T06:00:00Z".into());
+    cfg.auto_sync_interval_hours = 3;
+    assert_eq!(
+        poll(&mut tracker, &cfg, "2027-01-01T09:00:40Z", IDLE),
+        NONE_DUE
+    );
+    assert_eq!(
+        poll(&mut tracker, &cfg, "2027-01-01T06:00:30Z", IDLE),
+        NONE_DUE
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), written);
+    assert_eq!(
+        poll(&mut tracker, &cfg, "2027-01-01T12:00:15Z", IDLE),
+        SYNC_DUE
+    );
+}
+
+#[test]
+fn anchored_claim_skipped_same_job_and_failures_are_not_dispatched() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite3.schedule-claims.json");
+    let mut cfg = settings(true, &[], 6, true, &[], 6);
+    cfg.auto_sync_interval_start = Some("2027-01-01T03:00:00Z".into());
+    cfg.auto_trash_interval_start = cfg.auto_sync_interval_start.clone();
+    let poll = |tracker: &mut SchedulerTracker, raw: &str, slots| {
+        let stamp = raw.parse::<Timestamp>().unwrap();
+        tracker.poll_with_claims(
+            &cfg,
+            true,
+            scheduler_local_time(stamp),
+            stamp,
+            slots,
+            |kind, start, hours, slot| {
+                claims::claim(&path, kind, start, hours, slot).unwrap_or(false)
+            },
+        )
+    };
+    let mut tracker = SchedulerTracker::default();
+    assert_eq!(
+        poll(&mut tracker, "2027-01-01T09:00:05Z", SYNC_RUNNING),
+        NONE_DUE
+    );
+    // Cleanup may have been pending behind Sync, but Sync may not replay.
+    assert_eq!(
+        poll(
+            &mut SchedulerTracker::default(),
+            "2027-01-01T09:00:15Z",
+            IDLE
+        ),
+        NONE_DUE
+    );
+
+    // An existing ledger that cannot be parsed never grants a new occurrence.
+    std::fs::write(&path, b"invalid ledger").unwrap();
+    assert_eq!(poll(&mut tracker, "2027-01-01T15:00:00Z", IDLE), NONE_DUE);
+    assert_eq!(std::fs::read(&path).unwrap(), b"invalid ledger");
+    assert_eq!(poll(&mut tracker, "2027-01-01T15:00:15Z", IDLE), NONE_DUE);
+}
+
+#[test]
+fn anchored_claims_are_exclusive_and_fail_closed_on_lock_conflict() {
+    use std::sync::Barrier;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite3.schedule-claims.json");
+    let stamp = "2027-01-01T09:00:00Z".parse::<Timestamp>().unwrap();
+    let start = "2027-01-01T03:00:00Z";
+    let barrier = Barrier::new(2);
+    let results = std::thread::scope(|scope| {
+        let run = || {
+            barrier.wait();
+            claims::claim(&path, claims::ClaimKind::Sync, start, 6, stamp)
+        };
+        let first = scope.spawn(run);
+        let second = scope.spawn(run);
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert_eq!(results.iter().filter(|r| matches!(r, Ok(true))).count(), 1);
+    assert!(!claims::claim(&path, claims::ClaimKind::Sync, start, 6, stamp).unwrap());
+    // Kinds are independent, even when their nominal time is the same.
+    assert!(claims::claim(&path, claims::ClaimKind::Cleanup, start, 6, stamp).unwrap());
+    let before = std::fs::read(&path).unwrap();
+    let mut lock = w2g_platform::lock::ProcessLock::for_resource(
+        path.with_extension("json.lock"),
+        "schedule claims",
+    );
+    lock.acquire().unwrap();
+    let later = "2027-01-01T15:00:00Z".parse::<Timestamp>().unwrap();
+    assert!(claims::claim(&path, claims::ClaimKind::Cleanup, start, 6, later).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn cleanup_without_permission_cannot_consume_another_schedulers_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite3.schedule-claims.json");
+    let mut cfg = settings(false, &[], 0, true, &[], 6);
+    cfg.auto_trash_interval_start = Some("2027-01-01T03:00:00Z".into());
+    let stamp = "2027-01-01T09:00:00Z".parse::<Timestamp>().unwrap();
+    let poll = |tracker: &mut SchedulerTracker, allowed| {
+        tracker.poll_with_claims(
+            &cfg,
+            allowed,
+            scheduler_local_time(stamp),
+            stamp,
+            IDLE,
+            |kind, start, hours, slot| claims::claim(&path, kind, start, hours, slot).unwrap(),
+        )
+    };
+    let mut unprivileged = SchedulerTracker::default();
+    assert_eq!(poll(&mut unprivileged, false), NONE_DUE);
+    assert!(!path.exists());
+    // The unprivileged tracker remembers that it skipped, but cannot keep an
+    // independently authorized scheduler from this minute's cleanup.
+    assert_eq!(poll(&mut unprivileged, true), NONE_DUE);
+    assert_eq!(poll(&mut SchedulerTracker::default(), true), TRASH_DUE);
 }

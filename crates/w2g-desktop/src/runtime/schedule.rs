@@ -1,7 +1,7 @@
 use super::DesktopRuntime;
 use crate::config_service::{SettingsEdit, validate_schedule_req};
 use crate::jobs::DesktopJobError;
-use crate::scheduler::next_combined_run;
+use crate::scheduler::upcoming_runs;
 use crate::types::{
     ActionRespDto, BackendError, CleanupScopeDto, GeneralSettings, GeneralUpdateReq, ScheduleDto,
     ScheduleUpdateReq,
@@ -137,7 +137,8 @@ impl DesktopRuntime {
             current_startup,
             set_startup,
         )?;
-        let now = local_now().datetime();
+        let local = local_now();
+        let now = local.datetime();
         self.inner.jobs.set_run_at_login_flag(run_at_login);
         let (sync_anchor, trash_anchor) = self.inner.scheduler.sync_and_anchors(&desktop, now);
         self.inner.watcher.sync_config_snapshot(
@@ -146,7 +147,14 @@ impl DesktopRuntime {
         );
         let (doc, config_error) = self.inner.config.load_cached();
         (self.inner.notify_ui)();
-        let schedule = build_schedule_dto(&desktop, run_at_login, sync_anchor, trash_anchor, now);
+        let schedule = build_schedule_dto(
+            &desktop,
+            run_at_login,
+            sync_anchor,
+            trash_anchor,
+            now,
+            local.timestamp(),
+        );
         Ok(with_cleanup_scope(
             schedule,
             config_error.is_none().then_some(&doc.search_trash),
@@ -265,6 +273,7 @@ pub fn with_cleanup_scope(
         .is_none_or(|scope| scope.allowed_mode.is_none())
     {
         schedule.next_trash_at = None;
+        schedule.upcoming_trash_at.clear();
     }
     schedule
 }
@@ -276,42 +285,113 @@ pub fn build_schedule_dto(
     sync_anchor: Option<DateTime>,
     trash_anchor: Option<DateTime>,
     now: DateTime,
+    stamp: jiff::Timestamp,
 ) -> ScheduleDto {
-    let next_sync_at = if desktop.auto_sync_enabled {
-        next_combined_run(
+    let upcoming_sync_at = if desktop.auto_sync_enabled {
+        upcoming_runs(
             &desktop.auto_sync_times,
             desktop.auto_sync_interval_hours,
+            desktop.auto_sync_interval_start.as_deref(),
             sync_anchor,
             now,
+            stamp,
         )
-        .map(|dt| dt.strftime("%Y-%m-%d %H:%M").to_string())
     } else {
-        None
+        Vec::new()
     };
-    let next_trash_at = if desktop.auto_trash_enabled {
-        next_combined_run(
+    let upcoming_trash_at = if desktop.auto_trash_enabled {
+        upcoming_runs(
             &desktop.auto_trash_times,
             desktop.auto_trash_interval_hours,
+            desktop.auto_trash_interval_start.as_deref(),
             trash_anchor,
             now,
+            stamp,
         )
-        .map(|dt| dt.strftime("%Y-%m-%d %H:%M").to_string())
     } else {
-        None
+        Vec::new()
     };
+    let next_sync_at = upcoming_sync_at.first().cloned();
+    let next_trash_at = upcoming_trash_at.first().cloned();
     ScheduleDto {
         auto_sync_enabled: desktop.auto_sync_enabled,
         auto_sync_times: desktop.auto_sync_times.clone(),
         auto_sync_interval_hours: desktop.auto_sync_interval_hours,
+        auto_sync_interval_start: desktop.auto_sync_interval_start.clone(),
         auto_trash_enabled: desktop.auto_trash_enabled,
         auto_trash_times: desktop.auto_trash_times.clone(),
         auto_trash_interval_hours: desktop.auto_trash_interval_hours,
+        auto_trash_interval_start: desktop.auto_trash_interval_start.clone(),
         live_watch_enabled: desktop.live_watch_enabled,
         live_watch_interval_minutes: desktop.live_watch_interval_minutes,
         run_at_login,
         close_to_tray: desktop.close_to_tray,
         next_sync_at,
         next_trash_at,
+        upcoming_sync_at,
+        upcoming_trash_at,
         cleanup_scope: None,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn cleanup_now_refuses_blocked_and_stale_confirmation_without_dispatch() {
+    use crate::types::BackendErrorKind;
+    use std::sync::Arc;
+    use w2g_core::config_profiles::{ScheduledCleanup, SearchTrashConfig};
+    use w2g_core::credentials::MemoryCredentialStore;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    let db = dir.path().join("state.sqlite3");
+    let _db = w2g_db::SyncDatabase::open(&db).unwrap();
+    let runtime = DesktopRuntime::with_credential_store(
+        dir.path().to_path_buf(),
+        config.clone(),
+        db,
+        Arc::new(MemoryCredentialStore::new()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    let blocked = SearchTrashConfig::default();
+    assert_eq!(
+        runtime
+            .start_scheduled_cleanup_sync(blocked.clone())
+            .unwrap_err()
+            .kind,
+        BackendErrorKind::BadRequest,
+    );
+    std::fs::write(
+        config,
+        "[search_trash]\nscheduled_cleanup = \"archive_to_trash\"\nscheduled_archive_allow_all_albums = true\n",
+    ).unwrap();
+    assert_eq!(
+        runtime
+            .start_scheduled_cleanup_sync(blocked)
+            .unwrap_err()
+            .kind,
+        BackendErrorKind::Conflict,
+    );
+    // No schedule clock must be enabled for a manual click, but an unauthorized
+    // scope is rejected even if the clock is disabled.
+    let wrong = SearchTrashConfig {
+        scheduled_cleanup: ScheduledCleanup::ArchiveToTrash,
+        ..Default::default()
+    };
+    assert_eq!(
+        runtime
+            .start_scheduled_cleanup_sync(wrong)
+            .unwrap_err()
+            .kind,
+        BackendErrorKind::Conflict,
+    );
+    assert!(
+        runtime
+            .inner
+            .jobs
+            .snapshot_for_app_state()
+            .active_jobs
+            .is_empty()
+    );
 }

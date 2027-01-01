@@ -230,20 +230,22 @@ fn settings_schedule_draft_preserves_undo_and_suppresses_a11y_behind_discard(
 
     cx.simulate_keystrokes("6");
     super::settings::select_page(cx, Section::Schedule);
-    let sync_times = studio
+    let watch_minutes = studio
         .read_with(cx, |root, _| root.settings.clone())
         .expect("SettingsPane")
-        .read_with(cx, |pane, _| pane.test_sync_times_input());
-    let original = sync_times.read_with(cx, |input, _| input.value().to_string());
+        .read_with(cx, |pane, _| {
+            pane.timers[w2g_studio_settings::TimerField::WatchMinutes as usize].clone()
+        });
+    let original = watch_minutes.read_with(cx, |input, _| input.value().to_string());
     let sidebar_item =
         active_settings_sidebar_item_bounds(cx).expect("active Settings sidebar item quad");
-    let timer_bounds = cx.debug_bounds("timer-1").expect("timer-1 bounds");
-    click(cx, "timer-1");
+    let timer_bounds = cx.debug_bounds("timer-0").expect("timer-0 bounds");
+    click(cx, "timer-0");
     cx.simulate_keystrokes(SELECT_ALL_KEY);
-    cx.simulate_input("12:34");
+    cx.simulate_input("1234");
     cx.run_until_parked();
     assert_eq!(
-        supports_a11y_action(cx, "Daily sync times", "SetValue"),
+        supports_a11y_action(cx, "Live Feed Watch interval in minutes", "SetValue"),
         Some(true)
     );
 
@@ -262,9 +264,9 @@ fn settings_schedule_draft_preserves_undo_and_suppresses_a11y_behind_discard(
         "Settings sidebar item shifted behind Discard"
     );
     assert_eq!(
-        cx.debug_bounds("timer-1"),
+        cx.debug_bounds("timer-0"),
         Some(timer_bounds),
-        "timer-1 mirror shifted behind Discard"
+        "timer-0 mirror shifted behind Discard"
     );
     let viewport = cx
         .debug_bounds("settings-form-viewport")
@@ -290,16 +292,16 @@ fn settings_schedule_draft_preserves_undo_and_suppresses_a11y_behind_discard(
     click(cx, "keep-editing");
     assert!(studio.read_with(cx, |root, _| root.discard_dialog.is_none()));
     assert_eq!(
-        supports_a11y_action(cx, "Daily sync times", "SetValue"),
+        supports_a11y_action(cx, "Live Feed Watch interval in minutes", "SetValue"),
         Some(true),
-        "Keep editing restores SetValue on Daily sync times"
+        "Keep editing restores SetValue on Live Feed Watch interval in minutes"
     );
     cx.simulate_keystrokes(UNDO_KEY);
     cx.run_until_parked();
     assert_eq!(
-        sync_times.read_with(cx, |input, _| input.value().to_string()),
+        watch_minutes.read_with(cx, |input, _| input.value().to_string()),
         original,
-        "Undo on Daily sync times must survive Discard -> Keep editing"
+        "Undo on Live Feed Watch interval in minutes must survive Discard -> Keep editing"
     );
 }
 

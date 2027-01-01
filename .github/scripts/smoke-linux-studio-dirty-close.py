@@ -15,8 +15,8 @@ Atspi = importlib.import_module("gi.repository.Atspi")
 GLib = importlib.import_module("gi.repository.GLib")
 
 
-DRAFT = b"09:41, 20:27"
-SEED = b"08:30"
+DRAFT = b"61"
+SEED = b"60"
 ALBUM = "Synthetic Studio smoke"
 PROFILE_LABELS = {
     "en": (
@@ -39,7 +39,7 @@ PROFILE_LABELS = {
 LABELS = {
     "en": (
         "Sync & schedules",
-        "Daily sync times",
+        "Live Feed Watch interval in minutes",
         "Discard unsaved changes?",
         "Your edits in this work area have not been saved.",
         "Keep editing",
@@ -47,7 +47,7 @@ LABELS = {
     ),
     "vi": (
         "Đồng bộ và lịch chạy",
-        "Giờ đồng bộ mỗi ngày",
+        "Khoảng theo dõi bảng tin, tính bằng phút",
         "Bỏ thay đổi chưa lưu?",
         "Bạn chưa lưu các chỉnh sửa trong mục này.",
         "Tiếp tục sửa",
@@ -195,11 +195,11 @@ class DirtyClose:
             )
         raise RuntimeError(f"Tab did not reach {target[1]}")
 
-    def read_times(self, expected):
-        self.wait("focus on daily sync times", lambda focus, _: focus == self.field)
+    def read_timer(self, expected):
+        self.wait("focus on live feed interval", lambda focus, _: focus == self.field)
         # Verify the actual non-secret text through a real Copy on this private
         # Xvfb clipboard instead of depending on AT-SPI text ranges.
-        sentinel = b"before copying fixture times"
+        sentinel = b"before copying fixture interval"
         clipboard = ("xclip", "-selection", "clipboard")
         command(*clipboard, "-in", data=sentinel)
         if command(*clipboard, "-out") != sentinel:
@@ -284,17 +284,17 @@ class DirtyClose:
         self.wait("focused schedule page", lambda focus, _: focus == self.schedule)
         self.keys("Return")
         self.tab_to(self.field)
-        self.read_times(SEED)
+        self.read_timer(SEED)
         self.keys("ctrl+a")
         command("xdotool", "type", "--clearmodifiers", DRAFT.decode("ascii"))
-        self.read_times(DRAFT)
+        self.read_timer(DRAFT)
         self.close_prompt()
         self.keys("Return")
         self.wait(
             "Keep editing to restore the field",
             lambda focus, shown: self.dialog not in shown and focus == self.field,
         )
-        self.read_times(DRAFT)
+        self.read_timer(DRAFT)
         self.unchanged()
         self.close_prompt()
         self.keys("Tab")

@@ -195,6 +195,14 @@ impl ConfigService {
         resolve_lock_path_with_root(&self.db_path, &self.app_home)
     }
 
+    /// The scheduler claim ledger follows the same database workspace across restarts.
+    pub(crate) fn schedule_claims_path(&self) -> PathBuf {
+        let db = w2g_core::paths::resolve_path_from_root(&self.app_home, &self.db_path);
+        let mut path = db.into_os_string();
+        path.push(".schedule-claims.json");
+        PathBuf::from(path)
+    }
+
     fn config_os_lock(&self) -> Result<ProcessLock, BackendError> {
         acquire_config_lock(&self.config_path)
             .map_err(|e| BackendError::conflict(format!("config.toml update is locked: {e}")))
@@ -412,11 +420,14 @@ impl ConfigService {
                 next.auto_trash_enabled = old.auto_trash_enabled;
                 next.auto_trash_times.clone_from(&old.auto_trash_times);
                 next.auto_trash_interval_hours = old.auto_trash_interval_hours;
+                next.auto_trash_interval_start
+                    .clone_from(&old.auto_trash_interval_start);
                 if let Some(change) = cleanup {
                     if change.expected.mode != old_cleanup
                         || change.expected.enabled != old.auto_trash_enabled
                         || change.expected.times != old.auto_trash_times
                         || change.expected.interval_hours != old.auto_trash_interval_hours
+                        || change.expected.interval_start != old.auto_trash_interval_start
                     {
                         cleanup_conflict = true;
                         return Err(ConfigError::Validation(CLEANUP_SETTINGS_CHANGED.to_owned()));
@@ -433,6 +444,8 @@ impl ConfigService {
                     }
                     if change.update_interval {
                         next.auto_trash_interval_hours = desktop.auto_trash_interval_hours;
+                        next.auto_trash_interval_start
+                            .clone_from(&desktop.auto_trash_interval_start);
                     }
                     validate_schedule_trigger(
                         "Scheduled Cleanup",
@@ -553,15 +566,29 @@ pub fn validate_schedule_req(
         validate_watch_interval_minutes(req.live_watch_interval_minutes)
             .map_err(|e| e.to_string())?;
 
+    let auto_sync_interval_start = w2g_core::config_profiles::validate_interval_start(
+        &auto_sync_times,
+        auto_sync_interval_hours,
+        req.auto_sync_interval_start.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    let auto_trash_interval_start = w2g_core::config_profiles::validate_interval_start(
+        &auto_trash_times,
+        auto_trash_interval_hours,
+        req.auto_trash_interval_start.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
     let desktop = DesktopSettings {
         // The locked config edit supplies the current value when omitted.
         close_to_tray: req.close_to_tray.unwrap_or_default(),
         auto_sync_enabled: req.auto_sync_enabled,
         auto_sync_times: auto_sync_times.clone(),
         auto_sync_interval_hours,
+        auto_sync_interval_start: auto_sync_interval_start.clone(),
         auto_trash_enabled: req.auto_trash_enabled,
         auto_trash_times: auto_trash_times.clone(),
         auto_trash_interval_hours,
+        auto_trash_interval_start: auto_trash_interval_start.clone(),
         live_watch_enabled: req.live_watch_enabled,
         live_watch_interval_minutes,
     };
@@ -569,9 +596,11 @@ pub fn validate_schedule_req(
         auto_sync_enabled: req.auto_sync_enabled,
         auto_sync_times,
         auto_sync_interval_hours,
+        auto_sync_interval_start,
         auto_trash_enabled: req.auto_trash_enabled,
         auto_trash_times,
         auto_trash_interval_hours,
+        auto_trash_interval_start,
         cleanup_change: req.cleanup_change.clone(),
         live_watch_enabled: req.live_watch_enabled,
         live_watch_interval_minutes,
@@ -664,6 +693,7 @@ mod tests {
                         mode: CleanupModeSettings::from_config(&doc.search_trash),
                         enabled: true,
                         interval_hours: 1,
+                        interval_start: None,
                         ..Default::default()
                     },
                     mode: Some(ScheduledCleanup::Both),

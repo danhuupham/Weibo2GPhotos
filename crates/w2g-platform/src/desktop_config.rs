@@ -144,6 +144,26 @@ fn render_schedule_edit(
         patch!(auto_sync_interval_hours, i64::from);
         patch!(auto_trash_enabled);
         patch!(auto_trash_interval_hours, i64::from);
+        for (name, before, after) in [
+            (
+                "auto_sync_interval_start",
+                &old.auto_sync_interval_start,
+                &next.auto_sync_interval_start,
+            ),
+            (
+                "auto_trash_interval_start",
+                &old.auto_trash_interval_start,
+                &next.auto_trash_interval_start,
+            ),
+        ] {
+            if before != after {
+                if let Some(value) = after {
+                    replace_value(table, name, Value::from(value.as_str()));
+                } else {
+                    table.remove(name);
+                }
+            }
+        }
         patch!(live_watch_enabled);
         patch!(live_watch_interval_minutes, i64::from);
         for (name, before, after) in [
