@@ -164,7 +164,7 @@ impl CoverSheet {
             loading: false,
             picking: false,
             applying: false,
-            all_albums: false,
+            all_albums: true,
             force: false,
             #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
             job_trace: None,

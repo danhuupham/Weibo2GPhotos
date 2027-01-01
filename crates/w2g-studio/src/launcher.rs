@@ -29,7 +29,7 @@ use w2g_studio_core::motion::{
     self, HoverIcon, MotionOffset, STAGGER_CAP_LAUNCHER, SlideFadeSample,
 };
 use w2g_studio_core::route::{LauncherJob, StudioRoute, Workspace};
-use w2g_studio_core::theme::shortcut_hint;
+use w2g_studio_core::theme::{shortcut_hint, toggle_action};
 
 const fn launcher_job_text(job: LauncherJob) -> &'static str {
     match job {
@@ -426,14 +426,17 @@ impl Launcher {
             .items(self.entries.iter().enumerate().map(|(ix, entry)| {
                 let icon = match &entry.action {
                     LauncherAction::Navigate(route) => HoverIcon::from(route.workspace().icon()),
-                    LauncherAction::Sync(_) | LauncherAction::Refresh => {
-                        HoverIcon::from(IconName::RefreshCw)
+                    LauncherAction::Sync(LauncherJob::FullSync) => HoverIcon::from(IconName::Play),
+                    LauncherAction::Sync(LauncherJob::StopSync { .. }) => {
+                        crate::icons::embedded_icon(gpui_kit_assets::IconName::CircleStop)
+                            .map_or_else(|| HoverIcon::from(IconName::Square), HoverIcon::from)
                     }
-                    LauncherAction::ToggleTheme => HoverIcon::from(IconName::Palette),
+                    LauncherAction::Refresh => HoverIcon::from(IconName::RefreshCw),
+                    LauncherAction::ToggleTheme => HoverIcon::from(toggle_action(cx).0),
                     LauncherAction::Activity => {
                         HoverIcon::from(crate::activity_sheet::activity_icon())
                     }
-                    LauncherAction::InspectSyncPlan => HoverIcon::from(IconName::Search),
+                    LauncherAction::InspectSyncPlan => HoverIcon::from(IconName::FileText),
                     LauncherAction::Close => HoverIcon::from(IconName::Close),
                 };
                 let item = CommandItem::new()
@@ -686,6 +689,7 @@ impl Launcher {
                         Button::new("copy-han-viet")
                             .debug_selector(|| "copy-han-viet".into())
                             .label(tr("Copy"))
+                            .icon(IconName::Copy)
                             .on_click(cx.listener(|launcher, _, _, cx| {
                                 if let Lookup::Ready(text) = &launcher.lookup {
                                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));

@@ -24,6 +24,26 @@ use w2g_studio_core::theme::{language, paint_scope, shortcut_tooltip};
 // Kit measures even offscreen variable rows, in batches of 24 per frame.
 const MAX_WRAPPED_CHOICES: usize = 48;
 
+// The native window maximize/restore glyphs are not fullscreen controls.
+fn fullscreen_presentation(
+    native: bool,
+    desired: bool,
+    waiting: bool,
+    unconfirmed: bool,
+) -> (&'static str, IconName) {
+    if (!native && !desired && unconfirmed) || (waiting && unconfirmed) {
+        ("Fullscreen change not confirmed", IconName::Minimize)
+    } else if waiting {
+        ("Waiting to exit fullscreen", IconName::Minimize)
+    } else if !native && desired {
+        ("Cancel fullscreen request", IconName::Minimize)
+    } else if native {
+        ("Exit fullscreen", IconName::Minimize)
+    } else {
+        ("Fullscreen", IconName::Maximize)
+    }
+}
+
 const SORTS: &[(PhotoSortOrder, &str)] = &[
     (PhotoSortOrder::Newest, "Newest taken"),
     (PhotoSortOrder::Oldest, "Oldest taken"),
@@ -468,20 +488,8 @@ impl PhotosPane {
         let waiting = self.waiting_to_exit_fullscreen(window);
         let unconfirmed = self.fullscreen_change_unconfirmed();
         let inactive = !native && !desired && unconfirmed;
-        let (label, icon) = if inactive || (waiting && unconfirmed) {
-            (
-                tr("Fullscreen change not confirmed"),
-                IconName::WindowRestore,
-            )
-        } else if waiting {
-            (tr("Waiting to exit fullscreen"), IconName::WindowRestore)
-        } else if !native && desired {
-            (tr("Cancel fullscreen request"), IconName::WindowRestore)
-        } else if native {
-            (tr("Exit fullscreen"), IconName::WindowRestore)
-        } else {
-            (tr("Fullscreen"), IconName::WindowMaximize)
-        };
+        let (label_key, icon) = fullscreen_presentation(native, desired, waiting, unconfirmed);
+        let label = tr(label_key);
         // Kit remembers pending presses by element identity across paints. A
         // replacement route or target must not inherit an old button press; the
         // explicit focus handle still retains keyboard focus through a toggle.
@@ -902,5 +910,57 @@ impl PhotosPane {
             Picker::Account => value.clone_into(&mut self.filters.uid),
         }
         self.change_filter(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_component::IconNamed as _;
+
+    #[test]
+    fn fullscreen_uses_corner_glyphs_for_enter_exit_and_pending_states() {
+        for ((native, desired, waiting, unconfirmed), label, expected) in [
+            (
+                (false, false, false, false),
+                "Fullscreen",
+                "icons/maximize.svg",
+            ),
+            (
+                (true, true, false, false),
+                "Exit fullscreen",
+                "icons/minimize.svg",
+            ),
+            (
+                (false, true, false, false),
+                "Cancel fullscreen request",
+                "icons/minimize.svg",
+            ),
+            (
+                (true, false, true, false),
+                "Waiting to exit fullscreen",
+                "icons/minimize.svg",
+            ),
+            (
+                (true, false, true, true),
+                "Fullscreen change not confirmed",
+                "icons/minimize.svg",
+            ),
+            (
+                (false, false, false, true),
+                "Fullscreen change not confirmed",
+                "icons/minimize.svg",
+            ),
+        ] {
+            let (actual_label, icon) =
+                fullscreen_presentation(native, desired, waiting, unconfirmed);
+            assert_eq!(actual_label, label);
+            assert_eq!(icon.path().as_ref(), expected);
+        }
+        for icon in [IconName::Maximize, IconName::Minimize] {
+            use gpui::AssetSource as _;
+            let svg = gpui_kit_assets::Assets.load(&icon.path()).unwrap().unwrap();
+            assert!(svg.starts_with(b"<svg"));
+        }
     }
 }

@@ -264,11 +264,7 @@ impl AlbumsPane {
             .child(
                 button(
                     "cover-this-album",
-                    if compact {
-                        tr("Selected album")
-                    } else {
-                        tr("Selected album only")
-                    },
+                    tr("Current album"),
                     true,
                     !self.covers.all_albums,
                     cx,
@@ -276,8 +272,7 @@ impl AlbumsPane {
                         pane.change_cover_scope(false, cx);
                     },
                 )
-                .debug_selector(|| "cover-this-album".into())
-                .accessibility_label(tr("Selected album only")),
+                .debug_selector(|| "cover-this-album".into()),
             )
             .child(
                 button(

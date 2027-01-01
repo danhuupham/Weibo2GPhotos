@@ -145,6 +145,13 @@ fn focus_control_without_click(cx: &mut VisualTestContext, selector: &'static st
 #[gpui::test]
 fn cover_apply_requires_a_fresh_review_of_the_current_scope(cx: &mut TestAppContext) {
     const ALBUM: &str = "Cover fixture";
+    const OTHER_ALBUM: &str = "Other cover fixture";
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    cx.update(|app| {
+        let mut style = w2g_studio_core::preferences::Style::current(app);
+        style.language = w2g_studio_core::preferences::Language::En;
+        app.set_global(style);
+    });
     let temp = tempfile::tempdir().expect("isolated Studio home");
     let config = temp.path().join("config.toml");
     let db_path = temp.path().join("state.sqlite3");
@@ -155,6 +162,10 @@ fn cover_apply_requires_a_fresh_review_of_the_current_scope(cx: &mut TestAppCont
     db.albums
         .create_album_entry(&profile)
         .expect("seed the local profile");
+    let other_profile = AlbumEntry::new(OTHER_ALBUM, vec!["654321".to_owned()]);
+    db.albums
+        .create_album_entry(&other_profile)
+        .expect("seed an independent album");
     let album_num = db
         .albums
         .album_num_for_name(ALBUM)
@@ -182,6 +193,34 @@ fn cover_apply_requires_a_fresh_review_of_the_current_scope(cx: &mut TestAppCont
         pane.covers.job_trace = Some(Vec::new());
     });
 
+    // On a fresh Cover page the all-albums scope is visible, not an implicit
+    // write: the first real Apply must open a review with Force off.
+    cx.simulate_accessibility_activation();
+    assert_cover_scope(cx, true, "Current album", "All albums");
+    click_cover_control(cx, "apply-covers");
+    albums.read_with(cx, |pane, _| {
+        assert!(matches!(
+            pane.confirmation,
+            Some(Confirmation::ApplyCovers {
+                scope: None,
+                force: false,
+                ..
+            })
+        ));
+        assert!(pane.covers.job_trace.as_ref().is_some_and(Vec::is_empty));
+    });
+    assert_cover_review_detail(
+        cx,
+        "Apply saved cover choices across all albums with saved Google Photos destinations?",
+    );
+    let cancel = albums.read_with(cx, |pane, _| pane.cancel_focus.clone());
+    assert!(cx.update(|window, _| cancel.is_focused(window)));
+    press_enter(cx, &Keystroke::parse("enter").expect("Enter"));
+    assert_review_closed(cx);
+    assert!(albums.read_with(cx, |pane, _| {
+        pane.covers.job_trace.as_ref().is_some_and(Vec::is_empty)
+    }));
+
     exercise_cover_review_scope(cx, &albums).expect("scope and focus guards");
     click_cover_control(cx, "apply-covers");
     cx.simulate_keystrokes("2");
@@ -194,6 +233,8 @@ fn cover_apply_requires_a_fresh_review_of_the_current_scope(cx: &mut TestAppCont
         cx.debug_bounds("album-confirm").is_none(),
         "returned to Library"
     );
+    // The chosen current-album scope survives navigation within the session.
+    assert_cover_scope(cx, false, "Current album", "All albums");
 
     click_cover_control(cx, "cover-all-albums");
     click_cover_control(cx, "apply-covers");
@@ -211,16 +252,56 @@ fn cover_apply_requires_a_fresh_review_of_the_current_scope(cx: &mut TestAppCont
     cx.run_until_parked();
     assert_review_closed(cx);
     click_cover_control(cx, "cover-this-album");
+    assert_cover_scope(cx, false, "Current album", "All albums");
     click_cover_control(cx, "apply-covers");
-    click_cover_control(cx, "album-confirm");
     let exact = Some(ExactCoverScope::LogicalAlbum {
         name: ALBUM.to_owned(),
         album_num,
     });
     albums.read_with(cx, |pane, _| {
+        assert!(matches!(
+            &pane.confirmation,
+            Some(Confirmation::ApplyCovers { scope, force: false, .. }) if scope == &exact
+        ));
+        assert!(pane.covers.job_trace.as_ref().is_some_and(Vec::is_empty));
+    });
+    assert_cover_review_detail(
+        cx,
+        &format!(
+            "Apply saved cover choices to saved Google Photos destinations for “{ALBUM}”, including its year collections?"
+        ),
+    );
+    click_cover_control(cx, "album-confirm");
+    assert_review_closed(cx);
+    albums.read_with(cx, |pane, _| {
         assert_eq!(
             pane.covers.job_trace.as_deref(),
-            Some([(exact, false)].as_slice())
+            Some([(exact.clone(), false)].as_slice())
+        );
+        assert!(pane.confirmation.is_none());
+    });
+    // Switching back to All only dispatches the existing unscoped plan after
+    // the user explicitly confirms it. The fixture never contacts a provider.
+    click_cover_control(cx, "cover-all-albums");
+    assert_cover_scope(cx, true, "Current album", "All albums");
+    click_cover_control(cx, "apply-covers");
+    albums.read_with(cx, |pane, _| {
+        assert!(matches!(
+            pane.confirmation,
+            Some(Confirmation::ApplyCovers {
+                scope: None,
+                force: false,
+                ..
+            })
+        ));
+        assert_eq!(pane.covers.job_trace.as_ref().unwrap().len(), 1);
+    });
+    click_cover_control(cx, "album-confirm");
+    assert_review_closed(cx);
+    albums.read_with(cx, |pane, _| {
+        assert_eq!(
+            pane.covers.job_trace.as_deref(),
+            Some([(exact, false), (None, false)].as_slice())
         );
         assert!(pane.confirmation.is_none());
     });
@@ -232,11 +313,47 @@ fn cover_apply_requires_a_fresh_review_of_the_current_scope(cx: &mut TestAppCont
         db.albums
             .list_configured_albums()
             .expect("read local profiles"),
-        vec![profile]
+        vec![profile, other_profile]
     );
-    assert_eq!(
-        db.albums.get_album_id(ALBUM).expect("read local binding"),
-        None
+    for name in [ALBUM, OTHER_ALBUM] {
+        assert_eq!(
+            db.albums.get_album_id(name).expect("read local binding"),
+            None
+        );
+    }
+}
+
+fn assert_cover_scope(cx: &mut VisualTestContext, all: bool, current_label: &str, all_label: &str) {
+    cx.update(|window, app| window.draw(app).clear(app));
+    for (id, selected, label) in [
+        ("cover-all-albums", all, all_label),
+        ("cover-this-album", !all, current_label),
+    ] {
+        let button = cover_scope_button(cx, id);
+        assert!(button.visible());
+        assert_eq!(button.checked(), Some(selected));
+        assert_eq!(button.label(), Some(label));
+    }
+}
+
+fn assert_cover_review_detail(cx: &mut VisualTestContext, expected: &str) {
+    let tree = cx.update(|window, app| {
+        window.draw(app).clear(app);
+        window.debug_a11y_tree_json().expect("cover review tree")
+    });
+    let tree: serde_json::Value = serde_json::from_str(&tree).expect("parse review tree");
+    assert!(
+        tree["nodes"]
+            .as_object()
+            .expect("review nodes")
+            .values()
+            .any(|node| {
+                node["element_id"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("album-review-detail"))
+                    && node["aria"]["value"].as_str() == Some(expected)
+            }),
+        "expected review detail: {expected}"
     );
 }
 
@@ -245,6 +362,9 @@ fn compact_cover_sheet_fits_whole_rows_and_zoomed_roster_filters(cx: &mut TestAp
     use w2g_studio_core::preferences::{Language, Style};
     let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
     let (_home, _db, albums, cx) = open_full_cover_sheet(cx);
+    // A real localized review is safe to exercise against a synthetic job trace.
+    albums.update(cx, |pane, _| pane.covers.job_trace = Some(Vec::new()));
+    cx.simulate_accessibility_activation();
     for (language, text_size, expected_width) in
         [(Language::En, 16, 216.), (Language::Vi, 18, 261.)]
     {
@@ -258,6 +378,37 @@ fn compact_cover_sheet_fits_whole_rows_and_zoomed_roster_filters(cx: &mut TestAp
         });
         cx.simulate_resize(size(px(960.), px(560.)));
         cx.run_until_parked();
+        let (current, all) = if language == Language::Vi {
+            ("Album hiện tại", "Mọi album")
+        } else {
+            ("Current album", "All albums")
+        };
+        assert_cover_scope(cx, true, current, all);
+        if language == Language::Vi {
+            click_cover_control(cx, "apply-covers");
+            albums.read_with(cx, |pane, _| {
+                assert!(matches!(
+                    pane.confirmation,
+                    Some(Confirmation::ApplyCovers {
+                        scope: None,
+                        force: false,
+                        ..
+                    })
+                ));
+                assert!(pane.covers.job_trace.as_ref().is_some_and(Vec::is_empty));
+            });
+            assert_cover_review_detail(
+                cx,
+                "Áp dụng ảnh bìa đã chọn và lưu cho mọi album có đích Google Photos đã lưu?",
+            );
+            let cancel = albums.read_with(cx, |pane, _| pane.cancel_focus.clone());
+            assert!(cx.update(|window, _| cancel.is_focused(window)));
+            press_enter(cx, &Keystroke::parse("enter").expect("Enter"));
+            assert_review_closed(cx);
+            assert!(albums.read_with(cx, |pane, _| {
+                pane.covers.job_trace.as_ref().is_some_and(Vec::is_empty)
+            }));
+        }
         let roster = cx
             .debug_bounds("album-roster-surface")
             .expect("library roster");
@@ -540,6 +691,11 @@ fn exercise_cover_review_scope(
     for selector in ["cover-all-albums", "cover-force", "apply-covers"] {
         click_cover_control(cx, selector);
     }
+    // Opting into Force must be apparent in the all-albums confirmation.
+    assert_cover_review_detail(
+        cx,
+        "Apply saved cover choices across all albums with saved Google Photos destinations? This includes covers already applied.",
+    );
     for selector in ["cover-all-albums", "cover-this-album", "cover-force"] {
         click_cover_control(cx, selector);
         assert_review_closed(cx);
