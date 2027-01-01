@@ -696,7 +696,6 @@
 "Scan incomplete": "Chưa quét hết"
 "Changes not fully applied": "Không áp dụng được toàn bộ thay đổi"
 "Trashed: {}": "Đã chuyển vào thùng rác: {}"
-"Out-of-scope hits: {}": "Lượt khớp ngoài phạm vi: {}"
 "Not completed: {}": "Chưa hoàn tất: {}"
 # Compatibility only: old persisted History receipts; new cleanup receipts omit this metric.
 "Required pages read: {}": "Số trang bắt buộc đã đọc: {}"

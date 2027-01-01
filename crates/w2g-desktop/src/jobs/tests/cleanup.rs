@@ -825,9 +825,11 @@ fn cover_apply_requires_both_locks_in_every_scope() {
         assert!(start(false, true).unwrap().ok);
         waiting.recv_timeout(Duration::from_secs(10)).unwrap();
         let held = run_lock.probe() && maint_lock.probe();
+        let own_lock = runner.snapshot_for_app_state().holds_process_lock;
         resume.send(()).unwrap();
         runner.drain_worker_blocking();
         assert!(held, "both locks must reach the real worker");
+        assert!(own_lock, "live Apply Covers owns the DB run lock");
         let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
         assert_eq!(outcome.kind, JobKind::SetCovers);
         assert!(!outcome.ok);
@@ -936,9 +938,12 @@ fn live_restore_trash_serializes_with_sync_but_preview_is_lock_free() {
     waiting.recv_timeout(Duration::from_secs(10)).unwrap();
     let held = run_lock.probe() && maint_lock.probe();
     let sync_rejected = runner.config.acquire_run_lock().is_err();
+    let own_lock = runner.snapshot_for_app_state().holds_process_lock;
     resume.send(()).unwrap();
     runner.drain_worker_blocking();
     assert!(held && sync_rejected);
+    assert!(own_lock, "live Restore owns the DB run lock");
+    assert!(!runner.snapshot_for_app_state().holds_process_lock);
     let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
     assert_eq!(outcome.kind, JobKind::RestoreTrash);
     assert!(!outcome.ok);
@@ -998,6 +1003,7 @@ fn scheduled_gphotos_mutations_hold_both_locks_until_worker_exits() {
         assert!(db.probe());
         assert!(maint.probe());
         assert!(runner.config.acquire_run_lock().is_err());
+        let own_lock = runner.snapshot_for_app_state().holds_process_lock;
         finish_tx.send(()).unwrap();
         let workers = std::mem::take(&mut *w2g_core::lock_mutex(&runner.maint_workers));
         for worker in workers {
@@ -1005,6 +1011,8 @@ fn scheduled_gphotos_mutations_hold_both_locks_until_worker_exits() {
         }
         assert!(!db.probe());
         assert!(!maint.probe());
+        assert!(own_lock, "{kind:?} owns the DB run lock");
+        assert!(!runner.snapshot_for_app_state().holds_process_lock);
     }
 }
 

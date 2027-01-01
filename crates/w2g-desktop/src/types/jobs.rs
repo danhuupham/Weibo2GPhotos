@@ -19,6 +19,21 @@ pub enum JobKind {
 }
 
 impl JobKind {
+    /// Live Google Photos jobs whose ownership checks need the database run lock.
+    /// Sync and exclusive database jobs obtain that lock separately.
+    #[must_use]
+    pub const fn requires_guarded_run_lock(self, dry_run: bool) -> bool {
+        !dry_run
+            && matches!(
+                self,
+                Self::SearchAndTrash
+                    | Self::SearchAndArchive
+                    | Self::RestoreTrash
+                    | Self::SetCovers
+                    | Self::AlbumRepair
+            )
+    }
+
     /// Return a human-readable display label suitable for UI status messages and toasts.
     #[must_use]
     pub const fn display_label(self) -> &'static str {

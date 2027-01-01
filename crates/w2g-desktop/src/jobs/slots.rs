@@ -140,6 +140,16 @@ pub(super) struct JobState {
     pub(super) run_at_login: bool,
 }
 
+impl JobState {
+    fn maintenance_blocks_sync(&self) -> bool {
+        self.maint_jobs.contains_key(&MaintLane::ExclusiveDb)
+            || self
+                .maint_jobs
+                .values()
+                .any(|job| job.kind.requires_guarded_run_lock(job.dry_run))
+    }
+}
+
 impl JobRunner {
     pub(crate) fn snapshot_for_app_state(&self) -> JobAppStateSnapshot {
         let state = w2g_core::lock_mutex(&self.state);
@@ -161,8 +171,7 @@ impl JobRunner {
             .cloned()
             .or_else(|| maintenance_job.clone());
         let last_outcome = state.last_outcome.clone();
-        let holds_process_lock =
-            state.sync_job.is_some() || state.maint_jobs.contains_key(&MaintLane::ExclusiveDb);
+        let holds_process_lock = state.sync_job.is_some() || state.maintenance_blocks_sync();
         drop(state);
         JobAppStateSnapshot {
             active_job,
@@ -183,7 +192,7 @@ impl JobRunner {
             };
         }
         let sync_active = state.sync_job.is_some();
-        let in_app_sync_blocked = state.maint_jobs.contains_key(&MaintLane::ExclusiveDb);
+        let in_app_sync_blocked = state.maintenance_blocks_sync();
         let trash_running = state
             .maint_jobs
             .get(&MaintLane::GphotosSearch)

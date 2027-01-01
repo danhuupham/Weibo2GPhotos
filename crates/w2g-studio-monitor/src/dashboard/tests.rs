@@ -460,6 +460,45 @@ fn stop_confirmation_does_not_follow_a_replaced_or_maintenance_job() {
 }
 
 #[test]
+fn sync_start_checks_all_live_db_locked_jobs_but_not_previews_or_lock_free_lanes() {
+    let mut app = fixture_app();
+    let job = |id, kind, dry_run| ActiveJobDto {
+        id,
+        run_id: None,
+        kind,
+        scope: None,
+        started_at: String::new(),
+        stop_requested: false,
+        dry_run,
+        progress: JobProgressDto::default(),
+    };
+    for kind in [
+        JobKind::SearchAndTrash,
+        JobKind::SearchAndArchive,
+        JobKind::SetCovers,
+        JobKind::RestoreTrash,
+        JobKind::AlbumRepair,
+    ] {
+        app.active_jobs = vec![job(1, kind, false), job(2, JobKind::CheckDb, false)];
+        // The most recent maintenance job does not own the DB lock.
+        app.maintenance_job = app.active_jobs.last().cloned();
+        assert!(!can_start(&app), "{kind:?}");
+        app.active_jobs[0].dry_run = true;
+        assert!(can_start(&app), "dry {kind:?}");
+    }
+    for kind in [
+        JobKind::ArchiveToTrash,
+        JobKind::SetSortOrder,
+        JobKind::CheckDb,
+    ] {
+        app.active_jobs = vec![job(1, kind, false)];
+        assert!(can_start(&app), "{kind:?} does not take the DB run lock");
+    }
+    app.external_lock_holder = Some("external".into());
+    assert!(!can_start(&app));
+}
+
+#[test]
 fn upload_tick_count_keeps_integer_steps_for_small_peaks() {
     assert_eq!(upload_tick_count(1), 2);
     assert_eq!(upload_tick_count(2), 3);

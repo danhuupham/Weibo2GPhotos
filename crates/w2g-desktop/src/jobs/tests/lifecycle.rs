@@ -18,10 +18,12 @@ fn active_snapshot_keeps_each_accepted_lane_and_its_real_lifecycle() {
     ];
     let mut release = Vec::new();
     for (lane, kind, phase) in slots {
+        let dry_run = lane == MaintLane::SearchDryRun;
         let slot = runner
-            .reserve_slot(JobSlotTarget::Maint { lane, kind }, false)
+            .reserve_slot(JobSlotTarget::Maint { lane, kind }, dry_run)
             .unwrap();
         let queued = runner.snapshot_for_app_state();
+        assert!(!queued.holds_process_lock);
         let job = queued.active_jobs.last().unwrap();
         assert_eq!(job.progress.phase, JobPhase::Queued);
         assert_eq!(job.progress.message, "");
@@ -41,7 +43,9 @@ fn active_snapshot_keeps_each_accepted_lane_and_its_real_lifecycle() {
         }));
     }
 
-    let active = runner.snapshot_for_app_state().active_jobs;
+    let snapshot = runner.snapshot_for_app_state();
+    assert!(!snapshot.holds_process_lock);
+    let active = snapshot.active_jobs;
     assert!(active.iter().map(|job| job.kind).eq(kinds));
     assert!(
         active

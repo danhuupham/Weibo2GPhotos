@@ -1011,6 +1011,120 @@ fn open_overlay_without_settling(cx: &mut VisualTestContext, key: &'static str) 
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn album_and_cover_problems_survive_workspace_navigation_until_dismissed(cx: &mut TestAppContext) {
+    use w2g_studio_core::notices::{NoticeEvent, NoticeLevel, NoticeSource};
+
+    let (_home, runtime) = preview_test_runtime(&[("First", "700001"), ("Peer", "700002")])
+        .expect("isolated profiles");
+    let (pane, studio, cx) = open_first_profile_journey(
+        cx,
+        runtime.clone(),
+        Arc::new(|_, _| panic!("Receipt navigation must not dispatch Sync")),
+    )
+    .expect("open Albums");
+    let saved = w2g_db::db_version_token(runtime.db_path());
+    let navigate = |cx: &mut VisualTestContext, workspace| {
+        studio.update_in(cx, |studio, window, cx| {
+            studio.navigate(StudioRoute::Workspace(workspace), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(studio.read_with(cx, |studio, _| studio.page), workspace);
+    };
+    let show = |cx: &mut VisualTestContext, source, level, text: &'static str| {
+        pane.update(cx, |_, cx| {
+            cx.emit(NoticeEvent::Show(source, level, text.into()));
+        });
+        cx.run_until_parked();
+    };
+    let check = |cx: &mut VisualTestContext, selector, text: &str, visible| {
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, app| {
+                window.draw(app).clear(app);
+                window.debug_a11y_tree_json()
+            })
+            .expect("read the rendered receipt");
+        assert_eq!(tree.contains(text), visible, "{text}: {tree}");
+        assert_eq!(cx.debug_bounds(selector).is_some(), visible, "{selector}");
+    };
+
+    for (stage, source, selector, dismiss) in [
+        (
+            Stage::Profile,
+            NoticeSource::Albums,
+            "studio-notice-albums",
+            "dismiss-studio-notice-albums",
+        ),
+        (
+            Stage::Covers,
+            NoticeSource::Cover,
+            "studio-notice-cover",
+            "dismiss-studio-notice-cover",
+        ),
+    ] {
+        pane.update_in(cx, |pane, window, cx| {
+            pane.change_stage_for_test(stage, window, cx);
+        });
+        for (level, text, retained) in [
+            (NoticeLevel::Warning, "Synthetic scope warning", true),
+            (NoticeLevel::Error, "Synthetic scope error", true),
+            (NoticeLevel::Success, "Synthetic scope success", false),
+        ] {
+            show(cx, source, level, text);
+            check(cx, selector, text, true);
+            navigate(cx, Workspace::Dashboard);
+            check(cx, selector, text, false);
+            navigate(cx, Workspace::Albums);
+            check(cx, selector, text, retained);
+            if retained {
+                click_album_action(cx, dismiss).expect("dismiss the actual receipt");
+                check(cx, selector, text, false);
+                navigate(cx, Workspace::Dashboard);
+                navigate(cx, Workspace::Albums);
+                check(cx, selector, text, false);
+            }
+        }
+    }
+
+    // Both scopes may hold a result while only the highest-priority card is
+    // mounted. Departure must preserve a queued problem and clear a queued success.
+    const WARNING: &str = "Synthetic queued album warning";
+    const ERROR: &str = "Synthetic first cover error";
+    show(cx, NoticeSource::Albums, NoticeLevel::Warning, WARNING);
+    show(cx, NoticeSource::Cover, NoticeLevel::Error, ERROR);
+    check(cx, "studio-notice-cover", ERROR, true);
+    check(cx, "studio-notice-albums", WARNING, false);
+    navigate(cx, Workspace::Dashboard);
+    check(cx, "studio-notice-cover", ERROR, false);
+    check(cx, "studio-notice-albums", WARNING, false);
+    navigate(cx, Workspace::Albums);
+    click_album_action(cx, "dismiss-studio-notice-cover").expect("dismiss first problem");
+    check(cx, "studio-notice-albums", WARNING, true);
+
+    const SUCCESS: &str = "Synthetic queued cover success";
+    show(cx, NoticeSource::Cover, NoticeLevel::Success, SUCCESS);
+    check(cx, "studio-notice-cover", SUCCESS, false);
+    navigate(cx, Workspace::Dashboard);
+    navigate(cx, Workspace::Albums);
+    check(cx, "studio-notice-albums", WARNING, true);
+    click_album_action(cx, "dismiss-studio-notice-albums").expect("dismiss queued warning");
+    check(cx, "studio-notice-cover", SUCCESS, false);
+
+    // Selecting a different album explicitly invalidates the old action scope.
+    show(cx, NoticeSource::Cover, NoticeLevel::Error, ERROR);
+    check(cx, "studio-notice-cover", ERROR, true);
+    pane.update_in(cx, |pane, window, cx| {
+        pane.show_album("Peer".to_owned(), window, cx);
+        pane.show_album("First".to_owned(), window, cx);
+    });
+    cx.run_until_parked();
+    check(cx, "studio-notice-cover", ERROR, false);
+    assert!(runtime.app_state_sync().active_jobs.is_empty());
+    assert_eq!(w2g_db::db_version_token(runtime.db_path()), saved);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn album_admission_receipts_survive_overlays_but_not_reselection(cx: &mut TestAppContext) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use w2g_platform::lock::ProcessLock;

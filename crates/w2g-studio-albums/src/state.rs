@@ -12,6 +12,7 @@ use w2g_core::text::vietnamese_fold;
 use w2g_desktop::runtime::{AlbumPreview, DesktopRuntime};
 use w2g_desktop::types::{AlbumConfigDto, ConfigViewDto};
 use w2g_studio_core::locale::tr;
+use w2g_studio_core::notices::{NoticeEvent, NoticeSource};
 use w2g_studio_core::theme::init_kit;
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
@@ -334,7 +335,9 @@ impl AlbumsPane {
     pub fn leave_workspace(&mut self, cx: &mut Context<'_, Self>) {
         self.workspace_active = false;
         self.workspace_epoch = self.workspace_epoch.wrapping_add(1);
-        Self::clear_action_receipts(cx);
+        for source in [NoticeSource::Albums, NoticeSource::Cover] {
+            cx.emit(NoticeEvent::ClearSuccess(source));
+        }
         self.profile_pickers = None;
         self.hovered_cover = None;
         self.cover_pick_pulse = None;
