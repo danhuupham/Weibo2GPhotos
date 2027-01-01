@@ -312,6 +312,46 @@ fn workflow_setup_pins_the_actual_cli_and_reads_the_latest_custom_workspace() {
     assert_eq!(fs::read_to_string(&legacy).unwrap(), preferences);
 }
 
+#[cfg(unix)]
+#[test]
+fn workflow_never_reads_or_writes_through_a_linked_workspace_spelling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("library");
+    let other = tmp.path().join("outside-workspace");
+    let link = tmp.path().join("agent-link");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let note = other.join("AGENTS.md");
+    let marker = "synthetic unrelated instructions";
+    let run = |action: &str, workspace: &Path| {
+        let output = Command::new(env!("CARGO_BIN_EXE_weibo2gphotos"))
+            .current_dir(tmp.path())
+            .arg("--home")
+            .arg(&home)
+            .args(["workflow", action])
+            .arg(workspace)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{action} {workspace:?}");
+        assert!(output.stderr.is_empty());
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["ok"], false);
+        assert!(!result.to_string().contains(marker));
+    };
+    for spelling in [link.clone(), link.join(""), link.join(".")] {
+        fs::write(&note, marker).unwrap();
+        run("show", &spelling);
+        run("setup", &spelling);
+        assert_eq!(fs::read_to_string(&note).unwrap(), marker);
+        fs::remove_file(&note).unwrap();
+        run("setup", &spelling);
+        assert!(!note.exists());
+    }
+    assert!(names(&home).is_empty());
+}
+
 #[test]
 fn removed_app_server_is_not_advertised_or_accepted() {
     let tmp = tempfile::tempdir().unwrap();

@@ -2,7 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 const LEGACY_FILE: &str = "personal-workflow.md";
 const FILE_NAME: &str = "AGENTS.md";
@@ -105,16 +105,21 @@ fn load(path: &Path) -> Result<Option<String>, WorkflowError> {
     Ok(Some(text))
 }
 
-// Refuse a linked agent directory as well as a linked note. Missing workspace
-// is different from an inaccessible or invalid one.
-fn workspace_exists(dir: &Path) -> Result<bool, WorkflowError> {
-    if !dir.is_absolute()
-        || dir
-            .components()
-            .any(|part| part == std::path::Component::ParentDir)
-    {
+// Normalize spelling without resolving symlinks. A trailing separator or
+// "/." can make symlink_metadata examine a link's target instead of the leaf.
+fn workspace_path(dir: &Path) -> Result<PathBuf, WorkflowError> {
+    if !dir.is_absolute() || dir.components().any(|part| part == Component::ParentDir) {
         return Err(WorkflowError::InvalidLocation);
     }
+    Ok(dir
+        .components()
+        .filter(|part| *part != Component::CurDir)
+        .collect())
+}
+
+// Refuse a linked agent directory as well as a linked note. Callers check the
+// normalized workspace path. Missing is different from inaccessible or invalid.
+fn workspace_exists(dir: &Path) -> Result<bool, WorkflowError> {
     let meta = match dir.symlink_metadata() {
         Ok(meta) => meta,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
@@ -139,11 +144,7 @@ fn workspace_exists(dir: &Path) -> Result<bool, WorkflowError> {
 // Resolve symlinked ancestors and any absent tail without treating denied
 // access as absence. This is also used for prospective config/database files.
 fn canonical_location(path: &Path) -> Result<PathBuf, WorkflowError> {
-    if !path.is_absolute()
-        || path
-            .components()
-            .any(|part| part == std::path::Component::ParentDir)
-    {
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
         return Err(WorkflowError::InvalidLocation);
     }
     let mut ancestor = path;
@@ -219,7 +220,8 @@ pub fn load_current(home: &Path) -> Result<Option<String>, WorkflowError> {
 
 /// Read the explicitly selected workspace, never another note as a fallback.
 pub fn load_directory(dir: &Path) -> Result<Option<String>, WorkflowError> {
-    if workspace_exists(dir)? {
+    let dir = workspace_path(dir)?;
+    if workspace_exists(&dir)? {
         load(&dir.join(FILE_NAME))
     } else {
         Ok(None)
@@ -289,8 +291,9 @@ pub fn setup(
 ) -> Result<bool, WorkflowError> {
     // Reject a linked workspace leaf before resolving ancestors. Write using
     // the checked canonical path rather than following a raw alias later.
-    let exists = workspace_exists(dir)?;
-    let canonical_dir = canonical_location(dir)?;
+    let dir = workspace_path(dir)?;
+    let exists = workspace_exists(&dir)?;
+    let canonical_dir = canonical_location(&dir)?;
     let canonical_home = canonical_location(home)?;
     let canonical_config = canonical_location(config)?;
     let canonical_db = canonical_location(db)?;
@@ -300,14 +303,14 @@ pub fn setup(
         &canonical_config,
         &canonical_db,
     )?;
-    if exists && !workspace_exists(dir)? {
+    if exists && !workspace_exists(&dir)? {
         return Err(WorkflowError::InvalidLocation);
     }
     let file = canonical_dir.join(FILE_NAME);
     if exists && load(&file)?.is_some() {
         return Ok(false);
     }
-    let mut text = starter(exe, home, config, db, dir)?;
+    let mut text = starter(exe, home, config, db, &dir)?;
     if let Some(legacy) = load(&canonical_home.join(LEGACY_FILE))? {
         text.push_str(&legacy);
     } else {
@@ -467,7 +470,17 @@ mod tests {
         fs::write(home.join(LEGACY_FILE), "Vietnamese title preference").unwrap();
         let dir = tmp.path().join("W2G portable");
         let exe = dir.join("weibo2gphotos.exe");
-        assert!(setup(&home, &dir, &exe, &home.join("config"), &home.join("db")).unwrap());
+        let setup_in = |workspace: &Path| {
+            setup(
+                &home,
+                workspace,
+                &exe,
+                &home.join("config"),
+                &home.join("db"),
+            )
+            .unwrap()
+        };
+        assert!(setup_in(&dir.join(".")));
         assert!(!directory(&home).exists());
         let note = load_directory(&dir).unwrap().unwrap();
         assert!(note.contains("W2G portable") && note.contains("workflow show"));
@@ -477,8 +490,13 @@ mod tests {
             "Vietnamese title preference"
         );
         fs::write(dir.join(FILE_NAME), "New current note").unwrap();
-        assert!(!setup(&home, &dir, &exe, &home.join("config"), &home.join("db")).unwrap());
-        assert_eq!(load_directory(&dir).unwrap().unwrap(), "New current note");
+        for spelling in [dir.clone(), dir.join(""), dir.join(".")] {
+            assert!(!setup_in(&spelling));
+            assert_eq!(
+                load_directory(&spelling).unwrap().unwrap(),
+                "New current note"
+            );
+        }
     }
 
     #[cfg(windows)]
@@ -582,10 +600,34 @@ mod tests {
         let other = home.join("other");
         fs::create_dir(&other).unwrap();
         fs::write(other.join(FILE_NAME), "private unrelated file").unwrap();
-        std::os::unix::fs::symlink(&other, home.join(WORKSPACE)).unwrap();
+        let dir = directory(home);
+        let other_note = other.join(FILE_NAME);
+        std::os::unix::fs::symlink(&other, &dir).unwrap();
         assert_eq!(load_current(home), Err(WorkflowError::InvalidPath));
-        assert!(setup_at(home).is_err());
-        fs::remove_file(home.join(WORKSPACE)).unwrap();
+        assert_eq!(setup_at(home), Err(WorkflowError::InvalidPath));
+        let setup_in = |workspace: &Path| {
+            setup(
+                home,
+                workspace,
+                &home.join("program"),
+                &home.join("config"),
+                &home.join("db"),
+            )
+        };
+        for spelling in [dir.clone(), dir.join(""), dir.join("."), dir.join("./.")] {
+            fs::write(&other_note, "private unrelated file").unwrap();
+            assert_eq!(load_directory(&spelling), Err(WorkflowError::InvalidPath));
+            assert_eq!(setup_in(&spelling), Err(WorkflowError::InvalidPath));
+            assert_eq!(
+                fs::read_to_string(&other_note).unwrap(),
+                "private unrelated file"
+            );
+            fs::remove_file(&other_note).unwrap();
+            assert_eq!(setup_in(&spelling), Err(WorkflowError::InvalidPath));
+            assert!(!other_note.exists());
+        }
+        fs::write(&other_note, "private unrelated file").unwrap();
+        fs::remove_file(&dir).unwrap();
         fs::create_dir(home.join(WORKSPACE)).unwrap();
         std::os::unix::fs::symlink(other.join(FILE_NAME), path(home)).unwrap();
         assert_eq!(load_current(home), Err(WorkflowError::InvalidPath));
