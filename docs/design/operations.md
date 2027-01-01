@@ -763,7 +763,8 @@ remain durable until an eligible, verified sync can settle them.
   The three upcoming saved slots are nominal future schedule times, not a
   guarantee of job start. A due current-minute slot can still run, a busy
   other lane may defer it, and same-kind work skips it. Anchored interval
-  previews include the local UTC offset to distinguish repeated local times.
+  previews use local `YYYY-MM-DD HH:mm`; a known anchored instant includes the
+  UTC offset only when needed to distinguish a repeated local minute.
 - [Live Watch](discovery-and-queue.md#two-phase-live-feed-watch) checks for new
   posts and retries pending photos. Studio can request an immediate poll only
   while Watch is enabled.

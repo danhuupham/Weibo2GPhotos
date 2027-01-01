@@ -411,6 +411,8 @@ In Studio **Settings** → **Sync & schedules**, enable **Scheduled Sync** or
   21:00 on a day without a clock change. Timing is based on elapsed hours
   from the saved start, not the time Studio opens or the previous job ends.
 
+Dashboard next checks and scheduled slots use local `YYYY-MM-DD HH:mm`.
+An anchored slot shows its UTC offset only during a repeated local minute.
 The next three upcoming scheduled slots describe the **saved** rule, not
 unsaved edits or a guaranteed start time. A due job can still be waiting for
 another job or lock to finish. Existing combined or process-relative schedules
