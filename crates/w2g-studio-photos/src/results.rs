@@ -87,6 +87,11 @@ impl PhotosPane {
             hovered_photo: None,
             hovered_select: None,
             visible_columns: 0,
+            thumbnail_width: 690,
+            thumbnail_widths: HashMap::new(),
+            limited_viewport: None,
+            #[cfg(test)]
+            thumbnail_gate: None,
             prefetched_query: None,
             albums: Vec::new(),
             users: Vec::new(),
@@ -425,6 +430,7 @@ impl PhotosPane {
                                 })
                         }) {
                             this.layout = Default::default();
+                            this.limited_viewport = None;
                         }
                         this.selection.update_statuses(&page.items);
                         this.page = Some(page);

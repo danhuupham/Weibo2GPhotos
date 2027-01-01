@@ -110,21 +110,33 @@ fn is_legacy_photo_id(pid: &str) -> bool {
         && !matches!(bytes[9].to_ascii_lowercase(), b'w' | b'y')
 }
 
+fn is_legacy_jpeg(pid: &str, ext: &str) -> bool {
+    let ext = ext.strip_prefix('.').unwrap_or(ext);
+    is_legacy_photo_id(pid) && (ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"))
+}
+
+const WIDTH_PREVIEW_PREFIX: &str = "https://ss12.sinaimg.cn/mw690/";
+
+/// Old libraries can retain the extensionless width suffix as part of the key.
+/// Validate the stem separately; never treat arbitrary ampersands as safe paths.
+#[must_use]
+pub fn stored_width_preview_url(pid: &str, ext: &str) -> Option<String> {
+    is_legacy_jpeg(pid.strip_suffix("&690")?, ext).then(|| format!("{WIDTH_PREVIEW_PREFIX}{pid}"))
+}
+
 /// One bounded proportional preview route for old, extensionless Sina JPEG IDs.
 /// Use only after the canonical rendition is confirmed missing. The legacy host
 /// and width suffix do not change the photo ID or stored file extension.
 #[must_use]
 pub fn legacy_sina_preview_url(pid: &str, ext: &str) -> Option<String> {
-    let ext = ext.strip_prefix('.').unwrap_or(ext);
-    (is_legacy_photo_id(pid)
-        && (ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg")))
-    .then(|| format!("https://ss1.sinaimg.cn/bmiddle/{pid}&690"))
+    is_legacy_jpeg(pid, ext).then(|| format!("https://ss1.sinaimg.cn/bmiddle/{pid}&690"))
 }
 
-/// Recognize only the exact legacy preview request generated above.
+/// Both fixed legacy routes are single requests, not interchangeable shards.
 #[must_use]
 pub fn is_legacy_sina_preview_url(url: &str) -> bool {
     url.strip_prefix("https://ss1.sinaimg.cn/bmiddle/")
+        .or_else(|| url.strip_prefix(WIDTH_PREVIEW_PREFIX))
         .and_then(|tail| tail.strip_suffix("&690"))
         .is_some_and(is_legacy_photo_id)
 }
@@ -394,6 +406,16 @@ mod tests {
         for ext in [".jpg", "jpeg", ".JPG"] {
             assert_eq!(legacy_sina_preview_url(pid, ext).as_deref(), Some(expected));
         }
+        let stored = "0123abcdg7Synthetic01&690";
+        let direct = "https://ss12.sinaimg.cn/mw690/0123abcdg7Synthetic01&690";
+        assert_eq!(
+            stored_width_preview_url(stored, ".jpg").as_deref(),
+            Some(direct)
+        );
+        assert!(is_legacy_sina_preview_url(direct));
+        assert!(is_weibo_media_url(direct));
+        assert!(!is_safe_path_segment(stored));
+        assert!(stored_width_preview_url(pid, ".jpg").is_none());
         assert_eq!(photo_id(expected), pid);
         assert!(is_weibo_media_url(expected));
         assert!(is_legacy_sina_preview_url(expected));
@@ -418,6 +440,9 @@ mod tests {
             "https://ss1.sinaimg.cn/large/0123abcdg7Synthetic01&690",
             "https://ss1.sinaimg.cn/bmiddle/0123abcdg7Synthetic01&690?x=1",
             "https://ss1.sinaimg.cn/bmiddle/0123abcdg7Synthetic01&691",
+            "https://ss12.sinaimg.cn/mw690/0123abcdg7Synthetic01&690?x=1",
+            "https://ss12.sinaimg.cn/mw690/0123abcdg7Synthetic01&690.jpg",
+            "https://ss12.sinaimg.cn/mw690/0123abcdg7Synthetic01&690&690",
         ] {
             assert!(!is_legacy_sina_preview_url(other), "{other}");
         }

@@ -22,7 +22,13 @@ impl CdnFetcher for Artwork {
         let seed = name
             .bytes()
             .fold(17_u32, |s, b| s.wrapping_mul(31).wrapping_add(u32::from(b)));
-        let edge = if url.contains("/mw1024/") { 900 } else { 360 };
+        let edge = if url.contains("/mw2000/") || url.contains("/mw1024/") {
+            900
+        } else if url.contains("/mw690/") {
+            690
+        } else {
+            360
+        };
         let (w, h) = match index % 3 {
             0 => (edge, edge * 2 / 3),
             1 => (edge * 2 / 3, edge),
@@ -106,9 +112,9 @@ fn stage_portrait(seed: u32, width: u32, height: u32) -> RgbImage {
 
 #[test]
 fn artwork_is_local_repeatable_and_respects_the_thumbnail_size() {
-    let url = "https://example.invalid/orj360/demo-1-00001.jpg";
+    let url = "https://example.invalid/mw690/demo-1-00001.jpg";
     let grid = Artwork.fetch_bytes(url).unwrap();
     assert_eq!(grid, Artwork.fetch_bytes(url).unwrap());
-    assert_eq!(image::load_from_memory(&grid).unwrap().height(), 360);
+    assert_eq!(image::load_from_memory(&grid).unwrap().height(), 690);
     assert!(Artwork.fetch_bytes("missing-1.jpg").is_err());
 }

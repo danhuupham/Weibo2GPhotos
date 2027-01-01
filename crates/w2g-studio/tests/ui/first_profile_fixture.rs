@@ -410,7 +410,7 @@ impl RpcBackend for FirstProfileFixture {
 impl CdnFetcher for FirstProfileFixture {
     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError> {
         if let Some(sync) = &self.sync
-            && [ThumbSize::Small, ThumbSize::Grid, ThumbSize::Preview]
+            && [ThumbSize::Small, ThumbSize::Medium, ThumbSize::Loupe]
                 .iter()
                 .any(|size| url == sina_url(SYNC_PHOTO, ".jpg", size.dir()))
         {
@@ -419,7 +419,7 @@ impl CdnFetcher for FirstProfileFixture {
         }
         if self.sync.is_none()
             && [FIRST_PHOTO, PEER_ALIAS, UNSELECTED].iter().any(|pid| {
-                [ThumbSize::Small, ThumbSize::Grid, ThumbSize::Preview]
+                [ThumbSize::Small, ThumbSize::Medium, ThumbSize::Loupe]
                     .iter()
                     .any(|size| url == sina_url(pid, ".jpg", size.dir()))
             })

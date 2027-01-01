@@ -4,6 +4,7 @@ struct SyntheticThumbs {
     requests: AtomicUsize,
     previews: std::sync::Mutex<Vec<String>>,
     png: Vec<u8>,
+    deny_gallery: std::sync::atomic::AtomicBool,
     fail_previews: std::sync::Mutex<HashSet<String>>,
     oversized: std::sync::Mutex<Option<String>>,
 }
@@ -28,7 +29,13 @@ impl SyntheticThumbs {
         selected: bool,
     ) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
         self.requests.fetch_add(1, Ordering::SeqCst);
-        if let Some((_, filename)) = url.split_once("/mw1024/") {
+        if url.contains("/mw690/") && self.deny_gallery.load(Ordering::SeqCst) {
+            return Err(w2g_core::net::sina_cdn::CdnError::Http(429));
+        }
+        if let Some((_, filename)) = url
+            .split_once("/mw2000/")
+            .or_else(|| url.split_once("/mw1024/"))
+        {
             self.previews.lock().unwrap().push(filename.to_owned());
             if !selected && self.oversized.lock().unwrap().as_deref() == Some(filename) {
                 return Err(w2g_core::net::sina_cdn::CdnError::Oversized(
@@ -44,6 +51,14 @@ impl SyntheticThumbs {
 }
 
 fn synthetic_thumbnails(home: &tempfile::TempDir) -> (DesktopRuntime, Arc<SyntheticThumbs>) {
+    synthetic_thumbnails_at(home, 360, 360)
+}
+
+fn synthetic_thumbnails_at(
+    home: &tempfile::TempDir,
+    width: u32,
+    height: u32,
+) -> (DesktopRuntime, Arc<SyntheticThumbs>) {
     let db_path = home.path().join("state.sqlite3");
     let mut runtime = DesktopRuntime::with_credential_store(
         home.path().to_path_buf(),
@@ -54,18 +69,54 @@ fn synthetic_thumbnails(home: &tempfile::TempDir) -> (DesktopRuntime, Arc<Synthe
         Arc::new(|| {}),
     );
     let mut png = std::io::Cursor::new(Vec::new());
-    image::RgbaImage::from_pixel(360, 360, image::Rgba([72, 81, 90, 255]))
+    image::RgbaImage::from_pixel(width, height, image::Rgba([72, 81, 90, 255]))
         .write_to(&mut png, image::ImageFormat::Png)
         .unwrap();
     let cdn = Arc::new(SyntheticThumbs {
         requests: AtomicUsize::new(0),
         previews: Default::default(),
         png: png.into_inner(),
+        deny_gallery: Default::default(),
         fail_previews: Default::default(),
         oversized: Default::default(),
     });
     runtime.fixture_cdn = Some(Arc::<SyntheticThumbs>::clone(&cdn));
     (runtime, cdn)
+}
+
+#[gpui::test]
+fn gallery_and_loupe_keep_the_stored_width_suffix_for_photo_identity(cx: &mut TestAppContext) {
+    use w2g_db::records::{PhotoRecord, PostRecord};
+
+    let home = tempfile::tempdir().unwrap();
+    let db = w2g_db::SyncDatabase::open(home.path().join("state.sqlite3")).unwrap();
+    let pid = "0123abcdg7Synthetic01&690";
+    let photo = PhotoRecord::new(pid, "post", w2g_core::models::PhotoStatus::Uploaded);
+    db.photos
+        .record_batch_sync(
+            "100",
+            1,
+            &["post"],
+            &[photo],
+            None,
+            &[PostRecord::new("post")],
+        )
+        .unwrap();
+    db.close();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.run_until_parked();
+    click_cleanup_control(cx, "photos-media-0").unwrap();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.loupe.detail.as_ref().unwrap().item.pid, pid);
+        assert!(pane.loupe_thumbnail().is_some());
+        assert!(matches!(pane.loupe.preview, Some(Ok(_))));
+    });
+    assert!(cx.debug_bounds(LOUPE_IMAGE_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -83,13 +134,13 @@ fn loupe_preloads_nearby_images_across_pages_and_evicts_old_previews(cx: &mut Te
     assert_eq!(pane.read_with(cx, |pane, _| pane.previews.cached_len()), 0);
     assert!(
         cdn.previews.lock().unwrap().is_empty(),
-        "the wall does not load mw1024"
+        "the wall does not load mw2000"
     );
     let expected = pane.update_in(cx, |pane, window, cx| {
         let items = pane.page_items();
         let last = items.len() - 1;
         let (uid, pid) = photo_key(&items[last]);
-        let [((_, next), _), ((_, second), _), ..] = pane.previews.next_row.as_slice() else {
+        let [((_, next), _, _), ((_, second), _, _), ..] = pane.previews.next_row.as_slice() else {
             panic!("gallery did not prepare the next page");
         };
         let expected = [&pid, next, &items[last - 1].pid, second].map(|id| format!("{id}.jpg"));
@@ -558,8 +609,7 @@ fn loupe_preserves_both_exact_rendition_failures_while_detail_is_pending(cx: &mu
     let (png_release, png_gate) = async_channel::bounded(1);
     let filename = pane.update_in(cx, |pane, window, cx| {
         let photo = &pane.page_items()[0];
-        let target = photo_key(photo);
-        let ext = photo.ext.clone();
+        let (target, ext, size) = crate::previews::preview_key(photo);
         let filename = format!("{}.jpg", target.1);
         cdn.fail_previews
             .lock()
@@ -568,9 +618,9 @@ fn loupe_preserves_both_exact_rendition_failures_while_detail_is_pending(cx: &mu
         pane.loupe_reads.gate = Some(detail_gate);
         pane.open_photo(target.0.clone(), target.1.clone(), window, cx);
         pane.previews.fetch_gate = Some(jpg_gate);
-        pane.fetch_preview((target.clone(), ext), cx);
+        pane.fetch_preview((target.clone(), ext, size), cx);
         pane.previews.fetch_gate = Some(png_gate);
-        pane.fetch_preview((target, ".png".to_owned()), cx);
+        pane.fetch_preview((target, ".png".to_owned(), size), cx);
         filename
     });
     cx.run_until_parked();
@@ -916,6 +966,146 @@ fn loupe_cover_pick_cannot_be_overtaken_while_the_first_selection_is_pending(
 }
 
 #[gpui::test]
+fn thumbnail_growth_upgrades_cached_and_pending_tiles_without_a_new_page(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    seed_note_cleanup(&home.path().join("state.sqlite3")).unwrap();
+    let (runtime, cdn) = synthetic_thumbnails_at(&home, 690, 690);
+    cx.update(gpui_component::init);
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_scale_factor_change(1.);
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    cx.run_until_parked();
+    // Start with fresh 1x decodes, independent of the test display's initial scale.
+    pane.update(cx, |pane, cx| {
+        pane.thumbnails.clear();
+        pane.prepare_thumbnails(cx);
+    });
+    cx.run_until_parked();
+    let (release, gate) = async_channel::bounded(1);
+    let (query, key) = pane.update(cx, |pane, cx| {
+        let key = photo_key(&pane.page_items()[0]);
+        assert_eq!(pane.filters.per_page, 15);
+        assert_eq!(pane.thumbnails[&key].as_ref().unwrap().size(0).width.0, 312);
+        pane.thumbnails.remove(&key);
+        pane.thumbnail_gate = Some(gate);
+        pane.prepare_thumbnails(cx);
+        (pane.query_id, key)
+    });
+    let reads = cdn.requests.load(Ordering::SeqCst);
+    cx.simulate_resize(gpui::size(gpui::px(1920.), gpui::px(1080.)));
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.query_id, query);
+        assert!(pane.fetching.contains(&key));
+        let other = photo_key(&pane.page_items()[1]);
+        assert_eq!(
+            pane.thumbnails[&other].as_ref().unwrap().size(0).width.0,
+            376
+        );
+    });
+    cx.simulate_scale_factor_change(1.5);
+    cx.run_until_parked();
+    release.try_send(()).unwrap();
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.query_id, query);
+        assert_eq!(pane.thumbnails.len(), 2);
+        for thumb in pane.thumbnails.values() {
+            assert_eq!(thumb.as_ref().unwrap().size(0).width.0, 564);
+        }
+    });
+    // One old completion, its replacement and two upgrades of the cached tile.
+    let upgraded = cdn.requests.load(Ordering::SeqCst);
+    assert_eq!(upgraded, reads + 4);
+    cx.simulate_scale_factor_change(1.);
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    cx.run_until_parked();
+    assert_eq!(cdn.requests.load(Ordering::SeqCst), upgraded);
+
+    cdn.deny_gallery.store(true, Ordering::SeqCst);
+    cx.simulate_scale_factor_change(2.);
+    cx.run_until_parked();
+    pane.update(cx, |pane, cx| {
+        assert_eq!(pane.thumbnails[&key].as_ref().unwrap().size(0).width.0, 564);
+        pane.prepare_thumbnails(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cdn.requests.load(Ordering::SeqCst),
+        upgraded + 2,
+        "never retry throttled upgrades on redraw"
+    );
+}
+
+#[gpui::test]
+fn tall_thumbnail_cache_bounds_pixels_and_refills_after_scrolling(cx: &mut TestAppContext) {
+    use gpui::{point, px, size};
+    let home = tempfile::tempdir().unwrap();
+    drop(w2g_db::SyncDatabase::open(home.path().join("state.sqlite3")).unwrap());
+    let (runtime, cdn) = synthetic_thumbnails_at(&home, 690, 2300);
+    let mut item = make_cleanup_detail_fixture(&home.path().join("fixture.sqlite3"))
+        .unwrap()
+        .item;
+    item.width = Some(690);
+    item.height = Some(2300);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_scale_factor_change(2.);
+    cx.simulate_resize(size(px(1920.), px(1080.)));
+    cx.run_until_parked();
+    pane.update(cx, |pane, cx| {
+        let mut items: Vec<_> = (0..65)
+            .map(|i| {
+                item.pid = format!("tall-{i}");
+                item.clone()
+            })
+            .collect();
+        pane.previews.next_row = items
+            .drain(60..)
+            .map(|photo| crate::previews::preview_key(&photo))
+            .collect();
+        pane.page = Some(PhotosPage {
+            items,
+            total: 60,
+            page: 1,
+            per_page: 15,
+            pages: 4,
+        });
+        pane.prepare_thumbnails(cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let check = |pane: &PhotosPane, index| {
+        let total: usize = pane
+            .thumbnails
+            .values()
+            .map(|entry| entry.as_ref().unwrap().as_bytes(0).unwrap().len())
+            .sum();
+        assert!(total <= 128 * 1024 * 1024, "{total} retained bytes");
+        let key = photo_key(&pane.page_items()[index]);
+        assert_eq!(pane.thumbnails[&key].as_ref().unwrap().size(0).width.0, 690);
+        assert!(pane.queue.is_empty() && pane.fetching.is_empty());
+    };
+    pane.update(cx, |pane, cx| {
+        check(pane, 0);
+        assert!(
+            !pane
+                .thumbnails
+                .contains_key(&photo_key(&pane.page_items()[59]))
+        );
+        assert!(cdn.requests.load(Ordering::SeqCst) < 60);
+        pane.gallery_scroll
+            .set_offset(point(px(0.), -pane.gallery_scroll.max_offset().y));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| check(pane, 59));
+}
+
+#[gpui::test]
 fn thumbnail_workers_pause_after_leaving_photos_and_resume_on_return(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().expect("synthetic cache home");
     drop(w2g_db::SyncDatabase::open(home.path().join("state.sqlite3")).unwrap());
@@ -926,6 +1116,7 @@ fn thumbnail_workers_pause_after_leaving_photos_and_resume_on_return(cx: &mut Te
     cx.update(gpui_component::init);
     let (pane, cx) =
         mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).expect("mount Photos");
+    cx.simulate_scale_factor_change(1.);
     cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
     cx.run_until_parked();
     let evicted = pane.update_in(cx, |pane, window, cx| {
@@ -967,7 +1158,8 @@ fn thumbnail_workers_pause_after_leaving_photos_and_resume_on_return(cx: &mut Te
                 .sum::<usize>()
         })
     };
-    let bytes_per_thumb = 360 * 360 * 4;
+    // Five columns across 1600 px minus the two gallery gutters at 1×.
+    let bytes_per_thumb = 312 * 312 * 4;
     assert_eq!(
         (cdn.requests.load(Ordering::SeqCst), retained(cx)),
         (THUMB_WORKERS, (THUMB_WORKERS - 1) * bytes_per_thumb),

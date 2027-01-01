@@ -5,11 +5,20 @@ use gpui::{AppContext as _, Context, RenderImage};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use w2g_studio_core::thumbnails::load_loupe_preview;
+use w2g_studio_core::thumbnails::{LOUPE_MAX_PIXELS, LoupeSize, load_loupe_preview};
 
-// The decoder caps each single-frame preview at 1280² BGRA pixels (50 MiB for eight).
+// One long still can take as much RAM as several ordinary previews.
 pub(super) const MAX_PREVIEWS: usize = 8;
-type PreviewKey = (PhotoKey, String);
+const MAX_PREVIEW_BYTES: usize = LOUPE_MAX_PIXELS as usize * 4;
+type PreviewKey = (PhotoKey, String, LoupeSize);
+
+pub(super) fn preview_key(photo: &w2g_db::queries::PhotoItem) -> PreviewKey {
+    (
+        photo_key(photo),
+        photo.ext.clone(),
+        LoupeSize::from_dimensions(photo.width, photo.height),
+    )
+}
 
 #[derive(Default)]
 pub(super) struct Previews {
@@ -38,6 +47,21 @@ impl Previews {
         }
     }
 
+    fn insert(&mut self, key: PreviewKey, image: Arc<RenderImage>) {
+        self.cache.push_front((key, image));
+        let mut bytes = 0;
+        let keep = self
+            .cache
+            .iter()
+            .take(MAX_PREVIEWS)
+            .take_while(|(_, image)| {
+                bytes += image.as_bytes(0).map_or(0, <[u8]>::len);
+                bytes <= MAX_PREVIEW_BYTES
+            })
+            .count();
+        self.cache.truncate(keep);
+    }
+
     fn cached(&mut self, key: &PreviewKey) -> Option<Arc<RenderImage>> {
         let index = self.cache.iter().position(|(cached, _)| cached == key)?;
         let entry = self.cache.remove(index)?;
@@ -50,6 +74,31 @@ impl Previews {
     pub(super) fn cached_len(&self) -> usize {
         self.cache.len()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn large_previews_evict_the_least_recently_used_image_before_the_count_limit() {
+    let mut previews = Previews::default();
+    let key = |pid: u32| {
+        (
+            (String::from("100"), pid.to_string()),
+            String::from(".jpg"),
+            LoupeSize::Standard,
+        )
+    };
+    let image = Arc::new(RenderImage::new([image::Frame::new(
+        image::RgbaImage::new(2048, 2048),
+    )]));
+    for pid in 0..4 {
+        previews.insert(key(pid), Arc::clone(&image));
+    }
+    assert!(previews.cached(&key(0)).is_some());
+    previews.insert(key(4), image);
+    assert_eq!(previews.cache.len(), 4);
+    assert!(previews.cached(&key(1)).is_none());
+    assert!(previews.cached(&key(0)).is_some());
+    assert!(previews.cached(&key(4)).is_some());
 }
 
 impl PhotosPane {
@@ -69,7 +118,7 @@ impl PhotosPane {
             .filter_map(|delta| {
                 let i = index?.checked_add_signed(delta)?;
                 if let Some(item) = items.get(i) {
-                    Some((photo_key(item), item.ext.clone()))
+                    Some(preview_key(item))
                 } else {
                     self.previews.next_row.get(i - items.len()).cloned()
                 }
@@ -87,7 +136,7 @@ impl PhotosPane {
             return;
         };
         if self.loupe.preview.is_none() {
-            let key = (photo_key(&detail.item), detail.item.ext.clone());
+            let key = preview_key(&detail.item);
             if let Some((_, error)) = self
                 .previews
                 .pending_failures
@@ -188,8 +237,8 @@ impl PhotosPane {
             if let Some(gate) = gate {
                 let _ = gate.recv().await;
             }
-            let ((_, pid), ext) = &key;
-            let result = load_loupe_preview(&data, pid, ext, selected);
+            let ((_, pid), ext, size) = &key;
+            let result = load_loupe_preview(&data, pid, ext, *size, selected);
             (key, result)
         });
         cx.spawn(async move |this, cx| {
@@ -206,8 +255,7 @@ impl PhotosPane {
                         }
                     }
                     Ok(Some(image)) => {
-                        this.previews.cache.push_front((key, image));
-                        this.previews.cache.truncate(MAX_PREVIEWS);
+                        this.previews.insert(key, image);
                     }
                     Err(error) if this.loupe.target.as_ref() == Some(&key.0) => {
                         // A speculative request may have become the selected photo.

@@ -539,12 +539,10 @@ impl PhotosPane {
                                 this.loupe.action_revision =
                                     this.loupe.action_revision.wrapping_add(1);
                             }
-                            if this
-                                .loupe
-                                .detail
-                                .as_ref()
-                                .is_some_and(|previous| previous.item.ext != detail.item.ext)
-                            {
+                            if this.loupe.detail.as_ref().is_some_and(|previous| {
+                                crate::previews::preview_key(&previous.item)
+                                    != crate::previews::preview_key(&detail.item)
+                            }) {
                                 this.previews.cancel_selected_gif();
                                 if let Some(image) = this.loupe.gif_preview.take() {
                                     cx.drop_image(image, None);

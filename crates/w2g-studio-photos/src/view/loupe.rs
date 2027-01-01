@@ -51,11 +51,16 @@ impl PhotosPane {
         let _palette = paint_scope(cx);
         let pane = cx.weak_entity();
         let viewport = content_viewport(window);
-        let dialog_width = (viewport.width - window.rem_size() * 3.).min(px(1100.));
+        // In fullscreen let Kit apply only its required window-edge margins.
+        let (width, height) = if self.immersive_gallery(window) {
+            (1., 1.)
+        } else {
+            (0.95, 0.92)
+        };
         dialog
             .title(tr("Photo preview"))
-            .w(dialog_width)
-            .h(viewport.height * 0.8)
+            .w(viewport.width * width)
+            .h(viewport.height * height)
             .p_4()
             .centered()
             .entrance(DialogEntrance::FadeSlide)
@@ -651,12 +656,7 @@ fn loupe_media_well(
             .and_then(|result| result.as_ref().ok())
     });
     let version = photo.version;
-    // Never stretch a top-cropped grid thumbnail under the full strip during a fade.
-    let long_preview = preview.is_some_and(|image| {
-        let size = image.size(0);
-        size.height.0 > 2 * size.width.0
-    });
-    let opacity = if photo.fade_preview && preview.is_some() && !long_preview {
+    let opacity = if photo.fade_preview && preview.is_some() {
         motion::thumb_fade_opacity(gpui::ElementId::from(("loupe-hi-res", version)), window, cx)
     } else {
         1.
@@ -672,34 +672,65 @@ fn loupe_media_well(
                 return div().size_full();
             }
             let step_opacity = (0.25 + 0.75 * step.opacity).min(1.);
-            if long_preview {
-                let height = window
-                    .pixel_snap(well.width * (source.height.0 as f32 / source.width.0 as f32));
-                if height > well.height {
-                    return div()
-                        .relative()
-                        .size_full()
-                        .opacity(step_opacity)
-                        .child(
-                            div()
-                                .id(("photos-loupe-scroll", version))
-                                .role(Role::Region)
-                                .aria_label(tr("Photo preview"))
-                                .size_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&scroll)
-                                .child(
-                                    img(image)
-                                        .id(("photos-loupe-media", version))
-                                        .w(well.width)
-                                        .h(height)
-                                        .aspect_ratio(well.width / height)
-                                        .object_fit(ObjectFit::Fill)
-                                        .debug_selector(|| LOUPE_IMAGE_SELECTOR.to_owned()),
-                                ),
+            // Both layers share the same width and scroll origin. The tile covers only
+            // the start of a long strip; stretching it over the whole preview would jump.
+            let scaled_height = |size: gpui::Size<gpui::DevicePixels>| {
+                window.pixel_snap(well.width * (size.height.0 as f32 / size.width.0 as f32))
+            };
+            let scrolling =
+                source.height.0 > 2 * source.width.0 && scaled_height(source) > well.height;
+            let underlay = underlay.map(|thumb| {
+                let height = scrolling.then(|| scaled_height(thumb.size(0)).max(pixel));
+                (thumb, height)
+            });
+            let media = |width: gpui::Pixels, height: gpui::Pixels| {
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(width)
+                    .h(height)
+                    .when_some(underlay, |frame, (thumb, thumb_height)| {
+                        let thumb_height = thumb_height.unwrap_or(height).min(height);
+                        frame.child(
+                            img(thumb)
+                                .debug_selector(|| "photos-loupe-underlay".to_owned())
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w(width)
+                                .h(thumb_height)
+                                .aspect_ratio(width / thumb_height)
+                                .object_fit(ObjectFit::Fill),
                         )
-                        .vertical_scrollbar(&scroll);
-                }
+                    })
+                    .child(
+                        // A keyed image lets GPUI advance GIF frames and reset on selection.
+                        img(image)
+                            .id(("photos-loupe-media", version))
+                            .size_full()
+                            .aspect_ratio(width / height)
+                            .object_fit(ObjectFit::Fill)
+                            .opacity(opacity)
+                            .debug_selector(|| LOUPE_IMAGE_SELECTOR.to_owned()),
+                    )
+            };
+            if scrolling {
+                let height = scaled_height(source);
+                return div()
+                    .relative()
+                    .size_full()
+                    .opacity(step_opacity)
+                    .child(
+                        div()
+                            .id(("photos-loupe-scroll", version))
+                            .role(Role::Region)
+                            .aria_label(tr("Photo preview"))
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .child(media(well.width, height)),
+                    )
+                    .vertical_scrollbar(&scroll);
             }
             // Keep the first displayed ratio in either load order, but only for
             // differences within a single pixel of the smaller raster.
@@ -723,42 +754,13 @@ fn loupe_media_well(
             let height = window
                 .pixel_snap(frame.size.height)
                 .clamp(pixel, well.height);
-            let ratio = width / height;
             div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
                 .opacity(step_opacity)
-                .child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .w(width)
-                        .h(height)
-                        .when_some(underlay, |frame, thumb| {
-                            frame.child(
-                                img(thumb)
-                                    .debug_selector(|| "photos-loupe-underlay".to_owned())
-                                    .absolute()
-                                    .inset_0()
-                                    .size_full()
-                                    .aspect_ratio(ratio)
-                                    .object_fit(ObjectFit::Fill),
-                            )
-                        })
-                        .child(
-                            // GPUI advances timed frames only for a keyed image in an active
-                            // window with effective Reduce Motion off. Reset on each selection.
-                            img(image)
-                                .id(("photos-loupe-media", version))
-                                .size_full()
-                                .aspect_ratio(ratio)
-                                .object_fit(ObjectFit::Fill)
-                                .opacity(opacity)
-                                .debug_selector(|| LOUPE_IMAGE_SELECTOR.to_owned()),
-                        ),
-                )
+                .child(media(width, height))
         })
         .absolute()
         .inset_0()

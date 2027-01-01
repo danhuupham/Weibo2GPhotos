@@ -105,6 +105,27 @@ fn loupe_layout(cx: &mut VisualTestContext) -> Option<[gpui::Bounds<gpui::Pixels
 }
 
 #[gpui::test]
+fn loupe_gives_the_photo_more_room_in_fullscreen(cx: &mut TestAppContext) {
+    let (_temp, _studio, pane, cx) = fixture(cx, [1600., 900.]).unwrap();
+    cx.update(|_, app| app.set_reduce_motion(true));
+    open_first_tile(cx).unwrap();
+    let [_, normal, details] = loupe_layout(cx).unwrap();
+    assert!(normal.size.width > px(950.) && normal.size.height > px(680.));
+    cx.simulate_keystrokes("escape");
+    pane.update_in(cx, |pane, window, cx| pane.focus.focus(window, cx));
+    cx.simulate_keystrokes("f11");
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| window.is_fullscreen()));
+    open_first_tile(cx).unwrap();
+    let [close, full, rail] = loupe_layout(cx).unwrap();
+    assert!(full.size.width > normal.size.width && full.size.height > normal.size.height);
+    assert_eq!(rail.size.width, details.size.width);
+    assert!(close.bottom() < full.top() && full.bottom() <= px(900.));
+    cx.simulate_keystrokes("escape");
+    assert!(cx.update(|window, _| window.is_fullscreen()));
+}
+
+#[gpui::test]
 fn long_loupe_photo_scrolls_independently_and_resets_on_navigation(cx: &mut TestAppContext) {
     use w2g_studio_photos::test_support::LOUPE_IMAGE_SELECTOR;
     cx.update(|app| {

@@ -14,11 +14,11 @@ struct Posters;
 impl CdnFetcher for Posters {
     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError> {
         let (w, h) = match (url.split('/').nth(3), url.rsplit('/').next()) {
-            (Some("orj360"), Some("stage-scroll.png")) => (360, 1200),
+            (Some("mw690"), Some("stage-scroll.png")) => (180, 2475),
             (Some("mw1024"), Some("stage-scroll.png")) => (80, 1100),
-            (Some("orj360" | "mw1024"), Some("stage-portrait.png")) => (320, 480),
+            (Some("mw690" | "mw2000"), Some("stage-portrait.png")) => (320, 480),
             (
-                Some("orj360" | "mw1024"),
+                Some("mw690" | "mw2000"),
                 Some("stage-panorama.png" | "stage-panorama-legacy.png"),
             ) => (1280, 80),
             _ => panic!("unexpected fixture URL: {url}"),
@@ -141,13 +141,13 @@ fn render_fixture(cx: &mut HeadlessAppContext, painted: &SubmittedImages) {
             .iter()
             .find(|s| {
                 let tile = s.tile.bounds;
-                // The 360 × 1200 CDN crop is retained at 280 × 934; allow pixel snapping.
-                (tile.size.width.0 - 280).abs() <= 1
-                    && (tile.size.height.0 - 934).abs() <= 2
+                // The proportional strip is cropped to its first 180 × 600 pixels locally.
+                (tile.size.width.0 - 180).abs() <= 1
+                    && (tile.size.height.0 - 600).abs() <= 2
                     && tile.origin.y.0 <= 1
                     && tile.origin.x.0 == 0
             })
-            .expect("the tall portrait uses the CDN crop without a second center crop");
+            .expect("the tall portrait uses the local top crop without a second center crop");
         assert_eq!(
             portrait.bounds.size.width,
             portrait.content_mask.bounds.size.width

@@ -249,7 +249,7 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
     assert!(rendered.contains("Saved upcoming runs"));
     assert!(rendered.contains("2027-01-01 20:45"));
     assert!(!pane.read_with(cx, |pane, _| pane.schedule_dirty));
-    let click = |cx: &mut VisualTestContext, id: &str| {
+    let click = |cx: &mut VisualTestContext, id: &'static str| {
         redraw(cx);
         let bounds = cx.debug_bounds(id).expect("schedule control");
         cx.simulate_click(bounds.center(), Modifiers::default());
