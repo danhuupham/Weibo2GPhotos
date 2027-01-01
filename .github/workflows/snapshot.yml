@@ -74,6 +74,7 @@ jobs:
 
       - &cargo-cache
         name: Cache Cargo artifacts
+        id: cargo-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-bin: false
@@ -137,13 +138,17 @@ jobs:
         shell: bash
         run: bash .github/scripts/ensure-yunet.sh
       - name: Build release binaries
-        run: cargo build --locked --release -p weibo2gphotos --features legacy-directml
+        env:
+          W2G_CARGO_CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
+        run: python -I -B .github/scripts/measure-build.py windows-legacy cargo build --locked --release -p weibo2gphotos --features legacy-directml
 
       - name: Package compatibility host, then link the modern WebGPU host
+        env:
+          W2G_CARGO_CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
         run: |
           python -I -B .github/scripts/package-distribution.py windows-legacy target/release dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --locked --release -p weibo2gphotos --features native-webgpu --bin weibo2gphotos
+          python -I -B .github/scripts/measure-build.py windows-modern cargo build --locked --release -p weibo2gphotos --features native-webgpu --bin weibo2gphotos
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -I -B .github/scripts/package-distribution.py windows target/release dist --hardware-gate
 
@@ -181,6 +186,7 @@ jobs:
         run: echo "ORT_CACHE_DIR=$RUNNER_TEMP/w2g-ort-cache" >> "$GITHUB_ENV"
       - &linux-cargo-cache
         name: Cache Cargo artifacts and ONNX Runtime binaries
+        id: cargo-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           prefix-key: v1-rust-ort
@@ -207,8 +213,10 @@ jobs:
           cargo test --locked --workspace
           cargo check-docs
       - name: Build, package, and smoke-test release CLI
+        env:
+          W2G_CARGO_CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
         run: |
-          cargo build --locked --release -p weibo2gphotos --features native-webgpu --bin weibo2gphotos
+          python3 -I -B .github/scripts/measure-build.py linux-cli cargo build --locked --release -p weibo2gphotos --features native-webgpu --bin weibo2gphotos
           python3 -I -B .github/scripts/package-distribution.py linux-cli target/release dist --hardware-gate
       - name: Upload Linux CLI archive and checksum
         id: cli
@@ -245,8 +253,10 @@ jobs:
       - name: Fetch pinned model for isolated inference
         run: bash .github/scripts/ensure-yunet.sh
       - name: Build, package and open the shipped Studio offline
+        env:
+          W2G_CARGO_CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
         run: |
-          cargo build --release --locked -p weibo2gphotos --features gpui-studio,native-webgpu --bin weibo2gphotos
+          python3 -I -B .github/scripts/measure-build.py linux-studio cargo build --release --locked -p weibo2gphotos --features gpui-studio,native-webgpu --bin weibo2gphotos
           python3 -I -B .github/scripts/package-distribution.py linux-studio target/release dist --hardware-gate
           package=weibo2gphotos-studio-linux-x86_64
           cd dist
