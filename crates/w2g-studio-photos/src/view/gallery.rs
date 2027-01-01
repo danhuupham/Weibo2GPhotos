@@ -187,7 +187,7 @@ impl PhotosPane {
             {
                 // Keep focus on the origin until the new batch has been painted.
                 self.pending_arrow = Some((origin, direction));
-                self.extend_gallery(window, cx);
+                self.extend_gallery(None, window, cx);
                 if self.extending.is_none() {
                     self.pending_arrow = None;
                 }
@@ -321,7 +321,8 @@ impl PhotosPane {
                     let top = -handle.offset().y;
                     if crate::feed::neighbour_batch(edges, height, view, top, lock).is_some() {
                         window.on_next_frame(move |window, cx| {
-                            let _ = pane.update(cx, |pane, cx| pane.extend_gallery(window, cx));
+                            let _ =
+                                pane.update(cx, |pane, cx| pane.extend_gallery(None, window, cx));
                         });
                     }
                 })

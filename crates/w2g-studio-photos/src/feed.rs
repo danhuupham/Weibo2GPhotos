@@ -97,7 +97,8 @@ const MAX_BATCHES: usize = 4;
 
 #[derive(Clone, Copy)]
 pub(super) enum FeedFailure {
-    Read,
+    // Retry owns the read direction, not the original tile's keyboard focus.
+    Read(Option<Direction>),
     Changed,
     Refresh,
 }
@@ -273,7 +274,12 @@ impl PhotosPane {
     }
 
     /// The adjacent batch and the nearest scroll position that allows safe eviction.
-    fn needed_batch(&self, window: &Window, cx: &Context<'_, Self>) -> Option<(i64, Pixels)> {
+    fn needed_batch(
+        &self,
+        retry: Option<Direction>,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> Option<(i64, Pixels)> {
         let page = self.page.as_ref()?;
         if !self.workspace_active
             || self.busy
@@ -290,10 +296,12 @@ impl PhotosPane {
         let edges = Edges::for_page(page, &self.layout);
         let view = self.gallery_scroll.bounds().size.height;
         let start = -self.gallery_scroll.offset().y;
-        if let Some((origin, direction)) = &self.pending_arrow {
-            if !origin.is_focused(window) {
-                return None;
-            }
+        let direction = match &self.pending_arrow {
+            Some((origin, _)) if !origin.is_focused(window) => return None,
+            Some((_, direction)) => Some(*direction),
+            None => retry,
+        };
+        if let Some(direction) = direction {
             // A short column can end while part of the opposite batch is still visible.
             return Some(match direction {
                 Direction::Up => (
@@ -313,9 +321,12 @@ impl PhotosPane {
 
     pub(super) fn retry_feed(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         match self.extension_failure.take() {
-            Some(FeedFailure::Read) => {
-                // A transient read error must not jump to the start of the four-batch window.
-                self.extend_gallery(window, cx);
+            Some(FeedFailure::Read(direction)) => {
+                self.extend_gallery(direction, window, cx);
+                if self.extending.is_none() && direction.is_some() {
+                    // Keep an explicit retry available if the pane cannot load yet.
+                    self.extension_failure = Some(FeedFailure::Read(direction));
+                }
                 cx.notify();
             }
             Some(FeedFailure::Changed | FeedFailure::Refresh) => {
@@ -330,8 +341,13 @@ impl PhotosPane {
         }
     }
 
-    pub(super) fn extend_gallery(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some((next, top)) = self.needed_batch(window, cx) else {
+    pub(super) fn extend_gallery(
+        &mut self,
+        retry: Option<Direction>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some((next, top)) = self.needed_batch(retry, window, cx) else {
             return;
         };
         if w2g_studio_core::input::modal_open(window, cx) {
@@ -369,7 +385,7 @@ impl PhotosPane {
                 this.extending = None;
                 if this.workspace_generation == generation
                     && !w2g_studio_core::input::modal_open(window, cx)
-                    && let Some((needed, top)) = this.needed_batch(window, cx)
+                    && let Some((needed, top)) = this.needed_batch(retry, window, cx)
                     && needed == next
                     && top.clamp(px(0.), this.gallery_scroll.max_offset().y)
                         == -this.gallery_scroll.offset().y
@@ -383,7 +399,8 @@ impl PhotosPane {
                             this.extension_failure = Some(FeedFailure::Changed);
                         }
                     } else {
-                        this.extension_failure = Some(FeedFailure::Read);
+                        let direction = this.pending_arrow.take().map(|(_, dir)| dir).or(retry);
+                        this.extension_failure = Some(FeedFailure::Read(direction));
                     }
                 }
                 cx.notify();
@@ -441,7 +458,7 @@ impl PhotosPane {
         }
         self.filters.page = page.page;
         let y = origin - top;
-        if !before && evict > 0 && self.pending_arrow.is_some() {
+        if !before && evict > 0 {
             // A partial last batch may be too short to hold the safe offset.
             // Reserve only the missing tail until the next reflow or batch change.
             self.layout.height = self

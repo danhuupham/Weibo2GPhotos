@@ -42,7 +42,8 @@ Up/Down stay in the same column; Left/Right follow the current tile’s center
 into the adjacent column. The wall scrolls to reveal the target. At a column
 boundary, it scrolls just enough to move the opposite batch out of view,
 finishing the scroll as new tiles arrive if necessary. Focus stays on the
-current tile while loading.
+current tile while loading. If the read fails, **Retry loading** requests the
+same neighboring batch without moving focus back to the wall.
 Click a tile when nothing is selected, or press Enter on a focused tile to inspect it.
 
 In the Loupe, Left/Right move one photo at a time and Escape closes the viewer.
