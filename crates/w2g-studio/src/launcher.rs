@@ -162,7 +162,7 @@ fn matching_entries(
     if entries.is_empty() && albums.is_some() {
         entries.extend(
             w2g_studio_settings::search_sections(&query).map(|section| Entry {
-                text: message("Settings · {}", &[&section.label()]).into(),
+                text: message("Settings · {}", &[&section.navigation_label()]).into(),
                 action: LauncherAction::Navigate(StudioRoute::Settings(section)),
             }),
         );

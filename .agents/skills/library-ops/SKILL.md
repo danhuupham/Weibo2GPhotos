@@ -246,7 +246,7 @@ Live Feed Watch.
   separately with `search-and-trash --dry-run` and `archive-to-trash --dry-run`.
 - For [Windows startup](../../../docs/design/operations.md#windows-startup),
   open **Settings** → **General**, select **Start in the tray when I sign in to
-  Windows**, then **Save General**.
+  Windows**, then **Save changes**.
 - Closing the window hides to the system tray when `close_to_tray = true`; quit
   cleanly via the tray menu.
 

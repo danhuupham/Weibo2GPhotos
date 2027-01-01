@@ -263,6 +263,13 @@ impl MetadataMode {
     pub const fn uses_weibo(self) -> bool {
         matches!(self, Self::Weibo)
     }
+
+    /// Whether automatic favorites are permitted, independent of the global
+    /// favorite preference or album-level opt-in.
+    #[must_use]
+    pub const fn allows_automatic_favorites(self, screening: &ScreeningConfig) -> bool {
+        self.uses_weibo() && screening.uses_face_screening()
+    }
 }
 
 /// `[metadata]` defaults preserve legacy behavior when omitted.

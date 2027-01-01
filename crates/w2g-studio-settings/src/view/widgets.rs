@@ -77,13 +77,13 @@ impl SettingsPane {
             Section::Library(group) => self.library.iter().any(|d| d.group == group && d.dirty),
             Section::Storage => false,
         };
-        let label = section.label();
+        let label = section.navigation_label();
         let visible = Rc::clone(&self.visible_page);
         let page = SettingPage::new(if dirty {
             // The sidebar can truncate the trailing status at large text sizes.
             format!("• {}", message("{} · Unsaved changes", &[&label]))
         } else {
-            label.to_owned()
+            label
         })
         .header_style(
             &gpui::StyleRefinement::default()
@@ -104,9 +104,11 @@ impl SettingsPane {
         match section {
             Section::General => page
                 .icon(IconName::Settings)
-                .description(tr(
-                    "Choose how Studio starts and behaves when its window closes.",
-                ))
+                .description(tr(if cfg!(windows) {
+                    "Choose startup and window behavior. Changes take effect when you save."
+                } else {
+                    "Choose how Studio starts and behaves when its window closes."
+                }))
                 .group(group.item(custom("general", Self::general))),
             Section::Connections => page
                 .icon(IconName::Network)
@@ -123,7 +125,7 @@ impl SettingsPane {
             Section::Schedule => page
                 .icon(IconName::Calendar)
                 .description(tr(
-                    "Choose when Studio checks your feed, syncs photos and runs cleanup.",
+                    "Choose when Studio checks your feed, syncs photos and runs cleanup. Changes take effect when you save.",
                 ))
                 .group(
                     group

@@ -94,7 +94,7 @@ fn settings_shortcut_saves_only_the_visible_language_or_appearance_draft(cx: &mu
     click(cx, "style-language-picker");
     click(cx, "style-option-Tiếng Việt");
     assert!(
-        screen(cx).is_some_and(|tree| tree.contains("• Giao diện và trợ năng · Thay đổi chưa lưu"))
+        screen(cx).is_some_and(|tree| tree.contains("• Giao diện và ngôn ngữ · Thay đổi chưa lưu"))
     );
     // Saving on another page never writes the hidden Appearance draft.
     super::settings::select_page(cx, Section::General);
@@ -111,8 +111,7 @@ fn settings_shortcut_saves_only_the_visible_language_or_appearance_draft(cx: &mu
     click(cx, "style-language-picker");
     click(cx, "style-option-English");
     assert!(
-        screen(cx)
-            .is_some_and(|tree| tree.contains("• Appearance & accessibility · Unsaved changes"))
+        screen(cx).is_some_and(|tree| tree.contains("• Appearance & language · Unsaved changes"))
     );
     click_reset_appearance_defaults(cx);
     assert_eq!(
@@ -344,7 +343,7 @@ fn localized_preferences_preview_cancel_and_apply_without_saving_jobs(cx: &mut T
         "style-option-Tiếng Việt",
         "style-option-English",
     );
-    assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và trợ năng")));
+    assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và ngôn ngữ")));
     assert_eq!(&*gpui_component::locale(), "vi");
     click(cx, "style-language-picker");
     assert_picker_search_prompt(cx, "Tìm tùy chọn");
@@ -423,7 +422,7 @@ fn localized_preferences_preview_cancel_and_apply_without_saving_jobs(cx: &mut T
     cx.simulate_keystrokes("ctrl-j");
     assert!(screen(cx).is_some_and(|tree| tree.contains("Sao chép chẩn đoán")));
     cx.simulate_keystrokes("ctrl-j");
-    assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và trợ năng")));
+    assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và ngôn ngữ")));
     cx.simulate_keystrokes("ctrl-j");
     click(cx, "copy-diagnostics");
     let report = cx.update(|_, cx| {
@@ -433,7 +432,7 @@ fn localized_preferences_preview_cancel_and_apply_without_saving_jobs(cx: &mut T
     });
     assert!(report.contains("Studio") && !report.contains("state.sqlite3"));
     cx.simulate_keystrokes("escape");
-    assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và trợ năng")));
+    assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và ngôn ngữ")));
 }
 
 #[cfg(debug_assertions)]

@@ -4,7 +4,7 @@ use gpui::{App, KeyBinding, actions};
 use gpui_component::IconName;
 use w2g_desktop::config_service::ConfigGroup;
 
-use crate::locale::tr;
+use crate::locale::{Language, tr};
 
 actions!(
     studio_root,
@@ -149,8 +149,8 @@ impl SettingsSection {
         Self::Library(ConfigGroup::Photos),
         Self::Library(ConfigGroup::Duplicates),
         Self::Library(ConfigGroup::Search),
-        Self::Library(ConfigGroup::Performance),
         Self::Assistant,
+        Self::Library(ConfigGroup::Performance),
         Self::Storage,
     ];
 
@@ -160,15 +160,48 @@ impl SettingsSection {
         match self {
             Self::General => "General",
             Self::Connections => "Accounts",
-            Self::Appearance => "Appearance & accessibility",
+            Self::Appearance => "Appearance & language",
             Self::Schedule => "Sync & schedules",
             Self::Library(ConfigGroup::Photos) => "Photo defaults",
             Self::Library(ConfigGroup::Duplicates) => "Duplicates",
-            Self::Library(ConfigGroup::Search) => "Trash rules",
+            Self::Library(ConfigGroup::Search) => "Cleanup",
             Self::Library(ConfigGroup::Performance) => "Performance",
             Self::Assistant => "AI Assistant",
-            Self::Storage => "Storage & diagnostics",
+            Self::Storage => "Files & diagnostics",
         }
+    }
+
+    /// Shared category for adjacent pages that keep independent drafts.
+    #[must_use]
+    pub const fn category(self) -> Option<&'static str> {
+        match self {
+            Self::Library(ConfigGroup::Photos | ConfigGroup::Duplicates) => Some("Photo rules"),
+            Self::Library(ConfigGroup::Performance) | Self::Storage => Some("System"),
+            _ => None,
+        }
+    }
+
+    /// Label in Settings navigation, including its category where useful.
+    #[must_use]
+    pub fn navigation_label(self) -> String {
+        self.navigation_label_in(crate::theme::language())
+    }
+
+    /// The same destination title in a specific language for bilingual search.
+    #[must_use]
+    pub fn navigation_label_in(self, language: Language) -> String {
+        let Some(category) = self.category() else {
+            return language.translate(self.label_key()).to_owned();
+        };
+        let leaf = match self {
+            Self::Library(ConfigGroup::Photos) => "Defaults",
+            _ => self.label_key(),
+        };
+        format!(
+            "{} · {}",
+            language.translate(category),
+            language.translate(leaf)
+        )
     }
 
     /// Localized display label for this settings section.

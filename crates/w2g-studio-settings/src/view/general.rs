@@ -123,7 +123,7 @@ impl SettingsPane {
             .child(
                 button(
                     "save-general",
-                    tr("Save General"),
+                    tr("Save changes"),
                     can_save,
                     cx.listener(|this, _, window, cx| this.save_general(window, cx)),
                 )

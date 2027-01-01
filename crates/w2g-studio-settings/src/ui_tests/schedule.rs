@@ -156,7 +156,7 @@ impl Render for ScheduleControl {
                 )
                 .child(button(
                     "schedule-save",
-                    "Save Schedule",
+                    "Save changes",
                     pane.schedule_dirty && pane.saving_settings.is_none(),
                     move |_, _, _| saves.set(saves.get() + 1),
                 ))

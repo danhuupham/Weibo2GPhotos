@@ -95,7 +95,7 @@ fn check_launcher_settings_route(cx: &mut TestAppContext) -> Option<()> {
         "ctrl-k"
     });
     redraw(cx);
-    cx.simulate_input("don dep");
+    cx.simulate_input("don dep dinh ky");
     assert!(tree(cx)?.contains("Cài đặt · Đồng bộ và lịch chạy"));
     cx.simulate_keystrokes("enter");
     redraw(cx);
@@ -117,7 +117,7 @@ fn check_launcher_settings_route(cx: &mut TestAppContext) -> Option<()> {
     });
     redraw(cx);
     cx.simulate_input("ngon ngu");
-    assert!(tree(cx)?.contains("Cài đặt · Giao diện và trợ năng"));
+    assert!(tree(cx)?.contains("Cài đặt · Giao diện và ngôn ngữ"));
     cx.simulate_keystrokes("enter");
     redraw(cx);
     assert!(cx.debug_bounds("style-language-picker").is_some());

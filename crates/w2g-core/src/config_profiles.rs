@@ -46,7 +46,7 @@ pub const COLLECTION_CHOICES: [&str; 9] = [
     "Social",
 ];
 
-pub const UNSUPPORTED_COLLECTION: &str = "Unsupported collection. Choose from Trash rules in Studio or run 'config collections' and 'config set --collection'.";
+pub const UNSUPPORTED_COLLECTION: &str = "Unsupported collection. Choose from Settings > Cleanup in Studio or run 'config collections' and 'config set --collection'.";
 
 #[must_use]
 pub fn collection_choice(name: &str) -> Option<&'static str> {

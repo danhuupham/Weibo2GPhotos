@@ -39,8 +39,8 @@ album renames O(1).
 - `save_config_doc` validates and re-parses the rendered TOML before writing
   `config.toml` atomically with `w2g_core::paths::write_bytes_atomic`.
 
-**Settings → Performance** exposes face inference device, workers, memory,
-page delay and feed discovery (`[runtime]` and `[discovery]`). Face inference
+**Settings → System · Performance** exposes face inference device, workers,
+memory, page delay and feed discovery (`[runtime]` and `[discovery]`). Face inference
 is global. An existing configuration without `runtime.inference_device` means
 `"auto"`;
 `"cpu"` forces CPU. Studio writes the opaque `"gpu:<adapter-key>"` for a
@@ -153,7 +153,7 @@ remain saved and take effect again when the mode returns to Faces only.
 
 Removing the last name from an include list leaves an explicit empty list, so
 scheduled cleanup never expands to other albums. To broaden the scope,
-change the include list in **Trash rules**.
+change the include list in **Cleanup**.
 
 ### Album identity
 
@@ -234,7 +234,7 @@ matching (`uploaded_notes_for_dedup_keys`) and album filtering
 ### Keyword and collection search
 
 Keywords and utility collections share the same Google Photos search quota.
-Choose a collection in Studio under **Trash rules** or use
+Choose a collection in Studio under **Cleanup** or use
 [`config set --collection`](../cli-and-automation.md#edit-global-settings).
 Only the titles listed by `config collections` are accepted. The client resolves
 each selected title against the account at search time, except for

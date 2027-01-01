@@ -154,8 +154,15 @@ impl Render for SettingsPane {
         let settings = Settings::new(SETTINGS_ID)
             .state(&self.settings)
             .searchable(!modal_inert)
-            .sidebar_style(&sidebar_style)
-            .pages(Section::ALL.map(|section| self.page(section, &style, modal_inert, cx)));
+            .sidebar_style(&sidebar_style);
+        // Keep one native sidebar menu: separate virtualized Kit sections can
+        // publish duplicate accessibility IDs when End reveals a clipped row
+        // on a short window. Category prefixes keep related leaf routes clear.
+        let settings = settings.pages(
+            Section::ALL
+                .into_iter()
+                .map(|section| self.page(section, &style, modal_inert, cx)),
+        );
         v_flex()
             .debug_selector(|| "settings-workspace".into())
             .size_full()

@@ -37,7 +37,7 @@ Don't embed the full icon catalogue or copy its SVGs into Studio.
 ### Shell layout and shortcuts
 
 Select a [Studio window](../../crates/w2g-studio/src/shell/window.rs) size
-in **Settings → Appearance & accessibility → Window size**. Standard
+in **Settings → Appearance & language → Window size**. Standard
 (1280 × 720), Large (1600 × 900, the default), and Extra Large (1920 × 1080)
 are 16:9 **client** sizes in logical pixels; the native frame is additional. A preset changes the window, not text size
 or display scaling. On Windows the native frame cannot be freely resized or
@@ -93,7 +93,7 @@ job phase. Sync and save remain separate commands. Selection, disabled
 controls and destructive confirmations retain distinct states.
 The sun or moon button switches directly to the opposite of the current
 light or dark appearance, even when following the system. Choose **System**
-in **Settings → Appearance & accessibility → Color scheme** to follow the
+in **Settings → Appearance & language → Color scheme** to follow the
 operating system again. You can also search for **Toggle color scheme** or
 **Refresh Studio** in Quick Launcher.
 Refresh reloads the current workspace just like the toolbar button.
@@ -437,16 +437,19 @@ keeping manual `GP_AUTH_DATA` entry as a compatibility path. Linux
 shows [read-only mounted credentials](../linux.md#set-up-linux-sync). **Sync
 & schedules** offers recurring jobs. **General** contains startup and window
 preferences on Windows; on Linux it is informational. **Sync & schedules**,
-**Photo defaults**, **Duplicates**, **Trash rules** and **Performance** are
-editable on both platforms. Each page has its own draft, Save and Revert
-controls, and scoped Ctrl/Cmd+S. **Edit schedule** and **Edit Trash rules**
+**Photo rules · Defaults**, **Photo rules · Duplicates**, **Cleanup** and
+**System · Performance** are editable on both platforms. The sidebar uses one
+list. Defaults and Duplicates share the **Photo rules** prefix; Performance
+and Files & diagnostics share **System**.
+Cleanup remains separate. Each page has its own draft, Save and Revert
+controls, and scoped Ctrl/Cmd+S. **Edit schedule** and **Edit cleanup rules**
 link the two cleanup pages. Saving a mode also updates the shared archive
 permission while keeping other draft edits.
-**Storage & diagnostics** shows the local database path, the read-only
+**System · Files & diagnostics** shows the local database path, the read-only
 configuration file path (quit Studio before editing it), and the same sanitized
 diagnostics report as Activity.
 
-**Appearance & accessibility** holds both visual preferences and the searchable
+**Appearance & language** holds both visual preferences and the searchable
 **Language** picker, marking unsaved previews together. Ctrl/Cmd+S
 saves only the displayed page. Empty results and **Accounts** never submit a
 draft. Credential fields stay masked and require explicit per-service actions.
