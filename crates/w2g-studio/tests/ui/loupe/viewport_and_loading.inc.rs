@@ -64,15 +64,28 @@ fn loupe_image_is_bounded_by_the_actual_rectangular_viewport(cx: &mut TestAppCon
                 };
                 let [left, top, right, bottom] = edges(well);
                 let [il, it, ir, ib] = edges(image);
-                if source_height > 2 * source_width
-                    && (right - left) * i64::from(source_height)
-                        > (bottom - top) * i64::from(source_width)
-                {
-                    assert!(ib > bottom);
-                    assert_eq!((il, it, ir), (left, top, right));
-                    let expected =
-                        f32::from(well.size.width) * source_height as f32 / source_width as f32;
-                    assert!((f32::from(image.size.height) - expected).abs() <= 1.);
+                if source_height > 2 * source_width {
+                    // A tall image keeps its useful physical width, centered
+                    // in the well. Only a strip taller than the viewport scrolls.
+                    let expected_width = (right - left)
+                        .min(i64::from(source_width))
+                        .min((640. * scale).round() as i64);
+                    assert_eq!(it, top);
+                    assert!(left <= il && ir <= right);
+                    assert!((il + ir - left - right).abs() <= 1);
+                    assert!((ir - il - expected_width).abs() <= 1);
+                    let expected_height = (expected_width as f32 * source_height as f32
+                        / source_width as f32)
+                        .round() as i64;
+                    assert!((ib - it - expected_height).abs() <= 1);
+                    if expected_height > bottom - top + 1 {
+                        assert!(ib > bottom);
+                    } else if expected_height < bottom - top {
+                        assert!(ib <= bottom);
+                        cx.simulate_keystrokes("end");
+                        cx.update(|window, cx| window.draw(cx).clear(cx));
+                        assert_eq!(cx.debug_bounds(LOUPE_IMAGE_SELECTOR), Some(image));
+                    }
                     continue;
                 }
                 assert!(
@@ -105,12 +118,16 @@ fn loupe_layout(cx: &mut VisualTestContext) -> Option<[gpui::Bounds<gpui::Pixels
 }
 
 #[gpui::test]
-fn loupe_gives_the_photo_more_room_in_fullscreen(cx: &mut TestAppContext) {
+fn loupe_keeps_the_reading_dialog_modest_in_fullscreen(cx: &mut TestAppContext) {
     let (_temp, _studio, pane, cx) = fixture(cx, [1600., 900.]).unwrap();
     cx.update(|_, app| app.set_reduce_motion(true));
     open_first_tile(cx).unwrap();
     let [_, normal, details] = loupe_layout(cx).unwrap();
-    assert!(normal.size.width > px(950.) && normal.size.height > px(680.));
+    let normal_viewport = cx.update(|window, _| w2g_studio_core::input::content_viewport(window));
+    assert!(normal.size.width > px(600.) && normal.size.height > px(500.));
+    assert!(details.right() - normal.left() <= px(1200.));
+    assert!(normal.size.height < normal_viewport.height * 0.85);
+    assert!(normal.right() <= details.left());
     cx.simulate_keystrokes("escape");
     pane.update_in(cx, |pane, window, cx| pane.focus.focus(window, cx));
     cx.simulate_keystrokes("f11");
@@ -118,8 +135,14 @@ fn loupe_gives_the_photo_more_room_in_fullscreen(cx: &mut TestAppContext) {
     assert!(cx.update(|window, _| window.is_fullscreen()));
     open_first_tile(cx).unwrap();
     let [close, full, rail] = loupe_layout(cx).unwrap();
-    assert!(full.size.width > normal.size.width && full.size.height > normal.size.height);
+    let full_viewport = cx.update(|window, _| w2g_studio_core::input::content_viewport(window));
+    assert!(rail.right() - full.left() <= px(1200.));
+    assert!(full.size.height < full_viewport.height * 0.85);
+    assert!(full.right() <= rail.left());
     assert_eq!(rail.size.width, details.size.width);
+    assert!((full.size.width - normal.size.width).abs() <= px(1.));
+    let viewport_delta = (full_viewport.height - normal_viewport.height) * 0.85;
+    assert!((full.size.height - normal.size.height - viewport_delta).abs() <= px(2.));
     assert!(close.bottom() < full.top() && full.bottom() <= px(900.));
     cx.simulate_keystrokes("escape");
     assert!(cx.update(|window, _| window.is_fullscreen()));
@@ -139,7 +162,7 @@ fn long_loupe_photo_scrolls_independently_and_resets_on_navigation(cx: &mut Test
     let install_strip = |cx: &mut VisualTestContext| {
         pane.update(cx, |pane, cx| {
             pane.loupe.preview = Some(Ok(Arc::new(gpui::RenderImage::new([image::Frame::new(
-                image::RgbaImage::new(80, 1100),
+                image::RgbaImage::new(240, 4800),
             )]))));
             cx.notify();
         });
@@ -155,9 +178,12 @@ fn long_loupe_photo_scrolls_independently_and_resets_on_navigation(cx: &mut Test
         cx.debug_bounds(LOUPE_IMAGE_SELECTOR).unwrap()
     };
     let start = image(cx);
-    assert_eq!(start.origin, well.origin);
-    assert_eq!(start.size.width, well.size.width);
-    assert!(start.size.height > well.size.height);
+    assert_eq!(start.top(), well.top());
+    assert!((start.center().x - well.center().x).abs() <= px(1.));
+    let scale = cx.update(|window, _| window.scale_factor());
+    assert!((f32::from(start.size.width) * scale - 240.).abs() <= 1.);
+    assert!(start.size.height > well.size.height * 2.);
+    assert!((start.size.height / start.size.width - 20.).abs() <= 0.01);
     cx.simulate_event(gpui::ScrollEvent {
         position: well.center(),
         delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-80.))),
