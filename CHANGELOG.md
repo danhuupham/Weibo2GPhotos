@@ -6,18 +6,44 @@ copying the full commit log.
 
 ## [Unreleased]
 
+## [0.5.0]
+
 ### Added
 
 - **Settings → AI Assistant** imports and edits a private Markdown workflow
   shared across trusted agents using the same app home. Read it with
   `workflow show` or opt a client in with `mcp --share-workflow`. The existing
   `--personal-workflow FILE` option still works for a separate note.
+- `album list --offset` and MCP `list_albums` support pagination. JSON and
+  TOON include matched totals and the next offset. `skills guide --brief`
+  provides a short task guide, and common database, missing-photo and invalid
+  input errors include stable machine-readable codes.
 
 ### Changed
 
+- Settings organizes related pages around tasks, with clearer English and
+  Vietnamese labels and search that finds individual settings. Each page
+  keeps its own draft, and inactive photo preferences retain their values.
 - Settings shows **Check for updates** until a newer version is available,
   then offers **Update & restart** on supported Windows installations or a
   verified manual download elsewhere.
+- Portable Windows updates keep the executable path and library. After a
+  confirmed restart between compatible builds, the new updater attempts to
+  remove only that update's previous executable, keeping its small result and
+  diagnostic receipts. Older helpers, failed or unconfirmed restarts and
+  incomplete cleanup may retain the recovery copy. Windows can still warn or
+  refuse activation; Internet-origin markers remain protected.
+- Studio uses consistent action icons, including distinct fullscreen and
+  exit-fullscreen controls.
+- Applying album covers defaults to **All albums**. Choose **Current album**
+  to update only the displayed album and its saved shards. Both scopes
+  require an explicit Apply review.
+
+### Fixed
+
+- Cover application blocks shared destinations before remote changes and
+  prevents live cover operations from overlapping sync.
+- Updated Linux D-Bus dependencies to address security advisories.
 
 ## [0.4.1]
 
