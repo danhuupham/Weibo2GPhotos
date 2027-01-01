@@ -1,3 +1,6 @@
+mod anchor;
+
+use crate::pickers::ScheduleClock;
 use crate::state::{SettingsFlags, TimerField, Toggle};
 use crate::view::{button, feedback, note, pending_line, warning};
 use crate::{ARCHIVE_WARNING, CLEANUP_MODE_LABEL, SettingsPane, WATCH_CHECK_LABEL};
@@ -9,8 +12,8 @@ use gpui_component::input::NumberInput;
 use gpui_component::scroll::{ScrollableElement as _, ScrollableMask};
 use gpui_component::select::Select;
 use gpui_component::switch::Switch;
+use gpui_component::time_field::TimeField;
 use gpui_component::{ActiveTheme, Disableable, h_flex, v_flex};
-use gpui_component::{date_picker::DatePicker, time_field::TimeField};
 use w2g_core::config_profiles::{
     MAX_INTERVAL_HOURS, MAX_WATCH_INTERVAL_MINUTES, MIN_WATCH_INTERVAL_MINUTES,
 };
@@ -268,6 +271,14 @@ fn schedule_status_slot(
         .vertical_scrollbar(scroll)
 }
 
+// Match the layout of the labeled Kit fields when aligning an inline
+// action row, including the Field's trailing space for help/error text.
+fn inline_action_field(content: impl IntoElement) -> Form {
+    Form::new()
+        .w_auto()
+        .child(Field::new().label_indent(false).child(content))
+}
+
 impl SettingsPane {
     fn timer_input(
         &self,
@@ -370,16 +381,32 @@ impl SettingsPane {
         v_flex()
             .gap_2()
             .child(
-                div()
-                    .debug_selector(|| "settings-watch-switch".into())
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(self.toggle_control(
-                        "watch-toggle",
-                        tr("Live Feed Watch"),
-                        Toggle::Watch,
-                        window,
-                        cx,
-                    )),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .debug_selector(|| "settings-watch-switch".into())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(self.toggle_control(
+                                "watch-toggle",
+                                tr("Live Feed Watch"),
+                                Toggle::Watch,
+                                window,
+                                cx,
+                            )),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        button(
+                            "watch-check",
+                            tr(WATCH_CHECK_LABEL),
+                            !self.checking && !modal_open(window, cx) && watch_can_check(watch),
+                            cx.listener(|this, _, window, cx| this.check_watch(window, cx)),
+                        )
+                        .debug_selector(|| "watch-check".into()),
+                    ),
             )
             .child(
                 h_flex()
@@ -394,16 +421,7 @@ impl SettingsPane {
                         TimerField::WatchMinutes,
                         window,
                         cx,
-                    ))
-                    .child(
-                        button(
-                            "watch-check",
-                            tr(WATCH_CHECK_LABEL),
-                            !self.checking && watch_can_check(watch),
-                            cx.listener(|this, _, window, cx| this.check_watch(window, cx)),
-                        )
-                        .debug_selector(|| "watch-check".into()),
-                    ),
+                    )),
             )
             .child(
                 h_flex()
@@ -464,7 +482,6 @@ impl SettingsPane {
                 &schedule.upcoming_sync_at
             }
         });
-        let anchor = self.start_picker[index].read(cx).date_time().start();
         let raw_hours = self.timers[interval as usize].read(cx).value();
         let hours = raw_hours.parse::<u32>().unwrap_or(0);
         let raw_times = self.timers[times as usize].read(cx).value();
@@ -472,32 +489,42 @@ impl SettingsPane {
         let legacy = !anchored && hours > 0;
         let inert = modal_open(window, cx);
         let editable = self.schedule_flags_editable() && !inert;
-        let mut clocks = v_flex().gap_1().child(
-            h_flex()
-                .gap_2()
-                .flex_wrap()
-                .child(
-                    button(
-                        gpui::SharedString::from(format!("{id}-daily")),
-                        tr("Daily times"),
-                        editable && (legacy || anchored),
-                        cx.listener(move |pane, _, window, cx| {
-                            pane.choose_clock(index, times, interval, false, window, cx)
-                        }),
-                    )
-                    .debug_selector(move || format!("{id}-daily")),
-                )
-                .child(
-                    button(
-                        gpui::SharedString::from(format!("{id}-interval")),
-                        tr("Repeating interval"),
-                        editable && !anchored,
-                        cx.listener(move |pane, _, window, cx| {
-                            pane.choose_clock(index, times, interval, true, window, cx)
-                        }),
-                    )
-                    .debug_selector(move || format!("{id}-interval")),
+        // Legacy schedules may combine both clocks. Leaving the selector blank
+        // makes conversion explicit and preserves their semantics on other edits.
+        let selected = (!legacy).then_some(if anchored {
+            ScheduleClock::Interval
+        } else {
+            ScheduleClock::Daily
+        });
+        let selector = &self.clock_select[index];
+        if selector.read(cx).selected_value().copied() != selected {
+            selector.update(cx, |select, cx| match selected {
+                Some(value) => select.set_selected_value(&value, window, cx),
+                None => select.set_selected_index(None, window, cx),
+            });
+        }
+        let frequency = if index == 0 {
+            tr("Sync frequency")
+        } else {
+            tr("Cleanup frequency")
+        };
+        let mut clocks = v_flex().gap_2().child(
+            div().w_64().max_w_full().child(
+                Form::new().child(
+                    Field::new().label(frequency).child(
+                        div()
+                            .debug_selector(move || format!("{id}-frequency"))
+                            .child(
+                                Select::new(selector)
+                                    .id(gpui::SharedString::from(format!("{id}-frequency-select")))
+                                    .placeholder(tr("Choose a frequency"))
+                                    .accessibility_label(frequency)
+                                    .disabled(!editable)
+                                    .w_full(),
+                            ),
+                    ),
                 ),
+            ),
         );
         if legacy {
             clocks = clocks
@@ -547,24 +574,7 @@ impl SettingsPane {
                             ),
                     ),
                 );
-            let start = div().w_80().max_w_full().child(
-                Form::new().child(Field::new().label(tr("Local start date and time")).child(
-                    if inert {
-                        note(
-                            anchor
-                                .map(|dt| dt.strftime("%Y-%m-%d %H:%M").to_string())
-                                .unwrap_or_default(),
-                            cx,
-                        )
-                        .into_any_element()
-                    } else {
-                        DatePicker::new(&self.start_picker[index])
-                            .accessibility_label(tr("Local start date and time"))
-                            .disabled(!editable)
-                            .into_any_element()
-                    },
-                )),
-            );
+            let start = self.anchor_editor(index, id, window, cx);
             clocks = clocks
                 .child(
                     h_flex()
@@ -582,98 +592,13 @@ impl SettingsPane {
                     cx,
                 ));
         } else {
-            // A hand-edited legacy config may contain duplicate clock times.
-            // Display each scheduled time once; the stored rules are untouched.
-            let mut seen = std::collections::HashSet::new();
-            clocks = clocks
-                .child(note(
-                    gpui::text!(
-                        id = gpui::SharedString::from(format!("{id}-daily-note")),
-                        tr("Daily times (local clock)")
-                    ),
-                    cx,
-                ))
-                .child(
-                    h_flex().gap_2().flex_wrap().children(
-                        raw_times
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|slot| !slot.is_empty() && seen.insert(*slot))
-                            .map(|slot| {
-                                let slot = slot.to_owned();
-                                let remove = slot.clone();
-                                h_flex()
-                                    .gap_1()
-                                    .items_center()
-                                    .child(gpui::text!(
-                                        id = gpui::SharedString::from(format!("{id}-slot-{slot}")),
-                                        slot.clone()
-                                    ))
-                                    .child(button(
-                                        gpui::SharedString::from(format!("{id}-remove-{slot}")),
-                                        tr("Remove"),
-                                        editable,
-                                        cx.listener(move |pane, _, window, cx| {
-                                            pane.change_daily_slot(
-                                                index,
-                                                times,
-                                                Some(&remove),
-                                                window,
-                                                cx,
-                                            )
-                                        }),
-                                    ))
-                            }),
-                    ),
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            div()
-                                .debug_selector(move || format!("timer-{}", times as usize))
-                                .child(if inert {
-                                    note(
-                                        self.slot_picker[index]
-                                            .read(cx)
-                                            .time()
-                                            .strftime("%H:%M")
-                                            .to_string(),
-                                        cx,
-                                    )
-                                    .into_any_element()
-                                } else {
-                                    TimeField::new(&self.slot_picker[index])
-                                        .disabled(!editable)
-                                        .into_any_element()
-                                }),
-                        )
-                        .child(
-                            button(
-                                gpui::SharedString::from(format!("{id}-add-time")),
-                                tr("Add time"),
-                                editable,
-                                cx.listener(move |pane, _, window, cx| {
-                                    pane.change_daily_slot(index, times, None, window, cx)
-                                }),
-                            )
-                            .debug_selector(move || format!("{id}-add-time")),
-                        ),
-                );
+            clocks = clocks.child(self.daily_times_editor(index, times, id, window, cx));
         }
         let saved_preview = upcoming.filter(|slots| !slots.is_empty()).map(|slots| {
             note(
                 gpui::text!(
                     id = gpui::SharedString::from(format!("{id}-upcoming")),
-                    message(
-                        "Saved upcoming runs: {}",
-                        &[&slots
-                            .iter()
-                            .map(|s| s.replace('T', " "))
-                            .collect::<Vec<_>>()
-                            .join(" · ")],
-                    )
+                    message("Saved upcoming runs (local): {}", &[&slots.join(" · ")],)
                 ),
                 cx,
             )
@@ -685,10 +610,11 @@ impl SettingsPane {
                 h_flex()
                     .gap_2()
                     .flex_wrap()
-                    .justify_between()
                     .child(
-                        self.toggle_control(id, label, toggle, window, cx)
-                            .font_weight(gpui::FontWeight::SEMIBOLD),
+                        div().flex_1().min_w_0().child(
+                            self.toggle_control(id, label, toggle, window, cx)
+                                .font_weight(gpui::FontWeight::SEMIBOLD),
+                        ),
                     )
                     .child(
                         button(
@@ -704,50 +630,45 @@ impl SettingsPane {
                             }),
                         )
                         .debug_selector(move || format!("{id}-run-now")),
-                    )
-                    .when(cleanup.is_some(), |row| {
-                        row.child(
-                            button(
-                                "edit-trash-rules",
-                                tr("Edit cleanup rules"),
-                                !modal_open(window, cx),
-                                cx.listener(|pane, _, window, cx| {
-                                    pane.open_section(
-                                        Section::Library(ConfigGroup::Search),
-                                        window,
-                                        cx,
-                                    )
-                                }),
-                            )
-                            .debug_selector(|| "edit-trash-rules".into()),
-                        )
-                    })
-                    .children(feedback((id, "next-run"), saved_preview, window, cx)),
+                    ),
             )
+            .children(feedback((id, "next-run"), saved_preview, window, cx))
             .child(clocks);
         if let Some(view) = cleanup {
             rule = rule.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .max_w_full()
-                    .child(note(tr(CLEANUP_MODE_LABEL), cx))
+                h_flex()
+                    .gap_2()
+                    .items_end()
+                    .flex_wrap()
                     .child(
-                        div()
-                            .debug_selector(|| "settings-cleanup-mode".into())
-                            .w_80()
-                            .max_w_full()
-                            .child(
-                                Select::new(&self.cleanup_mode_select)
-                                    .id("settings-cleanup-mode-select")
-                                    .w_full()
-                                    .disabled(
-                                        !self.schedule_flags_editable() || modal_open(window, cx),
-                                    )
-                                    .accessibility_label(tr(CLEANUP_MODE_LABEL)),
+                        div().w_64().max_w_full().child(
+                            Form::new().child(
+                                Field::new().label(tr(CLEANUP_MODE_LABEL)).child(
+                                    div()
+                                        .debug_selector(|| "settings-cleanup-mode".into())
+                                        .child(
+                                            Select::new(&self.cleanup_mode_select)
+                                                .id("settings-cleanup-mode-select")
+                                                .w_full()
+                                                .disabled(!editable)
+                                                .accessibility_label(tr(CLEANUP_MODE_LABEL)),
+                                        ),
+                                ),
                             ),
-                    ),
+                        ),
+                    )
+                    .child(inline_action_field(
+                        button(
+                            "edit-trash-rules",
+                            tr("Edit cleanup rules"),
+                            !inert,
+                            cx.listener(|pane, _, window, cx| {
+                                pane.open_section(Section::Library(ConfigGroup::Search), window, cx)
+                            }),
+                        )
+                        .ghost()
+                        .debug_selector(|| "edit-trash-rules".into()),
+                    )),
             );
             rule = if saved.is_some() {
                 let status = if view.state_warning {
@@ -787,6 +708,112 @@ impl SettingsPane {
                 .children(feedback("cleanup-archive", archive_warning, window, cx));
         }
         rule
+    }
+
+    fn daily_times_editor(
+        &self,
+        index: usize,
+        field: TimerField,
+        id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        let state = &self.timers[field as usize];
+        let valid = state
+            .read(cx)
+            .value()
+            .split(',')
+            .map(str::trim)
+            .filter(|slot| !slot.is_empty())
+            .all(|slot| w2g_core::config_profiles::validate_hhmm(slot).is_ok());
+        let inert = modal_open(window, cx);
+        let editable = self.schedule_flags_editable() && !inert;
+        let list = studio_input(
+            state,
+            field.name(),
+            field.placeholder(),
+            !editable,
+            window,
+            cx,
+        );
+        let entry = div().w_64().max_w_full().child(
+            Form::new().child(
+                Field::new()
+                    .label(tr("Local times · HH:mm (24-hour)"))
+                    .child(
+                        div()
+                            .debug_selector(move || format!("{id}-daily-list"))
+                            .child(list),
+                    ),
+            ),
+        );
+        let picker = if inert {
+            note(
+                self.slot_picker[index]
+                    .read(cx)
+                    .time()
+                    .strftime("%H:%M")
+                    .to_string(),
+                cx,
+            )
+            .into_any_element()
+        } else {
+            TimeField::new(&self.slot_picker[index])
+                .disabled(!editable)
+                .into_any_element()
+        };
+        // Edit or remove any slot in one field. The bounded picker is an
+        // alternative, not an additional row and remove button for every slot.
+        let add = h_flex()
+            .id(gpui::SharedString::from(format!("{id}-new-time")))
+            .role(gpui::Role::Group)
+            .aria_label(if index == 0 {
+                tr("Add a daily sync time")
+            } else {
+                tr("Add a daily cleanup time")
+            })
+            .gap_1()
+            .items_center()
+            .child(
+                div()
+                    .debug_selector(move || format!("timer-{}", field as usize))
+                    .child(picker),
+            )
+            .child(
+                button(
+                    gpui::SharedString::from(format!("{id}-add-time")),
+                    tr("Add time"),
+                    editable && valid,
+                    cx.listener(move |pane, _, window, cx| {
+                        pane.add_daily_slot(index, field, window, cx)
+                    }),
+                )
+                .debug_selector(move || format!("{id}-add-time")),
+            );
+        let hint = if valid {
+            tr("Separate times with a comma, for example 08:30, 21:00.")
+        } else {
+            tr("Enter a valid 24-hour time for each entry, for example 08:30, 21:00.")
+        };
+        let hint = gpui::text!(
+            id = gpui::SharedString::from(format!("{id}-daily-note")),
+            hint
+        );
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_end()
+                    .flex_wrap()
+                    .child(entry)
+                    .child(inline_action_field(add)),
+            )
+            .child(if valid {
+                note(hint, cx)
+            } else {
+                warning(hint, cx)
+            })
     }
 
     pub(crate) fn cleanup(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {

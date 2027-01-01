@@ -88,7 +88,14 @@ impl Workspace {
 
 /// Bind the rail's numbered shortcuts in a caller-owned focus context.
 /// The displayed order is also the shortcut order, including album reviews.
-pub fn bind_workspace_keys(cx: &mut App, plain: Option<&str>, modified: Option<&str>) {
+pub fn bind_workspace_keys(cx: &mut App, scope: &str) {
+    // GPUI resolves bound actions before a control receives its raw keydown.
+    // Segmented clocks and the open Select list have their own contexts, not
+    // Input. Closed Select triggers must still permit workspace navigation.
+    // Alt+number remains explicit navigation, including during editing.
+    let plain = format!(
+        "{scope} && !(Input || NumberInput || TimeField || DatePicker || (Select > List) || PopupMenu)"
+    );
     let numbers = ["1", "2", "3", "4", "5", "6"];
     let chords = ["alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6"];
     for (index, workspace) in Workspace::MAIN.into_iter().enumerate() {
@@ -101,8 +108,8 @@ pub fn bind_workspace_keys(cx: &mut App, plain: Option<&str>, modified: Option<&
             Workspace::Settings => KeyBinding::new(key, SettingsTab, context),
         };
         cx.bind_keys([
-            binding(numbers[index], plain),
-            binding(chords[index], modified),
+            binding(numbers[index], Some(plain.as_str())),
+            binding(chords[index], Some(scope)),
         ]);
     }
 }

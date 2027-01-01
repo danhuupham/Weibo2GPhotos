@@ -259,8 +259,7 @@ impl StudioRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let scope = Some("Studio && !StudioLauncher && !StudioPhotoDialog");
-        let outside_input = Some("Studio && !Input && !StudioLauncher && !StudioPhotoDialog");
+        let scope = "Studio && !StudioLauncher && !StudioPhotoDialog";
         let (refresh_key, save_key, launcher_key) = if cfg!(target_os = "macos") {
             ("cmd-r", "cmd-s", "cmd-k")
         } else {
@@ -268,7 +267,8 @@ impl StudioRoot {
         };
         // Kit Root owns Tab inside photo dialogs so traversal honors their focus traps.
         let focus_scope = Some("Studio && !StudioPhotoDialog");
-        bind_workspace_keys(cx, outside_input, scope);
+        bind_workspace_keys(cx, scope);
+        let scope = Some(scope);
         cx.bind_keys([
             KeyBinding::new(refresh_key, RefreshStudio, scope),
             KeyBinding::new(save_key, SaveWorkspace, scope),

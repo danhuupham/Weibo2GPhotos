@@ -1038,16 +1038,29 @@
 
 "Albums that enable favorites can still use this minimum score.": "Album bật đánh dấu yêu thích vẫn có thể dùng điểm tối thiểu này."
 
+"Sync frequency": "Tần suất đồng bộ"
+"Cleanup frequency": "Tần suất dọn dẹp"
+"Choose a frequency": "Chọn tần suất"
+"Local times · HH:mm (24-hour)": "Giờ địa phương · HH:mm (24 giờ)"
+"Separate times with a comma, for example 08:30, 21:00.": "Phân cách các giờ bằng dấu phẩy, ví dụ 08:30, 21:00."
+"Enter a valid 24-hour time for each entry, for example 08:30, 21:00.": "Nhập từng giờ theo định dạng 24 giờ, ví dụ 08:30, 21:00."
 "Daily times": "Giờ cố định hằng ngày"
 "Repeating interval": "Lặp lại theo số giờ"
 "Existing schedule: choose a new mode to change its timing.": "Lịch cũ: chọn chế độ mới để thay đổi thời gian."
 "Daily times: {} · Interval: {} h (from app start)": "Giờ hằng ngày: {} · Chu kỳ: {} giờ (từ lúc khởi động)"
 "Interval hours (1–{})": "Số giờ giữa hai lần (1–{})"
-"Local start date and time": "Ngày giờ bắt đầu (địa phương)"
+"Local start · YYYY-MM-DD HH:mm (24-hour)": "Bắt đầu (giờ địa phương) · YYYY-MM-DD HH:mm (24 giờ)"
+"Sync start, local YYYY-MM-DD HH:mm (24-hour)": "Bắt đầu đồng bộ, giờ địa phương YYYY-MM-DD HH:mm (24 giờ)"
+"Cleanup start, local YYYY-MM-DD HH:mm (24-hour)": "Bắt đầu dọn dẹp, giờ địa phương YYYY-MM-DD HH:mm (24 giờ)"
+"Pick sync start date and time": "Chọn ngày giờ bắt đầu đồng bộ"
+"Pick cleanup start date and time": "Chọn ngày giờ bắt đầu dọn dẹp"
+"Enter a valid local date and time as YYYY-MM-DD HH:mm (24-hour).": "Nhập ngày giờ địa phương hợp lệ theo dạng YYYY-MM-DD HH:mm (24 giờ)."
 "Repeats from the saved start time, even after an app restart.": "Lặp từ thời điểm bắt đầu đã lưu, kể cả sau khi khởi động lại ứng dụng."
 "Daily times (local clock)": "Giờ cố định mỗi ngày (giờ địa phương)"
+"Add a daily sync time": "Thêm giờ đồng bộ hằng ngày"
+"Add a daily cleanup time": "Thêm giờ dọn dẹp hằng ngày"
 "Add time": "Thêm giờ"
-"Saved upcoming runs: {}": "Các lượt chạy tiếp theo đã lưu: {}"
+"Saved upcoming runs (local): {}": "Các lượt chạy tiếp theo đã lưu (giờ địa phương): {}"
 "Choose a local start time that exists and is not ambiguous.": "Chọn giờ bắt đầu địa phương có thật và không trùng lặp."
 
 "Remove": "Xóa"
@@ -1063,6 +1076,5 @@
 "Saved cleanup scope changed. Review it again.": "Phạm vi dọn dẹp đã lưu đã thay đổi. Hãy kiểm tra lại."
 "Scheduled cleanup has no authorized scope.": "Dọn dẹp theo lịch chưa có phạm vi được cấp quyền."
 
-"Choose a start date and time for this interval.": "Chọn ngày giờ bắt đầu cho chu kỳ này."
 
 "Search sources: {} active out of {}; {} across all tracked albums, {} with album filters; {} skipped.": "Nguồn tìm kiếm: dùng {}/{} nguồn; {} trên mọi album đang theo dõi, {} có bộ lọc album; bỏ qua {}."
