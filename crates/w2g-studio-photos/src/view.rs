@@ -7,7 +7,7 @@ mod selection;
 use super::{GalleryFullscreenRequest, PhotosPane, STATUSES};
 use crate::masonry::Direction;
 pub(super) use gallery::gallery_metrics_for;
-use gallery::{PHOTO_BOTTOM_INSET, PHOTO_GUTTER_REM, gallery_width};
+use gallery::{BACK_TO_TOP_SIZE, PHOTO_BOTTOM_INSET, PHOTO_GUTTER_REM, gallery_width};
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Focusable as _, KeyDownEvent, Role, SharedString, Window, div, px};
 use gpui_component::ActiveTheme as _;
@@ -178,6 +178,9 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if w2g_studio_core::notices::Notices::has_focus(window) {
+            return;
+        }
         let key = event.keystroke.key.as_str();
         let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
         if key == "escape" {
@@ -324,6 +327,13 @@ impl Render for PhotosPane {
             self.restore_viewport();
         }
         self.update_thumbnail_viewport(pixel_width.clamp(1, 690), reflow, cx);
+        let selection = self.selection_bar(available / rem_size, window, cx);
+        let floating_actions = selection.is_some() || self.show_back_to_top();
+        let notice_bottom = if floating_actions {
+            px(PHOTO_BOTTOM_INSET + BACK_TO_TOP_SIZE.max(2.5 * rem_size) + 4.)
+        } else {
+            px(0.)
+        };
         div()
             .id("photos-pane")
             .track_focus(&self.focus)
@@ -351,12 +361,21 @@ impl Render for PhotosPane {
                     .min_h_0()
                     .w_full()
                     .child(self.gallery(columns, tile, window, cx))
-                    .when_some(
-                        self.selection_bar(available / rem_size, window, cx),
-                        |body, bar| {
-                            body.child(div().absolute().left(px(12.)).bottom(px(12.)).child(bar))
-                        },
-                    ),
+                    .when_some(selection, |body, bar| {
+                        body.child(
+                            div()
+                                .absolute()
+                                .left(px(12.))
+                                .bottom(px(PHOTO_BOTTOM_INSET))
+                                .child(bar),
+                        )
+                    })
+                    .when_some(self.notices.as_ref(), |body, notices| {
+                        body.child(
+                            w2g_studio_core::notices::Notices::layer(notices, cx)
+                                .bottom(notice_bottom),
+                        )
+                    }),
             )
     }
 }

@@ -65,7 +65,7 @@ fn click_album_action(cx: &mut VisualTestContext, selector: &'static str) -> Res
     Ok(())
 }
 
-fn check_album_receipt(
+pub(super) fn check_album_receipt(
     cx: &mut VisualTestContext,
     language: w2g_studio_core::preferences::Language,
     expected: &str,
@@ -441,7 +441,7 @@ fn first_saved_profile_reviews_binding_and_preview_without_starting_sync(cx: &mu
     click_album_action(cx, "preview-selected-album").expect("check only the selected saved source");
     assert!(pane.read_with(cx, |pane, _| pane.confirmation.is_none()));
     remote.assert_preview_reads(&[SOURCE]);
-    assert!(pane.read_with(cx, |pane, _| matches!(&pane.notice, Some(Ok(AlbumReceipt::Preview { name, report })) if name == FIRST && report.new_ids == 2 && report.unknown == 1 && report.tracked_here == 0 && report.tracked_elsewhere == 0)));
+    assert!(pane.read_with(cx, |pane, _| matches!(&pane.notice, Some(Ok(AlbumPreviewReceipt { name, report })) if name == FIRST && report.new_ids == 2 && report.unknown == 1 && report.tracked_here == 0 && report.tracked_elsewhere == 0)));
     check_album_receipt(
         cx,
         Language::En,
@@ -959,4 +959,215 @@ fn roster_first_enter_works_after_pointer_release_while_unmounted(cx: &mut TestA
         pane.selected.as_deref() == Some("B synthetic") && pane.confirmation.is_none()
     }));
     assert_eq!(observed.get_config_sync(), before);
+}
+
+#[cfg(debug_assertions)]
+fn dispatch_without_settling(cx: &mut VisualTestContext, selector: &'static str) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+
+    let position = cx.debug_bounds(selector).expect(selector).center();
+    cx.update(|window, app| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            app,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            app,
+        );
+        window.refresh();
+        window.draw(app).clear(app);
+    });
+}
+
+#[cfg(debug_assertions)]
+fn open_overlay_without_settling(cx: &mut VisualTestContext, key: &'static str) {
+    use gpui::PlatformInput;
+
+    let keystroke = gpui::Keystroke::parse(key).expect("overlay shortcut");
+    cx.update(|window, app| {
+        window.dispatch_event(
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke,
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            app,
+        );
+        window.refresh();
+        window.draw(app).clear(app);
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn album_admission_receipts_survive_overlays_but_not_reselection(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use w2g_platform::lock::ProcessLock;
+    use w2g_studio_core::notices::NoticeSource;
+
+    let (home, runtime) = preview_test_runtime(&[("First", "700001"), ("Peer", "700002")])
+        .expect("isolated profiles");
+    let db = runtime.db_path().to_path_buf();
+    let mut lock = ProcessLock::new(home.path().join(".weibo2gphotos.lock"));
+    lock.acquire().expect("hold actual run lock");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&calls);
+    let sync_runtime = runtime.clone();
+    let starter: StartScopedSync = Arc::new(move |req, sources| {
+        assert_eq!(req.album.as_deref(), Some("First"));
+        assert_eq!(sources, ["700001"]);
+        count.fetch_add(1, Ordering::Relaxed);
+        sync_runtime.start_album_sync(&req, sources).map(|_| ())
+    });
+    let (pane, studio, cx) =
+        open_first_profile_journey(cx, runtime.clone(), starter).expect("open Albums");
+    let saved = w2g_db::db_version_token(&db);
+    let displayed = |cx: &VisualTestContext| {
+        studio.read_with(cx, |studio, app| {
+            studio
+                .notices
+                .read(app)
+                .test_displayed_text(NoticeSource::Albums)
+        })
+    };
+    let launcher = if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    };
+    for (i, key) in ["ctrl-j", launcher].into_iter().enumerate() {
+        dispatch_without_settling(cx, "sync-selected-album");
+        assert!(pane.read_with(cx, |pane, _| pane.sync_starting));
+        open_overlay_without_settling(cx, key);
+        assert!(studio.read_with(cx, |studio, _| if i == 0 {
+            studio.activity_open
+        } else {
+            studio.launcher_open()
+        }));
+        assert_eq!(calls.load(Ordering::Relaxed), i);
+        cx.run_until_parked();
+        assert_eq!(calls.load(Ordering::Relaxed), i + 1);
+        assert!(!pane.read_with(cx, |pane, _| pane.sync_starting));
+        assert!(
+            displayed(cx).is_none(),
+            "overlay must redact the pending receipt"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(
+            displayed(cx).is_some_and(|text| text.contains("Another weibo2gphotos run")),
+            "admission failed without a job; returning to the same album must show the reason"
+        );
+    }
+
+    for leave_workspace in [false, true] {
+        dispatch_without_settling(cx, "sync-selected-album");
+        assert!(pane.read_with(cx, |pane, _| pane.sync_starting));
+        if leave_workspace {
+            studio.update_in(cx, |studio, window, cx| {
+                studio.navigate(StudioRoute::Workspace(Workspace::Dashboard), window, cx);
+                studio.navigate(StudioRoute::Workspace(Workspace::Albums), window, cx);
+            });
+        } else {
+            pane.update_in(cx, |pane, window, cx| {
+                pane.show_album("Peer".to_owned(), window, cx);
+                pane.show_album("First".to_owned(), window, cx);
+            });
+        }
+        cx.run_until_parked();
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.selected.clone())
+                .as_deref(),
+            Some("First")
+        );
+        assert!(
+            displayed(cx).is_none(),
+            "actual departure invalidates an old scoped receipt"
+        );
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 4);
+    assert!(runtime.app_state_sync().active_jobs.is_empty());
+    assert!(runtime.app_state_sync().last_outcome.is_none());
+    assert_eq!(w2g_db::db_version_token(&db), saved);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn cover_admission_receipts_respect_workspace_and_exact_album_scope(cx: &mut TestAppContext) {
+    use w2g_platform::lock::ProcessLock;
+    use w2g_studio_core::notices::NoticeSource;
+
+    let (home, runtime) = preview_test_runtime(&[("First", "700001"), ("Peer", "700002")])
+        .expect("isolated profiles");
+    let db = runtime.db_path().to_path_buf();
+    let mut lock = ProcessLock::new(home.path().join(".weibo2gphotos.lock"));
+    lock.acquire().expect("hold actual run lock");
+    let (pane, studio, cx) = open_first_profile_journey(
+        cx,
+        runtime.clone(),
+        Arc::new(|_, _| panic!("Cover must never dispatch Sync Album")),
+    )
+    .expect("open Cover");
+    let saved = w2g_db::db_version_token(&db);
+
+    // Start with a real UI review; dispatch Confirm but pause before its admission task runs.
+    for (all_albums, overlay, reselect, expect_receipt) in [
+        (false, true, false, true),
+        (false, false, true, false),
+        (true, false, false, true),
+    ] {
+        pane.update_in(cx, |pane, window, cx| {
+            pane.show_album("First".to_owned(), window, cx);
+            pane.change_cover_scope_for_test(all_albums, cx);
+        });
+        cx.run_until_parked();
+        click_album_action(cx, "apply-covers").expect("open exact cover review");
+        dispatch_without_settling(cx, "album-confirm");
+        assert!(cx.debug_bounds("cover-job-pending").is_some());
+        if overlay {
+            open_overlay_without_settling(cx, "ctrl-j");
+            assert!(studio.read_with(cx, |studio, _| studio.activity_open));
+        } else {
+            pane.update_in(cx, |pane, window, cx| {
+                pane.show_album("Peer".to_owned(), window, cx);
+                if reselect {
+                    pane.show_album("First".to_owned(), window, cx);
+                }
+            });
+        }
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("cover-job-pending").is_none());
+        let displayed = |cx: &VisualTestContext| {
+            studio.read_with(cx, |studio, app| {
+                studio
+                    .notices
+                    .read(app)
+                    .test_displayed_text(NoticeSource::Cover)
+            })
+        };
+        if overlay {
+            assert!(displayed(cx).is_none(), "redacted while Activity is open");
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            displayed(cx).is_some_and(|text| text.contains("Another weibo2gphotos run")),
+            expect_receipt,
+            "All is independent of selection, exact album scope is not"
+        );
+    }
+    assert!(runtime.app_state_sync().active_jobs.is_empty());
+    assert!(runtime.app_state_sync().last_outcome.is_none());
+    assert_eq!(w2g_db::db_version_token(&db), saved);
 }

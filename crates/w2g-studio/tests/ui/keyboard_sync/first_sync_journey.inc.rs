@@ -159,7 +159,7 @@ fn preview_profile(
     wait_until(cx, "read-only preview", |cx| {
         Ok(pane.read_with(cx, |pane, _| {
             matches!(
-                &pane.notice, Some(Ok(AlbumReceipt::Preview { name, report }))
+                &pane.notice, Some(Ok(AlbumPreviewReceipt { name, report }))
                     if name == FIRST && report.new_ids == 1 && report.tracked_here == 0
                         && report.tracked_elsewhere == 0 && report.unknown == 0
             )
@@ -194,9 +194,10 @@ fn reject_locked_sync(
     held.acquire()?;
     activate(cx, "Sync Album")?;
     wait_until(cx, "rejected locked sync", |cx| {
-        Ok(pane.read_with(cx, |pane, _| {
-            !pane.sync_starting && matches!(pane.notice, Some(Err(_)))
-        }))
+        Ok(!pane.read_with(cx, |pane, _| pane.sync_starting)
+            && cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .is_some_and(|tree| tree.contains("Another weibo2gphotos run is already active")))
     })?;
     require_equal(
         &observed.app_state_sync().active_jobs,

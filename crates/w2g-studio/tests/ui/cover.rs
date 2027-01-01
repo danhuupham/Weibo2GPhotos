@@ -453,12 +453,23 @@ fn compact_cover_sheet_fits_whole_rows_and_zoomed_roster_filters(cx: &mut TestAp
     click_cover_control(cx, "cover-candidate-18");
     assert_eq!(cx.debug_bounds("cover-candidate-18"), Some(last));
     let receipt = cx
-        .debug_bounds("cover-feedback-body")
-        .expect("local pick result");
+        .debug_bounds("studio-notice-cover")
+        .expect("floating local pick result");
+    let viewport = cx
+        .debug_bounds("studio-notice-viewport")
+        .expect("floating receipt viewport");
+    assert_eq!(receipt.intersect(&viewport), receipt);
+    assert!(cover_page_button(cx, "next").bounds().bottom() <= viewport.top());
+    crate::albums::check_album_receipt(
+        cx,
+        Language::Vi,
+        "Đã lưu lựa chọn ảnh bìa cho Full cover sheet.",
+    );
     let actions = cx
         .debug_bounds("album-cover-actions")
         .expect("pinned actions");
-    assert_eq!(receipt.intersect(&actions), receipt);
+    assert!(!receipt.intersects(&actions));
+    assert!(cx.debug_bounds("cover-feedback-body").is_none());
     assert!(albums.read_with(cx, |pane, _| pane.stage == Stage::Covers));
     assert!(cx.debug_bounds("cover-picked-badge").is_some());
     click_cover_page(cx, "next");
@@ -475,6 +486,13 @@ fn compact_cover_sheet_fits_whole_rows_and_zoomed_roster_filters(cx: &mut TestAp
     );
     click_cover_control(cx, "cover-jump-saved");
     assert_eq!(cx.debug_bounds("cover-candidate-18"), Some(last));
+    // Only success auto-hides. The saved pick itself survives the receipt.
+    cx.simulate_mouse_move(point(px(0.), px(0.)), None, Modifiers::none());
+    crate::advance_motion(cx, 450);
+    crate::advance_motion(cx, 5_100);
+    crate::advance_motion(cx, 250);
+    assert!(cx.debug_bounds("studio-notice-cover").is_none());
+    assert!(cx.debug_bounds("cover-picked-badge").is_some());
 }
 
 fn open_full_cover_sheet(

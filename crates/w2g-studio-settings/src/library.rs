@@ -7,12 +7,13 @@ mod tests;
 mod trash;
 mod view;
 
-use crate::{Section, SettingsPane};
+use crate::{Section, SettingsPane, clear_notice, show_notice};
 use gpui::{App, Context, SharedString, Subscription, Window, prelude::*};
 use gpui_component::input::{AnyInputState, InputEvent, InputState, TextareaState};
 use w2g_core::config_profiles::{ConfigDocument, KeywordScope, split_comma_tokens};
 use w2g_desktop::config_service::ConfigGroup;
 use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::notices::NoticeSource;
 
 struct Text {
     label: &'static str,
@@ -224,7 +225,6 @@ pub(super) struct Draft {
     overrides: Vec<Override>,
     pub(super) dirty: bool,
     error: Option<String>,
-    just_saved: bool,
 }
 
 impl Draft {
@@ -281,7 +281,6 @@ impl Draft {
             overrides,
             dirty: false,
             error: None,
-            just_saved: false,
         }
     }
 
@@ -405,7 +404,9 @@ impl SettingsPane {
             edit(draft);
             draft.dirty = draft.changed(cx);
             draft.error = None;
-            draft.just_saved = false;
+            if draft.dirty {
+                clear_notice(NoticeSource::Library, cx);
+            }
             cx.notify();
         }
     }
@@ -459,6 +460,7 @@ impl SettingsPane {
         else {
             return;
         };
+        clear_notice(NoticeSource::Library, cx);
         let next = match draft.request(cx) {
             Ok(doc) => doc,
             Err(message) => {
@@ -485,7 +487,13 @@ impl SettingsPane {
                     match result {
                         Ok(next) => {
                             *draft = Draft::new(group, &next, window, cx);
-                            draft.just_saved = true;
+                            let label = match group {
+                                ConfigGroup::Photos => "Photo defaults saved.",
+                                ConfigGroup::Duplicates => "Duplicate rules saved.",
+                                ConfigGroup::Search => "Cleanup rules saved.",
+                                ConfigGroup::Performance => "Performance settings saved.",
+                            };
+                            show_notice(NoticeSource::Library, label, cx);
                         }
                         Err(err) => {
                             draft.error = Some(err.message);

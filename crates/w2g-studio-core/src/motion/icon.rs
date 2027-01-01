@@ -152,6 +152,9 @@ impl HoverIcon {
 
 /// Finish a Kit button with a moving icon, retaining Kit's sizing and disabled/loading guards.
 pub trait HoverIconExt {
+    /// Describe a changed button state without replacing its command name or showing a tooltip.
+    fn accessible_description(self, description: impl Into<SharedString>) -> Self;
+
     /// Set the hint and accessible description for a button that already has a name.
     fn icon_tooltip(self, label: impl Into<SharedString>) -> Self;
 
@@ -171,6 +174,10 @@ impl InteractiveElement for ButtonHint {
 impl StatefulInteractiveElement for ButtonHint {}
 
 impl HoverIconExt for Button {
+    fn accessible_description(self, description: impl Into<SharedString>) -> Self {
+        ButtonHint(self).aria_description(description).0
+    }
+
     fn icon_tooltip(self, label: impl Into<SharedString>) -> Self {
         // Kit 1.2's managed tooltip takes the only hover listener. Use GPUI's separate slot.
         let label = label.into();

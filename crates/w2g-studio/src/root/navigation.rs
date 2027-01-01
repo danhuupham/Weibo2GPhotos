@@ -255,7 +255,12 @@ impl StudioRoot {
             }
             Workspace::Albums => {
                 let pane = self.albums.get_or_insert_with(|| {
-                    let pane = cx.new(|cx| AlbumsPane::new(self.runtime.clone(), window, cx));
+                    let pane = cx.new(|cx| {
+                        AlbumsPane::new(self.runtime.clone(), window, cx)
+                            .with_notices(self.notices.clone())
+                    });
+                    self.subscriptions
+                        .push(Self::subscribe_notice(&pane, window, cx));
                     self.subscriptions.push(Self::subscribe(&pane, window, cx));
                     pane
                 });
@@ -269,7 +274,10 @@ impl StudioRoot {
             }
             Workspace::Photos => {
                 let pane = self.photos.get_or_insert_with(|| {
-                    let pane = cx.new(|cx| PhotosPane::new(self.runtime.clone(), window, cx));
+                    let pane = cx.new(|cx| {
+                        PhotosPane::new(self.runtime.clone(), window, cx)
+                            .with_notices(self.notices.clone())
+                    });
                     self.subscriptions
                         .push(Self::subscribe_notice(&pane, window, cx));
                     self.subscriptions.push(cx.subscribe_in(
@@ -297,6 +305,8 @@ impl StudioRoot {
             Workspace::Issues => {
                 let pane = self.issues.get_or_insert_with(|| {
                     let pane = cx.new(|cx| IssuesPane::new(self.runtime.clone(), window, cx));
+                    self.subscriptions
+                        .push(Self::subscribe_notice(&pane, window, cx));
                     self.subscriptions.push(Self::subscribe(&pane, window, cx));
                     pane
                 });

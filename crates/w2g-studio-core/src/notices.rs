@@ -1,14 +1,14 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Context, Display, Empty, FocusHandle, Modifiers, Role, ScrollHandle, Window, div, point,
-    prelude::*, px, rems,
+    App, Context, Display, Empty, Entity, FocusHandle, Modifiers, Pixels, Role, ScrollHandle,
+    Window, div, point, prelude::*, px, rems,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Root, WindowExt,
+    ActiveTheme, ElementExt as _, Icon, IconName, Root,
     button::Button,
     h_flex,
-    notification::{Notification, NotificationDelivery},
+    notification::{Notification, NotificationDelivery, NotificationList},
     scroll::ScrollableElement,
     v_flex,
 };
@@ -17,7 +17,7 @@ use crate::{
     input::modal_open,
     locale::{message, tr},
     motion::HoverIconExt as _,
-    route::{ToggleLauncher, Workspace},
+    route::Workspace,
     theme::language,
 };
 
@@ -31,6 +31,10 @@ pub enum NoticeSource {
     Diagnostics,
     Sync,
     Photos,
+    Albums,
+    Cover,
+    Issues,
+    Library,
 }
 
 impl NoticeSource {
@@ -41,7 +45,10 @@ impl NoticeSource {
             | Self::Credentials
             | Self::Watch
             | Self::Appearance
-            | Self::Diagnostics => Some(Workspace::Settings),
+            | Self::Diagnostics
+            | Self::Library => Some(Workspace::Settings),
+            Self::Albums | Self::Cover => Some(Workspace::Albums),
+            Self::Issues => Some(Workspace::Issues),
             Self::Sync => None,
             Self::Photos => Some(Workspace::Photos),
         }
@@ -57,6 +64,10 @@ impl NoticeSource {
             Self::Diagnostics => "diagnostics",
             Self::Sync => "sync",
             Self::Photos => "photos",
+            Self::Albums => "albums",
+            Self::Cover => "cover",
+            Self::Issues => "issues",
+            Self::Library => "library",
         }
     }
 }
@@ -101,6 +112,7 @@ pub enum NoticeText {
     CredentialSaved(&'static str),
     CredentialCleared(&'static str),
     SyncAccepted(SyncAck),
+    CoverPicked(String),
     PhotoCheckpointFailure {
         recorded: usize,
         unrecorded: usize,
@@ -139,6 +151,7 @@ impl NoticeText {
                 message("Cleared {} credential from this computer.", &[service])
             }
             Self::SyncAccepted(ack) => ack.label().to_owned(),
+            Self::CoverPicked(title) => message("Saved cover selection for {}.", &[title]),
             Self::PhotoCheckpointFailure {
                 recorded,
                 unrecorded,
@@ -208,6 +221,7 @@ struct Notice {
 }
 
 struct Projection {
+    notification: Entity<Notification>,
     // One flag per projection, not per source: a previous Kit notification may
     // still be painting its exit transition when a new one replaces it.
     visible: Rc<Cell<bool>>,
@@ -231,13 +245,14 @@ enum NoticeControl {
     Dismiss,
 }
 
-#[derive(Default)]
 pub struct Notices {
+    list: Entity<NotificationList>,
+    viewport_height: Rc<Cell<Option<Pixels>>>,
     active: Vec<Notice>,
     workspace: Workspace,
     suspended: bool,
     overlay_subscription: Option<gpui::Subscription>,
-    workspace_focus: Option<FocusHandle>,
+    workspace_focus: FocusHandle,
 }
 
 impl std::fmt::Debug for Notices {
@@ -252,11 +267,74 @@ impl std::fmt::Debug for Notices {
 
 impl Notices {
     #[must_use]
-    pub fn new(workspace_focus: FocusHandle) -> Self {
+    pub fn new(
+        workspace_focus: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         Self {
-            workspace_focus: Some(workspace_focus),
-            ..Self::default()
+            workspace_focus,
+            active: Vec::new(),
+            viewport_height: Rc::default(),
+            workspace: Workspace::default(),
+            suspended: false,
+            overlay_subscription: None,
+            list: cx.new(|cx| NotificationList::new(window, cx)),
         }
+    }
+
+    /// Clip the Kit stack to the actual workspace below the (possibly wrapped)
+    /// toolbar. The 96px Kit slide then neither paints nor catches clicks above
+    /// that edge. This layer does not participate in the pane's layout.
+    #[must_use]
+    pub fn layer(notices: &Entity<Self>, cx: &App) -> impl IntoElement + Styled + use<> {
+        let settings = &cx.theme().notification;
+        let state = notices.read(cx);
+        let height = Rc::clone(&state.viewport_height);
+        let showing = state.active.iter().any(|notice| notice.mounted.is_some());
+        div()
+            .id("studio-notice-viewport")
+            .key_context("StudioNotice")
+            .absolute()
+            .right_0()
+            .top_0()
+            .bottom_0()
+            .w_full()
+            // Keep the full card readable if a split pane is narrower than
+            // the Kit stack, e.g. a large font beside the album roster.
+            .min_w(settings.width + settings.margins.right)
+            .overflow_hidden()
+            .debug_selector(|| "studio-notice-viewport".into())
+            .on_prepaint(move |bounds, window, cx| {
+                if height.replace(Some(bounds.size.height)) != Some(bounds.size.height) && showing {
+                    window.defer(cx, |window, _| window.refresh());
+                }
+            })
+            .child(state.list.clone())
+    }
+
+    /// Includes the native Kit stack's outer tab stop as well as its controls.
+    #[must_use]
+    pub fn has_focus(window: &Window) -> bool {
+        window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains("StudioNotice"))
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[must_use]
+    pub fn test_displayed_text(&self, source: NoticeSource) -> Option<String> {
+        self.active
+            .iter()
+            .find(|n| n.source == source && n.mounted.as_ref().is_some_and(|p| p.visible.get()))
+            .map(|n| n.message.text())
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[must_use]
+    pub fn test_kit_notifications(&self, cx: &App) -> Vec<Entity<Notification>> {
+        self.list.read(cx).notifications()
     }
 
     pub fn project(
@@ -273,6 +351,7 @@ impl Notices {
                     .iter()
                     .find(|notice| {
                         notice.source.workspace() == Some(Workspace::Settings)
+                            && matches!(notice.level, NoticeLevel::Success)
                             && notice.mounted.is_some()
                     })
                     .map(|notice| notice.source)
@@ -281,9 +360,8 @@ impl Notices {
         self.workspace = workspace;
         self.suspended = suspended;
         self.reconcile(window, cx);
-        // Departing Settings consumes the displayed receipt, not undelivered
-        // queued or redacted completions. Capture it before reconcile unmounts
-        // the projection, so those completions still show on return.
+        // Consume only the displayed success on departure. Warnings, errors
+        // and undisplayed receipts must still be available on return.
         if let Some(source) = departed_receipt {
             self.active.retain(|notice| notice.source != source);
         }
@@ -380,11 +458,7 @@ impl Notices {
     fn focus_workspace(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         // A Kit toast may disappear after its last receipt. Focus a
         // surviving workspace node, not a retiring stack or toast.
-        if let Some(focus) = &self.workspace_focus {
-            focus.focus(window, cx);
-        } else {
-            window.focus_prev(cx);
-        }
+        self.workspace_focus.focus(window, cx);
     }
 
     fn remove(&mut self, source: NoticeSource, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -471,7 +545,8 @@ impl Notices {
             } else {
                 notice.mount(
                     owner.clone(),
-                    self.workspace_focus.clone(),
+                    &self.list,
+                    &self.viewport_height,
                     waiting,
                     window,
                     cx,
@@ -494,12 +569,14 @@ impl Notice {
     fn mount(
         &mut self,
         owner: gpui::WeakEntity<Notices>,
-        workspace_focus: Option<FocusHandle>,
+        list: &Entity<NotificationList>,
+        viewport_height: &Rc<Cell<Option<Pixels>>>,
         waiting: usize,
         window: &mut Window,
         cx: &mut Context<'_, Notices>,
     ) {
         let source = self.source;
+        let viewport_height = Rc::clone(viewport_height);
         let key = source.id();
         let visible = Rc::new(Cell::new(true));
         let content_visible = Rc::clone(&visible);
@@ -526,10 +603,7 @@ impl Notice {
         let notification = Notification::new()
             .id1::<NoticeTag>(key)
             .delivery(NotificationDelivery::InApp)
-            .autohide(
-                source.workspace() == Some(Workspace::Settings)
-                    && matches!(level, NoticeLevel::Success),
-            )
+            .autohide(matches!(level, NoticeLevel::Success))
             .closable(false)
             .on_close(dismiss.clone())
             .p_0()
@@ -558,30 +632,15 @@ impl Notice {
                 let dismiss = dismiss.clone();
                 let rem = cx.theme().font_size;
                 let margins = &cx.theme().notification.margins;
-                // Reserve the actual top runway, footer/Photos controls and
-                // card padding even for very long provider messages.
-                let body_height = (window.fully_visible_bounds().size.height
-                    - margins.top
-                    - margins.bottom
-                    - rem * 2.)
-                    .max(px(0.))
-                    .min(rem * 8.);
+                // The enclosing pane excludes its real toolbars and floating controls.
+                // Scroll long messages within that measured space, not the full window.
+                let height = viewport_height.get().unwrap_or_default();
+                // TopRight uses only the top margin. The viewport already ends
+                // above bottom controls; leave room for card padding and borders.
+                let body_height = (height - margins.top - rem * 2.).max(px(0.)).min(rem * 8.);
                 h_flex()
                     .id(gpui::SharedString::from(format!("studio-notice-{key}")))
                     .debug_selector(move || format!("studio-notice-{key}"))
-                    .when_some(workspace_focus.clone(), |row, workspace| {
-                        let shortcut_visible = Rc::clone(&content_visible);
-                        // Kit mounts receipts outside Studio's key context.
-                        // Route the typed launcher action to the shell without
-                        // changing focus, so it can restore this receipt on Esc.
-                        row.key_context("StudioNotice").on_action(
-                            move |_: &ToggleLauncher, window, cx| {
-                                if shortcut_visible.get() && !modal_open(window, cx) {
-                                    workspace.dispatch_action(&ToggleLauncher, window, cx);
-                                }
-                            },
-                        )
-                    })
                     .w_full()
                     .min_w_0()
                     .px_3()
@@ -677,7 +736,15 @@ impl Notice {
                     )
                     .into_any_element()
             });
+        let notification = list.update(cx, |list, cx| {
+            // Kit appends a push last, even when replacing the same ID.
+            list.push(notification, window, cx);
+            list.notifications()
+                .pop()
+                .expect("just pushed an in-app receipt")
+        });
         self.mounted = Some(Projection {
+            notification,
             visible,
             waiting,
             dismiss_focus,
@@ -685,13 +752,18 @@ impl Notice {
             #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
             message_scroll: test_scroll,
         });
-        window.push_notification(notification, cx);
     }
 
     fn unmount(&mut self, window: &mut Window, cx: &mut Context<'_, Notices>) {
         if let Some(projection) = self.mounted.take() {
             projection.visible.set(false);
-            window.remove_notification1::<NoticeTag>(self.source.id(), cx);
+            // Auto-hide invokes our on_close while Kit still holds this card.
+            // Redact immediately, then ask the exact retired entity to exit.
+            window.defer(cx, move |window, cx| {
+                projection
+                    .notification
+                    .update(cx, |card, cx| card.dismiss(window, cx));
+            });
         }
     }
 }
@@ -705,18 +777,43 @@ mod ui_tests {
         theme,
     };
     use gpui::{Entity, Render, TestAppContext, VisualTestContext};
+    use gpui_component::WindowExt as _;
 
     struct Harness {
         notices: Entity<Notices>,
         focus: FocusHandle,
+        toolbar_clicks: usize,
     }
 
     impl Render for Harness {
-        fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
             div()
                 .id("notice-harness")
                 .size_full()
                 .track_focus(&self.focus)
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("harness-toolbar")
+                        .debug_selector(|| "harness-toolbar".into())
+                        .h_12()
+                        .flex_none()
+                        .on_click(cx.listener(|harness, _, _, _| harness.toolbar_clicks += 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .child(Notices::layer(&self.notices, cx)),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "harness-footer".into())
+                        .h(px(44.))
+                        .flex_none(),
+                )
         }
     }
 
@@ -724,8 +821,12 @@ mod ui_tests {
         cx.update(gpui_component::init);
         let (root, cx) = cx.add_window_view(|window, cx| {
             let focus = cx.focus_handle();
-            let notices = cx.new(|_| Notices::new(focus.clone()));
-            let view = cx.new(|_| Harness { notices, focus });
+            let notices = cx.new(|cx| Notices::new(focus.clone(), window, cx));
+            let view = cx.new(|_| Harness {
+                notices,
+                focus,
+                toolbar_clicks: 0,
+            });
             Root::new(view, window, cx)
         });
         let notices = root.read_with(cx, |root, app| {
@@ -738,6 +839,34 @@ mod ui_tests {
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
         Some((notices, cx))
+    }
+
+    fn click_below_toast_path_on_toolbar(cx: &mut VisualTestContext) {
+        let toolbar = cx.debug_bounds("harness-toolbar").unwrap();
+        let read_clicks = |cx: &mut VisualTestContext| {
+            cx.update(|window, app| {
+                let root = window.root::<Root>().flatten().unwrap();
+                root.read(app)
+                    .view()
+                    .clone()
+                    .downcast::<Harness>()
+                    .ok()
+                    .unwrap()
+                    .read(app)
+                    .toolbar_clicks
+            })
+        };
+        let before = read_clicks(cx);
+        // The unclipped exit/entry box would cross this point.
+        cx.simulate_click(
+            point(toolbar.right() - px(50.), toolbar.bottom() - px(2.)),
+            Modifiers::none(),
+        );
+        assert_eq!(
+            read_clicks(cx),
+            before + 1,
+            "toolbar must receive the click"
+        );
     }
 
     fn update_notices<R>(
@@ -803,20 +932,22 @@ mod ui_tests {
                 let tree = advance_receipts(cx, elapsed);
                 let card = cx.debug_bounds("studio-notice-sync").unwrap();
                 let button = cx.debug_bounds("dismiss-studio-notice-sync").unwrap();
-                let (viewport, rem, bottom) = cx.update(|window, app| {
-                    (
-                        window.fully_visible_bounds(),
-                        window.rem_size(),
-                        app.theme().notification.margins.bottom,
-                    )
-                });
+                let (viewport, rem) =
+                    cx.update(|window, _| (window.fully_visible_bounds(), window.rem_size()));
+                let footer = cx.debug_bounds("harness-footer").unwrap();
                 assert!((viewport.right() - card.right() - rem).abs() <= px(3.));
+                click_below_toast_path_on_toolbar(cx);
+                let clip = cx.debug_bounds("studio-notice-viewport").unwrap();
+                assert_eq!(clip.top(), viewport.top() + rem * 3.);
+                if elapsed == 220 {
+                    let gap = card.top() - clip.top();
+                    assert!(
+                        (gap - rem * 0.875).abs() <= px(2.),
+                        "settled gap {gap:?}: {card:?}"
+                    );
+                }
                 assert!(
-                    card.top() >= viewport.top() + rem * 6. - px(2.),
-                    "{width}x{height} {reduced}: notification crossed the toolbar runway: {card:?}"
-                );
-                assert!(
-                    card.bottom() <= viewport.bottom() - bottom + px(2.),
+                    card.bottom() <= footer.top() && !card.intersects(&footer),
                     "{width}x{height}: notification overlaps bottom controls: {card:?}"
                 );
                 assert!(card.size.width >= rem * 23.);
@@ -901,12 +1032,9 @@ mod ui_tests {
             .debug_bounds("studio-notice-schedule")
             .expect("the reduced-motion exit is still mounted");
         eprintln!("Reduced-motion auto-hide exit: {exiting:?}");
-        assert!(
-            exiting.top()
-                >= cx.update(|window, _| window.fully_visible_bounds().top()
-                    + window.rem_size() * 6.
-                    - px(2.))
-        );
+        click_below_toast_path_on_toolbar(cx);
+        let clip = cx.debug_bounds("studio-notice-viewport").unwrap();
+        assert!(exiting.bottom() <= clip.bottom());
         let tree = advance_receipts(cx, 250);
         assert!(!tree.contains("Synthetic first confirmation"));
         assert!(tree.contains("Synthetic second confirmation"));
@@ -964,6 +1092,42 @@ mod ui_tests {
             notices.project(Workspace::Settings, false, window, cx);
         });
         assert!(!draw_receipts(cx).contains("Queued synthetic result"));
+    }
+
+    #[gpui::test]
+    fn settings_problems_survive_navigation_until_dismissed(cx: &mut TestAppContext) {
+        let (notices, cx) = mount(cx).expect("mount real Kit receipts");
+        for (level, text) in [
+            (NoticeLevel::Warning, "Synthetic settings warning"),
+            (NoticeLevel::Error, "Synthetic settings error"),
+        ] {
+            update_notices(&notices, cx, |notices, window, cx| {
+                notices.project(Workspace::Settings, false, window, cx);
+                notices.update(
+                    &NoticeEvent::Show(NoticeSource::Diagnostics, level, text.into()),
+                    window,
+                    cx,
+                );
+            });
+            assert!(advance_receipts(cx, 450).contains(text));
+            update_notices(&notices, cx, |notices, window, cx| {
+                notices.project(Workspace::Dashboard, false, window, cx);
+            });
+            assert!(!advance_receipts(cx, 450).contains(text));
+            update_notices(&notices, cx, |notices, window, cx| {
+                notices.project(Workspace::Settings, false, window, cx);
+            });
+            assert!(
+                advance_receipts(cx, 450).contains(text),
+                "{text} must remount"
+            );
+            let dismiss = cx
+                .debug_bounds("dismiss-studio-notice-diagnostics")
+                .unwrap();
+            cx.simulate_click(dismiss.center(), Modifiers::none());
+            assert!(!advance_receipts(cx, 450).contains(text));
+            notices.read_with(cx, |notices, _| assert!(notices.active.is_empty()));
+        }
     }
 
     #[gpui::test]

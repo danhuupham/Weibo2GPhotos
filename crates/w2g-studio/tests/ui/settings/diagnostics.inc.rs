@@ -29,6 +29,20 @@ fn check_storage_diagnostics(cx: &mut TestAppContext) -> Option<()> {
     assert!(cx.debug_bounds("settings-config-path-pending").is_none());
     assert!(cx.debug_bounds("settings-save-schedule").is_none());
     assert!(cx.debug_bounds("settings-save-general").is_none());
+    // Copying a path is a separate action from copying the redacted report.
+    for (button, expected) in [
+        ("copy-settings-db-path-pending", DIAGNOSTICS_DB),
+        ("copy-settings-config-path-pending", DIAGNOSTICS_CONFIG),
+    ] {
+        click(cx, button)?;
+        assert_eq!(
+            cx.update(|_, app| app.read_from_clipboard()?.text())
+                .as_deref(),
+            Some(expected),
+        );
+        assert_notice(cx, "studio-notice-diagnostics", "Path copied.", true)?;
+        click(cx, "dismiss-studio-notice-diagnostics")?;
+    }
     click(cx, "settings-copy-diagnostics")?;
     let report = cx.update(|_, app| app.read_from_clipboard()?.text())?;
     assert!(

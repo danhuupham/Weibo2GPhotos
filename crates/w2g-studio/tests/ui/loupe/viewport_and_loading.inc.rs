@@ -754,6 +754,23 @@ fn loupe_readable_inspector_fits_compact_and_wide_and_discloses_technical_detail
                 .as_deref(),
             Some("current-page")
         );
+        let (command, receipt) = if language == Language::Vi {
+            ("Sao chép PID · current-page", "Đã sao chép PID")
+        } else {
+            ("Copy PID: current-page", "Copied PID")
+        };
+        assert!(
+            cx.update(|window, app| {
+                window.draw(app).clear(app);
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["label"] == command && node["aria"]["description"] == receipt
+                })
+            }),
+            "same modal command, exact field, localized copy confirmation"
+        );
+        assert_eq!(focused(cx).as_ref(), Some(&copy));
         assert_eq!(loupe_layout(cx), Some([close, well, rail]));
         cx.update(|window, app| technical.focus(window, app));
         activate_focused_control(cx).unwrap();

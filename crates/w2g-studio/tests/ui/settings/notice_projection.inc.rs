@@ -291,6 +291,8 @@ fn check_overflow(cx: &mut TestAppContext) -> Option<()> {
         w2g_studio_core::locale::message("{} more notifications", &[&4])
     });
     assert!(tree(cx)?.contains(&pending_label));
+    // Reset also restores normal motion for every queued receipt.
+    assert!(!cx.update(|_, app| app.reduce_motion()));
     dismiss(cx, SYNC)?;
     assert_notice(cx, SCHEDULE.0, "Schedule completion fixture", true)?;
     let oldest = notices.read_with(cx, |notices, _| {
@@ -454,11 +456,19 @@ fn assert_notice(
 }
 
 fn dismiss(cx: &mut VisualTestContext, (id, button): (&'static str, &'static str)) -> Option<()> {
+    // Every promoted receipt starts its own 400ms Kit entry. When motion
+    // is enabled, click the settled on-screen control, not its raw slide box.
+    if !cx.update(|_, app| app.reduce_motion()) {
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(450));
+        cx.update(Window::simulate_next_frame);
+        redraw(cx);
+    }
     let control = cx.debug_bounds(button)?;
-    let host = cx.update(|window, _| window.fully_visible_bounds());
+    let host = cx.debug_bounds("studio-notice-viewport")?;
     assert!(
         host.contains(&control.center()),
-        "{button} must be reachable: control={control:?}, viewport={host:?}"
+        "{button} must be reachable inside the visible notice pane: control={control:?}, viewport={host:?}"
     );
     click(cx, button)?;
     assert!(cx.debug_bounds(id).is_none(), "{id} remains after Dismiss");

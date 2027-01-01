@@ -686,7 +686,13 @@ impl Render for StudioRoot {
                         .when(self.style_failed, |workspace| workspace.child(
                             div().px_5().text_color(cx.theme().warning).child(tr("Appearance could not be saved. Changes apply only to this session."))
                         ))
-                        .children(self.render_workspace(window, cx))
+                        .child(
+                            div().relative().flex_1().min_h_0().flex().flex_col()
+                                .children(self.render_workspace(window, cx))
+                                .when(!matches!(page, Workspace::Photos | Workspace::Albums), |body| {
+                                    body.child(w2g_studio_core::notices::Notices::layer(&self.notices, cx))
+                                })
+                        )
                         .when_some(status, |workspace, status| workspace.child(
                             div()
                                 .relative()

@@ -555,6 +555,7 @@ impl PhotosPane {
                             {
                                 this.loupe.action_revision =
                                     this.loupe.action_revision.wrapping_add(1);
+                                this.loupe.cover_result = None;
                             }
                             if this.loupe.detail.as_ref().is_some_and(|previous| {
                                 crate::previews::preview_key(&previous.item)
@@ -583,6 +584,7 @@ impl PhotosPane {
                             // but disable the cover action until details are current.
                             this.loupe.action_revision = this.loupe.action_revision.wrapping_add(1);
                             this.loupe.cover_slot = None;
+                            this.loupe.cover_result = None;
                             this.loupe.error = Some(error);
                         }
                     }
@@ -727,7 +729,7 @@ impl PhotosPane {
         self.cover_in_flight = true;
         self.loupe.cover_busy = true;
         self.loupe.cover_result = None;
-        let version = self.loupe.version;
+        let revision = self.loupe.action_revision;
         let (uid, pid) = photo_key(&detail.item);
         let runtime = self.runtime.clone();
         #[cfg(test)]
@@ -780,7 +782,7 @@ impl PhotosPane {
             let _ = this.update(cx, |this, cx| {
                 this.cover_in_flight = false;
                 this.loupe.cover_busy = false;
-                if this.loupe.version == version {
+                if this.loupe.action_revision == revision {
                     this.loupe.cover_result = Some(result);
                 }
                 cx.notify();

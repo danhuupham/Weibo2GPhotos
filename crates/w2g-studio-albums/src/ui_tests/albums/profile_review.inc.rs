@@ -207,7 +207,7 @@ async fn check_sync_album_action(
         w2g_core::lock_mutex(&received).is_empty(),
         "preview must not dispatch sync"
     );
-    assert!(window.read_with(&cx, |pane, _| matches!(&pane.notice, Some(Ok(AlbumReceipt::Preview { name, report })) if name == "Ảnh" && report.new_ids == 3))?);
+    assert!(window.read_with(&cx, |pane, _| matches!(&pane.notice, Some(Ok(AlbumPreviewReceipt { name, report })) if name == "Ảnh" && report.new_ids == 3))?);
     click_album_action(&mut cx, "sync-selected-album")?;
     let seen = w2g_core::lock_mutex(&received);
     assert_eq!(

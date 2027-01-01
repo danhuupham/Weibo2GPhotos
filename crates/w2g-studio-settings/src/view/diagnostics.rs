@@ -1,13 +1,14 @@
 use crate::view::{feedback, note, pending_line, title};
-use crate::{SettingsPane, show_notice};
+use crate::{Section, SettingsPane, show_notice};
 use gpui::prelude::*;
-use gpui::{App, Context, Div, Window};
+use gpui::{Context, Div, Window};
 use gpui_component::button::Button;
 use gpui_component::{Disableable, h_flex, v_flex};
 use w2g_studio_core::diagnostics::{
     DIAGNOSTICS_DISCLOSURE, copy_diagnostics_button, diagnostics_clipboard,
 };
 use w2g_studio_core::icons;
+use w2g_studio_core::input::modal_open;
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::HoverIconExt as _;
 use w2g_studio_core::notices::NoticeSource;
@@ -18,6 +19,7 @@ impl SettingsPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
+        let inert = modal_open(window, cx);
         v_flex()
             .gap_6()
             .debug_selector(|| "settings-storage-content".to_owned())
@@ -25,6 +27,7 @@ impl SettingsPane {
                 tr("Library database"),
                 "settings-db-path-pending",
                 self.app.as_ref().map(|app| app.db_path.as_str()),
+                inert,
                 cx,
             ))
             .child(
@@ -34,6 +37,7 @@ impl SettingsPane {
                         tr("Configuration file"),
                         "settings-config-path-pending",
                         self.app.as_ref().map(|app| app.config_path.as_str()),
+                        inert,
                         cx,
                     ))
                     .child(note(
@@ -63,9 +67,12 @@ impl SettingsPane {
                     .child(
                         h_flex().gap_2().child(
                             copy_diagnostics_button("settings-copy-diagnostics")
-                                .disabled(self.app.is_none())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(app) = &this.app {
+                                .disabled(inert || self.app.is_none())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.visible_page.get() == Some(Section::Storage)
+                                        && !modal_open(window, cx)
+                                        && let Some(app) = &this.app
+                                    {
                                         cx.write_to_clipboard(diagnostics_clipboard(app));
                                         show_notice(
                                             NoticeSource::Diagnostics,
@@ -81,7 +88,13 @@ impl SettingsPane {
     }
 }
 
-fn local_path(label: &str, id: &'static str, path: Option<&str>, cx: &App) -> Div {
+fn local_path(
+    label: &str,
+    id: &'static str,
+    path: Option<&str>,
+    inert: bool,
+    cx: &Context<'_, SettingsPane>,
+) -> Div {
     let row = v_flex().gap_2().child(title(label));
     if let Some(path) = path {
         let copy_path = path.to_owned();
@@ -101,11 +114,20 @@ fn local_path(label: &str, id: &'static str, path: Option<&str>, cx: &App) -> Di
                     Button::new(gpui::SharedString::from(format!("copy-path-{id}")))
                         .label(tr("Copy"))
                         .accessibility_label(message("Copy {}", &[&label]))
-                        .on_click(move |_, _, cx| {
+                        .debug_selector(move || format!("copy-{id}"))
+                        .disabled(inert)
+                        .on_click(cx.listener(move |pane, _, window, cx| {
+                            if pane.visible_page.get() != Some(Section::Storage)
+                                || pane.app.is_none()
+                                || modal_open(window, cx)
+                            {
+                                return;
+                            }
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                 copy_path.clone(),
                             ));
-                        })
+                            show_notice(NoticeSource::Diagnostics, "Path copied.", cx);
+                        }))
                         .hover_icon(icons::COPY),
                 ),
         )

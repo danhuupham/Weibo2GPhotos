@@ -6,7 +6,7 @@ use gpui::{
     AppContext as _, Context, Entity, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
     Render, Styled as _, TestAppContext, Window, div, px, size,
 };
-use gpui_component::{ActiveTheme as _, Theme, WindowExt, input::InputState};
+use gpui_component::{ActiveTheme as _, Theme, WindowExt as _, input::InputState};
 use w2g_core::credentials::{CredentialStore, MemoryCredentialStore};
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_studio_core::{

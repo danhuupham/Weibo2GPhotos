@@ -1,6 +1,6 @@
 //! Album workspace header, stage tabs, action toolbar, and shared button primitives.
 
-use crate::state::{AlbumReceipt, Stage};
+use crate::state::{AlbumPreviewReceipt, Stage};
 use crate::view::review_dialog::album_action_handler;
 use crate::{AlbumProblem, AlbumsPane, ReviewReturnFocus, scoped_sync_request};
 use gpui::prelude::*;
@@ -125,7 +125,11 @@ impl AlbumsPane {
                     cx,
                     |pane, _, cx| {
                         pane.cancel_preview();
-                        pane.notice = Some(Ok(AlbumReceipt::Label("Check cancelled.")));
+                        pane.album_receipt(
+                            w2g_studio_core::notices::NoticeLevel::Success,
+                            w2g_studio_core::notices::NoticeText::Label("Check cancelled."),
+                            cx,
+                        );
                         cx.notify();
                     },
                 )
@@ -230,6 +234,7 @@ impl AlbumsPane {
             self.stage_scroll.set_offset(gpui::Point::default());
             self.set_stage(stage);
             self.dismiss_review(cx);
+            Self::clear_action_receipts(cx);
             self.cover_stage_changed(cx);
         }
         if reviewing && self.confirmation.is_none() {
@@ -313,7 +318,7 @@ pub(crate) fn album_read_status(id: &'static str, label: &'static str) -> Statef
 }
 
 pub(crate) fn album_notice_label(
-    notice: &Result<AlbumReceipt, AlbumProblem>,
+    notice: &Result<AlbumPreviewReceipt, AlbumProblem>,
     cx: &gpui::App,
 ) -> (gpui::Hsla, String) {
     match notice {

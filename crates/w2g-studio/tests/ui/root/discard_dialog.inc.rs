@@ -249,7 +249,8 @@ fn assert_retired_toast_stack_focus(
     let stack = (0..100).find_map(|_| {
         let focused = cx.update(|window, app| {
             window.focused(app).filter(|focus| {
-                focus != &message
+                Notices::has_focus(window)
+                    && focus != &message
                     && focus != &dismiss
                     && focus.contains(&message, window)
                     && focus.contains(&dismiss, window)
@@ -264,7 +265,10 @@ fn assert_retired_toast_stack_focus(
     assert!(stack.is_some(), "Tab reaches the native receipt stack");
     let stack = stack?;
     assert!(cx.update(|window, _| {
-        stack.is_focused(window) && stack.is_rendered(window) && !workspace.contains(&stack, window)
+        stack.is_focused(window)
+            && stack.is_rendered(window)
+            && Notices::has_focus(window)
+            && stack != workspace
     }));
     assert!(!cx.simulate_close(), "dirty Close requires review");
     assert!(screen(cx).is_some_and(|tree| !tree.contains(receipt)));
