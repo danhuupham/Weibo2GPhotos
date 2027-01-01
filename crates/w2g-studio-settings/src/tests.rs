@@ -158,6 +158,8 @@ fn search_finds_group_titles_and_controls_in_either_language() {
         );
     }
     assert!(search_sections("unknown fixture").next().is_none());
+    assert!(search_sections("personal workflow").next().is_none());
+    assert!(search_sections("ai assistant").next().is_none());
 }
 
 #[test]
@@ -247,13 +249,6 @@ fn search_matches_rendered_labels_in_both_languages_without_substring_noise() {
         (Section::Schedule, WATCH_CHECK_LABEL),
         (Section::Appearance, DEFAULT_FONT_LABEL),
         (Section::Appearance, RESET_STYLE_LABEL),
-        (Section::Assistant, "AI Assistant"),
-        (Section::Assistant, "Personal workflow"),
-        (Section::Assistant, "Import Markdown…"),
-        (Section::Assistant, "AI instructions"),
-        (Section::Assistant, "Personal note"),
-        (Section::Assistant, "Share workflow"),
-        (Section::Assistant, "mcp --share-workflow"),
     ]
     .into_iter()
     .chain(all_variant_names().map(|name| (Section::Appearance, name)))

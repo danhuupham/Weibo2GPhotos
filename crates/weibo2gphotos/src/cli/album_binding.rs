@@ -395,13 +395,6 @@ pub(super) mod tests {
         }
     }
 
-    /// Same synthetic remote used by CLI and MCP exact-ID verification tests.
-    pub(in crate::cli) fn fixture_client_with_album(id: &str) -> GPhotosClient {
-        let remote = Arc::new(Remote::default());
-        remote.albums.lock().unwrap().push(album("Fixture", id));
-        GPhotosClient::with_backend("auth=mock", remote)
-    }
-
     fn request(
         db: &SyncDatabase,
         client: &GPhotosClient,

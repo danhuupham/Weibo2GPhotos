@@ -1,6 +1,5 @@
 //! Unified Clap CLI parser and process entrypoints.
 
-mod agent_albums;
 mod agent_skills;
 mod album_binding;
 pub(crate) mod album_shards;
@@ -14,7 +13,6 @@ pub(crate) mod foreground;
 mod headless;
 mod inference;
 pub mod maintenance;
-mod mcp;
 pub(crate) mod photo;
 mod schedule;
 pub mod weibo;
@@ -24,7 +22,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 pub use self::args::{
     AlbumCmdArgs, AlbumListArgs, AlbumPruneShellsArgs, AlbumRemoveArgs, AlbumRemoveItemsArgs,
@@ -37,11 +35,6 @@ pub use self::args::{
     SetSortOrderArgs, SinoVietnameseArgs, StopArgs, SyncArgs, WeiboFollowArgs,
 };
 use self::dispatch::dispatch_with_io;
-
-/// The protocol bounds its selectors; the provider owns what constitutes a real UID.
-fn valid_agent_uid(value: &str) -> bool {
-    value.len() <= 32 && w2g_weibo::is_positive_decimal_uid(value)
-}
 
 /// Top-level `Weibo2GPhotos` Desktop Studio and CLI.
 #[derive(Debug, Parser)]
@@ -76,19 +69,27 @@ pub struct Cli {
     pub command: Option<Commands>,
 }
 
+#[derive(Debug, Args)]
+pub struct WorkflowArgs {
+    /// Absolute agent workspace directory (default: agent in the app home).
+    pub directory: Option<PathBuf>,
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum WorkflowCommand {
-    /// Print private Markdown for a trusted client. Pin an absolute --home or W2G_HOME.
-    Show(OutputArgs),
+    /// Create a private agent workspace with AGENTS.md, preserving any existing file.
+    Setup(WorkflowArgs),
+    /// Print the latest private AGENTS.md (or the legacy saved note).
+    Show(WorkflowArgs),
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Serve typed local agent tools on standard input/output (no network listener).
-    Mcp(mcp::McpArgs),
     /// Read or export the public, version-matched operational Agent Skills.
     Skills(agent_skills::SkillsArgs),
-    /// Read the private workflow saved in Settings > AI Assistant.
+    /// Set up or read a private agent workspace.
     #[command(subcommand)]
     Workflow(WorkflowCommand),
     /// Launch Desktop Studio (Windows, or a Linux build with gpui-studio).
@@ -157,7 +158,7 @@ pub enum Commands {
 impl Commands {
     const fn output_format(&self) -> Option<OutputFormat> {
         match self {
-            Self::App(_) | Self::Mcp(_) => return None,
+            Self::App(_) => return None,
             Self::Skills(args) => return args.output_format(),
             Self::Sync(args) => &args.output,
             Self::Stop(args) => &args.output,
@@ -167,8 +168,10 @@ impl Commands {
             Self::Inference(args) => args.output(),
             Self::Startup(args) => args.output(),
             Self::Dashboard(args) => &args.output,
-            Self::Workflow(WorkflowCommand::Show(args))
-            | Self::Quit(args)
+            Self::Workflow(WorkflowCommand::Show(args) | WorkflowCommand::Setup(args)) => {
+                &args.output
+            }
+            Self::Quit(args)
             | Self::Status(args)
             | Self::Stats(args)
             | Self::Issues(args)

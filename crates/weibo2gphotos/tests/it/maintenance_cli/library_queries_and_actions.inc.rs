@@ -47,7 +47,7 @@ fn output_flags_conflict_on_reports_and_are_unknown_on_fixed_format_commands() {
                 check(child, &args);
             } else if matches!(
                 args.as_slice(),
-                ["weibo2gphotos", "app" | "mcp"] | ["weibo2gphotos", "skills", "show" | "guide"]
+                ["weibo2gphotos", "app"] | ["weibo2gphotos", "skills", "show" | "guide"]
             ) {
                 for flag in ["--json", "--toon"] {
                     let err = Cli::try_parse_from(args.iter().copied().chain([flag])).unwrap_err();

@@ -54,7 +54,6 @@ impl SettingsPane {
         let actions = match section {
             Section::General if cfg!(windows) => self.general_actions(inert, cx),
             Section::Schedule => self.schedule_actions(inert, cx),
-            Section::Assistant if !self.runtime.is_demo() => self.workflow_actions(inert, cx),
             Section::Library(group) => {
                 let draft = self.library.iter().find(|d| d.group == group)?;
                 self.library_actions(draft, inert, cx)

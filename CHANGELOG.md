@@ -19,6 +19,21 @@ copying the full commit log.
   **Technical details** now scrolls into view without clipping fields above
   the copy buttons.
 
+## [0.6.0]
+
+### Changed
+
+- Use a standard private `AGENTS.md` in an agent workspace. Run
+  `workflow setup` once to create it. It includes the earlier
+  `personal-workflow.md` text if present, leaving the original file and any
+  existing `AGENTS.md` untouched. No library data is removed. Open a trusted
+  local agent in that folder.
+
+### Removed
+
+- The app's MCP server and AI Assistant Settings page. The installed CLI,
+  public operational skills and private instructions remain available.
+
 ## [0.5.0]
 
 ### Added

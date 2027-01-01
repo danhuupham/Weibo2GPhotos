@@ -108,25 +108,20 @@ fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
         success(cli(cwd, &["guide"]))
     );
     let guide = fs::read_to_string(published.join("README.md")).unwrap();
-    assert!(
-        guide
-            .starts_with("# Use an AI assistant with the installed app\n\n**Use the installed CLI")
-    );
+    assert!(guide.starts_with("# Use an AI assistant with the installed app"));
     for required in [
-        "MCP is optional",
-        "One active tool call",
-        "No remote album creation",
-        "No follow tool",
+        "AGENTS.md",
+        "workflow setup",
+        "workflow show",
+        "opencode",
         "weibo-follow --uid",
         "album set --create-only",
-        "find-uid ",
-        "exclusions_next_offset",
-        "--personal-workflow",
-        "--share-workflow",
-        "workflow show",
+        "find-uid",
+        "sync --plan",
     ] {
         assert!(guide.contains(required), "missing guidance: {required}");
     }
+    assert!(!guide.contains("MCP"));
     for name in skills {
         let skill = published.join(name);
         assert_eq!(names(&skill), ["SKILL.md"]);
@@ -137,8 +132,9 @@ fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
         assert!(text.contains("\n---\n"));
         assert!(!text.contains("../") && !text.contains("cargo run"));
         if name == "library-ops" {
-            let (cli, _) = text.split_once("## If using MCP tools instead").unwrap();
             for step in [
+                "AGENTS.md",
+                "workflow show ABSOLUTE_WORKSPACE",
                 "find-uid",
                 "album list",
                 "next_offset",
@@ -148,7 +144,7 @@ fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
                 "--create --apply",
                 "sync --plan",
             ] {
-                assert!(cli.contains(step), "missing CLI step: {step}");
+                assert!(text.contains(step), "missing CLI step: {step}");
             }
         }
     }
@@ -194,8 +190,9 @@ fn workflow_show_reads_only_the_selected_home_and_never_exports_private_text() {
     assert!(!missing.status.success() && missing.stdout.is_empty());
     assert!(!home.exists());
     let note = "# Synthetic-private-note\n\n- UID: 00123\n- \u{4e2d}\n";
-    let path = w2g_platform::workflow::path(&home);
-    w2g_platform::workflow::save(&path, None, note).unwrap();
+    std::fs::create_dir(&home).unwrap();
+    let path = home.join("personal-workflow.md");
+    fs::write(&path, note).unwrap();
     assert_eq!(success(show(&[])), note.as_bytes());
     assert_eq!(
         success(agent.env("W2G_HOME", &home).output().unwrap()),
@@ -217,6 +214,163 @@ fn workflow_show_reads_only_the_selected_home_and_never_exports_private_text() {
     assert_eq!(error["ok"], false);
     assert!(!error.to_string().contains("sensitive-fixture"));
     assert!(!home.join("state.sqlite3").exists() && !home.join("logs").exists());
+}
+
+#[test]
+fn workflow_setup_pins_the_actual_cli_and_reads_the_latest_custom_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("Library ' ($) home");
+    let workspace = tmp.path().join("W2G ' ($) portable");
+    let config = tmp.path().join("config ' override.toml");
+    let db = tmp.path().join("database ' override.sqlite3");
+    fs::create_dir(&home).unwrap();
+    let legacy = home.join("personal-workflow.md");
+    let preferences = "# Private naming fixture\nUse Vietnamese album names.\n";
+    fs::write(&legacy, preferences).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_weibo2gphotos"))
+            .current_dir(tmp.path())
+            .arg("--home")
+            .arg(&home)
+            .arg("--config")
+            .arg(&config)
+            .arg("--db")
+            .arg(&db)
+            .arg("workflow")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let workspace_text = workspace.to_str().unwrap();
+    let output = success(run(&["setup", workspace_text, "--json"]));
+    let receipt: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(receipt["created"], true);
+    assert_eq!(Path::new(receipt["directory"].as_str().unwrap()), workspace);
+    let path = workspace.join("AGENTS.md");
+    let initial = fs::read_to_string(&path).unwrap();
+    assert!(initial.ends_with(preferences));
+    assert!(!String::from_utf8_lossy(&output).contains("Private naming fixture"));
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), preferences);
+    assert!(!home.join("agent").exists());
+    assert_eq!(names(&workspace), ["AGENTS.md"]);
+    assert!(!config.exists() && !db.exists());
+
+    let latest = "# Current private fixture\nVietnamese-title-v2\n";
+    fs::write(&path, latest).unwrap();
+    let second = success(run(&["setup", workspace_text, "--json"]));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&second).unwrap()["created"],
+        false
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), latest);
+    assert_eq!(success(run(&["show", workspace_text])), latest.as_bytes());
+    assert_eq!(success(run(&["show"])), preferences.as_bytes());
+    assert!(
+        !run(&["show", tmp.path().join("missing").to_str().unwrap()])
+            .status
+            .success()
+    );
+    assert!(!run(&["show", "."]).status.success());
+
+    // Execute both actual commands generated for an agent, not just substring
+    // assertions. Spaces, apostrophes and shell metacharacters in every path
+    // must remain literal, and the first command must read the edited note.
+    let invoke = |snippet: &str| {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command"])
+                .arg(format!("[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); {snippet}; exit $LASTEXITCODE"));
+            cmd
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", snippet]);
+            cmd
+        };
+        success(cmd.current_dir(&workspace).output().unwrap())
+    };
+    let read_note = initial
+        .lines()
+        .find(|line| line.contains(" workflow show "))
+        .unwrap();
+    let read_skill = initial
+        .lines()
+        .find(|line| line.contains(" skills show library-ops"))
+        .unwrap();
+    let note_output = String::from_utf8(invoke(read_note)).unwrap();
+    assert!(note_output.contains("Vietnamese-title-v2"));
+    assert!(!note_output.contains("Private naming fixture"));
+    let skill_output = String::from_utf8(invoke(read_skill)).unwrap();
+    assert!(
+        skill_output.contains("name: library-ops")
+            && skill_output.contains("album set --create-only")
+    );
+    assert!(!skill_output.contains("Vietnamese-title-v2"));
+    assert!(!config.exists() && !db.exists());
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), preferences);
+}
+
+#[cfg(unix)]
+#[test]
+fn workflow_never_reads_or_writes_through_a_linked_workspace_spelling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("library");
+    let other = tmp.path().join("outside-workspace");
+    let link = tmp.path().join("agent-link");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let note = other.join("AGENTS.md");
+    let marker = "synthetic unrelated instructions";
+    let run = |action: &str, workspace: &Path| {
+        let output = Command::new(env!("CARGO_BIN_EXE_weibo2gphotos"))
+            .current_dir(tmp.path())
+            .arg("--home")
+            .arg(&home)
+            .args(["workflow", action])
+            .arg(workspace)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{action} {workspace:?}");
+        assert!(output.stderr.is_empty());
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["ok"], false);
+        assert!(!result.to_string().contains(marker));
+    };
+    for spelling in [link.clone(), link.join(""), link.join(".")] {
+        fs::write(&note, marker).unwrap();
+        run("show", &spelling);
+        run("setup", &spelling);
+        assert_eq!(fs::read_to_string(&note).unwrap(), marker);
+        fs::remove_file(&note).unwrap();
+        run("setup", &spelling);
+        assert!(!note.exists());
+    }
+    assert!(names(&home).is_empty());
+}
+
+#[test]
+fn removed_app_server_is_not_advertised_or_accepted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_weibo2gphotos"))
+            .current_dir(tmp.path())
+            .env_remove("W2G_HOME")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let help = String::from_utf8(success(run(&["--help"]))).unwrap();
+    assert!(
+        !help
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some("mcp"))
+    );
+    assert!(!run(&["mcp"]).status.success());
+    assert!(names(tmp.path()).is_empty());
 }
 
 #[test]

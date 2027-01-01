@@ -45,7 +45,7 @@
 - **Sync automatically.** Keep Studio running for schedules and Live Feed Watch.
   The durable local queue resumes interrupted work; review failures in Issues.
 - **Use Studio, the CLI or an AI assistant.** English and Vietnamese interface,
-  structured CLI reports, and built-in MCP and public agent skills.
+  structured CLI reports and built-in public agent skills.
 
 ### What an uploaded photo looks like
 
@@ -145,14 +145,13 @@ scheduled cleanup has separate permissions. See the
 
 ### AI assistants
 
-A local agent with terminal access can run the installed CLI directly, from
-lookup to verification. Start with `weibo2gphotos skills guide`. No source
-checkout or MCP server is required. In **Settings → AI Assistant**, save one
-personal workflow for trusted agents. Set an absolute `W2G_HOME` or `--home`
-and read it with `weibo2gphotos workflow show`. MCP shares the note only
-with clients explicitly configured to receive it.
+A local agent with terminal access runs the installed CLI directly. Keep your
+personal instructions in a private `AGENTS.md`, and open the agent in that
+folder. Run `workflow setup` once to create the file using the exact library
+paths and any existing instructions. No source checkout or extra server
+is needed.
 
-[Use a local agent, load preferences or export skills](docs/agent-integration.md).
+[Set up an agent workspace and read the public skills](docs/agent-integration.md).
 
 ## Keep your library safe
 

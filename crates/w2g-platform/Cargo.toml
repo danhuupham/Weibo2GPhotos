@@ -15,6 +15,7 @@ ctrlc.workspace = true
 keyring-core.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+tempfile.workspace = true
 toml_edit = { workspace = true, features = ["serde"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -25,6 +26,7 @@ windows-native-keyring-store.workspace = true
 windows-sys = { workspace = true, features = [
     "Wdk_Storage_FileSystem",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_System_Com",
@@ -40,8 +42,6 @@ windows-sys = { workspace = true, features = [
 ] }
 winreg.workspace = true
 
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

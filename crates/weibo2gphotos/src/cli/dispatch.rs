@@ -95,12 +95,18 @@ fn resolve_cli_paths(cli: &Cli) -> (PathBuf, PathBuf, PathBuf) {
     (app_home, config_path, db_path)
 }
 
-fn show_workflow(home: &Path, io: &mut CliIo<'_>) -> Result<i32, AppError> {
-    let markdown = workflow::load(&workflow::path(home))
-        .map_err(|error| AppError::InvalidInput(error.to_string()))?
-        .ok_or_else(|| AppError::InvalidInput(
-            "No personal workflow saved for this app home. Use Settings > AI Assistant to save one.".into(),
-        ))?;
+fn show_workflow(home: &Path, dir: Option<&Path>, io: &mut CliIo<'_>) -> Result<i32, AppError> {
+    let markdown = if let Some(dir) = dir {
+        workflow::load_directory(dir)
+    } else {
+        workflow::load_current(home)
+    }
+    .map_err(|error| AppError::InvalidInput(error.to_string()))?
+    .ok_or_else(|| {
+        AppError::InvalidInput(
+            "No agent instructions saved for this app home. Run workflow setup.".into(),
+        )
+    })?;
     if let Some(format) = io.format {
         format.write(
             io.out,
@@ -108,6 +114,54 @@ fn show_workflow(home: &Path, io: &mut CliIo<'_>) -> Result<i32, AppError> {
         )?;
     } else {
         io.out.write_all(markdown.as_bytes())?;
+    }
+    Ok(0)
+}
+
+fn setup_workflow(
+    paths: &CliPaths,
+    dir: Option<&Path>,
+    io: &mut CliIo<'_>,
+) -> Result<i32, AppError> {
+    let exe = std::env::current_exe()?;
+    let default_dir = workflow::directory(&paths.app_home);
+    let directory = dir.unwrap_or(&default_dir);
+    let created = workflow::setup(
+        &paths.app_home,
+        directory,
+        &exe,
+        &paths.config_path,
+        &paths.db_path,
+    )
+    .map_err(|error| AppError::InvalidInput(error.to_string()))?;
+    let file = directory.join("AGENTS.md");
+    if let Some(format) = io.format {
+        format.write(
+            io.out,
+            &serde_json::json!({
+                "ok": true, "created": created, "directory": directory, "instructions": file,
+            }),
+        )?;
+    } else {
+        writeln!(
+            io.out,
+            "{} {}",
+            if created {
+                "Created:"
+            } else {
+                "Already set up:"
+            },
+            file.display()
+        )?;
+        writeln!(
+            io.out,
+            "Open your trusted terminal agent in: {}",
+            directory.display()
+        )?;
+        writeln!(
+            io.out,
+            "Edit AGENTS.md directly. The legacy note, if present, is unchanged."
+        )?;
     }
     Ok(0)
 }
@@ -202,27 +256,25 @@ pub(super) fn dispatch_with_io(
     };
 
     // Never source instructions from a working directory selected by automatic
-    // config/database discovery. Both terminal and MCP clients can start in a checkout.
-    let reads_saved_workflow = matches!(command, Commands::Workflow(_))
-        || matches!(command, Commands::Mcp(args) if args.share_workflow);
-    if reads_saved_workflow
+    // config/database discovery. Agents may start in an unrelated checkout.
+    if matches!(command, Commands::Workflow(_))
         && !cli.home.as_deref().map_or_else(
             || std::env::var("W2G_HOME").is_ok_and(|value| Path::new(value.trim()).is_absolute()),
             Path::is_absolute,
         )
     {
-        io.emit_error(
-            "workflow show and mcp --share-workflow require an absolute --home or W2G_HOME.",
-        );
+        io.emit_error("workflow setup and show require an absolute --home or W2G_HOME.");
         return 1;
     }
 
     let res: Result<i32, AppError> = match command {
-        Commands::Mcp(args) => {
-            super::mcp::serve(args, &paths.app_home, &paths.config_path, &paths.db_path)
-        }
         Commands::Skills(args) => super::agent_skills::run(args, io.out),
-        Commands::Workflow(WorkflowCommand::Show(_)) => show_workflow(&paths.app_home, &mut io),
+        Commands::Workflow(WorkflowCommand::Show(args)) => {
+            show_workflow(&paths.app_home, args.directory.as_deref(), &mut io)
+        }
+        Commands::Workflow(WorkflowCommand::Setup(args)) => {
+            setup_workflow(&paths, args.directory.as_deref(), &mut io)
+        }
         Commands::Watch(args) => headless::watch(
             &paths.app_home,
             &paths.config_path,
