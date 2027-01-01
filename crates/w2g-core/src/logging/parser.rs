@@ -56,7 +56,20 @@ pub struct ParsedLogEntry {
     pub timestamp: String,
     pub level: LogSeverity,
     pub target: String,
+    /// Ordered metadata, preserving run/job/phase and other diagnostic fields.
+    pub fields: Vec<(String, String)>,
     pub message: String,
+}
+
+impl ParsedLogEntry {
+    /// Retrieve a decoded metadata field without reparsing the rendered message.
+    #[must_use]
+    pub fn field(&self, name: &str) -> Option<&str> {
+        self.fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 /// Bounded tail of parsed structured log entries plus total filtered count.
@@ -78,6 +91,7 @@ pub fn parse_log_line(line: &str) -> ParsedLogEntry {
             timestamp: String::new(),
             level: LogSeverity::Info,
             target: String::new(),
+            fields: Vec::new(),
             message: line.to_owned(),
         };
     };
@@ -86,29 +100,84 @@ pub fn parse_log_line(line: &str) -> ParsedLogEntry {
             timestamp: String::new(),
             level: LogSeverity::Info,
             target: String::new(),
+            fields: Vec::new(),
             message: line.to_owned(),
         };
     }
 
     let level = LogSeverity::parse_lossy(raw_lvl);
     let timestamp = format!("{date} {time}");
-    let (meta, msg) = match rest.split_once(" | ") {
-        Some((m, body)) => (m, body.trim()),
-        None => (rest, rest),
-    };
-    let mut target = String::new();
-    for tok in meta.split_whitespace() {
-        if let Some(src) = tok.strip_prefix("src=") {
-            src.clone_into(&mut target);
-            break;
-        }
-    }
+    let (fields, msg) = parse_metadata(rest);
+    let target = fields
+        .iter()
+        .find(|(key, _)| key == "src")
+        .map_or_else(String::new, |(_, value)| value.clone());
     ParsedLogEntry {
         timestamp,
         level,
         target,
-        message: msg.to_owned(),
+        fields,
+        message: msg.unwrap_or(rest).to_owned(),
     }
+}
+
+/// The writer uses space-separated key=value fields, with quoted values
+/// escaped by backslashes. Only an unquoted " | " starts the message.
+fn parse_metadata(rest: &str) -> (Vec<(String, String)>, Option<&str>) {
+    let mut fields = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, ch) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if quoted && ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            quoted = !quoted;
+        } else if !quoted && ch == ' ' {
+            push_field(&mut fields, &rest[start..index]);
+            if rest[index..].starts_with(" | ") {
+                return (fields, Some(rest[index + 3..].trim()));
+            }
+            start = index + 1;
+        }
+    }
+    push_field(&mut fields, &rest[start..]);
+    (fields, None)
+}
+
+fn push_field(fields: &mut Vec<(String, String)>, token: &str) {
+    let Some((key, raw)) = token.split_once('=') else {
+        return;
+    };
+    if key.is_empty() {
+        return;
+    }
+    let value = if let Some(quoted) = raw.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+        let mut decoded = String::with_capacity(quoted.len());
+        let mut chars = quoted.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('n') => decoded.push('\n'),
+                    Some('r') => decoded.push('\r'),
+                    Some(ch @ ('\\' | '"')) => decoded.push(ch),
+                    Some(ch) => {
+                        decoded.push('\\');
+                        decoded.push(ch);
+                    }
+                    None => decoded.push('\\'),
+                }
+            } else {
+                decoded.push(ch);
+            }
+        }
+        decoded
+    } else {
+        raw.to_owned()
+    };
+    fields.push((key.to_owned(), value));
 }
 
 fn read_tail_bytes(log_path: &Path, max_bytes: u64) -> Option<Vec<u8>> {

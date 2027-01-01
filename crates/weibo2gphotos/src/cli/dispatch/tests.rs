@@ -98,7 +98,10 @@ fn sync_toon_reports_success_and_preserves_large_counters() {
 
 #[test]
 fn maintenance_reports_incomplete_search_without_hiding_observed_matches() {
-    use w2g_sync::maint::search_trash::SearchScanStatus;
+    use w2g_gphotos::search::SearchSourceKind;
+    use w2g_sync::maint::search_trash::{
+        SearchScanStatus, SearchSourceStatus, SearchSourceSummary,
+    };
 
     let matched = SearchTrashSummary {
         sources_checked: 2,
@@ -107,6 +110,19 @@ fn maintenance_reports_incomplete_search_without_hiding_observed_matches() {
         matched: 2,
         status: SearchScanStatus::Partial,
         required_pages_read: 7,
+        source_results: vec![SearchSourceSummary {
+            kind: SearchSourceKind::Keyword,
+            label: "00123".into(),
+            status: SearchSourceStatus::Planned,
+            found: 4,
+            uploaded: 3,
+            excluded: 1,
+            already_archived: 0,
+            eligible: 2,
+            applied: 0,
+            failed: 0,
+            not_completed: 0,
+        }],
         ..Default::default()
     };
     let report = SearchTrashJson {
@@ -130,6 +146,8 @@ fn maintenance_reports_incomplete_search_without_hiding_observed_matches() {
     assert_eq!(json["matched"], 2);
     assert_eq!(json["trashed"], 0);
     assert_eq!(json["failed"], 0);
+    assert_eq!(json["source_results"][0]["label"], "00123");
+    assert_eq!(json["source_results"][0]["eligible"], 2);
 }
 
 #[test]

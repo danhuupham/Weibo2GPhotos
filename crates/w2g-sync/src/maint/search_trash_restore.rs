@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use w2g_core::logging::{LogFieldValue, LogLevel, log_error, log_info, log_record, log_warn};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::{DbAccess, DbError, ReadOnlyDb, SyncDatabase};
-use w2g_gphotos::archive::{MAX_ARCHIVE_PAGES, list_archive_dedup_keys};
+use w2g_gphotos::archive::{MAX_ARCHIVE_PAGES, list_archive};
 use w2g_gphotos::error::RpcError;
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_gphotos::trash::{
@@ -27,7 +27,19 @@ use crate::maint::search_trash::{
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveTrashSummary {
     pub archived_remote: usize,
+    /// Raw listing rows explicitly marked unarchived; not part of archived_remote.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub explicitly_unarchived_rows: usize,
     pub matched_uploaded: usize,
+    /// Archived keys without an exact local deduplication-key match.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped_untracked: usize,
+    /// Archived keys represented only by non-uploaded, non-trashed rows.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped_not_uploaded: usize,
+    /// Archived keys already marked trashed locally, with no uploaded row.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped_local_trashed: usize,
     pub trashed: usize,
     pub failed: usize,
     /// Matched targets not completed or confirmed before the live apply stopped.
@@ -36,6 +48,10 @@ pub struct ArchiveTrashSummary {
     /// The Archive listing did not finish, so no Archive mutation plan was made.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub scan_stopped: bool,
+}
+
+const fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 impl ArchiveTrashSummary {
@@ -61,21 +77,58 @@ impl ArchiveTrashSummary {
         }
     }
 
+    fn scan_fields(&self) -> [(&'static str, LogFieldValue); 6] {
+        [
+            ("archived_remote", LogFieldValue::from(self.archived_remote)),
+            (
+                "explicitly_unarchived_rows",
+                LogFieldValue::from(self.explicitly_unarchived_rows),
+            ),
+            (
+                "matched_uploaded",
+                LogFieldValue::from(self.matched_uploaded),
+            ),
+            (
+                "skipped_untracked",
+                LogFieldValue::from(self.skipped_untracked),
+            ),
+            (
+                "skipped_not_uploaded",
+                LogFieldValue::from(self.skipped_not_uploaded),
+            ),
+            (
+                "skipped_local_trashed",
+                LogFieldValue::from(self.skipped_local_trashed),
+            ),
+        ]
+    }
+
+    fn append_skipped_reasons(&self, message: &mut String) {
+        if self.explicitly_unarchived_rows > 0 {
+            message.push_str(&format!(
+                " Ignored {} row(s) explicitly marked unarchived.",
+                self.explicitly_unarchived_rows
+            ));
+        }
+        if self.skipped_untracked + self.skipped_not_uploaded + self.skipped_local_trashed > 0 {
+            message.push_str(&format!(
+                " Skipped: {} without a matching local dedup key, {} not uploaded locally, {} already marked trashed locally.",
+                self.skipped_untracked, self.skipped_not_uploaded, self.skipped_local_trashed
+            ));
+        }
+    }
+
     fn record_apply_outcome(&mut self, trashed: usize, failed: usize) {
         self.trashed = trashed;
         self.failed = failed;
         self.not_completed = NonZeroUsize::new(self.matched_uploaded - trashed - failed);
 
-        let mut fields = vec![
-            ("archived_remote", LogFieldValue::from(self.archived_remote)),
-            (
-                "matched_uploaded",
-                LogFieldValue::from(self.matched_uploaded),
-            ),
+        let mut fields = self.scan_fields().to_vec();
+        fields.extend([
             ("trashed", LogFieldValue::from(trashed)),
             ("failed", LogFieldValue::from(failed)),
-        ];
-        let (level, event, message) = if let Some(not_completed) = self.not_completed {
+        ]);
+        let (level, event, mut message) = if let Some(not_completed) = self.not_completed {
             fields.push(("not_completed", LogFieldValue::from(not_completed.get())));
             (
                 LogLevel::Warning,
@@ -95,6 +148,7 @@ impl ArchiveTrashSummary {
                 ),
             )
         };
+        self.append_skipped_reasons(&mut message);
         log_record(
             level,
             "maintenance.search_trash",
@@ -137,14 +191,10 @@ impl<'a> PassClient<'a> {
         resolve_client(self.gp_client, self.gp_auth_data, &mut self.owned)
     }
 
-    fn list_keys(
+    fn list<T>(
         &mut self,
-        list_fn: impl FnOnce(
-            &GPhotosClient,
-            f64,
-            Option<&StopEvent>,
-        ) -> Result<HashSet<String>, RpcError>,
-    ) -> Result<Option<HashSet<String>>, MaintError> {
+        list_fn: impl FnOnce(&GPhotosClient, f64, Option<&StopEvent>) -> Result<T, RpcError>,
+    ) -> Result<Option<T>, MaintError> {
         let pause_sec = if self.sleep_enabled {
             DEFAULT_PAGE_PAUSE_SEC
         } else {
@@ -222,33 +272,40 @@ impl TrashPassSpec for ArchiveTrashPass {
         db: &ReadOnlyDb,
         client: &mut PassClient<'_>,
     ) -> Result<Result<Self::Prepared, Self::Summary>, MaintError> {
-        let Some(archived_keys) = client.list_keys(|c, pause, stop| {
-            list_archive_dedup_keys(c, MAX_ARCHIVE_PAGES, pause, stop)
-        })?
+        let Some(listing) =
+            client.list(|c, pause, stop| list_archive(c, MAX_ARCHIVE_PAGES, pause, stop))?
         else {
             return Ok(Err(ArchiveTrashSummary::stopped_scan()));
         };
         let mut summary = ArchiveTrashSummary {
-            archived_remote: archived_keys.len(),
+            archived_remote: listing.dedup_keys.len(),
+            explicitly_unarchived_rows: listing.explicitly_unarchived_rows,
             ..ArchiveTrashSummary::default()
         };
-        if archived_keys.is_empty() {
+        if listing.dedup_keys.is_empty() {
+            let mut message =
+                "No archived keys returned by the Google Photos Archive listing.".to_owned();
+            summary.append_skipped_reasons(&mut message);
             log_info(
                 "maintenance.search_trash",
                 None,
-                &[],
-                "Google Photos archive is empty.",
+                &summary.scan_fields(),
+                &message,
             );
             return Ok(Err(summary));
         }
 
-        let mut sorted_keys: Vec<String> = archived_keys.into_iter().collect();
+        let mut sorted_keys: Vec<String> = listing.dedup_keys.into_iter().collect();
         sorted_keys.sort();
-        let uploaded_notes = db.uploaded_notes_for_dedup_keys(&sorted_keys)?;
+        let matches = db.archive_key_matches(&sorted_keys)?;
+        summary.skipped_untracked = matches.skipped_untracked;
+        summary.skipped_not_uploaded = matches.skipped_not_uploaded;
+        summary.skipped_local_trashed = matches.skipped_local_trashed;
         let targets: Vec<(String, String)> = sorted_keys
             .into_iter()
             .filter_map(|key| {
-                uploaded_notes
+                matches
+                    .uploaded_notes
                     .get(&key)
                     .map(|note| (key, trash_note_from_archive(note.as_deref())))
             })
@@ -263,37 +320,32 @@ impl TrashPassSpec for ArchiveTrashPass {
 
     fn on_dry_run(&self, prepared: &Self::Prepared) -> Self::Summary {
         let summary = &prepared.summary;
+        let mut message = format!(
+            "[dry-run] Would trash {} uploaded photo(s) from {} Google Photos archive item(s).",
+            summary.matched_uploaded, summary.archived_remote
+        );
+        summary.append_skipped_reasons(&mut message);
         log_info(
             "maintenance.search_trash",
             Some("archive_trash_dry_run"),
-            &[
-                (
-                    "archived_remote",
-                    LogFieldValue::Int(summary.archived_remote as i64),
-                ),
-                (
-                    "matched_uploaded",
-                    LogFieldValue::Int(summary.matched_uploaded as i64),
-                ),
-            ],
-            &format!(
-                "[dry-run] Would trash {} uploaded photo(s) from {} Google Photos archive item(s).",
-                summary.matched_uploaded, summary.archived_remote
-            ),
+            &summary.scan_fields(),
+            &message,
         );
         summary.clone()
     }
 
     fn on_empty(&self, prepared: &Self::Prepared) -> Self::Summary {
         let summary = &prepared.summary;
+        let mut message = format!(
+            "No uploaded state.sqlite3 photos found among {} Google Photos archive item(s).",
+            summary.archived_remote
+        );
+        summary.append_skipped_reasons(&mut message);
         log_info(
             "maintenance.search_trash",
             None,
-            &[],
-            &format!(
-                "No uploaded state.sqlite3 photos found among {} Google Photos archive item(s).",
-                summary.archived_remote
-            ),
+            &summary.scan_fields(),
+            &message,
         );
         summary.clone()
     }
@@ -321,7 +373,7 @@ impl TrashPassSpec for ArchiveTrashPass {
             SearchAction::Trash,
             stop_event,
             sleep_enabled,
-            &mut |_, _| {},
+            &mut |_, _, _, _| {},
         )?;
         summary.record_apply_outcome(trashed, failed);
         Ok(summary)
@@ -591,8 +643,8 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
         client: &mut PassClient<'_>,
         prepared: Self::Prepared,
     ) -> Result<Self::Summary, MaintError> {
-        let Some(bin_keys) = client
-            .list_keys(|c, pause, stop| list_trash_dedup_keys(c, MAX_TRASH_PAGES, pause, stop))?
+        let Some(bin_keys) =
+            client.list(|c, pause, stop| list_trash_dedup_keys(c, MAX_TRASH_PAGES, pause, stop))?
         else {
             return Err(MaintError::RestoreStoppedBeforeApply);
         };
@@ -652,7 +704,7 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
                                 &[
                                     ("action", LogFieldValue::from("restore")),
                                     ("persisted", LogFieldValue::from(report.updated_rows)),
-                                    ("remote_keys", LogFieldValue::from(chunk.join(", "))),
+                                    ("remote_acknowledged", LogFieldValue::from(chunk.len())),
                                     ("error", LogFieldValue::from(db_err.to_string())),
                                 ],
                                 &format!(

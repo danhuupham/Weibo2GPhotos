@@ -632,4 +632,17 @@ mod tests {
             "Mục có thể khôi phục theo cơ sở dữ liệu thư viện cho 'fixture {}': 2 khóa duy nhất. Chưa kiểm tra Thùng rác Google Photos và chưa gửi yêu cầu khôi phục."
         );
     }
+
+    #[test]
+    fn legacy_cleanup_receipt_stays_localized_without_generating_page_counts() {
+        // This key can still exist in state.sqlite3 from older Studio versions.
+        let saved: w2g_desktop::types::JobText =
+            serde_json::from_str(r#"{"key":"Required pages read: {}","args":{"Literal":["7"]}}"#)
+                .unwrap();
+        assert_eq!(
+            saved.render(|key| Language::Vi.translate(key)),
+            "Số trang bắt buộc đã đọc: 7"
+        );
+        assert_eq!(saved.english(), "Required pages read: 7");
+    }
 }

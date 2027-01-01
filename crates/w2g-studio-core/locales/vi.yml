@@ -701,6 +701,7 @@
 "Trashed: {}": "Đã chuyển vào thùng rác: {}"
 "Out-of-scope hits: {}": "Lượt khớp ngoài phạm vi: {}"
 "Not completed: {}": "Chưa hoàn tất: {}"
+# Compatibility only: old persisted History receipts; new cleanup receipts omit this metric.
 "Required pages read: {}": "Số trang bắt buộc đã đọc: {}"
 "Processed: {}": "Đã xử lý: {}"
 "Skipped: {}": "Đã bỏ qua: {}"
@@ -756,7 +757,6 @@
 "Applying selected album covers...": "Đang áp dụng ảnh bìa cho các album đã chọn…"
 "Applying covers ({}/{}): {}": "Đang áp dụng ảnh bìa ({}/{}): {}"
 "Setting albums to Newest first...": "Đang đặt thứ tự album mới nhất trước…"
-"Search pages read: {}": "Số trang tìm kiếm đã đọc: {}"
 "Matched: {} · Trashed: {} · Failed: {}": "Khớp: {} · Đã chuyển vào thùng rác: {} · Lỗi: {}"
 "Searching Google Photos matches...": "Đang tìm ảnh khớp trên Google Photos…"
 "Searching Google Photos matches to archive...": "Đang tìm ảnh khớp trên Google Photos để lưu trữ…"
@@ -1077,3 +1077,17 @@
 
 
 "Search sources: {} active out of {}; {} across all tracked albums, {} with album filters; {} skipped.": "Nguồn tìm kiếm: dùng {}/{} nguồn; {} trên mọi album đang theo dõi, {} có bộ lọc album; bỏ qua {}."
+"Skipped: no eligible album scope": "Bỏ qua: không có album đủ điều kiện"
+"Search source unavailable": "Nguồn tìm kiếm không khả dụng"
+"Search source did not complete": "Chưa hoàn tất nguồn tìm kiếm"
+"Observed only; no changes attempted": "Chỉ ghi nhận kết quả; chưa thực hiện thay đổi"
+"Included in search plan": "Đã đưa vào kế hoạch tìm kiếm"
+"Found {} · Uploaded {} · Eligible {} · Skipped {}": "Tìm thấy {} · Đã tải lên {} · Đủ điều kiện {} · Bỏ qua {}"
+"({} not uploaded, {} album-filtered, {} already archived)": "({} chưa tải lên, {} bị lọc theo album, {} đã lưu trữ)"
+"Preview only; no changes made": "Chỉ xem trước; không thay đổi dữ liệu"
+"Archived {} · Failed {} · Not completed {}": "Đã lưu trữ {} · Lỗi {} · Chưa xong {}"
+"Trashed {} · Failed {} · Not completed {}": "Đã đưa vào thùng rác {} · Lỗi {} · Chưa xong {}"
+"Source counts may overlap; totals count each photo once.": "Các nguồn có thể trùng ảnh; tổng số chỉ tính mỗi ảnh một lần."
+"Archive skipped: {} with no matching local key · {} not uploaded · {} already marked trashed locally": "Lưu trữ bỏ qua: {} không có khóa cục bộ trùng khớp · {} chưa tải lên · {} đã được đánh dấu vào thùng rác cục bộ"
+"Collection": "Bộ sưu tập"
+"Archive listing returned {} rows explicitly not archived; ignored.": "Danh sách lưu trữ trả về {} dòng xác nhận chưa lưu trữ; đã bỏ qua."

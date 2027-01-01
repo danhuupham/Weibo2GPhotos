@@ -8,6 +8,8 @@ mod walker;
 
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
+
 use w2g_core::shutdown::StopEvent;
 
 pub use crate::rpc::search_proto::{
@@ -103,7 +105,8 @@ enum SearchPurpose {
     KeywordCallback,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SearchSourceKind {
     Keyword,
     Collection,

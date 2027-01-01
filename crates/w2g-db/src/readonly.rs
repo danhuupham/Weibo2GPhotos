@@ -29,7 +29,7 @@ use crate::core::{DbHandle, ReadPool, ResetAccountOutcome, ResetMode, SyncDataba
 use crate::discovery::DiscoveryStore;
 use crate::error::DbError;
 use crate::metadata::MetadataStore;
-use crate::photos::PhotosStore;
+use crate::photos::{ArchiveKeyMatches, PhotosStore};
 use crate::queries::{
     self, AlbumRow, CoverTargetRow, FailuresPayload, OverviewSummary, PhotoCursorHint, PhotoDetail,
     PhotoFilterParams, PhotosPage, PhotosPageWithBoundary, UploadSeries, UserRow,
@@ -643,6 +643,14 @@ impl ReadOnlyDb {
         dedup_keys: &[impl AsRef<str>],
     ) -> Result<HashMap<String, Option<String>>, DbError> {
         self.photos.uploaded_notes_for_dedup_keys(dedup_keys)
+    }
+
+    /// Classify distinct Archive keys and preserve the uploaded-only eligibility rule.
+    pub fn archive_key_matches(
+        &self,
+        dedup_keys: &[impl AsRef<str>],
+    ) -> Result<ArchiveKeyMatches, DbError> {
+        self.photos.archive_key_matches(dedup_keys)
     }
 
     /// Read distinct non-empty library keys and their notes for trashed rows.

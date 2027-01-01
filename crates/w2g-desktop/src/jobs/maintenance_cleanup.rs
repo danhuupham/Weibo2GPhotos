@@ -9,8 +9,9 @@ use w2g_core::config_profiles::{ScheduledCleanup, SearchTrashConfig};
 use w2g_core::shutdown::GracefulShutdown;
 use w2g_sync::maint::search_trash::{
     ArchiveTrashSummary, AutoTrashSummary, RestoreReport, SearchArchiveSummary, SearchScanStatus,
-    SearchTrashProgress, SearchTrashSummary, archive_to_trash_pass, auto_trash_pass_with_progress,
-    restore_trash_report, search_and_archive_pass, search_and_trash_pass_with_progress,
+    SearchSourceStatus, SearchSourceSummary, SearchTrashProgress, SearchTrashSummary,
+    archive_to_trash_pass, auto_trash_pass_with_progress, restore_trash_report,
+    search_and_archive_pass, search_and_trash_pass_with_progress,
 };
 
 pub(super) fn no_mutation_text(
@@ -193,6 +194,80 @@ fn search_scan_summary(
     text
 }
 
+fn with_source_details(
+    text: JobText,
+    results: &[SearchSourceSummary],
+    dry_run: bool,
+    archive: bool,
+) -> JobText {
+    if results.is_empty() {
+        return text;
+    }
+    let mut lines = Vec::with_capacity(results.len() + 2);
+    lines.push(text);
+    lines.extend(results.iter().map(|source| {
+        let title = JobText::compose(
+            "{} {}",
+            [
+                source.kind_label().into(),
+                // Literal source labels are data, including braces or newlines.
+                JobText::new("{}", [format!("{:?}", source.label)]),
+            ],
+        );
+        let state: JobText = source.status.description().into();
+        if !matches!(
+            source.status,
+            SearchSourceStatus::ObservedOnly | SearchSourceStatus::Planned
+        ) {
+            return JobText::compose("{}: {}", [title, state]);
+        }
+        let counts = JobText::new(
+            "Found {} · Uploaded {} · Eligible {} · Skipped {}",
+            [
+                source.found,
+                source.uploaded,
+                source.eligible,
+                source.found - source.eligible,
+            ]
+            .map(|count| count.to_string()),
+        );
+        let reasons = JobText::new(
+            "({} not uploaded, {} album-filtered, {} already archived)",
+            [
+                source.found - source.uploaded,
+                source.excluded,
+                source.already_archived,
+            ]
+            .map(|count| count.to_string()),
+        );
+        let counts = if source.found == source.eligible {
+            counts
+        } else {
+            JobText::compose("{} {}", [counts, reasons])
+        };
+        let outcome = if source.status == SearchSourceStatus::ObservedOnly {
+            state
+        } else if dry_run {
+            "Preview only; no changes made".into()
+        } else {
+            JobText::new(
+                if archive {
+                    "Archived {} · Failed {} · Not completed {}"
+                } else {
+                    "Trashed {} · Failed {} · Not completed {}"
+                },
+                [source.applied, source.failed, source.not_completed]
+                    .map(|count| count.to_string()),
+            )
+        };
+        JobText::compose("{}: {} · {}", [title, counts, outcome])
+    }));
+    if results.len() > 1 {
+        lines.push("Source counts may overlap; totals count each photo once.".into());
+    }
+    JobText::lines(lines)
+}
+
 pub(super) fn search_trash_summary(sum: &SearchTrashSummary, dry_run: bool) -> JobText {
     let text = if !sum.status.can_apply(sum.completed_sources) {
         no_mutation_text(sum.status, sum.matched, &sum.unavailable_collections)
@@ -232,25 +307,13 @@ pub(super) fn search_trash_summary(sum: &SearchTrashSummary, dry_run: bool) -> J
         sum.completed_sources,
         sum.sources_checked,
     );
-    if sum.required_pages_read > 0 || sum.status == SearchScanStatus::Deferred {
-        JobText::compose(
-            "{} · {}",
-            [
-                text,
-                JobText::new(
-                    "Required pages read: {}",
-                    [sum.required_pages_read.to_string()],
-                ),
-            ],
-        )
-    } else {
-        text
-    }
+    with_source_details(text, &sum.source_results, dry_run, false)
 }
 
 pub(super) fn search_archive_summary(sum: &SearchArchiveSummary, dry_run: bool) -> JobText {
     if !sum.status.can_apply(sum.completed_sources) {
-        return no_mutation_text(sum.status, sum.matched, &sum.unavailable_collections);
+        let text = no_mutation_text(sum.status, sum.matched, &sum.unavailable_collections);
+        return with_source_details(text, &sum.source_results, dry_run, true);
     }
     let text = if let Some(remaining) = sum.not_completed {
         JobText::new(
@@ -283,22 +346,23 @@ pub(super) fn search_archive_summary(sum: &SearchArchiveSummary, dry_run: bool) 
             [sum.archived.to_string(), sum.matched.to_string()],
         )
     };
-    search_scan_summary(
+    let text = search_scan_summary(
         text,
         sum.status,
         &sum.unavailable_collections,
         &sum.capped_collections,
         sum.completed_sources,
         sum.sources_checked,
-    )
+    );
+    with_source_details(text, &sum.source_results, dry_run, true)
 }
 
 fn archive_trash_summary(sum: &ArchiveTrashSummary, dry_run: bool) -> JobText {
     if sum.scan_stopped {
         return ArchiveTrashSummary::SCAN_STOPPED_MESSAGE.into();
     }
-    if let Some(remaining) = sum.not_completed {
-        return JobText::new(
+    let text = if let Some(remaining) = sum.not_completed {
+        JobText::new(
             "Archive apply stopped: {} of {} trashed, {} failed, {} not completed.",
             [
                 sum.trashed.to_string(),
@@ -306,19 +370,17 @@ fn archive_trash_summary(sum: &ArchiveTrashSummary, dry_run: bool) -> JobText {
                 sum.failed.to_string(),
                 remaining.to_string(),
             ],
-        );
-    }
-    if sum.has_failures() {
-        return JobText::new(
+        )
+    } else if sum.has_failures() {
+        JobText::new(
             "Archive-to-trash completed with failures: {} trashed, {} failed (of {} uploaded Archive items)",
             [
                 sum.trashed.to_string(),
                 sum.failed.to_string(),
                 sum.matched_uploaded.to_string(),
             ],
-        );
-    }
-    if dry_run {
+        )
+    } else if dry_run {
         JobText::new(
             "[dry-run] Would trash {} uploaded item(s) from {} Archive item(s)",
             [
@@ -335,7 +397,22 @@ fn archive_trash_summary(sum: &ArchiveTrashSummary, dry_run: bool) -> JobText {
                 sum.archived_remote.to_string(),
             ],
         )
+    };
+    let mut lines = vec![text];
+    if sum.skipped_untracked + sum.skipped_not_uploaded + sum.skipped_local_trashed > 0 {
+        lines.push(JobText::new(
+            "Archive skipped: {} with no matching local key · {} not uploaded · {} already marked trashed locally",
+            [sum.skipped_untracked, sum.skipped_not_uploaded, sum.skipped_local_trashed]
+                .map(|count| count.to_string()),
+        ));
     }
+    if sum.explicitly_unarchived_rows > 0 {
+        lines.push(JobText::new(
+            "Archive listing returned {} rows explicitly not archived; ignored.",
+            [sum.explicitly_unarchived_rows.to_string()],
+        ));
+    }
+    JobText::lines(lines)
 }
 
 impl JobRunner {
@@ -370,12 +447,15 @@ impl JobRunner {
         progress: &'a Arc<Mutex<JobProgressDto>>,
         phase: JobPhase,
     ) -> impl FnMut(SearchTrashProgress) + 'a {
-        let mut pages = 0usize;
+        let mut scanning = false;
         move |event| {
             let text = match event {
+                // The number of pages is a quota diagnostic, not a photo
+                // count or a progress denominator.
+                SearchTrashProgress::PageRead if scanning => return,
                 SearchTrashProgress::PageRead => {
-                    pages += 1;
-                    JobText::new("Search pages read: {}", [pages.to_string()])
+                    scanning = true;
+                    "Searching Google Photos matches...".into()
                 }
                 SearchTrashProgress::Applying {
                     matched,
@@ -502,7 +582,7 @@ impl JobRunner {
                 sum.status.can_apply(sum.completed_sources) && !dry_run,
                 sum.trashed,
                 sum.matched,
-                Some(sum.skipped_excluded),
+                sum.unique_skipped.or(Some(sum.skipped_excluded)),
                 sum.failed,
                 sum.not_completed,
             ),
@@ -551,7 +631,7 @@ impl JobRunner {
                 sum.status.can_apply(sum.completed_sources) && !dry_run,
                 sum.archived,
                 sum.matched,
-                Some(sum.skipped_excluded),
+                sum.unique_skipped.or(Some(sum.skipped_excluded)),
                 sum.failed,
                 sum.not_completed,
             ),
@@ -591,7 +671,10 @@ impl JobRunner {
                 !dry_run,
                 sum.trashed,
                 sum.matched_uploaded,
-                None,
+                NonZeroUsize::new(
+                    sum.skipped_untracked + sum.skipped_not_uploaded + sum.skipped_local_trashed,
+                )
+                .map(NonZeroUsize::get),
                 sum.failed,
                 sum.not_completed,
             )
