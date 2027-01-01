@@ -30,16 +30,15 @@ with your own values.
 
 Local agents with terminal access should run these same CLI commands directly.
 See [the installed agent guide](agent-integration.md) or run
-`weibo2gphotos skills guide` for the full workflow. To read a saved
-[personal workflow](agent-integration.md#use-a-personal-workflow) in a trusted
-terminal, use `weibo2gphotos workflow show`. It prints private Markdown.
-MCP is optional; `mcp --share-workflow` shares the note with one configured
-client without enabling network or write tools. Both commands require an
-absolute `--home` or `W2G_HOME`.
+`weibo2gphotos skills guide` for the full workflow. Set up a private
+[agent workspace](agent-integration.md#set-up-an-agent-workspace) once with
+`workflow setup` and open the agent in that directory. Read the note with
+`workflow show ABSOLUTE_WORKSPACE`. Both commands require an absolute
+`--home` or `W2G_HOME`. The private note is separate from public skills.
 
 Use `--json` for scripts or `--toon` for compact [TOON](https://toonformat.dev/)
 reports. Both have the same fields and exit codes. Choose one or neither;
-`app`, MCP stdio, and the Markdown commands `skills guide` / `skills show`
+`app` and the Markdown commands `skills guide` / `skills show`
 retain their fixed formats. Check the exit code even if you get a report.
 Some command errors that return `ok: false` and `error` also include a stable
 `code`: `database_not_found`, `record_not_found`, `photo_not_found`,
@@ -50,7 +49,7 @@ retain their existing error contracts.
 <details>
 <summary>All subcommands in this source version</summary>
 
-The executable `weibo2gphotos.exe` runs all subcommands directly (`app`, `mcp`, `skills`, `workflow`, `album`, `auth`, `config`, `inference`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
+The executable `weibo2gphotos.exe` runs all subcommands directly (`app`, `skills`, `workflow`, `album`, `auth`, `config`, `inference`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
 
 </details>
 

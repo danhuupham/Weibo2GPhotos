@@ -146,3 +146,70 @@ fn settings_forms_and_numeric_fields_stop_growing_on_wide_windows(cx: &mut TestA
             <= rem * 48.
     );
 }
+
+#[gpui::test]
+fn library_and_appearance_footers_leave_last_settings_page_reachable(cx: &mut TestAppContext) {
+    use w2g_desktop::config_service::ConfigGroup;
+
+    let (_studio, cx, home) = scaled_compact_settings(cx, Language::En, 1.5).unwrap();
+    let legacy = home.path().join("personal-workflow.md");
+    std::fs::write(&legacy, "Synthetic private migration sentinel").unwrap();
+    select_page(cx, Section::Appearance);
+    click(cx, "style-color-scheme").unwrap();
+    click(cx, "style-option-Light").unwrap();
+    let photos = Section::Library(ConfigGroup::Photos);
+    select_page(cx, photos);
+    let save = cx.debug_bounds("library-save").unwrap();
+    let apply = cx.debug_bounds("apply-style").unwrap();
+    assert_eq!(save.left(), apply.left());
+    assert!(save.bottom() < apply.top());
+    focus_search(cx);
+    cx.simulate_keystrokes("tab end enter");
+    redraw(cx);
+    assert!(cx.debug_bounds("settings-storage-content").is_some());
+    assert!(cx.debug_bounds("library-save").is_none());
+
+    // Use the real selected sidebar pointer target next to the footer.
+    let workspace = cx.debug_bounds("settings-workspace").unwrap();
+    let storage = cx.update(|window, app| {
+        use gpui_component::ActiveTheme as _;
+        let scale = window.scale_factor();
+        let accent = app.theme().sidebar_accent;
+        let row = window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| {
+                quad.background.as_solid() == Some(accent)
+                    && quad.bounds.left() >= workspace.left().scale(scale)
+                    && quad.bounds.right() <= save.left().scale(scale)
+                    && quad.bounds.size.width > (window.rem_size() * 5.).scale(scale)
+                    && quad.bounds.size.height > window.rem_size().scale(scale)
+            })
+            .expect("selected Storage sidebar row");
+        let center = row.bounds.center();
+        point(px(center.x.0 / scale), px(center.y.0 / scale))
+    });
+    select_page(cx, photos);
+    assert!(cx.debug_bounds("library-save").is_some());
+    cx.simulate_mouse_move(storage, None, Modifiers::default());
+    redraw(cx);
+    cx.simulate_click(storage, Modifiers::default());
+    redraw(cx);
+    assert!(cx.debug_bounds("settings-storage-content").is_some());
+    assert!(!tree(cx).unwrap().contains("AI Assistant"));
+    focus_search(cx);
+    cx.simulate_input("personal workflow");
+    redraw(cx);
+    assert!(cx.debug_bounds("settings-no-results").is_some());
+    assert!(cx.debug_bounds("library-save").is_none());
+    assert!(
+        !tree(cx)
+            .unwrap()
+            .contains("Synthetic private migration sentinel")
+    );
+    assert_eq!(
+        std::fs::read_to_string(legacy).unwrap(),
+        "Synthetic private migration sentinel"
+    );
+    assert!(!home.path().join("agent").exists());
+}

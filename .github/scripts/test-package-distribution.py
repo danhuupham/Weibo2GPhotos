@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify archive contents, permissions, provenance and offline CLI exit/stdio contracts."""
+"""Verify archive contents, permissions, provenance and offline CLI workflow and exit contracts."""
 
 import hashlib
 import importlib.util
@@ -27,6 +27,67 @@ SHA = "8e" * 20
 PIN = "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1"
 
 
+# Synthetic executable for wiring tests only. The release job invokes the
+# actual extracted and relocated host, including its offline workspace commands.
+WORKFLOW_FIXTURE = """
+import json
+import os
+from pathlib import Path
+import sys
+mode = os.environ.get("W2G_TEST_WORKFLOW_MODE", "good")
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("weibo2gphotos 1.2.10")
+    raise SystemExit(0)
+if args[0] == "--not-a-weibo2gphotos-option" or args[0] == "mcp":
+    print("parse error", file=sys.stderr)
+    raise SystemExit(2)
+if args[0] != "--home":
+    raise SystemExit(0)
+home = Path(args[1])
+args = args[2:]
+if args == ["auth", "status", "--json"]:
+    assert Path(os.environ["W2G_CREDENTIALS_DIR"]).is_dir() and str(home) == os.environ["HOME"]
+    raise SystemExit(0)
+if args == ["skills", "guide"]:
+    if mode == "leak":
+        print((home / "agent/AGENTS.md").read_text(encoding="utf-8"))
+    else:
+        print("Public library-ops guide")
+    raise SystemExit(0)
+assert args[0] == "workflow" and args[-1] == "--json"
+command = args[1]
+workspace = Path(args[2]) if len(args) == 4 else home / "agent"
+assert workspace.is_absolute() and home.is_absolute()
+note = workspace / "AGENTS.md"
+starter = "# Fixture\\nworkflow show\\nskills show library-ops\\n"
+if command == "show":
+    if not note.exists():
+        if mode == "read-writes":
+            workspace.mkdir(parents=True)
+        raise SystemExit(1)
+    text = note.read_text(encoding="utf-8")
+    if mode == "stale":
+        text = starter
+    print(json.dumps({"ok": True, "markdown": text}))
+else:
+    assert command == "setup"
+    if mode == "help-only":
+        raise SystemExit(0)
+    created = not note.exists()
+    if created or mode == "clobber":
+        workspace.mkdir(parents=True, exist_ok=True)
+        note.write_text(starter, encoding="utf-8", newline="\\n")
+    if mode == "writes":
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "state.sqlite3").write_bytes(b"synthetic state leak")
+    receipt = {"ok": True, "created": created, "directory": str(workspace), "instructions": str(note)}
+    if mode == "setup-leak":
+        receipt["markdown"] = note.read_text(encoding="utf-8")
+    print(json.dumps(receipt))
+"""
+
+
 class Packages(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -37,10 +98,7 @@ class Packages(unittest.TestCase):
         for f in ("weibo2gphotos.exe", "weibo2gphotos-studio.exe", "DirectML.dll", "libwebgpu_dawn.so", "weibo2gphotos.pdb", "state.sqlite3", "config.toml", "not-an-app.dll"):
             (self.bins / f).write_bytes(b"fixture")
         (self.bins / "weibo2gphotos").write_text(
-            '#!/bin/sh\ncase "$1" in\n--version) echo "weibo2gphotos 1.2.10";;\n'
-            '--not-a-weibo2gphotos-option) echo "parse error" >&2; exit 2;;\n'
-            '--home) test -d "$W2G_CREDENTIALS_DIR" && test "$2" = "$HOME";;\n*) exit 0;;\nesac\n',
-            encoding="ascii")
+            f"#!{os.sys.executable}\n" + WORKFLOW_FIXTURE, encoding="utf-8")
         (self.bins / "weibo2gphotos").chmod(0o755)
 
     def make(self, kind, verify=False):
@@ -73,7 +131,7 @@ class Packages(unittest.TestCase):
                     self.assertEqual(archive.read(root + "/" + dist.DAWN_LICENSE.as_posix()),
                                      (dist.ROOT / dist.DAWN_LICENSE).read_bytes())
                 self.assertIn("licenses/runtime/directml/LICENSE.txt", members)
-                self.assertIn("licenses/runtime/rmcp/LICENSE.txt", members)
+                self.assertFalse(any(p.startswith("licenses/runtime/rmcp/") for p in members))
                 self.assertIn("licenses/themes/solarized-MIT.txt", members)
                 self.assertTrue(any(p.endswith("OFL.txt") for p in members))
                 self.assertTrue(members.isdisjoint({"config.toml", "state.sqlite3", "weibo2gphotos.pdb"}))
@@ -127,7 +185,7 @@ class Packages(unittest.TestCase):
                 self.assertEqual(archive.extractfile(root + "/" + dist.DAWN_LICENSE.as_posix()).read(),
                                  (dist.ROOT / dist.DAWN_LICENSE).read_bytes())
                 self.assertIn(root + "/licenses/runtime/onnxruntime/LICENSE.txt", archive.getnames())
-                self.assertIn(root + "/licenses/runtime/rmcp/LICENSE.txt", archive.getnames())
+                self.assertFalse(any(p.startswith(root + "/licenses/runtime/rmcp/") for p in archive.getnames()))
                 self.assertEqual(any(f.name.endswith("OFL.txt") for f in files), kind == "linux-studio")
                 self.assertFalse(any(f.name.endswith((".exe", ".dll", "state.sqlite3", "config.toml")) for f in files))
 
@@ -172,87 +230,53 @@ class Packages(unittest.TestCase):
         self.assertIn("windows-legacy", result.stdout)
 
 
-class McpPackageSmoke(unittest.TestCase):
-    # Synthetic process, not a substitute for the finalized-EXE check in the Windows job.
-    SERVER = """
-import json, sys
-from pathlib import Path
-mode = sys.argv[1]
-assert sys.argv[-1] == "mcp" and sys.argv[-3] == "--home"
-for line in sys.stdin:
-    request = json.loads(line)
-    method = request["method"]
-    if method == "initialize":
-        protocol = request["params"]["protocolVersion"]
-        value = {"protocolVersion": protocol, "serverInfo": {"name": "weibo2gphotos", "version": "1.2.10"}}
-    elif method == "notifications/initialized":
-        initialized = True
-        continue
-    elif method == "tools/list":
-        assert initialized
-        names = ["library_status", "list_albums", "sync_plan", "read_skill", "preview_album_change"]
-        if mode == "unsafe":
-            names.append("apply_album_change")
-        value = {"tools": [{"name": name} for name in names]}
-    else:
-        assert method == "tools/call" and request["params"] == {"name": "library_status", "arguments": {}}
-        value = {"structuredContent": {"initialized": False}}
-        if mode == "writes":
-            Path(sys.argv[-2]).mkdir()
-    if mode == "silent":
-        continue
-    print(json.dumps({"jsonrpc":"2.0", "id":request["id"], "result":value}), flush=True)
-sys.exit(3 if mode == "bad-eof" else 0)
-"""
-
-    def test_modern_windows_gate_requires_the_relocated_exe_to_speak_mcp(self):
+class WorkflowPackageSmoke(unittest.TestCase):
+    def test_modern_windows_gate_requires_the_relocated_exe_to_setup_a_workspace(self):
         with tempfile.TemporaryDirectory() as folder:
             extracted = Path(folder)
             (extracted / "weibo2gphotos.exe").write_bytes(b"finalized fixture")
-            # A help-only host satisfied all of the previous release smoke checks.
-            notices = ""
-            for relative in (Path("LICENSE"), dist.DAWN_LICENSE):
-                path = extracted / relative
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("synthetic notice", encoding="utf-8")
-                notices += f"===== {relative.as_posix()} =====\nsynthetic notice\n"
+            # This host responds to help and the removed-command check, but
+            # fails the real setup protocol. It must not pass package smoke.
+            setup_calls = []
 
             def ordinary(args, **kwargs):
                 if args[-1] == "--version":
                     return subprocess.CompletedProcess(args, 0, "weibo2gphotos 1.2.10", "")
-                if args[-1] == "--licenses":
-                    return subprocess.CompletedProcess(args, 0, notices, "")
-                if args[-1].startswith("--not-a-"):
+                if args[1:2] == ["mcp"] or "show" in args:
                     return subprocess.CompletedProcess(args, 2, "", "parse error")
+                if "setup" in args:
+                    host = Path(args[0])
+                    home = Path(kwargs["cwd"])
+                    self.assertEqual(host.parent, home / "program")
+                    self.assertEqual(list(host.parent.iterdir()), [host])
+                    self.assertEqual(host.read_bytes(), b"finalized fixture")
+                    self.assertEqual(kwargs["env"]["W2G_HOME"], str(home))
+                    self.assertEqual(args[1:3], ["--home", str(home / "workflow fixture")])
+                    self.assertEqual(args[-2:], [str(home / "agent instructions"), "--json"])
+                    setup_calls.append(args)
                 return subprocess.CompletedProcess(args, 0, "", "")
-
-            def reject_silent_host(command, home, env, version):
-                self.assertEqual(len(command), 1)
-                host = Path(command[0])
-                self.assertEqual(host.parent, Path(home) / "program")
-                self.assertEqual(list(host.parent.iterdir()), [host])
-                self.assertEqual(host.read_bytes(), b"finalized fixture")
-                self.assertEqual(env["W2G_HOME"], home)
-                self.assertEqual(version, "1.2.10")
-                raise ValueError("no stdio handshake")
 
             with (patch.dict(os.environ, {"SystemRoot": folder}),
                   patch.object(dist.subprocess, "run", side_effect=ordinary),
-                  patch.object(dist, "smoke_mcp", create=True, side_effect=reject_silent_host),
-                  self.assertRaisesRegex(ValueError, "no stdio handshake")):
+                  self.assertRaises(ValueError)):
                 dist.smoke(extracted, "windows", "1.2.10")
+            self.assertEqual(len(setup_calls), 1)
 
-    def test_redirected_stdio_rejects_silent_unsafe_writing_and_unclean_hosts(self):
-        for mode in ("good", "silent", "unsafe", "writes", "bad-eof"):
+    def test_workflow_smoke_rejects_missing_stale_writing_clobbering_and_leaking_hosts(self):
+        for mode in ("good", "help-only", "stale", "read-writes", "writes", "clobber", "setup-leak", "leak"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
-                command = [os.sys.executable, "-I", "-B", "-c", self.SERVER, mode]
-                env = {"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" else {}
+                def run(*args):
+                    command = [os.sys.executable, "-I", "-B", "-c", WORKFLOW_FIXTURE, *args]
+                    env = {"W2G_TEST_WORKFLOW_MODE": mode}
+                    if os.name == "nt":
+                        env["SystemRoot"] = os.environ["SystemRoot"]
+                    return subprocess.run(command, cwd=folder, env=env,
+                                          capture_output=True, encoding="utf-8", timeout=15)
                 if mode == "good":
-                    dist.smoke_mcp(command, Path(folder), env, "1.2.10")
+                    dist.smoke_workflow(run, folder)
                 else:
-                    with self.assertRaises((ValueError, BrokenPipeError)):
-                        dist.smoke_mcp(command, Path(folder), env, "1.2.10",
-                                       timeout=1 if mode == "silent" else 15)
+                    with self.assertRaises(ValueError):
+                        dist.smoke_workflow(run, folder)
 
 
 class InferenceSmoke(unittest.TestCase):

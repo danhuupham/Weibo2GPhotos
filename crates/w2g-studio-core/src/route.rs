@@ -135,13 +135,12 @@ pub enum SettingsSection {
     Connections,
     Schedule,
     Library(ConfigGroup),
-    Assistant,
     Storage,
 }
 
 impl SettingsSection {
     /// All settings sections in display order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::General,
         Self::Appearance,
         Self::Connections,
@@ -149,7 +148,6 @@ impl SettingsSection {
         Self::Library(ConfigGroup::Photos),
         Self::Library(ConfigGroup::Duplicates),
         Self::Library(ConfigGroup::Search),
-        Self::Assistant,
         Self::Library(ConfigGroup::Performance),
         Self::Storage,
     ];
@@ -166,7 +164,6 @@ impl SettingsSection {
             Self::Library(ConfigGroup::Duplicates) => "Duplicates",
             Self::Library(ConfigGroup::Search) => "Cleanup",
             Self::Library(ConfigGroup::Performance) => "Performance",
-            Self::Assistant => "AI Assistant",
             Self::Storage => "Files & diagnostics",
         }
     }

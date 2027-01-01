@@ -6,6 +6,17 @@ copying the full commit log.
 
 ## [Unreleased]
 
+### Changed
+
+- Use a standard private `AGENTS.md` in an agent workspace. Run
+  `workflow setup` once to create it, retaining the earlier personal workflow
+  without overwriting any file. Open a trusted local agent in that folder.
+
+### Removed
+
+- The app's MCP server and AI Assistant Settings page. The installed CLI,
+  public operational skills and private instructions remain available.
+
 ## [0.5.0]
 
 ### Added

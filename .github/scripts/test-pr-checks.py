@@ -66,7 +66,7 @@ class Checks(unittest.TestCase):
                 ("crates/weibo2gphotos/tests/it/linux_cli.rs", "#[cfg(feature = \"gpui-studio\")]\nfn test() {}", ("headless", "studio")),
                 ("crates/weibo2gphotos/src/cli/dispatch/ipc_control.rs", "#[cfg(all(feature = \"gpui-studio\", target_os = \"linux\"))]\nfn launch() {}", ("headless", "studio", "windows")),
                 ("crates/weibo2gphotos/src/cli/agent_skills.rs", "#[cfg(not(unix))]\nfn export() {}", ("headless", "studio", "windows")),
-                ("crates/weibo2gphotos/src/cli/mcp/tests.rs", "#[cfg(unix)]\nfn socket() {}", ("headless", "studio", "windows")),
+                ("crates/w2g-platform/src/workflow.rs", "#[cfg(unix)]\nfn private_workspace() {}", (*LANES, "windows_updater")),
                 ("crates/weibo2gphotos/src/cli/platform.rs", "#[cfg(\n    not(unix)\n)]\nfn native() {}", ("headless", "studio", "windows")),
                 ("crates/w2g-db/src/state.rs", "fn test() {}", ("headless", "studio")),
                 ("crates/w2g-studio-core/src/toasts.rs", "fn test() {}", ("headless", "studio")),

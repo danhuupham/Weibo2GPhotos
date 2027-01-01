@@ -21,11 +21,10 @@ details.
   [owner-only credential files](docs/linux.md#set-up-linux-sync) outside the
   checkout. If they are exposed, revoke the affected sessions at the provider
   and replace the credentials.
-- Keep [personal workflows](docs/agent-integration.md#use-a-personal-workflow)
-  free of secrets. `workflow show` prints the entire note; MCP sends it to
-  clients configured with `--share-workflow` or `--personal-workflow FILE`.
-  Use only trusted clients and model providers. Protect the app home and
-  backups from other users; the note is stored as plain text.
+- Keep [private agent instructions](docs/agent-integration.md#set-up-an-agent-workspace)
+  free of secrets. AGENTS.md and `workflow show` expose the note to the trusted
+  agent host and potentially its model provider. Keep the workspace separate
+  from the library, and out of shared repositories and logs.
 - Review changes from forks before approving CI or running local tools.
   Check workflows, build scripts, dependencies and agent or Git hooks.
   Test untrusted changes in an isolated environment without access to
