@@ -232,11 +232,14 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
     let mut app = fixture();
     app.schedule.auto_sync_times = vec!["09:15".into(), "20:45".into()];
     app.schedule.auto_sync_interval_hours = 6;
+    // Distinct rules can have the same clock time, and legacy TOML can repeat it.
+    app.schedule.auto_trash_times = vec!["09:15".into(), "09:15".into()];
     app.schedule.upcoming_sync_at = vec![
         "2027-01-01 09:15".into(),
         "2027-01-01 15:15".into(),
         "2027-01-01 20:45".into(),
     ];
+    app.schedule.upcoming_trash_at = vec!["2027-01-01 09:15".into()];
     pane.update_in(cx, |pane, window, cx| {
         pane.bind_schedule_for_test(&app.schedule, window, cx);
         pane.app = Some(app);
@@ -250,6 +253,8 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
     assert!(rendered.contains("Existing schedule"));
     assert!(rendered.contains("Saved upcoming runs"));
     assert!(rendered.contains("2027-01-01 20:45"));
+    assert!(rendered.contains("sync-toggle-upcoming"));
+    assert!(rendered.contains("cleanup-toggle-upcoming"));
     assert!(!pane.read_with(cx, |pane, _| pane.schedule_dirty));
     let click = |cx: &mut VisualTestContext, id: &'static str| {
         redraw(cx);
@@ -264,6 +269,14 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
         assert_eq!(req.auto_sync_times, ["09:15", "20:45"]);
         assert!(req.auto_sync_interval_start.is_none());
     });
+    redraw(cx);
+    let rendered = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap();
+    assert!(rendered.contains("sync-toggle-slot-09:15"));
+    assert!(rendered.contains("cleanup-toggle-slot-09:15"));
+    assert!(rendered.contains("sync-toggle-daily-note"));
+    assert!(rendered.contains("cleanup-toggle-daily-note"));
     click(cx, "sync-toggle-add-time");
     pane.read_with(cx, |pane, app| {
         let req = pane.schedule_request_for_test(app).unwrap();

@@ -502,16 +502,20 @@ impl SettingsPane {
         if legacy {
             clocks = clocks
                 .child(note(
-                    gpui::text!(tr(
-                        "Existing schedule: choose a new mode to change its timing."
-                    )),
+                    gpui::text!(
+                        id = gpui::SharedString::from(format!("{id}-legacy-note")),
+                        tr("Existing schedule: choose a new mode to change its timing.")
+                    ),
                     cx,
                 ))
                 .child(note(
-                    gpui::text!(message(
-                        "Daily times: {} · Interval: {} h (from app start)",
-                        &[&raw_times, &hours],
-                    )),
+                    gpui::text!(
+                        id = gpui::SharedString::from(format!("{id}-legacy-timing")),
+                        message(
+                            "Daily times: {} · Interval: {} h (from app start)",
+                            &[&raw_times, &hours],
+                        )
+                    ),
                     cx,
                 ));
         } else if anchored {
@@ -571,27 +575,40 @@ impl SettingsPane {
                         .child(start),
                 )
                 .child(note(
-                    gpui::text!(tr(
-                        "Repeats from the saved start time, even after an app restart."
-                    )),
+                    gpui::text!(
+                        id = gpui::SharedString::from(format!("{id}-interval-note")),
+                        tr("Repeats from the saved start time, even after an app restart.")
+                    ),
                     cx,
                 ));
         } else {
+            // A hand-edited legacy config may contain duplicate clock times.
+            // Display each scheduled time once; the stored rules are untouched.
+            let mut seen = std::collections::HashSet::new();
             clocks = clocks
-                .child(note(gpui::text!(tr("Daily times (local clock)")), cx))
+                .child(note(
+                    gpui::text!(
+                        id = gpui::SharedString::from(format!("{id}-daily-note")),
+                        tr("Daily times (local clock)")
+                    ),
+                    cx,
+                ))
                 .child(
                     h_flex().gap_2().flex_wrap().children(
                         raw_times
                             .split(',')
                             .map(str::trim)
-                            .filter(|slot| !slot.is_empty())
+                            .filter(|slot| !slot.is_empty() && seen.insert(*slot))
                             .map(|slot| {
                                 let slot = slot.to_owned();
                                 let remove = slot.clone();
                                 h_flex()
                                     .gap_1()
                                     .items_center()
-                                    .child(gpui::text!(slot.clone()))
+                                    .child(gpui::text!(
+                                        id = gpui::SharedString::from(format!("{id}-slot-{slot}")),
+                                        slot.clone()
+                                    ))
                                     .child(button(
                                         gpui::SharedString::from(format!("{id}-remove-{slot}")),
                                         tr("Remove"),
@@ -647,14 +664,17 @@ impl SettingsPane {
         }
         let saved_preview = upcoming.filter(|slots| !slots.is_empty()).map(|slots| {
             note(
-                gpui::text!(message(
-                    "Saved upcoming runs: {}",
-                    &[&slots
-                        .iter()
-                        .map(|s| s.replace('T', " "))
-                        .collect::<Vec<_>>()
-                        .join(" · ")],
-                )),
+                gpui::text!(
+                    id = gpui::SharedString::from(format!("{id}-upcoming")),
+                    message(
+                        "Saved upcoming runs: {}",
+                        &[&slots
+                            .iter()
+                            .map(|s| s.replace('T', " "))
+                            .collect::<Vec<_>>()
+                            .join(" · ")],
+                    )
+                ),
                 cx,
             )
         });

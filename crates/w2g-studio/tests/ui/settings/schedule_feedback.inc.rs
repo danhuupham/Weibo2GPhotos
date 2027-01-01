@@ -267,18 +267,21 @@ fn check_schedule_feedback_layout(cx: &mut TestAppContext) -> Option<()> {
         cx.notify();
     });
     redraw(cx);
-    let form = cx.debug_bounds("settings-form-viewport")?;
-    scroll_at(cx, form.center(), -1_500.);
+    // Kit's list clips below the page heading and above the sticky footer.
+    // The outer Settings bounds also include both non-interactive regions.
+    let clip = cx.debug_bounds("scrollbar-overlay")?;
+    scroll_at(cx, clip.center(), -1_500.);
     let timer = cx.debug_bounds(INTERVAL)?;
-    if !form.contains(&timer.center()) {
+    if timer.intersect(&clip) != timer {
         scroll_at(
             cx,
-            form.center(),
-            f32::from(form.center().y - timer.center().y),
+            clip.center(),
+            f32::from(clip.center().y - timer.center().y),
         );
     }
     let geometry = schedule_anchors(cx)?;
-    assert!(form.contains(&cx.debug_bounds(INTERVAL)?.center()));
+    let timer = cx.debug_bounds(INTERVAL)?;
+    assert_eq!(timer.intersect(&clip), timer);
     click(cx, INTERVAL)?;
     let focus = pane.read_with(cx, |pane, app| {
         Focusable::focus_handle(
