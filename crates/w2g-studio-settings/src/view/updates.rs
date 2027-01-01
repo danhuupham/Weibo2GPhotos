@@ -6,6 +6,7 @@ use gpui::{Context, Div, PathPromptOptions, Window, prelude::*};
 use gpui_component::{Disableable, IconName, button::Button, h_flex, v_flex};
 use std::path::PathBuf;
 use w2g_desktop::updates::{CURRENT_VERSION, Package, UpdateCheck, UpdateError};
+use w2g_studio_core::icons;
 use w2g_studio_core::{
     input::modal_open,
     locale::{message, tr},
@@ -189,7 +190,7 @@ impl SettingsPane {
                         row.child(
                             Button::new("studio-update-reveal")
                                 .label(tr("Show downloaded package"))
-                                .icon(IconName::FolderOpen)
+                                .icon(icons::OPEN_PATH)
                                 .disabled(disabled)
                                 .on_click(cx.listener(|pane, _, window, cx| {
                                     if pane.update_controls_active(window, cx)

@@ -4,6 +4,7 @@ use crate::entrance::{Banner, ListEntrance};
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
+use w2g_studio_core::icons;
 use w2g_studio_core::locale::{message, tr};
 
 use gpui::{App, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, rems};
@@ -543,7 +544,7 @@ impl IssuesPane {
                         h_flex().child(
                             Button::new("issue-retry-read")
                                 .label(tr("Retry"))
-                                .icon(IconName::RefreshCw)
+                                .icon(icons::REFRESH)
                                 .on_click(move |_, _, cx| {
                                     retry.update(cx, |pane, cx| {
                                         pane.loaded_version = None;

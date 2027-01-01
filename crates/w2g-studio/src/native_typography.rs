@@ -229,7 +229,7 @@ pub(crate) fn run(family: String, expected_scale: Option<f32>) -> Result<(), Box
     let result = Rc::new(RefCell::new(None));
     let completion = Rc::clone(&result);
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::Assets)
+        .with_assets(w2g_studio_core::icons::StudioAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             StudioRoot::init_kit(cx);

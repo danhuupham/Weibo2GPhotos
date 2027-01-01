@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 use crate::{AlbumsPane, Stage};
 use gpui::{AppContext as _, Context};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{Disableable as _, IconName, Sizable as _};
+use gpui_component::{Disableable as _, Sizable as _};
 use w2g_core::credentials::credential_generation;
 use w2g_desktop::runtime::DestinationProbeResult as ResultKind;
+use w2g_studio_core::icons;
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::HoverIconExt as _;
 
@@ -234,7 +235,7 @@ impl AlbumsPane {
                         || probe.cooling_down(Instant::now()),
                 )
                 .on_click(cx.listener(|pane, _, _, cx| pane.recheck_destination(cx)))
-                .hover_icon(IconName::RefreshCw),
+                .hover_icon(icons::REFRESH),
         )
     }
 }

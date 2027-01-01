@@ -1,7 +1,8 @@
 use crate::{AlbumsPane, Confirmation, album_read_status, button};
 use gpui::prelude::*;
 use gpui::{ClipboardItem, Context, Div, Role, Stateful, Window, div, px};
-use gpui_component::{ActiveTheme as _, IconName};
+use gpui_component::ActiveTheme as _;
+use w2g_studio_core::icons;
 use w2g_studio_core::input::studio_input;
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::motion::HoverIconExt as _;
@@ -81,7 +82,7 @@ impl AlbumsPane {
                                     cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
                                 },
                             )
-                            .hover_icon(IconName::Copy),
+                            .hover_icon(icons::COPY),
                         )
                     }),
             )

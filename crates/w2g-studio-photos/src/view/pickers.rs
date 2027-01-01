@@ -15,6 +15,7 @@ use gpui_component::skeleton::Skeleton;
 use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _};
 use w2g_core::text::{vietnamese_fold, vietnamese_sort_key};
 use w2g_db::queries::PhotoSortOrder;
+use w2g_studio_core::icons;
 use w2g_studio_core::input::{modal_open, number, studio_input_with_inert};
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::motion::HoverIconExt as _;
@@ -32,15 +33,15 @@ fn fullscreen_presentation(
     unconfirmed: bool,
 ) -> (&'static str, IconName) {
     if (!native && !desired && unconfirmed) || (waiting && unconfirmed) {
-        ("Fullscreen change not confirmed", IconName::Minimize)
+        ("Fullscreen change not confirmed", icons::EXIT_FULLSCREEN)
     } else if waiting {
-        ("Waiting to exit fullscreen", IconName::Minimize)
+        ("Waiting to exit fullscreen", icons::EXIT_FULLSCREEN)
     } else if !native && desired {
-        ("Cancel fullscreen request", IconName::Minimize)
+        ("Cancel fullscreen request", icons::EXIT_FULLSCREEN)
     } else if native {
-        ("Exit fullscreen", IconName::Minimize)
+        ("Exit fullscreen", icons::EXIT_FULLSCREEN)
     } else {
-        ("Fullscreen", IconName::Maximize)
+        ("Fullscreen", icons::ENTER_FULLSCREEN)
     }
 }
 
@@ -594,7 +595,7 @@ impl PhotosPane {
                         .on_click(cx.listener(|this, _, window, cx| {
                             let _ = this.retry_picker_choices(window, cx);
                         }))
-                        .hover_icon(IconName::RefreshCw),
+                        .hover_icon(icons::REFRESH),
                 )
             })
     }
@@ -957,9 +958,9 @@ mod tests {
             assert_eq!(actual_label, label);
             assert_eq!(icon.path().as_ref(), expected);
         }
-        for icon in [IconName::Maximize, IconName::Minimize] {
+        for icon in [icons::ENTER_FULLSCREEN, icons::EXIT_FULLSCREEN] {
             use gpui::AssetSource as _;
-            let svg = gpui_kit_assets::Assets.load(&icon.path()).unwrap().unwrap();
+            let svg = icons::StudioAssets.load(&icon.path()).unwrap().unwrap();
             assert!(svg.starts_with(b"<svg"));
         }
     }

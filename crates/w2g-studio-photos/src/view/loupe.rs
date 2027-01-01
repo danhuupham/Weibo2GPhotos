@@ -18,6 +18,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 use w2g_db::queries::PhotoDetail;
+use w2g_studio_core::icons;
 use w2g_studio_core::input::{content_viewport, number};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::{self, HoverIcon, HoverIconExt as _, MotionOffset, SlideFadeSample};
@@ -927,7 +928,7 @@ fn ledger_copy_rows(
                         }
                     }))
                 })
-                .hover_icon(IconName::Copy),
+                .hover_icon(icons::COPY),
         )
     })
 }

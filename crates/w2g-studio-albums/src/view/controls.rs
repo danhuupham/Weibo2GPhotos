@@ -9,6 +9,7 @@ use gpui_component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _};
+use w2g_studio_core::icons;
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::HoverIconExt as _;
 use w2g_studio_core::sync_plan;
@@ -203,7 +204,7 @@ impl AlbumsPane {
                     },
                 )
                 .debug_selector(|| "inspect-album-plan".into())
-                .map(|item| secondary(item, tr("Inspect plan"), IconName::FileText)),
+                .map(|item| secondary(item, tr("Inspect plan"), icons::INSPECT_PLAN)),
             )
             .child(
                 command(

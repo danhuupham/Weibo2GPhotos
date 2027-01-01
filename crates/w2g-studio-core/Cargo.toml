@@ -17,6 +17,8 @@ gpui-studio = [
     "dep:gpui",
     "dep:gpui-base",
     "dep:gpui-component",
+    "dep:gpui-kit-assets",
+    "dep:rust-embed",
     "dep:image",
     "dep:rust-i18n",
     "dep:sys-locale",
@@ -33,6 +35,9 @@ w2g-desktop = { path = "../w2g-desktop", optional = true }
 gpui = { workspace = true, optional = true }
 gpui-base = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
+gpui-kit-assets = { workspace = true, optional = true }
+# Keep Kit assets embedded in debug builds too (workspace debug-embed feature).
+rust-embed = { workspace = true, optional = true }
 image = { workspace = true, features = ["gif", "jpeg", "png", "webp"], optional = true }
 rust-i18n = { workspace = true, optional = true }
 sys-locale = { workspace = true, optional = true }
@@ -46,6 +51,8 @@ w2g-desktop = { path = "../w2g-desktop" }
 gpui.workspace = true
 gpui-base.workspace = true
 gpui-component.workspace = true
+gpui-kit-assets.workspace = true
+rust-embed.workspace = true
 image = { workspace = true, features = ["gif", "jpeg", "png", "webp"] }
 rust-i18n.workspace = true
 sys-locale.workspace = true

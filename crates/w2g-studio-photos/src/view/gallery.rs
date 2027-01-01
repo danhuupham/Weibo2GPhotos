@@ -16,6 +16,7 @@ use gpui_component::{
 };
 use std::sync::Arc;
 use w2g_db::queries::{PhotoItem, PhotoSortOrder};
+use w2g_studio_core::icons;
 use w2g_studio_core::input::{COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, number};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::{self, HoverIconExt as _, MotionOffset};
@@ -218,7 +219,7 @@ impl PhotosPane {
                             row().child(
                                 Button::new("photos-retry-load")
                                     .label(tr("Retry loading"))
-                                    .icon(IconName::RefreshCw)
+                                    .icon(icons::REFRESH)
                                     .disabled(self.loading)
                                     .when(!self.loading, |el| {
                                         el.on_click(cx.listener(|this, _, window, cx| {
@@ -801,7 +802,7 @@ impl PhotosPane {
                         .accessibility_label(tr("Retry thumbnails"))
                         .on_click(cx.listener(|this, _, _, cx| this.retry_thumbnails(cx)))
                         .icon_tooltip(tr("Retry thumbnails"))
-                        .hover_icon(IconName::RefreshCw),
+                        .hover_icon(icons::REFRESH),
                 )
             })
     }

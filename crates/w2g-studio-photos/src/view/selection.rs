@@ -2,26 +2,19 @@ use crate::PhotosPane;
 use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, Role, Window, div, point, px};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex};
+use w2g_studio_core::icons;
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::{self, HoverIcon, HoverIconExt as _, MotionOffset};
 use w2g_sync::maint::photo_actions::PhotoActionKind;
 
-// These four Lucide icons are outside Kit's default component bundle.
-fn action_icon(kind: PhotoActionKind) -> Option<HoverIcon> {
-    use gpui::AssetSource as _;
-    use gpui_kit_assets::IconName as Asset;
-    gpui_kit_assets::icon_assets!(PhotoActions, [Trash, Archive, ArchiveRestore, RotateCcw]);
-    let glyph = |asset: Asset| {
-        let svg = PhotoActions.load(&asset.path()).ok()??;
-        Some(gpui_component::Icon::empty().data(&svg))
-    };
-    Some(match kind {
-        PhotoActionKind::Trash => HoverIcon::tilt(glyph(Asset::Trash)?, -8.),
-        PhotoActionKind::Archive => HoverIcon::vertical(glyph(Asset::Archive)?, true),
-        PhotoActionKind::Unarchive => HoverIcon::vertical(glyph(Asset::ArchiveRestore)?, false),
-        PhotoActionKind::Restore => HoverIcon::tilt(glyph(Asset::RotateCcw)?, -35.),
-    })
+fn action_icon(kind: PhotoActionKind) -> HoverIcon {
+    match kind {
+        PhotoActionKind::Trash => HoverIcon::tilt(Icon::new(icons::TRASH), -8.),
+        PhotoActionKind::Archive => HoverIcon::vertical(Icon::new(icons::ARCHIVE), true),
+        PhotoActionKind::Unarchive => HoverIcon::vertical(Icon::new(icons::UNARCHIVE), false),
+        PhotoActionKind::Restore => HoverIcon::tilt(Icon::new(icons::RESTORE), -35.),
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -230,10 +223,8 @@ impl PhotosPane {
                         }))
                     })
                     .map(|button| {
-                        if (available_rem < 40. || (compact && !cleanup))
-                            && let Some(icon) = action_icon(kind)
-                        {
-                            button.hover_icon(icon)
+                        if available_rem < 40. || (compact && !cleanup) {
+                            button.hover_icon(action_icon(kind))
                         } else {
                             button.label(label).into_any_element()
                         }

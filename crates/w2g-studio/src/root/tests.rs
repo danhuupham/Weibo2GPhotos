@@ -16,9 +16,10 @@ fn routes_keep_photo_filters_and_album_status_uses_the_albums_tab() {
 
 #[test]
 fn dashboard_badges_embed_svg_bytes_without_the_builders_asset_tree() {
+    use gpui::AssetSource as _;
     use gpui_component::IconNamed as _;
-    use rust_embed::RustEmbed;
     use std::borrow::Cow;
+    use w2g_studio_core::icons::StudioAssets;
 
     for icon in [
         IconName::CircleCheck,
@@ -26,11 +27,13 @@ fn dashboard_badges_embed_svg_bytes_without_the_builders_asset_tree() {
         IconName::TriangleAlert,
     ] {
         let path = icon.path();
-        let file = <gpui_kit_assets::Assets as RustEmbed>::get(&path)
+        let svg = StudioAssets
+            .load(&path)
+            .unwrap()
             .unwrap_or_else(|| panic!("missing Dashboard icon {path}"));
         // RustEmbed returns owned bytes when it reads the builder's Cargo registry.
         assert!(
-            matches!(file.data, Cow::Borrowed(svg) if svg.starts_with(b"<svg")),
+            matches!(svg, Cow::Borrowed(bytes) if bytes.starts_with(b"<svg")),
             "Dashboard icon {path} must be embedded SVG data"
         );
     }

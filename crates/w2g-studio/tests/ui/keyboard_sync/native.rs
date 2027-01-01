@@ -50,7 +50,7 @@ fn keyboard_first_sync_on_owned_desktop() -> TestResult {
     let result = Rc::new(RefCell::new(None));
     let recorded = Rc::clone(&result);
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::Assets)
+        .with_assets(w2g_studio_core::icons::StudioAssets)
         .with_quit_mode(if cfg!(windows) {
             QuitMode::Explicit
         } else {
