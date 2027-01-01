@@ -120,12 +120,15 @@ web photo id of that photo.
 
 ### Applying a cover
 
-- In GPUI Studio, **Selected album only** applies picks for the
-  exact saved logical album and its own persisted shards. A different album's
-  shard with the same title is never selected by the typed planner. Missing or
-  shared saved bindings block the scoped pass before remote requests. **All
-  albums** is separate; the public CLI keeps its existing title-filter
-  semantics.
+- In GPUI Studio, **All albums** is the default Cover apply scope. It applies
+  saved cover choices across all albums with saved Google Photos destinations,
+  not just the album currently displayed. Choose **Current album** to apply
+  picks for the exact saved logical album and its own persisted shards. A
+  different album's shard with the same title is never selected by the typed
+  planner. Missing or shared saved bindings block the scoped pass before remote
+  requests. The scope choice stays in effect during the session. Both scopes
+  require an explicit Apply review, and **Force re-apply** is off by default.
+  The public CLI keeps its existing title-filter semantics.
 - `w2g_gphotos::collections::find_album_item` queries `PhotosGetCollection` with
   `GP_AUTH_DATA`, returning each photo's item id, thumbnail URL, and
   deduplication key across paginated responses (capped at 200 pages by

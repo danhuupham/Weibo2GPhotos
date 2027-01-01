@@ -58,6 +58,16 @@ pub mod cover_test_support {
         })
     }
 
+    pub fn cover_scope_button(
+        cx: &mut gpui::VisualTestContext,
+        id: impl Into<gpui::ElementId>,
+    ) -> ElementSnapshot {
+        cx.update(|window, _| {
+            let scope = test_support::scope(window, &[], &"cover-scope".into());
+            test_support::find(window, &scope, &id.into()).expect("visible Cover scope button")
+        })
+    }
+
     pub fn click_cover_page(cx: &mut gpui::VisualTestContext, id: impl Into<gpui::ElementId>) {
         let button = cover_page_button(cx, id);
         cx.simulate_click(button.bounds().center(), gpui::Modifiers::none());

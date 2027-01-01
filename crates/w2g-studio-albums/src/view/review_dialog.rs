@@ -150,7 +150,7 @@ impl AlbumsPane {
             ),
             Confirmation::ApplyCovers { scope, force, .. } => {
                 let destination = scope.as_ref().map_or_else(
-                    || tr("across all saved Google Photos destinations").to_owned(),
+                    || tr("across all albums with saved Google Photos destinations").to_owned(),
                     |scope| message("to saved Google Photos destinations for “{}”, including its year collections", &[&scope.name()]),
                 );
                 let force_note = if *force {
@@ -158,7 +158,10 @@ impl AlbumsPane {
                 } else {
                     ""
                 };
-                message("Apply selected covers {}?{}", &[&destination, &force_note])
+                message(
+                    "Apply saved cover choices {}?{}",
+                    &[&destination, &force_note],
+                )
             }
         }
     }
