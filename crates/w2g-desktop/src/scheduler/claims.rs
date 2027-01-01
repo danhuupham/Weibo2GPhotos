@@ -4,10 +4,18 @@
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::Path};
+use std::{
+    fs,
+    io::{self, Read},
+    path::Path,
+};
 use w2g_core::paths::write_json_atomic;
 use w2g_platform::desktop_config::MAX_INTERVAL_HOURS;
 use w2g_platform::lock::ProcessLock;
+
+// The current fixed-size ledger is under 300 bytes. A little headroom
+// permits formatting changes without accepting arbitrarily large files.
+const MAX_LEDGER_BYTES: u64 = 4096;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum ClaimKind {
@@ -72,7 +80,17 @@ pub(super) fn claim(
     let mut lock = ProcessLock::for_resource(lock_path, "schedule claims");
     lock.acquire().map_err(io::Error::other)?;
     let mut claims = if regular_or_missing(path)? {
-        serde_json::from_slice::<Claims>(&fs::read(path)?)?
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(MAX_LEDGER_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_LEDGER_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "saved occurrence claims exceed size limit",
+            ));
+        }
+        serde_json::from_slice::<Claims>(&bytes)?
     } else {
         Claims::default()
     };
@@ -107,4 +125,28 @@ fn regular_or_missing(path: &Path) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn oversized_ledger_is_rejected_without_overwriting_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("claims.json");
+    let start = "2027-01-01T03:00:00Z";
+    let stamp = "2027-01-01T09:00:00Z".parse::<Timestamp>().unwrap();
+    // Valid JSON padded to the exact limit can still be read.
+    let mut padded = br#"{"sync":null,"cleanup":null}"#.to_vec();
+    padded.resize(MAX_LEDGER_BYTES as usize, b' ');
+    fs::write(&path, &padded).unwrap();
+    assert!(claim(&path, ClaimKind::Sync, start, 6, stamp).unwrap());
+    padded.push(b' ');
+    fs::write(&path, &padded).unwrap();
+    let error = claim(&path, ClaimKind::Sync, start, 6, stamp).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(fs::read(&path).unwrap(), padded);
+    // Malformed oversized bytes are equally rejected and preserved.
+    padded.fill(b'X');
+    fs::write(&path, &padded).unwrap();
+    assert!(claim(&path, ClaimKind::Cleanup, start, 6, stamp).is_err());
+    assert_eq!(fs::read(&path).unwrap(), padded);
 }

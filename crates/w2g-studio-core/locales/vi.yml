@@ -1064,3 +1064,5 @@
 "Scheduled cleanup has no authorized scope.": "Dọn dẹp theo lịch chưa có phạm vi được cấp quyền."
 
 "Choose a start date and time for this interval.": "Chọn ngày giờ bắt đầu cho chu kỳ này."
+
+"Search sources: {} active out of {}; {} across all tracked albums, {} with album filters; {} skipped.": "Nguồn tìm kiếm: dùng {}/{} nguồn; {} trên mọi album đang theo dõi, {} có bộ lọc album; bỏ qua {}."

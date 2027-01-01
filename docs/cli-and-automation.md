@@ -355,8 +355,9 @@ Sync or scheduled cleanup requires at least one fixed time or a nonzero hourly
 interval. If a saved schedule has neither, add a time or turn
 it off with `schedule set --sync off` or `schedule set --cleanup off`. Use an
 empty `--sync-at` or `--cleanup-at` to clear fixed times, use `0` to turn off an
-hourly interval, and use `--cleanup-mode` (`search-and-trash`,
-`archive-to-trash`, or `both`) to choose which passes the cleanup clock may run.
+hourly interval and clear its saved anchor, and use `--cleanup-mode`
+(`search-and-trash`, `archive-to-trash`, or `both`) to choose which passes the
+cleanup clock may run.
 The [scope rules](design/operations.md#scheduled-jobs) still apply. Times use
 the host's local time zone. A Linux service can set `TZ` to override it;
 Windows uses the OS time zone, not a process `TZ` override. The next-run

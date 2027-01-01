@@ -189,9 +189,10 @@ fn apply_schedule_edits(
     old: &DesktopSettings,
     args: &ScheduleSetArgs,
 ) -> Result<DesktopSettings, ConfigError> {
-    let start = |raw: Option<&str>, old: &Option<String>| match raw {
+    let start = |raw: Option<&str>, hours: Option<u32>, old: &Option<String>| match raw {
         Some("") => None,
         Some(raw) => Some(raw.to_owned()),
+        None if hours == Some(0) => None,
         None => old.clone(),
     };
     let mut next = DesktopSettings {
@@ -200,9 +201,14 @@ fn apply_schedule_edits(
         auto_sync_interval_hours: args
             .sync_every_hours
             .unwrap_or(old.auto_sync_interval_hours),
-        auto_sync_interval_start: start(args.sync_start.as_deref(), &old.auto_sync_interval_start),
+        auto_sync_interval_start: start(
+            args.sync_start.as_deref(),
+            args.sync_every_hours,
+            &old.auto_sync_interval_start,
+        ),
         auto_trash_interval_start: start(
             args.cleanup_start.as_deref(),
+            args.cleanup_every_hours,
             &old.auto_trash_interval_start,
         ),
         auto_trash_enabled: args.cleanup.map_or(old.auto_trash_enabled, Toggle::enabled),
@@ -558,6 +564,76 @@ mod tests {
         assert_eq!(
             canonical.auto_trash_interval_start.as_deref(),
             Some("2026-12-31T20:00:00Z")
+        );
+    }
+
+    #[test]
+    fn zero_interval_clears_saved_anchor_but_not_a_conflicting_explicit_start() {
+        use crate::cli::{Cli, Commands};
+        use clap::Parser;
+        let old = DesktopSettings {
+            auto_sync_enabled: true,
+            auto_sync_interval_hours: 6,
+            auto_sync_interval_start: Some("2027-01-01T03:00:00Z".into()),
+            auto_trash_enabled: true,
+            auto_trash_interval_hours: 12,
+            auto_trash_interval_start: Some("2027-01-02T03:00:00Z".into()),
+            ..DesktopSettings::default()
+        };
+        let edit = |flags: &[&str]| {
+            let cli = Cli::try_parse_from(
+                ["weibo2gphotos", "schedule", "set"]
+                    .into_iter()
+                    .chain(flags.iter().copied()),
+            )
+            .unwrap();
+            let Some(Commands::Schedule(ScheduleArgs {
+                action: ScheduleAction::Set(args),
+            })) = cli.command
+            else {
+                panic!("expected schedule set");
+            };
+            apply_schedule_edits(&old, &args)
+        };
+        let next = edit(&["--sync-every-hours", "0", "--sync-at", "08:00"]).unwrap();
+        assert_eq!(next.auto_sync_interval_hours, 0);
+        assert!(next.auto_sync_interval_start.is_none());
+        assert_eq!(next.auto_sync_times, ["08:00"]);
+        assert_eq!(
+            next.auto_trash_interval_start,
+            old.auto_trash_interval_start
+        );
+        for (hours, enable, start) in [
+            ("--cleanup-every-hours", "--cleanup", "--cleanup-start"),
+            ("--trash-every-hours", "--trash", "--trash-start"),
+        ] {
+            let next = edit(&[hours, "0", enable, "off"]).unwrap();
+            assert_eq!(next.auto_trash_interval_hours, 0);
+            assert!(next.auto_trash_interval_start.is_none());
+            assert!(!next.auto_trash_enabled);
+            assert_eq!(next.auto_sync_interval_start, old.auto_sync_interval_start);
+            assert!(edit(&[hours, "0", enable, "off", start, "2027-01-01T03:00:00Z"]).is_err());
+        }
+        assert!(
+            edit(&[
+                "--sync-every-hours",
+                "0",
+                "--sync",
+                "off",
+                "--sync-start",
+                "2027-01-01T03:00:00Z"
+            ])
+            .is_err()
+        );
+        assert!(
+            edit(&["--sync-every-hours", "0"]).is_err(),
+            "enabled schedule still needs a trigger"
+        );
+        let next = edit(&["--watch", "on"]).unwrap();
+        assert_eq!(next.auto_sync_interval_start, old.auto_sync_interval_start);
+        assert_eq!(
+            next.auto_trash_interval_start,
+            old.auto_trash_interval_start
         );
     }
 

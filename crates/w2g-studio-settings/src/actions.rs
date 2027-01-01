@@ -1,7 +1,7 @@
 use crate::search::SectionExt;
 use crate::state::{ScheduleProblem, timer_req};
 use crate::view::schedule::watch_can_check;
-use crate::{SettingsPane, clear_notice, show_notice};
+use crate::{ARCHIVE_WARNING, SettingsPane, clear_notice, show_notice};
 use gpui::prelude::*;
 use gpui::{App, Context, Window};
 use gpui_component::{WindowExt as _, button::ButtonVariant};
@@ -11,13 +11,13 @@ use w2g_desktop::runtime::{CLEANUP_SCOPE_CHANGED, CLEANUP_SCOPE_UNAUTHORIZED, wi
 use w2g_desktop::types::SyncStartReq;
 use w2g_desktop::types::{
     BackendErrorKind, CleanupScheduleChange, CleanupScopeDto, GeneralUpdateReq, ScheduleDto,
-    ScheduleUpdateReq, ScheduledCleanup,
+    ScheduleUpdateReq, ScheduledCleanup, interpolate_message,
 };
-use w2g_studio_core::locale::{message, tr};
+use w2g_studio_core::locale::tr;
 use w2g_studio_core::notices::NoticeSource;
-use w2g_studio_core::preferences::{Edit, Style};
+use w2g_studio_core::preferences::{Edit, Language, Style};
 use w2g_studio_core::route::SettingsSection as Section;
-use w2g_studio_core::theme::paint_scope;
+use w2g_studio_core::theme::{language, paint_scope};
 
 /// Confirm the status summary and saved rules describe the same authorized operation.
 pub(super) fn cleanup_confirmation_mode(
@@ -28,6 +28,43 @@ pub(super) fn cleanup_confirmation_mode(
         .cleanup_scope
         .filter(|scope| Some(*scope) == displayed)
         .and_then(|scope| scope.allowed_mode)
+}
+
+/// Describe the verified, effective operation, regardless of whether its clock is enabled.
+pub(super) fn cleanup_confirmation_description(
+    mode: ScheduledCleanup,
+    scope: CleanupScopeDto,
+    language: Language,
+) -> String {
+    let label = match mode {
+        ScheduledCleanup::SearchAndTrash => "Search & Trash",
+        ScheduledCleanup::ArchiveToTrash => "Archive to Trash",
+        ScheduledCleanup::Both => "Search & Trash + Archive to Trash",
+    };
+    let mut description = interpolate_message(
+        language
+            .translate("This runs {} using the saved cleanup rules and may move photos to Trash."),
+        [language.translate(label)],
+    );
+    if mode.includes_search() {
+        let filtered = scope.active_search_sources - scope.unrestricted_search_sources;
+        description.push_str("\n\n");
+        description.push_str(&interpolate_message(
+            language.translate("Search sources: {} active out of {}; {} across all tracked albums, {} with album filters; {} skipped."),
+            [
+                scope.active_search_sources,
+                scope.configured_search_sources,
+                scope.unrestricted_search_sources,
+                filtered,
+                scope.skipped_search_sources,
+            ],
+        ));
+    }
+    if mode.includes_archive() {
+        description.push_str("\n\n");
+        description.push_str(language.translate(ARCHIVE_WARNING));
+    }
+    description
 }
 
 impl SettingsPane {
@@ -65,14 +102,11 @@ impl SettingsPane {
         let Some(expected) = self.saved_cleanup_rules().cloned() else {
             return;
         };
-        let displayed = self.app.as_ref().and_then(|app| app.schedule.cleanup_scope);
-        let Some(mode) = cleanup_confirmation_mode(displayed, &expected) else {
+        let Some(displayed) = self.app.as_ref().and_then(|app| app.schedule.cleanup_scope) else {
             return;
         };
-        let label = match mode {
-            ScheduledCleanup::SearchAndTrash => "Search & Trash",
-            ScheduledCleanup::ArchiveToTrash => "Archive to Trash",
-            ScheduledCleanup::Both => "Search & Trash + Archive to Trash",
+        let Some(mode) = cleanup_confirmation_mode(Some(displayed), &expected) else {
+            return;
         };
         let owner = cx.weak_entity();
         window.open_alert_dialog(cx, move |dialog, _, cx| {
@@ -82,9 +116,10 @@ impl SettingsPane {
             dialog
                 .confirm()
                 .title(tr("Run saved cleanup now?"))
-                .description(message(
-                    "This runs {} using the saved cleanup rules and may move photos to Trash.",
-                    &[&tr(label)],
+                .description(cleanup_confirmation_description(
+                    mode,
+                    displayed,
+                    language(),
                 ))
                 .ok_text(tr("Cleanup now"))
                 .cancel_text(tr("Cancel"))

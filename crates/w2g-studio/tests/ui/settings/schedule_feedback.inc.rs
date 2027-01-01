@@ -570,7 +570,7 @@ fn check_manual_schedule_actions(cx: &mut TestAppContext) -> Option<()> {
     let (studio, cx, temp) = compact_settings(cx, Language::En)?;
     let config = temp.path().join("config.toml");
     let db_path = temp.path().join("state.sqlite3");
-    let saved_bytes = b"[search_trash]\nscheduled_search_allow_all_albums = true\n[search_trash.keywords]\nposter = \"all\"\n";
+    let saved_bytes = b"[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\n[search_trash]\nscheduled_cleanup = \"both\"\nscheduled_search_allow_all_albums = true\nscheduled_archive_allow_all_albums = true\n[search_trash.keywords]\nposter = \"all\"\n";
     std::fs::write(&config, saved_bytes).ok()?;
     w2g_db::SyncDatabase::open(&db_path).ok()?;
     cx.simulate_resize(size(px(1602.), px(932.)));
@@ -580,8 +580,17 @@ fn check_manual_schedule_actions(cx: &mut TestAppContext) -> Option<()> {
     pane.update_in(cx, SettingsPane::refresh);
     redraw(cx);
 
-    // Automatic schedules are off in this fixture. The separately confirmed
-    // immediate actions should still be available for valid saved rules.
+    // Automatic clocks are off; the manual action must nevertheless disclose
+    // the saved unrestricted search and Archive scope, not just the mode.
+    pane.read_with(cx, |pane, _| {
+        let schedule = &pane.app.as_ref().expect("loaded status").schedule;
+        assert!(!schedule.auto_sync_enabled && !schedule.auto_trash_enabled);
+        let scope = schedule.cleanup_scope.expect("saved cleanup scope");
+        assert_eq!(scope.allowed_mode, Some(ScheduledCleanup::Both));
+        assert_eq!(scope.active_search_sources, 1);
+        assert_eq!(scope.unrestricted_search_sources, 1);
+        assert!(scope.archive_allowed);
+    });
     let reveal_action = |cx: &mut VisualTestContext, selector: &'static str| -> Option<()> {
         let viewport = cx.debug_bounds("settings-form-viewport")?;
         scroll_at(
@@ -633,9 +642,18 @@ fn check_manual_schedule_actions(cx: &mut TestAppContext) -> Option<()> {
     click(cx, "cleanup-toggle-run-now")?;
     crate::settle_dialog_motion(cx);
     let dialog_tree = tree(cx)?;
-    assert!(dialog_tree.contains("Run saved cleanup now?"));
-    assert!(dialog_tree.contains("may move photos to Trash"));
-    assert!(dialog_tree.contains("Cancel"));
+    let dialog: serde_json::Value = serde_json::from_str(&dialog_tree).ok()?;
+    let alert = dialog["nodes"].as_object()?.values().find(|node| {
+        node["aria"]["role"] == "AlertDialog" && node["aria"]["label"] == "Run saved cleanup now?"
+    })?;
+    let description = alert["aria"]["description"].as_str()?;
+    assert!(description.contains("may move photos to Trash"));
+    assert!(description.contains("Search sources: 1 active out of 1;"));
+    assert!(description.contains("1 across all tracked albums, 0 with album filters; 0 skipped."));
+    assert!(description.contains(ARCHIVE_WARNING));
+    let focused = &dialog["nodes"][dialog["gpui_focus"].as_str()?]["aria"];
+    assert_eq!(focused["role"], "Button");
+    assert_eq!(focused["label"], "Cancel");
     cx.simulate_keystrokes("escape");
     crate::settle_dialog_motion(cx);
     assert!(!tree(cx)?.contains("Run saved cleanup now?"));

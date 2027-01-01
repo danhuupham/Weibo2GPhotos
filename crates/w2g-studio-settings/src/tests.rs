@@ -350,6 +350,79 @@ fn cleanup_now_requires_status_summary_to_match_confirmed_saved_rules() {
 }
 
 #[test]
+fn cleanup_confirmation_discloses_effective_scope_even_with_skipped_sources() {
+    use crate::actions::cleanup_confirmation_description;
+    use w2g_core::config_profiles::{KeywordScope, SearchTrashConfig};
+    use w2g_desktop::runtime::with_cleanup_scope;
+    let mut rules = SearchTrashConfig {
+        scheduled_cleanup: ScheduledCleanup::SearchAndTrash,
+        scheduled_search_allow_all_albums: true,
+        ..Default::default()
+    };
+    rules
+        .keywords
+        .insert("Aster Vale".into(), KeywordScope::All);
+    rules.keywords.insert(
+        "Bảo Lam".into(),
+        KeywordScope::Filtered {
+            only: Some(vec![]),
+            except: vec![],
+        },
+    );
+    let scope = with_cleanup_scope(ScheduleDto::default(), Some(&rules), true)
+        .cleanup_scope
+        .unwrap();
+    let mode = scope.allowed_mode.unwrap();
+    assert_eq!(mode, ScheduledCleanup::SearchAndTrash);
+    let en = cleanup_confirmation_description(mode, scope, Language::En);
+    assert!(en.contains("Search sources: 1 active out of 2; 1 across all tracked albums, 0 with album filters; 1 skipped."));
+    assert!(!en.contains(ARCHIVE_WARNING));
+    let vi = cleanup_confirmation_description(mode, scope, Language::Vi);
+    assert!(vi.contains("Nguồn tìm kiếm: dùng 1/2 nguồn; 1 trên mọi album đang theo dõi, 0 có bộ lọc album; bỏ qua 1."));
+
+    rules.keywords.insert(
+        "Mira Song".into(),
+        KeywordScope::Filtered {
+            only: Some(vec!["Concerts".into()]),
+            except: vec![],
+        },
+    );
+    rules.scheduled_archive_allow_all_albums = true;
+    rules.scheduled_cleanup = ScheduledCleanup::Both;
+    let scope = with_cleanup_scope(ScheduleDto::default(), Some(&rules), true)
+        .cleanup_scope
+        .unwrap();
+    let mode = scope.allowed_mode.unwrap();
+    assert_eq!(mode, ScheduledCleanup::Both);
+    let en = cleanup_confirmation_description(mode, scope, Language::En);
+    assert!(en.contains("Search sources: 2 active out of 3; 1 across all tracked albums, 1 with album filters; 1 skipped."));
+    assert!(en.contains(ARCHIVE_WARNING));
+    let vi = cleanup_confirmation_description(mode, scope, Language::Vi);
+    assert!(vi.contains("Nguồn tìm kiếm: dùng 2/3 nguồn; 1 trên mọi album đang theo dõi, 1 có bộ lọc album; bỏ qua 1."));
+    assert!(vi.contains(Language::Vi.translate(ARCHIVE_WARNING)));
+
+    rules.scheduled_cleanup = ScheduledCleanup::ArchiveToTrash;
+    let scope = with_cleanup_scope(ScheduleDto::default(), Some(&rules), true)
+        .cleanup_scope
+        .unwrap();
+    let mode = scope.allowed_mode.unwrap();
+    assert_eq!(mode, ScheduledCleanup::ArchiveToTrash);
+    let en = cleanup_confirmation_description(mode, scope, Language::En);
+    assert!(!en.contains("Search sources:"));
+    assert!(en.contains(ARCHIVE_WARNING));
+
+    rules.scheduled_cleanup = ScheduledCleanup::SearchAndTrash;
+    rules.scheduled_search_allow_all_albums = false;
+    let scope = with_cleanup_scope(ScheduleDto::default(), Some(&rules), true)
+        .cleanup_scope
+        .unwrap();
+    let mode = scope.allowed_mode.unwrap();
+    assert_eq!(mode, ScheduledCleanup::SearchAndTrash);
+    let en = cleanup_confirmation_description(mode, scope, Language::En);
+    assert!(en.contains("Search sources: 1 active out of 3; 0 across all tracked albums, 1 with album filters; 2 skipped."));
+}
+
+#[test]
 fn cleanup_view_reports_mode_sources_and_blockers() {
     let mut app = fixture();
     app.schedule.cleanup_scope = Some(CleanupScopeDto {
