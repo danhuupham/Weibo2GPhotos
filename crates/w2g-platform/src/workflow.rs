@@ -324,13 +324,14 @@ pub fn setup(
         if canonical_dir == directory(&canonical_home) {
             fs::create_dir_all(&canonical_home).map_err(|_| WorkflowError::Write)?;
         }
-        let mut create = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let result = {
             use std::os::unix::fs::DirBuilderExt;
-            create.mode(0o700);
-        }
-        match create.create(&canonical_dir) {
+            fs::DirBuilder::new().mode(0o700).create(&canonical_dir)
+        };
+        #[cfg(not(unix))]
+        let result = fs::create_dir(&canonical_dir);
+        match result {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(_) => return Err(WorkflowError::Write),
