@@ -70,6 +70,130 @@ fn encode_rgb_jpeg(w: u32, h: u32, fill_fn: impl Fn(u32, u32) -> [u8; 3]) -> Vec
     buf
 }
 
+// Read detections from solid red rectangles in the supplied RGB buffer. Unlike
+// a queue of canned rows, this also exercises crop slicing and overlap mapping.
+struct MarkerDetector;
+
+impl YunetDetector for MarkerDetector {
+    fn detect_rgb(
+        &self,
+        rgb: &[u8],
+        width: usize,
+        _height: usize,
+        _threshold: f32,
+    ) -> Result<Vec<FaceRow>, FaceFilterError> {
+        let mut faces = Vec::new();
+        let mut current = None;
+        for (y, row) in rgb.chunks_exact(width * 3).enumerate() {
+            let mut marks = row
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .enumerate()
+                .filter_map(|(x, pixel)| (*pixel == [255, 0, 0]).then_some(x));
+            if let Some(left) = marks.next() {
+                let right = marks.next_back().unwrap_or(left);
+                current.get_or_insert((left, right + 1 - left, y));
+            } else if let Some((x, size, top)) = current.take() {
+                faces.push(face_row(
+                    x as f32,
+                    top as f32,
+                    size as f32,
+                    (y - top) as f32,
+                    0.96,
+                ));
+            }
+        }
+        Ok(faces)
+    }
+}
+
+fn marked_strip(top_rows: &[usize]) -> Vec<u8> {
+    let mut rgb = [11, 99, 201].repeat(200 * 1200);
+    for &top in top_rows {
+        for y in top..top + 26 {
+            for x in 70..96 {
+                let i = (y * 200 + x) * 3;
+                rgb[i..i + 3].copy_from_slice(&[255, 0, 0]);
+            }
+        }
+    }
+    rgb
+}
+
+#[test]
+fn long_strip_overlapping_detections_map_to_one_full_frame_face() {
+    let filter = ClearFaceFilter::with_detector(MarkerDetector, 0.85, 0.05, true, 0.90);
+    let analysis = filter.analyze_rgb(&marked_strip(&[320]), 200, 1200);
+    assert_eq!(
+        (analysis.verdict, analysis.face_count),
+        (FaceVerdict::Ok, 1)
+    );
+    assert_eq!(
+        analysis.best_box_norm,
+        Some((70.0 / 200.0, 320.0 / 1200.0, 26.0 / 200.0, 26.0 / 1200.0))
+    );
+    assert_eq!(
+        analysis.photo_score,
+        analysis.score_for_dimensions(200, 1200)
+    );
+}
+
+#[test]
+fn long_strip_solo_gate_sees_distinct_faces_at_opposite_ends() {
+    let strip = marked_strip(&[35, 1140]);
+    for (solo, verdict) in [(true, FaceVerdict::MultiFace), (false, FaceVerdict::Ok)] {
+        let filter = ClearFaceFilter::with_detector(MarkerDetector, 0.85, 0.05, solo, 0.90);
+        let analysis = filter.analyze_rgb(&strip, 200, 1200);
+        assert_eq!((analysis.verdict, analysis.face_count), (verdict, 2));
+    }
+    let filter = ClearFaceFilter::with_detector(MarkerDetector, 0.85, 0.05, true, 0.90);
+    assert_eq!(
+        filter.analyze_rgb(&marked_strip(&[]), 200, 1200).verdict,
+        FaceVerdict::NoFace
+    );
+}
+
+#[test]
+fn long_strip_budget_uses_local_size_and_maps_rounded_axes_independently() {
+    // A 513×13,617 strip widens its 16 windows to 1,112 rows. After resizing
+    // to 472×1,024, the local 10% cutoff is ~94.5px, not the widened 102.4px.
+    // Scores below 0.90 receive no grace. Give the last window the best score.
+    let detections = (0..16)
+        .map(|i| {
+            vec![face_row(
+                172.0,
+                240.0,
+                96.0,
+                96.0,
+                if i == 15 { 0.89 } else { 0.85 },
+            )]
+        })
+        .collect();
+    let filter =
+        ClearFaceFilter::with_detector(MockDetector::new(detections), 0.80, 0.10, true, 0.82);
+    let (width, height) = (513, 13_617);
+    let result = filter.analyze_rgb(&vec![0; width * height * 3], width as u32, height as u32);
+    assert_eq!(
+        (result.verdict, result.face_count),
+        (FaceVerdict::MultiFace, 16)
+    );
+    assert_eq!(
+        filter.detector.seen_sizes.lock().unwrap().as_slice(),
+        &[(472, 1024); 16]
+    );
+    let (x, y, w, h) = result.best_box_norm.unwrap();
+    let (sx, sy) = (513.0 / 472.0, 1112.0 / 1024.0);
+    for (actual, expected) in [
+        (x * 513.0, 172.0 * sx),
+        (y * 13_617.0, 12_505.0 + 240.0 * sy),
+        (w * 513.0, 96.0 * sx),
+        (h * 13_617.0, 96.0 * sy),
+    ] {
+        assert!((actual - expected).abs() < 0.001, "{actual} != {expected}");
+    }
+}
+
 #[test]
 fn test_gates_second_pass_and_verdicts() {
     // Invalid bytes -> DecodeError

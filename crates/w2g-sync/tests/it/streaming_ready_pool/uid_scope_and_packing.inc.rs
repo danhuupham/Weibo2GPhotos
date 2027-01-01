@@ -100,6 +100,142 @@ fn explicit_uid_scope_drains_only_selected_pending_photos() {
     assert_eq!(backend.committed_items.lock().unwrap().len(), 2);
 }
 
+#[test]
+fn long_photo_streaming_persists_original_verdict_and_dimensions() {
+    let dir = TempDir::new().unwrap();
+    let (settings, db) = temp_settings_and_db(
+        dir.path(),
+        vec![("Mock strip album".to_owned(), vec!["100".to_owned()])],
+    );
+    crate::support::bind_test_destinations(&settings, &db);
+    let pid = "mockstrip";
+    db.discovery
+        .add_pending(
+            "100",
+            &["post"],
+            &[PendingPhoto::new(pid, "post", None, 1, 1)],
+            &[PostRecord::new("post")],
+        )
+        .unwrap();
+    let media = Arc::new(MockMedia::default());
+    let preview = format!("https://wx1.sinaimg.cn/mw1024/{pid}.jpg");
+    let original = format!("https://wx1.sinaimg.cn/large/{pid}.jpg");
+    media
+        .previews
+        .lock()
+        .unwrap()
+        .insert(preview.clone(), make_test_jpeg(40, 200, 1, 2, 3));
+    media.originals.lock().unwrap().insert(
+        original.clone(),
+        Ok(Some(make_test_jpeg(160, 800, 1, 2, 3))),
+    );
+    let face = MockFaceAnalyzer::default();
+    face.verdict_by_width
+        .lock()
+        .unwrap()
+        .insert(40, FaceVerdict::NoFace);
+    let stats = run_sync_with_deps_options(
+        &settings,
+        SyncDeps {
+            db: Arc::clone(&db),
+            weibo: Arc::new(MockWeibo::default()),
+            gp_client: MockMobileBackend::client(Arc::new(MockMobileBackend::default())),
+            media: Arc::<MockMedia>::clone(&media),
+            face_filter: Some(Arc::new(face)),
+            shutdown: Arc::new(GracefulShutdown::new()),
+            report_interval_secs: None,
+            batch_progress: None,
+            activity: None,
+        },
+        None,
+        SyncRunOptions {
+            skip_discovery: true,
+            skip_startup_metadata: true,
+            ..SyncRunOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!((stats.uploaded, stats.no_face), (1, 0));
+    assert_eq!(
+        media.fetched_urls.lock().unwrap().as_slice(),
+        [preview, original]
+    );
+    let record = db.query_photo_detail("100", pid).unwrap().unwrap();
+    assert_eq!(
+        (record.item.width, record.item.height),
+        (Some(160), Some(800))
+    );
+    assert_eq!(record.item.status, PhotoStatus::Uploaded.as_str());
+}
+
+#[test]
+fn long_photo_streaming_square_preview_cannot_hide_original_multiface() {
+    let dir = TempDir::new().unwrap();
+    let (settings, db) = temp_settings_and_db(
+        dir.path(),
+        vec![("Mock strip album".to_owned(), vec!["100".to_owned()])],
+    );
+    crate::support::bind_test_destinations(&settings, &db);
+    let pid = "mockstrip";
+    db.discovery
+        .add_pending(
+            "100",
+            &["post"],
+            &[PendingPhoto::new(pid, "post", None, 1, 1)],
+            &[PostRecord::new("post")],
+        )
+        .unwrap();
+    let media = Arc::new(MockMedia::default());
+    let preview = format!("https://wx1.sinaimg.cn/mw1024/{pid}.jpg");
+    let original = format!("https://wx1.sinaimg.cn/large/{pid}.jpg");
+    media
+        .previews
+        .lock()
+        .unwrap()
+        .insert(preview.clone(), make_test_jpeg(40, 40, 1, 2, 3));
+    media.originals.lock().unwrap().insert(
+        original.clone(),
+        Ok(Some(make_test_jpeg(160, 800, 1, 2, 3))),
+    );
+    let face = MockFaceAnalyzer::default();
+    face.verdict_by_width
+        .lock()
+        .unwrap()
+        .insert(160, FaceVerdict::MultiFace);
+    let stats = run_sync_with_deps_options(
+        &settings,
+        SyncDeps {
+            db: Arc::clone(&db),
+            weibo: Arc::new(MockWeibo::default()),
+            gp_client: MockMobileBackend::client(Arc::new(MockMobileBackend::default())),
+            media: Arc::<MockMedia>::clone(&media),
+            face_filter: Some(Arc::new(face)),
+            shutdown: Arc::new(GracefulShutdown::new()),
+            report_interval_secs: None,
+            batch_progress: None,
+            activity: None,
+        },
+        None,
+        SyncRunOptions {
+            skip_discovery: true,
+            skip_startup_metadata: true,
+            ..SyncRunOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!((stats.uploaded, stats.multi_face), (0, 1));
+    assert_eq!(
+        media.fetched_urls.lock().unwrap().as_slice(),
+        [preview, original]
+    );
+    let record = db.query_photo_detail("100", pid).unwrap().unwrap();
+    assert_eq!(
+        (record.item.width, record.item.height),
+        (Some(160), Some(800))
+    );
+    assert_eq!(record.item.status, PhotoStatus::MultiFace.as_str());
+}
+
 struct SignalGate {
     released: Mutex<bool>,
     cv: Condvar,

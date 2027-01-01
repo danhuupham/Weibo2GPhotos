@@ -71,7 +71,7 @@ fn decode_oriented_image(data: &[u8]) -> Option<DynamicImage> {
 
 /// Read orientation-normalized `(width, height)` from image headers without decoding pixels.
 #[must_use]
-pub(crate) fn decode_oriented_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+pub fn decode_oriented_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     let mut reader = ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .ok()?;
