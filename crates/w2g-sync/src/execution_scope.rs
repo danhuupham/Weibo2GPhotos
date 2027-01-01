@@ -1,7 +1,7 @@
 //! Project the resolved plan into the scheduler's existing settings and run-scoped binding guard.
 use crate::SyncError;
 use crate::album_bindings;
-use crate::run_plan::{BindingStatus, PlanOperation, SyncRunPlan};
+use crate::run_plan::{BindingStatus, SyncRunPlan};
 use w2g_core::config::Settings;
 use w2g_core::logging::log_warn;
 use w2g_core::shutdown::StopEvent;
@@ -24,7 +24,6 @@ impl<'a> ExecutionScope<'a> {
     ) -> Result<Self, SyncError> {
         let mut blocked = Vec::new();
         let mut effective = settings.clone();
-        effective.safety.trash_displaced_duplicates = plan.permits(PlanOperation::TrashDisplaced);
         effective.albums.clear();
         effective.scoped = plan.scoped;
         let mut expected_ids = PlannedAlbumBindings::new();

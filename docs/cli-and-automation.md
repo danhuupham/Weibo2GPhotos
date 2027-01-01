@@ -287,8 +287,11 @@ the mode keys unset, or choose Faces only (`portrait`) screening and Weibo
 metadata (`curate`) explicitly, to keep the existing curation behavior. Nothing
 requires changing how you name albums.
 
-One safety default changes: ordinary sync will not move displaced duplicates to
-Trash without an explicit setting. Older queued moves stay pending.
+Live sync retires eligible replaced duplicates automatically after the winning
+upload. Legacy `[safety].trash_displaced_duplicates` values (true or false)
+are accepted when loading older files but no longer affect sync; new config
+output omits the setting. Older queued retirements retry within the next
+eligible run's verified ownership scope.
 
 Set each
 [search query and its album scope](design/configuration-and-profiles.md#trash-targets-and-scoping)
@@ -373,10 +376,11 @@ accepted aliases.
 Run `schedule run --apply` in the foreground under your service manager.
 `--allow-maintenance` allows the configured
 [scheduled cleanup](design/operations.md#scheduled-jobs) and album repair jobs.
-It does not opt sync in to moving displaced duplicates to Trash; that requires
-`[safety].trash_displaced_duplicates = true` and can act across all albums on an
-unscoped run. The startup report shows these separately (`allow_maintenance` and
-`sync_may_retry_duplicate_trash_across_albums` in JSON and TOON). Add
+It is independent of automatic duplicate retirement during live sync.
+An unscoped sync can retry eligible displaced copies across configured albums,
+subject to destination and ownership checks. The startup report shows these
+separately (`allow_maintenance` and `sync_may_retry_duplicate_trash_across_albums`
+in JSON and TOON). Add
 `--with-watch` to run configured Live Feed Watch in the same process. Do not run
 the scheduler, standalone watcher, and Studio simultaneously against the same
 database. The scheduler and standalone watcher report each failed background job

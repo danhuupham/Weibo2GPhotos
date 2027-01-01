@@ -138,9 +138,9 @@ $w2g = '.\weibo2gphotos.exe'
 ```
 
 Replace Aster Vale with a saved album. The plan reads local data only.
-`sync --dry-run` can contact Weibo and queue photos. A live sync can move
-displaced duplicates to Google Photos Trash only if explicitly enabled;
-scheduled cleanup has separate permissions. See the
+`sync --dry-run` can contact Weibo and queue photos without changing Google
+Photos. A live sync moves eligible replaced duplicates to Trash after the
+winner uploads successfully; scheduled cleanup has separate permissions. See the
 [CLI and automation guide](docs/cli-and-automation.md).
 
 ### AI assistants

@@ -192,6 +192,7 @@ pub struct SchedulerConfig {
     pub max_wall_pages: Option<u64>,
     pub scoped_run: bool,
     pub feed_discovery: FeedDiscoveryConfig,
+    /// Remote retirement capability from the resolved plan, not a saved preference.
     pub trash_displaced_duplicates: bool,
     pub dry_run: bool,
     pub startup_metadata: Option<StartupMetadataBacklog>,

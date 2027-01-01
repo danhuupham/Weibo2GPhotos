@@ -102,11 +102,10 @@ fn commit_batch_retires_displaced_photo_before_waking_same_uid_waiters() {
 #[test]
 fn displaced_trash_failure_persists_pending_note_and_retries_on_startup() {
     let dir = TempDir::new().unwrap();
-    let (mut settings, db) = temp_settings_and_db(
+    let (settings, db) = temp_settings_and_db(
         dir.path(),
         vec![("Alb".to_owned(), vec!["100".to_owned(), "200".to_owned()])],
     );
-    settings.safety.trash_displaced_duplicates = true;
 
     let old_rec =
         make_uploaded_record("old_p", "old_post", "MK_OLD", "dk_old", Some(42), Some(500));
@@ -180,7 +179,7 @@ fn displaced_trash_failure_persists_pending_note_and_retries_on_startup() {
     );
 
     *backend.trash_error.lock().unwrap() = None;
-    let backlog = sync_missing_metadata(&settings, &db, &gp, None, 10, true)
+    let backlog = sync_missing_metadata(&settings, &db, &gp, None, 10, true, true)
         .unwrap()
         .expect("displaced trash backlog should be queued");
     assert_eq!(backlog.displaced_trash.len(), 1);
@@ -211,9 +210,11 @@ fn displaced_trash_failure_persists_pending_note_and_retries_on_startup() {
 }
 
 #[test]
-fn displaced_photo_keeps_a_pending_record_without_remote_trash_consent() {
+fn displaced_photo_keeps_a_pending_record_without_plan_permission() {
     let dir = TempDir::new().unwrap();
-    let (settings, db) = temp_settings_and_db(dir.path(), vec![]);
+    let (mut settings, db) =
+        temp_settings_and_db(dir.path(), vec![("Alb".to_owned(), vec!["100".to_owned()])]);
+    settings.metadata_mode = w2g_core::config_profiles::MetadataMode::Original;
     db.photos
         .record_batch_sync(
             "100",
@@ -256,7 +257,7 @@ fn displaced_photo_keeps_a_pending_record_without_remote_trash_consent() {
         "duplicate"
     );
     assert!(
-        sync_missing_metadata(&settings, &db, &gp, None, 10, true)
+        sync_missing_metadata(&settings, &db, &gp, None, 10, true, false)
             .unwrap()
             .is_none()
     );
@@ -274,7 +275,6 @@ fn scoped_sync_leaves_outside_and_shared_startup_work_for_full_sync() {
         vec![("Selected album".to_owned(), vec!["100".to_owned()])],
     );
     settings.scoped = true;
-    settings.safety.trash_displaced_duplicates = true;
     settings.favorites.min_score = 65.0;
     let insert = |uid, album, pid, key| {
         let mut post = PostRecord::new(pid);

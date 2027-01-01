@@ -115,9 +115,9 @@ fn selected_uid_plan_matches_only_the_actual_upload_and_attachment() {
     assert_action(
         album,
         PlanOperation::TrashDisplaced,
-        false,
-        PlanDecision::Blocked,
-        PlanReason::TrashNotAuthorized,
+        true,
+        PlanDecision::Conditional,
+        PlanReason::ExclusiveOwnership,
     );
     let destination = album.destination.primary_id.as_deref().unwrap();
     assert_eq!(destination, SHARED_ID);
@@ -376,7 +376,11 @@ fn missing_and_conflicting_saved_ids_do_not_authorize_any_staging() {
             panic!("expected selected scope")
         };
         assert_eq!(album.destination.status, expected);
-        for operation in [PlanOperation::Upload, PlanOperation::Attach] {
+        for operation in [
+            PlanOperation::Upload,
+            PlanOperation::Attach,
+            PlanOperation::TrashDisplaced,
+        ] {
             assert_action(
                 album,
                 operation,
@@ -399,5 +403,292 @@ fn missing_and_conflicting_saved_ids_do_not_authorize_any_staging() {
             db.albums.get_album_id(SHARED).unwrap().as_deref(),
             (!id.is_empty()).then_some(id)
         );
+    }
+}
+
+#[test]
+fn legacy_false_config_retires_only_authorized_startup_duplicates() {
+    let (dir, db) = fixture();
+    let config = format!("{POLICY}\n[safety]\ntrash_displaced_duplicates = false\n");
+    fs::write(dir.path().join("config.toml"), &config).unwrap();
+    let media = Arc::new(MockMedia::default());
+    let backend = Arc::new(MockRpcBackend::default());
+    for (uid, album, pid, key) in [
+        ("101", SHARED, "eligible_old", "dk_eligible"),
+        ("101", SHARED, "shared_old", "dk_shared"),
+        ("202", SHARED, "shared_keep", "dk_shared"),
+        ("303", PEER, "outside_old", "dk_outside"),
+    ] {
+        let record = crate::support::make_uploaded_record(pid, pid, key, key, None, None);
+        db.photos
+            .record_batch_sync(
+                uid,
+                1,
+                &[pid],
+                &[record],
+                Some(album),
+                &[PostRecord::new(pid)],
+            )
+            .unwrap();
+    }
+    let note = format!(
+        "{}Replaced by higher-quality duplicate",
+        w2g_db::DISPLACED_TRASH_PENDING_PREFIX
+    );
+    assert_eq!(
+        db.photos
+            .mark_replaced_batch(
+                &[
+                    ("101", "eligible_old"),
+                    ("101", "shared_old"),
+                    ("303", "outside_old")
+                ],
+                &note,
+            )
+            .unwrap(),
+        3
+    );
+    let before = db.photos.pending_displaced_trash_targets().unwrap();
+    let mut args = select(Some(SHARED), Some("101"));
+
+    // A legacy false flag does not block cleanup, but an unbound or
+    // inaccessible destination still does. Keep pending receipts intact.
+    db.albums.set_album_id(SHARED, "").unwrap();
+    let plan = inspect(dir.path(), &args);
+    assert_action(
+        &plan.albums[0],
+        PlanOperation::TrashDisplaced,
+        true,
+        PlanDecision::Blocked,
+        PlanReason::NoBinding,
+    );
+    assert!(execute(dir.path(), &args, &db, &media, &backend).is_err());
+    assert!(backend.trashed_keys.lock().unwrap().is_empty());
+    assert_eq!(db.photos.pending_displaced_trash_targets().unwrap(), before);
+    db.albums.set_album_id(SHARED, SHARED_ID).unwrap();
+
+    backend
+        .inaccessible_album_ids
+        .lock()
+        .unwrap()
+        .insert(SHARED_ID.to_owned());
+    assert!(execute(dir.path(), &args, &db, &media, &backend).is_err());
+    assert!(backend.trashed_keys.lock().unwrap().is_empty());
+    assert_eq!(db.photos.pending_displaced_trash_targets().unwrap(), before);
+    backend.inaccessible_album_ids.lock().unwrap().clear();
+
+    args.dry_run = true;
+    let plan = inspect(dir.path(), &args);
+    assert_action(
+        &plan.albums[0],
+        PlanOperation::TrashDisplaced,
+        false,
+        PlanDecision::Blocked,
+        PlanReason::DryRun,
+    );
+    execute(dir.path(), &args, &db, &media, &backend).unwrap();
+    assert!(backend.trashed_keys.lock().unwrap().is_empty());
+    assert_eq!(db.photos.pending_displaced_trash_targets().unwrap(), before);
+
+    args.dry_run = false;
+    let plan = inspect(dir.path(), &args);
+    assert_action(
+        &plan.albums[0],
+        PlanOperation::TrashDisplaced,
+        true,
+        PlanDecision::Conditional,
+        PlanReason::ExclusiveOwnership,
+    );
+    execute(dir.path(), &args, &db, &media, &backend).unwrap();
+    assert_eq!(
+        backend.trashed_keys.lock().unwrap().as_slice(),
+        &["dk_eligible"]
+    );
+    let remaining: HashSet<_> = db
+        .photos
+        .pending_displaced_trash_targets()
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(
+        remaining,
+        HashSet::from([
+            (
+                "101".to_owned(),
+                "shared_old".to_owned(),
+                "dk_shared".to_owned()
+            ),
+            (
+                "303".to_owned(),
+                "outside_old".to_owned(),
+                "dk_outside".to_owned()
+            ),
+        ])
+    );
+    let shared = db
+        .query_photo_detail("202", "shared_keep")
+        .unwrap()
+        .unwrap();
+    assert_eq!(shared.item.status, "uploaded");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+        config
+    );
+}
+
+#[test]
+fn startup_retirement_defers_pending_library_references_until_resolved() {
+    use w2g_db::{PendingUpload, UploadCheckpoint};
+
+    let (dir, db) = fixture();
+    let media = Arc::new(MockMedia::default());
+    let backend = Arc::new(MockRpcBackend::default());
+    let config = format!("{POLICY}\n[safety]\ntrash_displaced_duplicates = false\n");
+    fs::write(dir.path().join("config.toml"), config).unwrap();
+    let old = [
+        ("old_exact", "mk_exact", "dk_exact"),
+        ("old_alias", "mk_alias", "dk_alias"),
+        ("old_reconcile", "mk_reconcile", "dk_reconcile"),
+        ("old_unshared", "mk_unshared", "dk_unshared"),
+    ];
+    for (pid, media_key, dedup_key) in old {
+        db.photos
+            .record_batch_sync(
+                "101",
+                1,
+                &[pid],
+                &[crate::support::make_uploaded_record(
+                    pid, pid, media_key, dedup_key, None, None,
+                )],
+                Some(SHARED),
+                &[PostRecord::new(pid)],
+            )
+            .unwrap();
+    }
+    let note = format!(
+        "{}Replaced by higher-quality duplicate",
+        w2g_db::DISPLACED_TRASH_PENDING_PREFIX
+    );
+    let old_pairs: Vec<_> = old.iter().map(|(pid, _, _)| ("101", *pid)).collect();
+    assert_eq!(db.photos.mark_replaced_batch(&old_pairs, &note).unwrap(), 4);
+
+    // Both a confirmed commit by exact dedup key and a media-key alias without
+    // its own dedup key can be pending attachment. A lost commit reply also
+    // leaves a hash-only checkpoint that may refer to the same library item.
+    let mut active = Vec::new();
+    for (pid, media_key, dedup_key, error) in [
+        (
+            "pending_exact",
+            Some("mk_other"),
+            Some("dk_exact"),
+            "attach-pending",
+        ),
+        (
+            "pending_alias",
+            Some("mk_alias"),
+            None,
+            "Album attachment retry failed",
+        ),
+        (
+            "pending_reconcile",
+            None,
+            Some("dk_reconcile"),
+            "Commit reply lost",
+        ),
+    ] {
+        let mut photo = PhotoRecord::new(pid, pid, PhotoStatus::Pending);
+        photo.media_key = media_key.map(str::to_owned);
+        photo.dedup_key = dedup_key.map(str::to_owned);
+        photo.last_error = Some(error.to_owned());
+        db.photos
+            .checkpoint_uploads(&[UploadCheckpoint {
+                uid: "101",
+                album_name: SHARED,
+                photo: photo.clone(),
+            }])
+            .unwrap();
+        active.push(photo);
+    }
+    let checkpoints: Vec<_> = active
+        .iter()
+        .map(|row| db.photos.pending_upload("101", &row.pid).unwrap())
+        .collect();
+    assert!(matches!(checkpoints[0], Some(PendingUpload::Attach { .. })));
+    assert!(matches!(checkpoints[1], Some(PendingUpload::Attach { .. })));
+    assert!(matches!(
+        checkpoints[2],
+        Some(PendingUpload::Reconcile { .. })
+    ));
+
+    let args = select(Some(SHARED), Some("101"));
+    execute(dir.path(), &args, &db, &media, &backend).unwrap();
+    // The mock has no replacement bytes, so the pending checkpoints remain
+    // durable. Eligible independent work must not be blocked by them.
+    assert_eq!(
+        backend.trashed_keys.lock().unwrap().as_slice(),
+        &["dk_unshared"]
+    );
+    for (row, checkpoint) in active.iter().zip(&checkpoints) {
+        assert_eq!(
+            &db.photos.pending_upload("101", &row.pid).unwrap(),
+            checkpoint
+        );
+    }
+    let pending: HashSet<_> = db
+        .photos
+        .pending_displaced_trash_targets()
+        .unwrap()
+        .into_iter()
+        .map(|(_, _, key)| key)
+        .collect();
+    assert_eq!(
+        pending,
+        HashSet::from([
+            "dk_exact".to_owned(),
+            "dk_alias".to_owned(),
+            "dk_reconcile".to_owned()
+        ])
+    );
+
+    // Model the next confirmed attachment settlements and a reconciled miss.
+    // Uploaded aliases settle their retirement receipt without remote Trash.
+    for row in &mut active[..2] {
+        row.status = PhotoStatus::Uploaded;
+        row.last_error = None;
+        db.photos
+            .record_batch_sync(
+                "101",
+                2,
+                &[row.post_id.as_str()],
+                std::slice::from_ref(row),
+                Some(SHARED),
+                &[],
+            )
+            .unwrap();
+    }
+    active[2].dedup_key = None;
+    db.photos
+        .checkpoint_uploads(&[UploadCheckpoint {
+            uid: "101",
+            album_name: SHARED,
+            photo: active[2].clone(),
+        }])
+        .unwrap();
+
+    execute(dir.path(), &args, &db, &media, &backend).unwrap();
+    assert_eq!(
+        backend.trashed_keys.lock().unwrap().as_slice(),
+        &["dk_unshared", "dk_reconcile"]
+    );
+    assert!(
+        db.photos
+            .pending_displaced_trash_targets()
+            .unwrap()
+            .is_empty()
+    );
+    for row in &active[..2] {
+        let saved = db.query_photo_detail("101", &row.pid).unwrap().unwrap();
+        assert_eq!(saved.item.status, "uploaded");
+        assert_eq!(saved.media_key, row.media_key);
     }
 }

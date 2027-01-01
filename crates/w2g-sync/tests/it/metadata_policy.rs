@@ -191,7 +191,6 @@ mod tests {
             let (mut settings, db) =
                 temp_settings_and_db(dir.path(), vec![(album.to_owned(), vec![uid.to_owned()])]);
             settings.metadata_mode = MetadataMode::Weibo;
-            settings.safety.trash_displaced_duplicates = true;
             settings.favorites.best_photos = true;
             settings.favorites.min_score = 0.0;
             db.albums

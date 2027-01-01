@@ -298,18 +298,20 @@ and earliest post time to break quality ties.
   exists, deleting any stale cover pick pointing to the retired photo while
   keeping `uploaded_at` intact.
 - The winner uploads before anything is trashed. Each displaced row becomes
-  `duplicate` and leaves `AlbumHashIndex` before remote cleanup. A sync only
-  sends `Client::move_remote_media_to_trash` when
-  `[safety].trash_displaced_duplicates = true` (default `false` even for
-  existing configurations). The setting applies to ordinary, scheduled, and
-  Watch-triggered sync independently of screening mode and does not enable
-  scheduled maintenance.
+  `duplicate` and leaves `AlbumHashIndex` before remote cleanup. Live sync
+  automatically retires eligible replaced copies only when the resolved run
+  plan permits Trash and the destination and ownership checks pass. This
+  applies to ordinary, scheduled, and Watch-triggered replacements,
+  independently of screening mode, without enabling scheduled maintenance.
+  Dry runs leave Google Photos unchanged.
 - `trash_displaced_targets` strips `trash-pending:` only after successful remote
   Trash or when another active `uploaded` row still owns the key and must be
-  kept. When consent is off, or cleanup fails or stops, the original remains in
-  Google Photos and the job stays pending. To resume formerly automatic cleanup,
-  explicitly set `trash_displaced_duplicates = true`; the next eligible sync
-  will process pending rows within its scope.
+  kept. A pending upload sharing that dedup key or media key defers Trash
+  without settling the receipt until upload reconciliation or attachment resolves.
+  If cleanup fails, stops, or cannot verify scope, the original stays in Google
+  Photos and the job stays pending for a later eligible sync.
+  Targeted Watch drains skip startup retries. Legacy preference values no
+  longer suppress this behavior.
 
 ### Byte-identical pairs
 

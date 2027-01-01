@@ -91,13 +91,21 @@ fn metadata_modes_keep_existing_toml_json_and_sync_contract() {
 }
 
 #[test]
-fn legacy_remote_duplicate_flag_is_input_only() {
-    for enabled in [false, true] {
-        let doc = parse_config_doc_str(&format!("[safety]\ncheck_remote_duplicates = {enabled}"))
-            .unwrap();
-        assert_eq!(doc, ConfigDocument::default());
-        let rendered = render_config_toml(&doc).unwrap();
-        assert!(!rendered.contains("check_remote_duplicates"));
+fn legacy_duplicate_preferences_are_input_only() {
+    for remote in [false, true] {
+        for trash in [false, true] {
+            let raw = format!(
+                "[safety]\ncheck_remote_duplicates = {remote}\ntrash_displaced_duplicates = {trash}\n"
+            );
+            let doc = parse_config_doc_str(&raw).unwrap();
+            assert_eq!(doc, ConfigDocument::default());
+            let rendered = render_config_toml(&doc).unwrap();
+            assert!(!rendered.contains("[safety]"));
+            assert_eq!(parse_config_doc_str(&rendered).unwrap(), doc);
+            let json = serde_json::to_value(&doc).unwrap();
+            assert!(json.get("safety").is_none());
+            assert_eq!(serde_json::from_value::<ConfigDocument>(json).unwrap(), doc);
+        }
     }
 }
 
@@ -105,6 +113,7 @@ fn legacy_remote_duplicate_flag_is_input_only() {
 fn safety_settings_reject_typos_and_non_booleans() {
     for field in [
         "check_remote_duplicate = true",
+        "trash_displaced_duplicate = true",
         "check_remote_duplicates = 'true'",
         "trash_displaced_duplicates = 1",
     ] {

@@ -59,8 +59,9 @@ source. Neither is required to inspect a run plan.
   work on a verified, exclusively owned fresh item in another. A reused media
   key shared with an unverified or out-of-scope owner is not permission to
   change that item. Startup repair checks ownership independently.
-- Moving displaced duplicates to Trash requires separate configuration and
-  ownership checks. Queuing local year-album repair after attachment is not
+- Live sync automatically retires eligible displaced duplicates after the
+  winner upload; the plan still requires ownership and destination checks.
+  Queuing local year-album repair after attachment is not
   permission for an arbitrary remote maintenance operation. The full-run drift
   scan is separate from per-attachment queueing; explicit album and photo
   maintenance commands keep their own scopes and consent requirements.

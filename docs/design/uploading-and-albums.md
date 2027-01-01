@@ -351,12 +351,12 @@ remains in SQLite until all its tracked owners can be verified.
   selected accounts, leaving other accounts' pending photos untouched.
 - At the start of a live sync,
   [`sync_missing_metadata`](../../crates/w2g-sync/src/sync_run.rs) collects
-  pending metadata. Displaced-copy Trash retries run only when
-  `[safety].trash_displaced_duplicates = true`. With `--album` or `--uids`, all
-  tracked owners of an eligible library item must belong to the selected logical
-  albums and UIDs. Other items stay pending for a full sync, as does
-  library-wide recovery of missing keys. Dry runs and Live Feed Watch skip
-  startup work.
+  pending metadata. Displaced-copy Trash retries run when permitted by the
+  resolved live run plan. All tracked owners of an eligible item must belong
+  to the admitted albums and selected UIDs, with destinations verified before
+  remote changes. Other items stay pending for a later eligible sync; library-wide
+  recovery of missing keys remains full-run only. Dry runs and targeted Live Feed
+  Watch drains skip startup work.
 - When idle between live batches (and not stopping), `PostBatchWorker` drains
   `StartupMetadataBacklog` slices (pending `displaced_trash` retries, captions
   bounded by `STARTUP_CAPTION_SLICE`, then pending favorites).

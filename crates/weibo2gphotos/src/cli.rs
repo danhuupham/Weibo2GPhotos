@@ -97,7 +97,7 @@ pub enum Commands {
     App(AppArgs),
     /// Discover Weibo posts, screen photos, and upload to Google Photos.
     ///
-    /// Moving displaced duplicates to Trash requires `safety.trash_displaced_duplicates`.
+    /// Live sync moves eligible replaced duplicates to Trash after the winning upload, within verified selected destinations.
     Sync(SyncArgs),
     /// Request Desktop Studio to stop its active job. Stop foreground services via their terminal or service manager.
     Stop(StopArgs),
