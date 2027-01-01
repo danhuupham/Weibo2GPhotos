@@ -1,4 +1,4 @@
-use super::gallery::{gallery_image_fit, gallery_metrics, gallery_metrics_for, gallery_width};
+use super::gallery::{GALLERY_IMAGE_FIT, gallery_metrics, gallery_metrics_for, gallery_width};
 use super::loupe::LOUPE_IMAGE_FIT;
 use super::*;
 
@@ -69,7 +69,7 @@ fn assert_bounds_near(actual: gpui::Bounds<gpui::Pixels>, expected: gpui::Bounds
 }
 
 #[test]
-fn only_ultrawide_gallery_images_crop_and_the_loupe_always_fits_the_full_image() {
+fn gallery_covers_missing_metadata_tiles_and_contain_preserves_aspect() {
     use gpui::{Bounds, DevicePixels, point, size};
 
     let square = Bounds::new(point(px(0.), px(0.)), size(px(240.), px(240.)));
@@ -78,21 +78,16 @@ fn only_ultrawide_gallery_images_crop_and_the_loupe_always_fits_the_full_image()
         ((150, 200), (180., 240.)),
         ((180, 120), (240., 160.)),
         ((240, 120), (240., 120.)),
+        ((120, 240), (120., 240.)),
         ((100, 1600), (15., 240.)),
         ((1600, 100), (240., 15.)),
     ] {
         let source = size(DevicePixels(width), DevicePixels(height));
-        let grid = gallery_image_fit(source).get_bounds(square, source);
+        let grid = GALLERY_IMAGE_FIT.get_bounds(square, source);
         let loupe = LOUPE_IMAGE_FIT.get_bounds(square, source);
-        if width > 2 * height {
-            // A missing metadata ratio may give a square tile. The panorama still fills it.
-            let wide = Bounds::new(point(px(-1800.), px(0.)), size(px(3840.), px(240.)));
-            assert_bounds_near(grid, wide);
-            assert_bounds_near(grid.intersect(&square), square);
-        } else {
-            // Even an extreme tall strip must keep both ends visible.
-            assert_bounds_near(grid, loupe);
-        }
+        assert_bounds_near(grid.intersect(&square), square);
+        assert_px_near(grid.center().x, square.center().x);
+        assert_px_near(grid.center().y, square.center().y);
         assert_px_near(loupe.size.width, px(fit_width));
         assert_px_near(loupe.size.height, px(fit_height));
         assert_px_near(loupe.center().x, square.center().x);
@@ -106,7 +101,7 @@ fn known_panorama_fills_a_two_to_one_tile_from_its_center() {
 
     let tile = Bounds::new(point(px(0.), px(0.)), size(px(240.), px(120.)));
     let source = size(DevicePixels(1600), DevicePixels(100));
-    let fitted = gallery_image_fit(source).get_bounds(tile, source);
+    let fitted = GALLERY_IMAGE_FIT.get_bounds(tile, source);
     let wide = Bounds::new(point(px(-840.), px(0.)), size(px(1920.), px(120.)));
     assert_bounds_near(fitted, wide);
     assert_bounds_near(fitted.intersect(&tile), tile);

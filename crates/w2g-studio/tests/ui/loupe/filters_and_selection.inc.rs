@@ -71,7 +71,7 @@ fn loupe_view_album_opens_its_photos_and_returns_focus_to_the_gallery(cx: &mut T
 }
 
 #[gpui::test]
-fn photos_and_loupe_arrows_cross_pages_without_wrapping_or_stealing_input(cx: &mut TestAppContext) {
+fn gallery_arrows_move_between_tiles_and_loupe_arrows_cross_batches(cx: &mut TestAppContext) {
     let (temp, _studio, pane, cx) = fixture(cx, [1600., 900.]).unwrap();
     let db = temp.path().join("empty.sqlite3");
     let per_page = pane.read_with(cx, |pane, _| pane.filters.per_page);
@@ -82,19 +82,31 @@ fn photos_and_loupe_arrows_cross_pages_without_wrapping_or_stealing_input(cx: &m
         assert_eq!(pane.page_items().len() as i64, per_page);
         photo_key(pane.page_items().last().unwrap())
     });
-    cx.simulate_keystrokes("left right");
+    cx.simulate_keystrokes("left left right down up");
+    activate_focused_control(cx).unwrap();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.filters.page, 1);
+        assert_eq!(pane.loupe.target, Some(photo_key(&pane.page_items()[1])));
+    });
+    cx.simulate_keystrokes("escape");
+    crate::settle_dialog_motion(cx);
+    assert!(cx.debug_bounds("photos-focus-ring-1").is_some());
+    pane.update_in(cx, |pane, window, cx| {
+        pane.open_photo(
+            first_page_end.0.clone(),
+            first_page_end.1.clone(),
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right");
     cx.run_until_parked();
     let last = pane.read_with(cx, |pane, _| {
         assert_eq!(pane.filters.page, 2);
         assert_eq!(pane.page_items().len(), 1);
         photo_key(&pane.page_items()[0])
     });
-    cx.simulate_keystrokes("left");
-    cx.run_until_parked();
-    assert_eq!(pane.read_with(cx, |pane, _| pane.filters.page), 1);
-    cx.simulate_keystrokes("right");
-    cx.run_until_parked();
-    open_first_tile(cx).unwrap();
     let assert_target = |cx: &mut VisualTestContext, page, expected: &PhotoKey| {
         cx.run_until_parked();
         pane.read_with(cx, |pane, _| {

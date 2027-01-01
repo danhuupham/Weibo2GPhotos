@@ -9,12 +9,13 @@ and cleanup limited to the current page. The Albums cover pager is unchanged.
 
 Photos uses a continuous wall instead of pages. Up to five columns share the
 available width. Each photo’s stored dimensions determine its height before
-the thumbnail arrives; missing dimensions produce a square. Portraits and
-ordinary landscapes fit without cropping, including very tall strips. Images
-more than twice as wide as tall use centered gallery crops. Unused space
-beside a fitted image blends into the gallery background. Open a photo to see
-the full frame. Studio requests a bounded preview, then a smaller full-frame
-image if needed. Only the gallery can fall back to a cropped thumbnail.
+the thumbnail arrives. Tile aspect ratios range from 3:10 to 2:1; missing
+dimensions produce a square. The gallery fills each tile without side bars,
+centering any extra crop. It requests `orj360`, which can show only the top
+of a long photo, while the Loupe requests proportional `mw1024`.
+Both can fall back to [`mw690`](../reference/sina-cdn.md#sizes-requested-by-the-app).
+If no full preview loads, the viewer labels any cached thumbnail it displays
+instead.
 
 **Fullscreen** (F11) uses the platform window's real fullscreen mode, with
 Photos filters, selection and gallery controls still available. The Studio rail,
@@ -36,11 +37,16 @@ also shows the score on the image.
 Scroll the gallery or press Page Up/Down to move by a viewport. Use **Back to
 top** (↑ at the lower right) after scrolling, or press Home outside an input,
 to return to the first matching photo without changing filters or selection.
-Left/Right moves by a batch when not editing an input. Click a tile when
-nothing is selected, or press Enter on a focused tile at any time, to inspect
-it. In the preview, the arrows move one photo at a time, and Escape closes
-it. The information panel stays still as you change photos; gallery tiles
-and prefetched previews do not play GIFs.
+Use the four arrow keys to focus a nearby photo without changing selection.
+Up/Down stay in the same column; Left/Right follow the current tile’s center
+into the adjacent column. The wall scrolls to reveal the target. Click a tile
+when nothing is selected, or press Enter on a focused tile to inspect it.
+
+In the Loupe, Left/Right move one photo at a time and Escape closes the viewer.
+Ordinary photos fit the available space. A preview taller than twice its width
+opens at the top, sized to the available width. If it overflows, scroll over
+the image or use Up/Down, Page Up/Down or Home/End. The information panel
+scrolls independently. Gallery tiles and prefetched previews do not play GIFs.
 An opened GIF loops while selected unless reduced motion is on. If the original
 is unavailable or exceeds the preview limits (12 MiB input, 180 frames, or
 48 MiB of retained pixels), Studio keeps showing the still preview. **Albums → Cover** has a separate pager for ranked cover

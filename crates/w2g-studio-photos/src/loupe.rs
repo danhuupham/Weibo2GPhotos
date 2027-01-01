@@ -203,6 +203,7 @@ pub struct Loupe {
     pub(super) detail_refreshing: bool,
     pub(super) action_revision: u64,
     pub(super) technical_expanded: bool,
+    pub(super) media_scroll: ScrollHandle,
     pub(super) fade_preview: bool,
     pub(super) gif_preview: Option<Arc<RenderImage>>,
     pub(super) gif_requested: bool,
@@ -341,6 +342,17 @@ impl PhotosPane {
             cx.emit(PhotoDialogChanged);
         }
         self.loupe_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_technical_details(&mut self, cx: &mut Context<'_, Self>) {
+        self.loupe.technical_expanded = !self.loupe.technical_expanded;
+        if self.loupe.technical_expanded {
+            // Keep the disclosure in view even when the fields exceed the viewport.
+            self.loupe_details_scroll
+                .handle
+                .scroll_to_top_of_item(LoupeDetailsScroll::TECHNICAL_ROW);
+        }
         cx.notify();
     }
 
@@ -541,6 +553,7 @@ impl PhotosPane {
                                     cx.drop_image(image, None);
                                 }
                                 this.loupe.version = this.loupe.version.wrapping_add(1);
+                                this.loupe.media_scroll = ScrollHandle::new();
                                 this.loupe.gif_requested = false;
                                 this.loupe.fade_preview = false;
                                 this.previews.pending_failures.clear();

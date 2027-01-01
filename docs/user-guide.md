@@ -156,10 +156,14 @@ upcoming schedules.
 
 ## Browse and select photos
 
-Scroll the **Photos** wall or press Page Up or Page Down. Left and Right move
-by one batch. Click a thumbnail when nothing is selected, or press Enter on
-a focused thumbnail at any time, to inspect it. In the viewer, the same
-arrows move one photo at a time. Escape or a click outside closes it.
+Scroll the **Photos** wall or press Page Up or Page Down. Use the arrow keys
+to move focus between photos. The wall scrolls to keep the focused photo in
+view without changing your selection. Press Enter to inspect it, or click a
+thumbnail when nothing is selected.
+
+In the viewer, Left and Right move one photo at a time. Long photos open at
+the top. Scroll over the photo or press Up/Down, Page Up/Down or Home/End to
+read it without scrolling the details. Escape or a click outside closes the viewer.
 Use **Back to top** (↑ at the lower right) or press Home outside an input
 to return to the first matching photo without changing your filters or selection.
 Select **Fullscreen** or press F11 for an expanded Photos gallery without the

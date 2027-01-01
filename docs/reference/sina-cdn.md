@@ -36,23 +36,34 @@ https://wx1.sinaimg.cn/<size>/<pid><ext>
 | Prefix | Shape | Use |
 | :--- | :--- | :--- |
 | `thumb300` | 300 × 300 square | **Albums** cover tiles |
-| `orj360` | Can be cropped | Last fallback in the **Photos** gallery, never a full-frame Loupe preview |
-| `mw690` | Proportional | Smaller full-frame fallback for **Photos** and **Photo Loupe** |
-| `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`), **Photos** gallery and **Photo Loupe** still preview |
+| `orj360` | Up to 360 px wide; tall images may be cropped | First choice for the **Photos** gallery, never a full-frame Loupe preview |
+| `mw690` | Proportional | Fallback for the gallery and **Photo Loupe** |
+| `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`), CLI photo preview and first choice for **Photo Loupe** |
 | `large` | Untouched original | Download, fallback screening (`large_url`), `pic_ids` expansion fallback and explicitly opened GIF animation |
 
-[Photos gallery previews](../design/studio-photo-wall.md) center-crop extreme
-panoramas only in the gallery. Portrait previews are fitted without further
-cropping; the Loupe retains the full frame.
-Gallery decoding limits retained pixels; GIF animation has separate limits and
-is requested only for the opened photo with motion enabled.
+**Observed `orj360` crop.** In a sample of ten tall JPEGs, three whose
+proportional heights at 360 px wide were below 1200 px kept their aspect
+ratios within one pixel. All seven taller examples returned 360 × 1200.
+In three comparisons with proportional previews, the retained content matched
+the **top** of the photo, not its center or bottom. This is an observation,
+not a CDN guarantee for all images or formats. The [Photos gallery](../design/studio-photo-wall.md)
+allows tiles as tall as 360:1200. The Loupe needs a separate proportional
+rendition to show the rest of the photo.
+
+**Download limits.** Gallery thumbnails, CLI photo previews and speculative
+Loupe requests allow 2 MiB per response. An explicitly opened Loupe still
+allows 8 MiB. An oversized prefetch waits for selection rather than caching a
+lower-resolution substitute. A missing, oversized or undecodable selected
+preview can fall back to `mw690`; access denials and throttling do not trigger
+size changes. GIF animation has separate limits and is requested only for the
+opened photo with motion enabled.
 
 Older short JPEG identifiers may have used extensionless Sina URLs. If every
 shard for the first canonical Studio rendition reports HTTP 404 or 410, a
 recognized old identifier gets one proportional `ss1.sinaimg.cn/bmiddle/<pid>&690`
 preview attempt. No legacy attempt is made after a failed connection, denied
-access, throttling or a service failure. The same preview byte and decoding
-limits apply, and there is no original-image fallback. The photo ID and stored
+access, throttling or a service failure. This legacy request keeps the 2 MiB
+limit and has no original-image fallback. The photo ID and stored
 extension stay unchanged. The original source host is not retained in the
 database, so recovery is best effort and cannot guarantee obsolete or deleted
 media are still available.
@@ -68,7 +79,7 @@ size segments before requesting a thumbnail, preview or original.
 | `thumb<N>` | N × N square | Square thumbnail. Matches `/thumb\d+/`, so any `thumb<N>` (for example `thumb150`, `thumb180`) is rewritten. |
 | `thumbnail` | Up to 120 px | Special crop with no guarantee of a square |
 | `small` | About 200 px on the long edge | Proportional. The app never requests `/small/`. |
-| `bmiddle` | About 440 px wide | Proportional with no height cap |
+| `bmiddle` | About 440 px wide | Proportional. Not a general fallback. |
 | `mw<N>` | Up to N px wide | Proportional. Matches `/mw\d+/`. |
 | `orj<N>` | Up to N px wide | Re-encoded JPEG. Matches `/orj\d+/`. |
 | `oslarge` | About 690 px wide | Proportional. Matches `/oslarge/`. |

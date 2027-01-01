@@ -23,6 +23,9 @@ pub const CDN_ATTEMPTS: usize = 4;
 /// Maximum thumbnail body size accepted by [`CdnClient`] (2 MiB).
 pub const CDN_MAX_BYTES: usize = 2 * 1024 * 1024;
 
+/// Compressed-byte limit for an explicitly opened still preview, never a speculative read.
+pub const SELECTED_PREVIEW_MAX_BYTES: usize = 8 * 1024 * 1024;
+
 /// Compressed-byte limit for the original of an explicitly opened GIF (never for thumbnails).
 pub const GIF_PREVIEW_MAX_BYTES: usize = 12 * 1024 * 1024;
 
@@ -246,6 +249,11 @@ impl CdnClient {
         self.fetch_bounded(url, CDN_MAX_BYTES, None)
     }
 
+    /// Load a selected Loupe preview with the same host and response checks as thumbnails.
+    pub fn fetch_selected_preview(&self, url: &str) -> Result<Vec<u8>, CdnError> {
+        self.fetch_bounded(url, SELECTED_PREVIEW_MAX_BYTES, None)
+    }
+
     /// Load the bounded original of an explicitly opened GIF; never accept a caller-provided URL.
     pub fn fetch_selected_gif(
         &self,
@@ -440,6 +448,22 @@ mod tests {
             validate_image_body(b"GIF89a", "image/gif", 5),
             Err(CdnError::Oversized(_))
         ));
+    }
+
+    #[test]
+    fn selected_stills_have_a_separate_bounded_budget() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            reqwest::header::CONTENT_TYPE,
+            HeaderValue::from_static("image/jpeg"),
+        );
+        let accepts = |len, limit| {
+            validate_response_head(reqwest::StatusCode::OK, &headers, Some(len), limit).is_ok()
+        };
+        let mib = 1024 * 1024;
+        assert!(!accepts(2 * mib + 1, CDN_MAX_BYTES));
+        assert!(accepts(8 * mib, SELECTED_PREVIEW_MAX_BYTES));
+        assert!(!accepts(8 * mib + 1, SELECTED_PREVIEW_MAX_BYTES));
     }
 
     #[test]

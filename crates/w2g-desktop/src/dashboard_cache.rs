@@ -31,6 +31,10 @@ const MAX_PHOTOS_CURSOR_CACHE_ENTRIES: usize = 256;
 pub trait CdnFetcher: Send + Sync {
     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError>;
 
+    fn fetch_selected_preview(&self, url: &str) -> Result<Vec<u8>, CdnError> {
+        self.fetch_bytes(url)
+    }
+
     fn fetch_selected_gif(
         &self,
         source: &SelectedGifSource,
@@ -43,6 +47,10 @@ pub trait CdnFetcher: Send + Sync {
 impl CdnFetcher for CdnClient {
     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError> {
         Self::fetch_bytes(self, url)
+    }
+
+    fn fetch_selected_preview(&self, url: &str) -> Result<Vec<u8>, CdnError> {
+        Self::fetch_selected_preview(self, url)
     }
 
     fn fetch_selected_gif(

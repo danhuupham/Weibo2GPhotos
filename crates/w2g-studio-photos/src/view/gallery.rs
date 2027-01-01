@@ -1,5 +1,6 @@
 use super::{hint, photo_status_label, row};
 use crate::PhotosPane;
+use crate::masonry::Direction;
 use crate::state::{PhotoKey, photo_key};
 use gpui::prelude::*;
 use gpui::{
@@ -28,16 +29,7 @@ use w2g_studio_core::theme::{
 // Match the Studio toolbar's px_5 (1.25 rem), at every base text size.
 pub(super) const PHOTO_GUTTER_REM: f32 = 1.25;
 pub(super) const PHOTO_BOTTOM_INSET: f32 = 12.;
-pub(super) fn gallery_image_fit(source: gpui::Size<gpui::DevicePixels>) -> ObjectFit {
-    // Use the decoded, oriented aspect instead of potentially absent or stale database metadata.
-    let (w, h) = (source.width.0 as f32, source.height.0 as f32);
-    // Keep an entire vertical strip visible; only ultra-wide landscapes crop.
-    if w > h * crate::masonry::MAX_TILE_ASPECT {
-        ObjectFit::Cover
-    } else {
-        ObjectFit::Contain
-    }
-}
+pub(super) const GALLERY_IMAGE_FIT: ObjectFit = ObjectFit::Cover;
 
 fn loading_photo_grid(columns: usize, card_width: f32, cx: &App) -> Stateful<Div> {
     let background = cx.theme().skeleton;
@@ -153,13 +145,82 @@ impl PhotosPane {
             })
     }
 
+    pub(super) fn move_gallery_focus(
+        &mut self,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if self.results_loading(cx)
+            || self.busy
+            || self.marquee.tracking()
+            || self.tile_focus.is_empty()
+            || self.tile_focus.len() != self.layout.tiles.len()
+            || !self.accepts_rendered_action(self.workspace_generation, window, cx)
+        {
+            return false;
+        }
+        let top = -self.gallery_scroll.offset().y;
+        let height = self.gallery_scroll.bounds().size.height;
+        let current = self
+            .tile_focus
+            .iter()
+            .position(|pair| pair.iter().any(|h| h.is_focused(window)));
+        let target = if let Some(index) = current {
+            self.layout.neighbour(index, direction)
+        } else {
+            // The shell forwards keys before the first Tab. Never take arrow
+            // keys away from a filter or a toolbar control inside Photos.
+            if !self.focus.is_focused(window) && self.focus.contains_focused(window, cx) {
+                return false;
+            }
+            self.layout
+                .tiles
+                .iter()
+                .position(|tile| tile.bottom() > top && tile.top() < top + height)
+        };
+        let max = self.gallery_scroll.max_offset().y;
+        let Some(target) = target else {
+            if current.is_some()
+                && matches!(direction, Direction::Up | Direction::Down)
+                && let Some(origin) = window.focused(cx)
+            {
+                // The last tile of a short column can be far from the wall's edge.
+                // Keep it in place until another tile is actually available.
+                self.pending_arrow = Some((origin, direction));
+                self.extend_gallery(window, cx);
+                if self.extending.is_none() {
+                    self.pending_arrow = None;
+                }
+            }
+            return true;
+        };
+        let tile = self.layout.tiles[target];
+        let next = if tile.size.height > height {
+            if direction == Direction::Up {
+                tile.bottom() - height
+            } else {
+                tile.top()
+            }
+        } else {
+            top.max(tile.bottom() - height).min(tile.top())
+        }
+        .clamp(px(0.), max);
+        self.scroll_intent(top - next, cx);
+        self.gallery_scroll.set_offset(point(px(0.), -next));
+        self.tile_focus[target][0].focus(window, cx);
+        cx.notify();
+        true
+    }
+
     pub(super) fn gallery(
-        &self,
+        &mut self,
         columns: usize,
         card_width: f32,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
+        self.tile_focus.clear();
         let generation = self.workspace_generation;
         let query = self.query_id;
         let scroll = div()
@@ -249,6 +310,7 @@ impl PhotosPane {
         let page = self.page.as_ref().expect("non-empty gallery");
         let edges = crate::feed::Edges::for_page(page, &self.layout);
         let lock = self.edge_lock;
+        let mut handles = std::mem::take(&mut self.tile_focus);
         let grid = div()
             .relative()
             .w_full()
@@ -267,21 +329,40 @@ impl PhotosPane {
             })
             .children(page.items.iter().zip(&self.layout.tiles).enumerate().map(
                 |(index, (photo, frame))| {
+                    let (tile, focus) = self.tile(
+                        index,
+                        (f32::from(frame.size.width), f32::from(frame.size.height)),
+                        photo,
+                        window,
+                        cx,
+                    );
+                    handles.push(focus);
                     div()
                         .absolute()
                         .left(frame.left())
                         .top(frame.top())
-                        .child(self.tile(
-                            index,
-                            (f32::from(frame.size.width), f32::from(frame.size.height)),
-                            photo,
-                            window,
-                            cx,
-                        ))
+                        .child(tile)
                 },
             ));
-        let generation = self.workspace_generation;
-        let query = self.query_id;
+        self.tile_focus = handles;
+        // A new batch must be painted before its handles and scroll range are usable.
+        if self.extending.is_none() && self.pending_arrow.is_some() {
+            let pane = cx.weak_entity();
+            window.on_next_frame(move |window, cx| {
+                let _ = pane.update(cx, |pane, cx| {
+                    if pane.query_id == query
+                        && pane.workspace_generation == generation
+                        && pane.extending.is_none()
+                        && let Some((origin, direction)) = pane.pending_arrow.take()
+                        && pane.extension_failure.is_none()
+                        && origin.is_focused(window)
+                        && !pane.dialog_is_open()
+                    {
+                        pane.move_gallery_focus(direction, window, cx);
+                    }
+                });
+            });
+        }
         wrap(scroll.child(grid)).when(
             self.show_back_to_top() && !self.results_loading(cx) && !self.busy,
             |body| {
@@ -318,7 +399,7 @@ impl PhotosPane {
         photo: &PhotoItem,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> MotionOffset {
+    ) -> (MotionOffset, [gpui::FocusHandle; 2]) {
         let key = photo_key(photo);
         let selected = self.marquee.selected(
             self.layout.tiles[index],
@@ -389,8 +470,6 @@ impl PhotosPane {
             hovered || keyboard_focused || (selection_focused && window.last_input_was_keyboard());
         let select_visible = selected || caption_visible || selection_focused;
         let thumbnail_state = self.thumbnails.get(&key);
-        // A fitted image can leave unavoidable side space. Let that space
-        // blend into the gallery canvas rather than paint contrasting bars.
         let media_surface = if thumbnail_state.is_some_and(Result::is_ok) {
             cx.theme().background
         } else {
@@ -688,7 +767,10 @@ impl PhotosPane {
                         .child(select_button),
                 )
             });
-        MotionOffset::new(card.opacity(enter.opacity), enter.offset)
+        (
+            MotionOffset::new(card.opacity(enter.opacity), enter.offset),
+            [focus, select_focus],
+        )
     }
 
     fn select_tile(&mut self, key: &PhotoKey, range: bool, cx: &mut Context<'_, Self>) {
@@ -832,7 +914,6 @@ fn thumbnail(
     index: usize,
 ) -> AnyElement {
     // Layout uses stored dimensions; the actual oriented image may be quite different.
-    // Center-crop only ultra-wide landscapes; portraits and the Loupe retain the full frame.
     img(Arc::clone(render))
         .opacity(opacity)
         .debug_selector(|| {
@@ -848,6 +929,6 @@ fn thumbnail(
         .size_full()
         // GPUI otherwise sizes this element to the intrinsic image ratio, before fitting.
         .aspect_ratio(viewport.0 / viewport.1)
-        .object_fit(gallery_image_fit(render.size(0)))
+        .object_fit(GALLERY_IMAGE_FIT)
         .into_any_element()
 }

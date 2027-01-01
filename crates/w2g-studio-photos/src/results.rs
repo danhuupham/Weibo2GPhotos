@@ -112,6 +112,8 @@ impl PhotosPane {
             marquee: Default::default(),
             cleanup_dialog: None,
             layout: Default::default(),
+            tile_focus: Vec::new(),
+            pending_arrow: None,
             viewport_anchor: None,
             extending: None,
             edge_lock: None,
@@ -178,6 +180,7 @@ impl PhotosPane {
 
     fn reset_scroll(&mut self) {
         self.marquee.cancel();
+        self.pending_arrow = None;
         self.viewport_anchor = None;
         self.gallery_scroll.set_offset(gpui::Point::default());
     }
@@ -304,6 +307,7 @@ impl PhotosPane {
             self.picker_choices = PickerChoices::Loading;
         }
         self.extending = None;
+        self.pending_arrow = None;
         self.edge_lock = None;
         self.extension_failure = None;
         self.previews.next_row.clear();
@@ -475,16 +479,6 @@ impl PhotosPane {
     }
 
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub fn set_page_for_test(
-        &mut self,
-        page: i64,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.set_page(page, window, cx);
-    }
-
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub fn focus_search_for_test(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.focus_search(window, cx);
     }
@@ -500,17 +494,6 @@ impl PhotosPane {
         + 'static,
     ) {
         self.run_action(kind, window, cx, work);
-    }
-
-    pub(super) fn set_page(&mut self, page: i64, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let pages = self.page.as_ref().map_or(1, |data| data.pages.max(1));
-        let chosen = page.clamp(1, pages);
-        if chosen != self.filters.page || self.viewport_page() != chosen {
-            self.retire_retained_loupe_refresh(cx);
-            self.filters.page = chosen;
-            self.reset_scroll();
-            self.load(false, window, cx);
-        }
     }
 
     pub(super) fn focus_search(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -544,6 +527,7 @@ impl PhotosPane {
 
     pub fn invalidate_workspace_actions(&mut self, cx: &mut Context<'_, Self>) {
         self.marquee.cancel();
+        self.pending_arrow = None;
         self.workspace_generation = self.workspace_generation.wrapping_add(1);
         cx.notify();
     }

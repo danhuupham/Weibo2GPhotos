@@ -238,6 +238,7 @@ impl PhotosPane {
     }
 
     pub(super) fn scroll_intent(&mut self, delta_y: Pixels, cx: &mut Context<'_, Self>) {
+        self.pending_arrow = None;
         if self.marquee.cancel() {
             cx.notify();
         }
@@ -284,13 +285,24 @@ impl PhotosPane {
         {
             return None;
         }
-        neighbour_batch(
-            Edges::for_page(page, &self.layout),
-            self.layout.height,
-            self.gallery_scroll.bounds().size.height,
-            -self.gallery_scroll.offset().y,
-            self.edge_lock,
-        )
+        let edges = Edges::for_page(page, &self.layout);
+        let view = self.gallery_scroll.bounds().size.height;
+        let start = -self.gallery_scroll.offset().y;
+        if let Some((_, direction)) = self.pending_arrow {
+            // A deliberate move overrides the preload threshold, not the eviction guard.
+            return match direction {
+                crate::masonry::Direction::Up => edges.before.filter(|_| {
+                    edges
+                        .prepend_limit
+                        .is_none_or(|limit| start + view <= limit)
+                }),
+                crate::masonry::Direction::Down => edges
+                    .after
+                    .filter(|_| edges.append_limit.is_none_or(|limit| start >= limit)),
+                _ => None,
+            };
+        }
+        neighbour_batch(edges, self.layout.height, view, start, self.edge_lock)
     }
 
     pub(super) fn retry_feed(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {

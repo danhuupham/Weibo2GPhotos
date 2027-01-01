@@ -5,8 +5,7 @@ use gpui::{AppContext as _, Context, RenderImage};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use w2g_core::net::sina_cdn::ThumbSize;
-use w2g_studio_core::thumbnails::load_thumbnail;
+use w2g_studio_core::thumbnails::load_loupe_preview;
 
 // The decoder caps each single-frame preview at 1280² BGRA pixels (50 MiB for eight).
 pub(super) const MAX_PREVIEWS: usize = 8;
@@ -172,6 +171,7 @@ impl PhotosPane {
         if !self.previews.fetching.insert(key.clone()) {
             return;
         }
+        let selected = self.loupe.target.as_ref() == Some(&key.0);
         let data = Arc::clone(&self.data);
         #[cfg(test)]
         let gate = self.previews.fetch_gate.take();
@@ -181,7 +181,7 @@ impl PhotosPane {
                 let _ = gate.recv().await;
             }
             let ((_, pid), ext) = &key;
-            let result = load_thumbnail(&data, pid, Some(ext), ThumbSize::Preview);
+            let result = load_loupe_preview(&data, pid, ext, selected);
             (key, result)
         });
         cx.spawn(async move |this, cx| {
@@ -189,7 +189,10 @@ impl PhotosPane {
             let _ = this.update(cx, |this, cx| {
                 this.previews.fetching.remove(&key);
                 match result {
-                    Ok(image) => {
+                    // If the user stepped onto an oversized prefetch, drive_previews
+                    // can now start the selected request with its own byte limit.
+                    Ok(None) => {}
+                    Ok(Some(image)) => {
                         this.previews.cache.push_front((key, image));
                         this.previews.cache.truncate(MAX_PREVIEWS);
                     }

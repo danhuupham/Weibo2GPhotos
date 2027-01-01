@@ -111,6 +111,78 @@ fn feed_scrolls_both_ways_with_bounded_batches_and_an_evicted_range_anchor(
 }
 
 #[gpui::test]
+fn gallery_arrows_reveal_the_same_column_through_eviction_and_prepend(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    seed_cleanup_pages(&home.path().join("state.sqlite3"), 95).unwrap();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_resize(size(px(960.), px(560.)));
+    draw(cx);
+    let (release, gate) = async_channel::bounded(1);
+    let (columns, batch, loaded) = pane.update_in(cx, |pane, window, cx| {
+        let first = pane.page_items()[0].clone();
+        pane.selection.toggle(&first);
+        pane.focus.focus(window, cx);
+        pane.page_gate = Some(gate);
+        cx.notify();
+        (
+            pane.visible_columns,
+            pane.filters.per_page as usize,
+            pane.page_items().len(),
+        )
+    });
+    let check = |cx: &mut gpui::VisualTestContext, rank: usize| {
+        draw(cx);
+        cx.update(|window, app| {
+            let pane = pane.read(app);
+            let i = pane
+                .tile_focus
+                .iter()
+                .position(|pair| pair[0].is_focused(window))
+                .expect("focused Inspect tile");
+            let page = pane.page.as_ref().unwrap();
+            assert_eq!((page.page as usize - 1) * batch + i, rank);
+            assert_eq!(pane.selection.selected.len(), 1);
+            let tile = pane.layout.tiles[i];
+            let top = -pane.gallery_scroll.offset().y;
+            assert!(tile.top() >= top - px(1.));
+            assert!(tile.bottom() <= top + pane.gallery_scroll.bounds().size.height + px(1.));
+            page.page
+        })
+    };
+    cx.simulate_keystrokes("down");
+    check(cx, 0);
+    // A short initial batch can already have triggered an automatic read.
+    for rank in (columns..loaded).step_by(columns) {
+        cx.simulate_keystrokes("down");
+        check(cx, rank);
+    }
+    cx.simulate_keystrokes("down");
+    check(cx, loaded - columns);
+    assert!(pane.read_with(cx, |pane, _| pane.pending_arrow.is_some()));
+    release.try_send(()).unwrap();
+    check(cx, loaded);
+    let mut rank = loaded;
+    while rank < 4 * batch {
+        rank += columns;
+        cx.simulate_keystrokes("down");
+        check(cx, rank);
+    }
+    assert!(pane.read_with(cx, |pane, _| pane.filters.page > 1));
+    while rank > 0 {
+        rank -= columns;
+        cx.simulate_keystrokes("up");
+        check(cx, rank);
+    }
+    cx.simulate_keystrokes("up left");
+    assert_eq!(check(cx, 0), 1);
+}
+
+#[gpui::test]
 fn failed_feed_read_keeps_results_retryable_and_old_completions_cannot_restore_a_filter(
     cx: &mut TestAppContext,
 ) {
