@@ -6,13 +6,32 @@ copying the full commit log.
 
 ## [Unreleased]
 
+## [0.7.0]
+
 ### Changed
 
 - Scheduled Sync and Cleanup use controlled daily-time or anchored interval
-  editors. Interval cadence persists across restarts; upcoming slots reflect
-  saved settings. Existing legacy schedules stay unchanged until explicitly
-  converted. Sync now and confirmed Cleanup now run immediately without
-  changing the cadence.
+  editors. Choose fixed times or a start date and time with an hourly
+  interval. The cadence persists across restarts, and Settings previews the
+  next three nominal saved slots. Existing legacy schedules stay unchanged
+  until explicitly converted.
+- Sync now and confirmed Cleanup now run immediately without changing the
+  cadence. Cleanup confirmation discloses the saved search scope and Archive
+  sweep when applicable, even if the clock is off.
+- The CLI supports anchored schedules with `--sync-start` and
+  `--cleanup-start`. Setting the interval to zero clears its saved anchor;
+  existing `--trash*` schedule options remain accepted aliases.
+- The Photos gallery uses sharper proportional thumbnails and upgrades
+  undersized tiles when the window or display scale increases. Photo Loupe
+  requests larger full-frame previews for ordinary photos and uses the full
+  dialog area in fullscreen.
+
+### Fixed
+
+- Long photos retain their scroll position as the full preview replaces the
+  gallery thumbnail, instead of jumping while loading.
+- Photos previews support older JPEG IDs ending in the literal `&690` suffix
+  without rewriting stored IDs.
 
 ## [0.6.0]
 
