@@ -6,11 +6,15 @@ copying the full commit log.
 
 ## [Unreleased]
 
+## [0.6.0]
+
 ### Changed
 
 - Use a standard private `AGENTS.md` in an agent workspace. Run
-  `workflow setup` once to create it, retaining the earlier personal workflow
-  without overwriting any file. Open a trusted local agent in that folder.
+  `workflow setup` once to create it. It includes the earlier
+  `personal-workflow.md` text if present, leaving the original file and any
+  existing `AGENTS.md` untouched. No library data is removed. Open a trusted
+  local agent in that folder.
 
 ### Removed
 
