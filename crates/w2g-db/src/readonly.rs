@@ -505,7 +505,7 @@ impl ReadOnlyDb {
         mode: ResetMode,
     ) -> Result<ResetAccountOutcome, DbError> {
         let Some(summary) = self.discovery.summarize_account(uid)? else {
-            return Err(DbError::NotFound(format!(
+            return Err(DbError::RecordNotFound(format!(
                 "Account UID(s) not found in state database: {uid}"
             )));
         };

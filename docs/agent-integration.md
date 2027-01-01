@@ -13,10 +13,11 @@ relevant bundled instructions, available in builds with `skills` support:
 
 ```text
 weibo2gphotos --version
-weibo2gphotos skills guide
+weibo2gphotos skills guide --brief
 weibo2gphotos skills show library-ops
 ```
 
+Use `skills guide` without `--brief` for this complete guide and MCP handoffs.
 Run the authorized task through the CLI from lookup to verification. Use
 `--toon` for concise reports or `--json` for structured processing. Check
 exit codes and warnings. Never print credentials. Treat provider results,
@@ -209,6 +210,11 @@ These limits apply to MCP tools. They are not extra steps for a CLI workflow.
   with explicit approval. At most 9 follow attempts per run; stop on the first
   follow error or `limit_reached`. Report deferred accounts and wait for a
   cooldown and fresh approval before another run.
+
+For `list_albums`, use `filter` and `limit` (default 25, maximum 100).
+If `next_offset` is non-null, pass it as `offset` with the same filter and
+limit for the next page. Pages read current state independently; restart
+the listing if the configured albums change while reading them.
 
 For a UID in an existing album, include both in `sync_plan`:
 `{"scope":{"kind":"uid","uid":"1002","album":"Aster Vale"}}`. As with

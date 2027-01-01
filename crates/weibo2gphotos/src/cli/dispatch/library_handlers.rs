@@ -84,6 +84,7 @@ pub(super) fn dispatch_album_command(
             io.format,
             flags.filter.as_deref(),
             flags.limit,
+            flags.offset,
             io.out,
         ),
         AlbumSubcommand::Set(set) => {

@@ -44,17 +44,17 @@ Building locally is optional.
 | :--- | :--- |
 | Format Rust (including `include!` groups) | `cargo xtask fmt` (`--check` to verify) |
 | Type-check a package | `cargo check --locked -p w2g-db` |
-| Focused regression | `cargo test --locked -p w2g-sync --test it blocked_binding_never_stages` |
+| Focused regression | `python -B .github/scripts/dev-check.py test w2g-sync blocked_binding_never_stages --test it` |
 | Studio regression | `python -B .github/scripts/dev-check.py studio ui_tests::albums` |
 | Full synthetic Studio suite | `python -B .github/scripts/dev-check.py studio --all` |
 | Documentation and fixture privacy | `cargo gate --docs-only` |
 | Script and workflow checks | `bash .github/scripts/check-modern-syntax.sh` |
 | Optional portable/full local gate | `cargo gate --fast` / `cargo gate` |
 
-The scoped helper checks that matching tests actually ran. Its Studio features
-are `gpui-ui-test,studio-demo`; use an actual `#[gpui::test]` for rendered
-behavior. Full local gates need `cargo-machete` and `cargo-deny`; script checks
-support `bootstrap` on Linux x86-64. Reuse the same checkout, toolchain and
+The scoped helper fails if no tests pass. Add `--studio` to a single-target
+`test` or `check` for `gpui-ui-test,studio-demo`; use an actual `#[gpui::test]`
+for rendered behavior. Full local gates need `cargo-machete` and `cargo-deny`;
+script checks support `bootstrap` on Linux x86-64. Reuse the same checkout, toolchain and
 feature set to retain Cargo caches. See [quality gate](docs/design/architecture.md#quality-gate)
 for exact commands and optional [fuzz/mutation audits](docs/design/architecture.md#deeper-diagnostics).
 

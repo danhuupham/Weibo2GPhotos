@@ -249,9 +249,9 @@ fn resolve_photo_uid(
     }
     let uids = db.query_photo_uids_by_pid(pid)?;
     match uids.as_slice() {
-        [] => Err(AppError::Db(DbError::NotFound(format!(
+        [] => Err(AppError::PhotoNotFound(format!(
             "Photo PID not found: {pid}"
-        )))),
+        ))),
         [only] => Ok(only.clone()),
         many => Err(invalid_input(format!(
             "Photo PID '{pid}' matches multiple UIDs ({}); pass --uid to disambiguate.",
@@ -289,7 +289,7 @@ fn photo_preview_with(
     let db = ReadOnlyDb::open(db_path)?;
     let uid = resolve_photo_uid(&db, pid, args.photo.uid.as_deref())?;
     let detail = db.query_photo_detail(&uid, pid)?.ok_or_else(|| {
-        DbError::NotFound(format!("Photo {uid}:{pid} not found in state database."))
+        AppError::PhotoNotFound(format!("Photo {uid}:{pid} not found in state database."))
     })?;
     drop(db);
     let ext = detail.item.ext.trim_start_matches('.').to_ascii_lowercase();
@@ -343,9 +343,9 @@ pub(crate) fn cmd_photo_show(
     let uid = resolve_photo_uid(&db, pid, args.uid.as_deref())?;
 
     let Some(detail) = db.query_photo_detail(&uid, pid)? else {
-        return Err(AppError::Db(DbError::NotFound(format!(
+        return Err(AppError::PhotoNotFound(format!(
             "Photo {uid}:{pid} not found in state database."
-        ))));
+        )));
     };
     let weibo_url = format_weibo_url(&detail);
 

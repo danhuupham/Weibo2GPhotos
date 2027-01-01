@@ -13,6 +13,8 @@ pub enum AppError {
     Credentials(#[from] w2g_core::credentials::CredentialError),
     #[error("{0}")]
     InvalidInput(String),
+    #[error("Database error: {0}")]
+    PhotoNotFound(String),
     #[error("Lock error: {0}")]
     Lock(#[from] w2g_platform::lock::LockError),
     #[error("Desktop IPC error: {0}")]
@@ -37,4 +39,28 @@ pub enum AppError {
     Toon(#[from] toon_format::ToonError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+impl AppError {
+    /// Stable codes for typed errors that agents can distinguish without parsing prose.
+    /// Keep separate command-specific reports unchanged; a code never authorizes a retry.
+    pub(crate) fn agent_code(&self) -> Option<&'static str> {
+        use w2g_db::error::DbError;
+        use w2g_sync::SyncError;
+        use w2g_sync::maint::MaintError;
+
+        match self {
+            Self::Db(error)
+            | Self::Sync(SyncError::Db(error))
+            | Self::Maint(MaintError::Db(error)) => Some(match error {
+                DbError::NotFound(_) => "database_not_found",
+                DbError::RecordNotFound(_) => "record_not_found",
+                DbError::InvalidInput(_) => "invalid_input",
+                _ => "database_error",
+            }),
+            Self::PhotoNotFound(_) => Some("photo_not_found"),
+            Self::InvalidInput(_) | Self::Sync(SyncError::InvalidInput(_)) => Some("invalid_input"),
+            _ => None,
+        }
+    }
 }

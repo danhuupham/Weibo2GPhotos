@@ -39,7 +39,13 @@ absolute `--home` or `W2G_HOME`.
 
 Use `--json` for scripts or `--toon` for compact [TOON](https://toonformat.dev/)
 reports. Both have the same fields and exit codes. Choose one or neither;
-`app` accepts neither. Check the exit code even if you get a report.
+`app`, MCP stdio, and the Markdown commands `skills guide` / `skills show`
+retain their fixed formats. Check the exit code even if you get a report.
+Some command errors that return `ok: false` and `error` also include a stable
+`code`: `database_not_found`, `record_not_found`, `photo_not_found`,
+`database_error` or `invalid_input`. A code never grants permission to
+initialize a library or repeat a write. Other reports and argument parsing
+retain their existing error contracts.
 
 <details>
 <summary>All subcommands in this source version</summary>
@@ -83,6 +89,13 @@ $fixture = '<isolated synthetic home>'
 & $w2g --home "$fixture" photo show --uid 1000000001 --pid "PHOTO_PID" --toon
 & $w2g --home "$fixture" sync --plan --album "Aster Vale" --toon
 ```
+
+For `album list`, `--offset` skips matched albums before applying `--limit`.
+Without a limit, the CLI returns all remaining matches. JSON and TOON report
+the matched `total`, returned `count`, requested `offset` and
+`next_offset` (null when done). `--limit 0` returns the count only, with no
+continuation. Keep the filter and limit unchanged while following offsets.
+Each page reads current state, not a snapshot; restart if albums changed.
 
 `photo list --brief` returns only `uid`, `pid` and `status` per photo. Filters,
 pagination and totals stay the same. `--limit 5` returns up to five photos per

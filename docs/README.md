@@ -113,6 +113,13 @@ Without a built guard, the PowerShell fallback applies stricter filename rules.
 | Codex | [MCP](../.codex/config.toml) and [hooks](../.codex/hooks.json) | In a trusted project, inspect `/mcp` and review the guard in `/hooks`. Codex skips untrusted hooks. Review again after a hook definition changes. |
 | OpenCode V2 | [MCP](../opencode.json) and [guard plugin](../.opencode/plugins/w2g-guard/guard-logic.js) | Run `opencode reload` then `opencode mcp list` from the project. |
 
+For Studio tasks on Linux, locally add the argument pair
+`--features`, `weibo2gphotos/gpui-ui-test,weibo2gphotos/studio-demo` before the final `.` in the
+[analyzer server args](https://github.com/zeenix/rust-analyzer-mcp#cargo-features)
+and restart that server. Without these features, Studio or its UI tests may be
+excluded from analysis. Restore the default for headless work; never enable
+all features (runtime profiles are mutually exclusive).
+
 Check that `rust-dev_analyzer` resolves Rust references after indexing and that
 `rust-dev_docsrs` returns the version from `Cargo.lock`. Use public crate names
 only for remote lookups. The optional `ast-grep outline` command summarizes a
