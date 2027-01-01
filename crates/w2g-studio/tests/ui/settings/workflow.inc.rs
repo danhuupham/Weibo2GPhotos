@@ -16,6 +16,8 @@ fn workflow_import_is_an_editable_draft_and_only_saves_to_home(cx: &mut TestAppC
             .unwrap()
             .contains(&save.bottom_right())
     );
+    let import = cx.debug_bounds("workflow-import").unwrap();
+    assert!(viewport.contains(&import.origin) && viewport.contains(&import.bottom_right()));
     click(cx, "workflow-import").unwrap();
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|options| {
@@ -229,6 +231,11 @@ fn workflow_discloses_sharing_and_explains_recovery_in_vietnamese(cx: &mut TestA
     }
     assert!(view.contains("mcp --share-workflow"));
     assert!(cx.debug_bounds("workflow-editor").is_none());
+    let save = cx.debug_bounds("workflow-save").unwrap();
+    let retry = cx.debug_bounds("workflow-revert").unwrap();
+    let workspace = cx.debug_bounds("settings-workspace").unwrap();
+    assert!(save.right() <= retry.left());
+    assert!(workspace.contains(&retry.origin) && workspace.contains(&retry.bottom_right()));
 
     std::fs::write(&saved, "Restored note").unwrap();
     click(cx, "workflow-revert").unwrap();

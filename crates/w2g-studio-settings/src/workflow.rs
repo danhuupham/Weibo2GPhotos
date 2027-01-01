@@ -7,6 +7,7 @@ use gpui::{
     App, Context, Div, Entity, Focusable, PathPromptOptions, Subscription, Window, div, prelude::*,
 };
 use gpui_component::{
+    IconName,
     button::ButtonVariants,
     h_flex,
     input::{InputEvent, Textarea, TextareaState},
@@ -318,6 +319,7 @@ impl SettingsPane {
                         }
                     }),
                 )
+                .when(retry, |button| button.icon(IconName::RefreshCw))
                 .debug_selector(|| "workflow-revert".into()),
             )
     }
@@ -360,6 +362,7 @@ impl SettingsPane {
             !inert && !busy && !draft.dirty,
             cx.listener(|pane, _, window, cx| pane.import_workflow(window, cx)),
         )
+        .icon(IconName::FolderOpen)
         .debug_selector(|| "workflow-import".into());
         let height = (window.viewport_size().height * 0.31)
             .clamp(window.rem_size() * 8., window.rem_size() * 18.);
