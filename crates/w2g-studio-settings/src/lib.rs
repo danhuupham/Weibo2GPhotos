@@ -4,6 +4,7 @@
 #![cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 
 mod actions;
+mod anchor;
 mod credentials;
 mod google_auth;
 mod google_signin;
@@ -97,9 +98,9 @@ pub struct SettingsPane {
     pub timers: [Entity<InputState>; 5],
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     timers: [Entity<InputState>; 5],
+    clock_select: [Entity<SelectState<Vec<pickers::ScheduleClock>>>; 2],
     slot_picker: [Entity<gpui_component::time_field::TimeFieldState>; 2],
-    start_picker: [Entity<gpui_component::date_picker::DatePickerState>; 2],
-    original_start: [Option<(String, jiff::civil::DateTime)>; 2],
+    anchors: [anchor::AnchorDraft; 2],
     anchored_mode: [bool; 2],
     running_now: bool,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]

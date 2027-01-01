@@ -12,11 +12,7 @@ use gpui::prelude::*;
 use gpui::{App, Context, Window};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::setting::SettingsState;
-use gpui_component::{
-    date_picker::{DatePickerEvent, DatePickerState, DateTime as PickerDateTime},
-    time_field::{TimeFieldState, TimePrecision},
-};
-use jiff::Timestamp;
+use gpui_component::time_field::TimeFieldState;
 use std::rc::Rc;
 use std::sync::Arc;
 use w2g_core::datetime::{local_now, local_time_zone};
@@ -152,6 +148,16 @@ impl SettingsFlags {
             Toggle::CloseToTray => &mut self.close_to_tray,
         };
         *value = checked;
+    }
+}
+
+// Kit set_value resets the caret and undo state even when the text is equal.
+// An unchanged runtime snapshot must not interrupt an in-progress selection.
+fn adopt_timer(input: &gpui::Entity<InputState>, value: &str, window: &mut Window, cx: &mut App) {
+    if input.read(cx).value().as_ref() != value {
+        input.update(cx, |input, cx| {
+            input.set_value(value.to_owned(), window, cx)
+        });
     }
 }
 
@@ -350,23 +356,11 @@ impl SettingsPane {
                 })
             })
             .collect::<Vec<_>>();
+        let clock_select = Self::clock_selects(window, cx, &mut subscriptions);
         let slot_picker = std::array::from_fn(|_| cx.new(|cx| TimeFieldState::new(window, cx)));
-        let start_picker = std::array::from_fn(|_| {
-            cx.new(|cx| {
-                DatePickerState::new(window, cx)
-                    .time_precision(TimePrecision::Minute)
-                    .date_format("%Y-%m-%d")
-                    .time_zone(local_time_zone())
-            })
+        let anchors = std::array::from_fn(|index| {
+            crate::anchor::AnchorDraft::new(index, window, cx, &mut subscriptions)
         });
-        for picker in &start_picker {
-            subscriptions.push(cx.subscribe(picker, |pane, _, _: &DatePickerEvent, cx| {
-                pane.refresh_dirty(cx);
-                pane.schedule_error = None;
-                clear_notice(NoticeSource::Schedule, cx);
-                cx.notify();
-            }));
-        }
         let settings = cx.new(|cx| SettingsState::new(window, cx));
         settings.update(cx, |state, cx| {
             state.set_selected_index(Section::Connections.index(), cx);
@@ -460,9 +454,9 @@ impl SettingsPane {
             runtime,
             app: None,
             timers,
+            clock_select,
             slot_picker,
-            start_picker,
-            original_start: Default::default(),
+            anchors,
             anchored_mode: [false; 2],
             running_now: false,
             flags: SettingsFlags::default(),
@@ -575,9 +569,7 @@ impl SettingsPane {
             let next_values = timer_values(dto);
             let watch = TimerField::WatchMinutes as usize;
             if self.timers[watch].read(cx).value() == previous_values[watch] {
-                self.timers[watch].update(cx, |input, cx| {
-                    input.set_value(next_values[watch].clone(), window, cx)
-                });
+                adopt_timer(&self.timers[watch], &next_values[watch], window, cx);
             }
             if self.timers[TimerField::SyncTimes as usize].read(cx).value()
                 == previous_values[TimerField::SyncTimes as usize]
@@ -588,9 +580,7 @@ impl SettingsPane {
                 self.bind_anchor(0, dto.auto_sync_interval_start.as_deref(), window, cx);
                 for field in [TimerField::SyncTimes, TimerField::SyncHours] {
                     let i = field as usize;
-                    self.timers[i].update(cx, |input, cx| {
-                        input.set_value(next_values[i].clone(), window, cx)
-                    });
+                    adopt_timer(&self.timers[i], &next_values[i], window, cx);
                 }
             }
         }
@@ -606,8 +596,7 @@ impl SettingsPane {
                     dto.auto_trash_interval_hours.to_string(),
                 ),
             ] {
-                self.timers[field as usize]
-                    .update(cx, |input, cx| input.set_value(value, window, cx));
+                adopt_timer(&self.timers[field as usize], &value, window, cx);
             }
         }
     }
@@ -669,10 +658,8 @@ impl SettingsPane {
         self.bind_anchor(1, dto.auto_trash_interval_start.as_deref(), window, cx);
         let saving = self.saving_settings.is_some();
         for (input, val) in self.timers.iter().zip(timer_values(dto)) {
-            input.update(cx, |input, cx| {
-                input.set_value(val, window, cx);
-                input.set_disabled(saving, cx);
-            });
+            adopt_timer(input, &val, window, cx);
+            input.update(cx, |input, cx| input.set_disabled(saving, cx));
         }
     }
 
@@ -714,12 +701,6 @@ impl SettingsPane {
     #[must_use]
     pub fn daily_picker_for_test(&self, cleanup: bool) -> gpui::Entity<TimeFieldState> {
         self.slot_picker[usize::from(cleanup)].clone()
-    }
-
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    #[must_use]
-    pub fn start_picker_for_test(&self, cleanup: bool) -> gpui::Entity<DatePickerState> {
-        self.start_picker[usize::from(cleanup)].clone()
     }
 
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
@@ -850,18 +831,7 @@ impl SettingsPane {
         cx: &mut Context<'_, Self>,
     ) {
         self.set_anchored_mode(index, value.is_some(), window, cx);
-        self.original_start[index] = value.and_then(|value| {
-            value
-                .parse::<Timestamp>()
-                .ok()
-                .map(|stamp| (value.to_owned(), local_time_zone().to_datetime(stamp)))
-        });
-        let local = self.original_start[index].as_ref().map(|(_, dt)| *dt);
-        if self.start_picker[index].read(cx).date_time().start() != local {
-            self.start_picker[index].update(cx, |picker, cx| {
-                picker.set_date_time(PickerDateTime::Single(local), window, cx)
-            });
-        }
+        self.anchors[index].bind(value, window, cx);
     }
 
     pub(super) fn anchor_request(
@@ -872,25 +842,7 @@ impl SettingsPane {
         if !self.anchored_mode[index] {
             return Ok(None);
         }
-        let Some(local) = self.start_picker[index].read(cx).date_time().start() else {
-            return Err(ScheduleProblem::Label(
-                "Choose a start date and time for this interval.",
-            ));
-        };
-        if let Some((original, shown)) = &self.original_start[index]
-            && *shown == local
-        {
-            return Ok(Some(original.clone()));
-        }
-        local_time_zone()
-            .to_ambiguous_zoned_datetime(local)
-            .unambiguous()
-            .map(|z| Some(z.timestamp().to_string()))
-            .map_err(|_| {
-                ScheduleProblem::Label(
-                    "Choose a local start time that exists and is not ambiguous.",
-                )
-            })
+        self.anchors[index].request(cx).map(Some)
     }
 
     fn anchor_matches(&self, index: usize, saved: Option<&str>, cx: &App) -> bool {
@@ -910,6 +862,12 @@ impl SettingsPane {
         if !self.schedule_flags_editable() {
             return;
         }
+        if self.anchored_mode[index] == interval
+            && (interval || self.timers[hours as usize].read(cx).value().as_ref() == "0")
+        {
+            // Reconfirming the selected row must not reset a partially typed draft.
+            return;
+        }
         self.set_anchored_mode(index, interval, window, cx);
         if interval {
             self.timers[times as usize].update(cx, |input, cx| input.set_value("", window, cx));
@@ -923,12 +881,7 @@ impl SettingsPane {
                 self.timers[hours as usize]
                     .update(cx, |input, cx| input.set_value("1", window, cx));
             }
-            if self.start_picker[index]
-                .read(cx)
-                .date_time()
-                .start()
-                .is_none()
-            {
+            if self.anchors[index].input.read(cx).value().is_empty() {
                 let now = local_now().datetime();
                 let minute = now.date().at(now.hour(), now.minute(), 0, 0);
                 let zone = local_time_zone();
@@ -940,15 +893,11 @@ impl SettingsPane {
                             .unambiguous()
                             .is_ok()
                     });
-                self.start_picker[index].update(cx, |picker, cx| {
-                    picker.set_date_time(PickerDateTime::Single(start), window, cx)
-                });
+                self.anchors[index].set(start, window, cx);
             }
         } else {
             self.timers[hours as usize].update(cx, |input, cx| input.set_value("0", window, cx));
-            self.start_picker[index].update(cx, |picker, cx| {
-                picker.set_date_time(PickerDateTime::Single(None), window, cx)
-            });
+            self.anchors[index].set(None, window, cx);
         }
         self.schedule_error = None;
         self.refresh_dirty(cx);
@@ -956,11 +905,10 @@ impl SettingsPane {
         cx.notify();
     }
 
-    pub(super) fn change_daily_slot(
+    pub(super) fn add_daily_slot(
         &mut self,
         index: usize,
         field: TimerField,
-        remove: Option<&str>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -974,21 +922,18 @@ impl SettingsPane {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .collect();
-        if let Some(remove) = remove {
-            slots.retain(|slot| slot != remove);
-        } else {
-            let slot = self.slot_picker[index]
-                .read(cx)
-                .time()
-                .strftime("%H:%M")
-                .to_string();
-            if !slots.contains(&slot) {
-                slots.push(slot);
-                slots.sort();
-            }
+        let slot = self.slot_picker[index]
+            .read(cx)
+            .time()
+            .strftime("%H:%M")
+            .to_string();
+        if slots.contains(&slot) {
+            return;
         }
+        slots.push(slot);
+        slots.sort();
         self.timers[field as usize].update(cx, |input, cx| {
-            input.set_value(slots.join(", "), window, cx)
+            input.replace_all(slots.join(", "), window, cx)
         });
         self.schedule_error = None;
         self.refresh_dirty(cx);

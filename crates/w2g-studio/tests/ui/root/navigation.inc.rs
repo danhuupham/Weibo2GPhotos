@@ -184,6 +184,80 @@ fn keyboard_navigation_mounts_each_workspace_and_controls_the_launcher(cx: &mut 
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn workspace_digits_belong_to_focused_clock_text_and_picker(cx: &mut TestAppContext) {
+    use gpui::Focusable as _;
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = fixture_runtime(temp.path());
+    let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    let studio = root.read_with(cx, |kit, _| StudioRoot::entity(kit).unwrap());
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_keystrokes("6");
+    super::settings::select_page(cx, Section::Schedule);
+    let clock = studio.read_with(cx, |studio, app| {
+        studio
+            .settings
+            .as_ref()
+            .unwrap()
+            .read(app)
+            .daily_picker_for_test(false)
+    });
+    cx.update(|window, app| clock.focus_handle(app).focus(window, app));
+    cx.run_until_parked();
+    // Dispatch real key events through the shell rather than mutating the draft. 12:34
+    // advances to minutes; once complete, 56 replaces that last segment.
+    for (key, hour, minute) in [
+        ("1", 1, 0),
+        ("2", 12, 0),
+        ("3", 12, 3),
+        ("4", 12, 34),
+        ("5", 12, 5),
+        ("6", 12, 56),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.update(|window, app| {
+            assert_eq!(studio.read(app).page, Workspace::Settings, "{key}");
+            let field = clock.read(app);
+            assert!(field.focus_handle(app).is_focused(window));
+            assert_eq!((field.time().hour(), field.time().minute()), (hour, minute));
+        });
+    }
+
+    // Explicit navigation still works, and other workspaces' text and
+    // non-searchable dropdowns own unmodified keys too.
+    cx.simulate_keystrokes("alt-2");
+    click(cx, "photos-note-search");
+    cx.simulate_input("123456");
+    studio.read_with(cx, |studio, app| {
+        assert_eq!(studio.page, Workspace::Photos);
+        let photos = studio.photos.as_ref().unwrap().read(app);
+        assert_eq!(photos.note.read(app).value(), "123456");
+    });
+    click(cx, "photos-status");
+    assert!(cx.debug_bounds("photos-status-option-all").is_some());
+    cx.simulate_keystrokes("1 2 3 4 5 6");
+    assert!(cx.debug_bounds("photos-status-option-all").is_some());
+    assert_eq!(
+        studio.read_with(cx, |studio, _| studio.page),
+        Workspace::Photos
+    );
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("1");
+    assert_eq!(
+        studio.read_with(cx, |studio, _| studio.page),
+        Workspace::Dashboard,
+        "closed Select trigger must permit workspace navigation"
+    );
+    cx.simulate_keystrokes("5");
+    assert_eq!(
+        studio.read_with(cx, |studio, _| studio.page),
+        Workspace::History
+    );
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn rail_clicks_and_number_chords_follow_the_same_visible_order(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let runtime = fixture_runtime(temp.path());

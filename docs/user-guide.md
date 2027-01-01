@@ -402,8 +402,10 @@ guarantee that Google Photos will allow an upload or album attachment.
 In Studio **Settings** → **Sync & schedules**, enable **Scheduled Sync** or
 **Scheduled Cleanup**, then choose one mode and select **Save changes**:
 
-- **Daily:** choose one or more local clock times (24-hour format).
-- **Interval:** choose 1–720 hours and a local start date and time. For example,
+- **Daily times:** type local 24-hour times separated by commas, such as
+  `08:30, 21:00`, or use the clock and **Add time**. Edit the list to remove a time.
+- **Repeating interval:** choose 1–720 hours. Type the local start as
+  `YYYY-MM-DD HH:mm` (24-hour), or use the calendar. For example,
   a start at 03:00 and a six-hour interval runs at 03:00, 09:00, 15:00 and
   21:00 on a day without a clock change. Timing is based on elapsed hours
   from the saved start, not the time Studio opens or the previous job ends.

@@ -299,14 +299,22 @@ impl SettingsPane {
     pub(super) fn begin_settings_save(&mut self, section: Section, cx: &mut Context<'_, Self>) {
         self.saving_settings = Some(section);
         self.save_generation = self.save_generation.wrapping_add(1);
-        for input in &self.timers {
+        for input in self
+            .timers
+            .iter()
+            .chain(self.anchors.iter().map(|anchor| &anchor.input))
+        {
             input.update(cx, |input, cx| input.set_disabled(true, cx));
         }
     }
 
     pub(super) fn finish_settings_save(&mut self, cx: &mut Context<'_, Self>) {
         self.saving_settings = None;
-        for input in &self.timers {
+        for input in self
+            .timers
+            .iter()
+            .chain(self.anchors.iter().map(|anchor| &anchor.input))
+        {
             input.update(cx, |input, cx| input.set_disabled(false, cx));
         }
     }

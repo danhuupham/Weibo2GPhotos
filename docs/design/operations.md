@@ -699,8 +699,15 @@ tray. The standalone `watch run` service does not start scheduled cleanup.
 Scheduled Sync, scheduled cleanup and Live Feed Watch start disabled. Setting
 a time or interval alone does not enable them. An enabled sync or cleanup
 needs at least one local `HH:MM` time or a nonzero whole-hour interval. An
-empty list clears fixed times; zero clears the hour interval. New interval schedules may set an absolute RFC3339 start (with offset) and must have no fixed times. They run every N elapsed hours from that instant; reopening the app does not reset the anchor, and missed minutes are not replayed. Existing unanchored or combined schedules keep their old behavior. Saving these
-settings preserves unrelated TOML and comments. See
+empty list clears fixed times; zero clears the hour interval. In Studio, choose
+a frequency per rule. For **Daily times**, type local 24-hour times separated by
+commas (for example, `08:30, 21:00`), or use the time picker and **Add time**.
+For **Repeating interval**, type the local start as `YYYY-MM-DD HH:mm` or
+choose it from the calendar. A new start cannot be an ambiguous or nonexistent
+local time. Studio saves its absolute timestamp; reopening the app does not
+reset the interval and missed minutes are not replayed. Existing unanchored
+or combined schedules keep their behavior until you explicitly choose a new
+frequency. Saving these settings preserves unrelated TOML and comments. See
 [`config.example.toml`](../../config.example.toml) and
 [`config_profiles.rs`](../../crates/w2g-core/src/config_profiles.rs) for keys
 and bounds, including the Watch interval (60 minutes when omitted; explicit
