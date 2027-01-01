@@ -638,6 +638,111 @@ fn cover_apply_requires_both_locks_in_every_scope() {
 }
 
 #[test]
+fn live_restore_trash_serializes_with_sync_but_preview_is_lock_free() {
+    use crate::types::JobStartReq;
+    use w2g_core::models::PhotoStatus;
+    use w2g_db::{PhotoRecord, PostRecord};
+
+    let dir = TempDir::new().unwrap();
+    let gate = Arc::new(Mutex::new(None));
+    let worker_gate = Arc::clone(&gate);
+    let runner = make_test_runner_with_notify(
+        dir.path(),
+        Arc::new(move || {
+            if thread::current().name() == Some("w2g-desktop-job") {
+                let pause: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)> =
+                    w2g_core::lock_mutex(&worker_gate).take();
+                if let Some((entered, resume)) = pause {
+                    entered.send(()).unwrap();
+                    resume.recv_timeout(Duration::from_secs(10)).unwrap();
+                }
+            }
+        }),
+    );
+    let db = SyncDatabase::open(&runner.db_path).unwrap();
+    let mut photo = PhotoRecord::new("restorable", "post", PhotoStatus::Trashed);
+    photo.media_key = Some("fixture-media".to_owned());
+    photo.dedup_key = Some("fixture-dedup".to_owned());
+    photo.last_error = Some("search:fixture".to_owned());
+    db.photos
+        .record_batch_sync(
+            "101",
+            1,
+            &["post"],
+            &[photo],
+            Some("Fixture"),
+            &[PostRecord::new("post")],
+        )
+        .unwrap();
+    let before = db.job_runs.recent(10).unwrap();
+    let start = |dry_run| {
+        runner.start_job(JobStartReq::RestoreTrash {
+            keyword: "fixture".to_owned(),
+            dry_run,
+        })
+    };
+    let mut run_lock = ProcessLock::new(runner.config.lock_path_default());
+    let mut maint_lock = ProcessLock::for_resource(
+        resolve_gphotos_maint_lock_path(dir.path()),
+        GPHOTOS_MAINT_RESOURCE,
+    );
+
+    run_lock.acquire().unwrap();
+    let rejected = start(false);
+    // Also safe on a regression: the fixture's credential store is empty.
+    runner.drain_worker_blocking();
+    let error = rejected.unwrap_err();
+    assert_eq!(error.kind, BackendErrorKind::Conflict);
+    assert!(error.message.contains(".weibo2gphotos.lock"), "{error}");
+    assert!(!maint_lock.probe());
+    run_lock.release();
+
+    maint_lock.acquire().unwrap();
+    let error = start(false).unwrap_err();
+    assert_eq!(error.kind, BackendErrorKind::Conflict);
+    assert!(error.message.contains(".gphotos_maint.lock"), "{error}");
+    assert!(
+        !run_lock.probe(),
+        "failure taking the second lock releases the first"
+    );
+    maint_lock.release();
+    assert!(runner.snapshot_for_app_state().active_jobs.is_empty());
+    assert_eq!(db.job_runs.recent(10).unwrap().len(), before.len());
+
+    // A local preview may read while both live mutation locks are held.
+    run_lock.acquire().unwrap();
+    maint_lock.acquire().unwrap();
+    assert!(start(true).unwrap().ok);
+    runner.drain_worker_blocking();
+    let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+    assert_eq!(outcome.kind, JobKind::RestoreTrash);
+    assert!(outcome.ok);
+    assert!(run_lock.probe() && maint_lock.probe());
+    maint_lock.release();
+    run_lock.release();
+
+    // Observe the actual admitted job before any credential load or RPC.
+    let (entered, waiting) = mpsc::channel();
+    let (resume, released) = mpsc::channel();
+    *w2g_core::lock_mutex(&gate) = Some((entered, released));
+    assert!(start(false).unwrap().ok);
+    waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+    let held = run_lock.probe() && maint_lock.probe();
+    let sync_rejected = runner.config.acquire_run_lock().is_err();
+    resume.send(()).unwrap();
+    runner.drain_worker_blocking();
+    assert!(held && sync_rejected);
+    let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+    assert_eq!(outcome.kind, JobKind::RestoreTrash);
+    assert!(!outcome.ok);
+    assert!(outcome.error.unwrap().contains("GP_AUTH_DATA"));
+    assert!(!run_lock.probe() && !maint_lock.probe());
+    let saved = db.query_photo_detail("101", "restorable").unwrap().unwrap();
+    assert_eq!(saved.item.status, "trashed");
+    assert_eq!(saved.item.last_error.as_deref(), Some("search:fixture"));
+}
+
+#[test]
 fn scheduled_gphotos_mutations_hold_both_locks_until_worker_exits() {
     let dir = TempDir::new().unwrap();
     let runner = make_test_runner(dir.path());

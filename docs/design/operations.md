@@ -396,7 +396,8 @@ drain interval.
   staged queues return to `pending`.
 - **Metadata.** `PostBatchWorker` and `apply_metadata_entries` halt pending
   caption and favorite RPCs, leaving unapplied entries in the database. The
-  worker finishes displaced-photo trash within `GRACEFUL_STOP_METADATA_TIMEOUT`.
+  scheduler defers unstarted displaced-photo Trash to the next eligible run;
+  a stopped final retirement drain preserves unresolved receipts.
 - **Waits.** Retry loops, `read_capped`, `AdaptivePacer::wait()`,
   `ReadyPool::pop_for_upload` and `upload_batch_to_album` watch `stop_event` to
   interrupt delays.
@@ -745,10 +746,9 @@ filters. Preview with `archive-to-trash --dry-run`. The
 remains separate.
 
 The foreground scheduler's `--allow-maintenance` allows scheduled cleanup and
-album repair. Sync's permission to move displaced copies to Trash is
-independent: it defaults to off and requires
-`[safety].trash_displaced_duplicates = true`. An existing `trash-pending`
-backlog stays recorded while the policy is off.
+album repair. Automatic retirement of eligible displaced copies is part of
+live sync and independent of that setting. Existing `trash-pending` rows
+remain durable until an eligible, verified sync can settle them.
 
 - The [scheduler](../../crates/w2g-desktop/src/scheduler.rs) runs a
   legacy daily time at most once per minute slot within the running scheduler

@@ -621,8 +621,14 @@ fn schedule_help_distinguishes_sync_trash_retries_from_separate_maintenance() {
     assert!(output.status.success(), "{output:?}");
     let help = String::from_utf8_lossy(&output.stdout);
     let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(help.contains("duplicate Trash requires safety.trash_displaced_duplicates"));
-    assert!(help.contains("Enable the configured cleanup schedule and queued album repairs; sync duplicate Trash requires safety.trash_displaced_duplicates"));
+    assert!(
+        help.contains(
+            "move eligible replaced duplicates to Trash in verified selected destinations"
+        )
+    );
+    assert!(help.contains(
+        "Enable the configured cleanup schedule and queued album repairs independently of sync"
+    ));
     assert!(!home.path().join("state.sqlite3").exists());
 }
 

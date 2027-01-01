@@ -90,9 +90,11 @@ Find each section's keys and recommended setup in
 | `[phash]` | Perceptual deduplication distances and UID overrides |
 | `[favorites]` | Aesthetic scoring and favorite threshold |
 | `[metadata]` | Original metadata (camera time) or Weibo metadata (post time, eligible captions and favorites) |
-| `[safety]` | Explicit consent to move displaced duplicates to Google Photos Trash |
 | `[desktop]` | Tray close behavior, independent built-in schedules, and Live Feed Watch polling |
 | `[search_trash]` | Utility collections, search keywords, and pass-wide or per-keyword album scopes |
+
+The retired `[safety]` booleans remain valid legacy input but are ignored.
+Eligible duplicate retirement is part of live sync, not a setting.
 
 ### Screening mode
 

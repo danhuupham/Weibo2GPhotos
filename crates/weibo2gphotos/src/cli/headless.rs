@@ -45,7 +45,7 @@ enum WatchAction {
 struct WatchRunArgs {
     #[arg(
         long,
-        help = "Allow the watcher to enqueue posts and sync photos; duplicate Trash requires safety.trash_displaced_duplicates"
+        help = "Allow the watcher to enqueue posts and sync photos, including moving eligible replaced duplicates to Trash in verified selected destinations"
     )]
     apply: bool,
     #[arg(

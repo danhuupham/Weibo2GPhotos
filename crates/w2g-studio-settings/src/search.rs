@@ -71,7 +71,7 @@ impl SectionExt for Section {
                 "screening mode faces only có khuôn mặt portrait all_photos face_confidence_threshold min_face_ratio solo_only multi_face_confidence_threshold enable_aspect_ratio_filter aspect_ratios favorites best_photos min_score metadata preserve curate lọc ảnh chân dung tỷ lệ yêu thích chú thích"
             }
             Self::Library(ConfigGroup::Duplicates) => {
-                "phash same_uid_threshold cross_uid_threshold same_uid_overrides safety trash_displaced_duplicates chống trùng ngưỡng an toàn"
+                "phash same_uid_threshold cross_uid_threshold same_uid_overrides replaced duplicates trash chống trùng ngưỡng ảnh trùng bị thay thế thùng rác"
             }
             Self::Library(ConfigGroup::Search) => {
                 "search_trash search rules Trash rules cleanup thùng rác collections keywords include_albums exclude_albums search_allow_all_albums archive_allow_all_albums từ khóa bộ sưu tập loại trừ"
@@ -136,7 +136,6 @@ impl SectionExt for Section {
             ],
             Self::Library(ConfigGroup::Duplicates) => &[
                 "Duplicate detection",
-                "Move replaced duplicates to Trash",
                 "Distance overrides by UID",
                 "UIDs separated by commas",
             ],

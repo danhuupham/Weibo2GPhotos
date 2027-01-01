@@ -258,7 +258,8 @@ maintenance follows `classify_and_lock_maint_job` in
 | Database maintenance such as `vacuum` and `rebuild-indexes` | Yes | No |
 | Live search pass (CLI or Studio) | First | Second |
 | Live cover apply (CLI or Studio, all scopes) | First | Second |
-| Studio maint lanes (`archive-to-trash`, `restore-trash`, `set-sort-order`) | No | Yes |
+| Live Trash restore (CLI or Studio) | First | Second |
+| Studio maint lanes (`archive-to-trash`, `set-sort-order`) | No | Yes |
 | Studio or scheduled shard repair | First | Second |
 | Maintenance preview (`--dry-run` or `prune-shells` / `remove-items` without `--apply`) | No | No |
 

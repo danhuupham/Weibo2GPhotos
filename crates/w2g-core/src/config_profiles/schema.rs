@@ -279,28 +279,20 @@ pub struct MetadataConfig {
     pub mode: MetadataMode,
 }
 
-/// `[safety]` consent to move displaced duplicates to Trash.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(from = "SafetyInput")]
-pub struct SafetyConfig {
-    pub trash_displaced_duplicates: bool,
-}
-
-// Earlier releases wrote this retired boolean even in default configurations.
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct SafetyInput {
-    #[serde(rename = "check_remote_duplicates")]
-    _legacy: bool,
-    trash_displaced_duplicates: bool,
-}
-
-impl From<SafetyInput> for SafetyConfig {
-    fn from(input: SafetyInput) -> Self {
-        Self {
-            trash_displaced_duplicates: input.trash_displaced_duplicates,
-        }
+// Earlier releases stored these booleans. Validate the old input without
+// preserving obsolete preferences or serializing a safety section.
+pub(super) fn deserialize_legacy_safety<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(), D::Error> {
+    #[derive(Default, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct SafetyInput {
+        #[serde(rename = "check_remote_duplicates")]
+        _check_remote_duplicates: bool,
+        #[serde(rename = "trash_displaced_duplicates")]
+        _trash_displaced_duplicates: bool,
     }
+    SafetyInput::deserialize(deserializer).map(|_| ())
 }
 
 /// `[desktop]` persistent desktop app preferences stored in `config.toml`.

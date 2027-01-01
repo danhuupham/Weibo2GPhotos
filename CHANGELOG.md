@@ -6,6 +6,13 @@ copying the full commit log.
 
 ## [Unreleased]
 
+### Changed
+
+- Live sync automatically moves eligible replaced duplicates to Google Photos
+  Trash after the winning upload, with the existing ownership and retry
+  safeguards. Removed the obsolete Settings toggle. Legacy configuration
+  values are accepted but ignored; scheduled cleanup remains independent.
+
 ## [0.7.0]
 
 ### Changed

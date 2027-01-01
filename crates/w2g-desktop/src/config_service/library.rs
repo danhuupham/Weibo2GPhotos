@@ -22,10 +22,7 @@ impl ConfigGroup {
                 to.favorites.clone_from(&from.favorites);
                 to.metadata.clone_from(&from.metadata);
             }
-            Self::Duplicates => {
-                to.phash.clone_from(&from.phash);
-                to.safety.clone_from(&from.safety);
-            }
+            Self::Duplicates => to.phash.clone_from(&from.phash),
             Self::Search => to.search_trash.clone_from(&from.search_trash),
         }
     }
@@ -42,7 +39,7 @@ impl ConfigGroup {
                     && saved.favorites == actual.favorites
                     && saved.metadata == actual.metadata
             }
-            Self::Duplicates => saved.phash == actual.phash && saved.safety == actual.safety,
+            Self::Duplicates => saved.phash == actual.phash,
             Self::Search => {
                 saved.search_trash == actual.search_trash
                     && saved
@@ -93,6 +90,34 @@ mod tests {
     use crate::types::BackendErrorKind;
     use w2g_core::config::load_config_doc;
     use w2g_core::config_profiles::KeywordScope;
+
+    #[test]
+    fn duplicate_settings_ignore_legacy_trash_flag_without_rewriting_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        let service = ConfigService::new(
+            tmp.path().into(),
+            path.clone(),
+            tmp.path().join("test.sqlite3"),
+        );
+        let original = "# keep legacy input\n[safety]\ntrash_displaced_duplicates = false\n[phash]\nsame_uid_threshold = 1 # threshold\ncross_uid_threshold = 4\n";
+        std::fs::write(&path, original).unwrap();
+        let saved = load_config_doc(&path).unwrap();
+        let mut draft = saved.clone();
+        draft.phash.same_uid_threshold = 2;
+        // An obsolete flag changed after the draft was opened is not a
+        // conflict, and editing this page preserves its unrelated raw text.
+        let changed = original.replace("false", "true");
+        std::fs::write(&path, &changed).unwrap();
+        service
+            .save_library_settings(ConfigGroup::Duplicates, &saved, &draft)
+            .unwrap();
+        assert_eq!(load_config_doc(&path).unwrap(), draft);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            changed.replace("1 # threshold", "2 # threshold")
+        );
+    }
 
     #[test]
     fn library_edits_preserve_other_drafts_and_refuse_stale_or_invalid_changes() {

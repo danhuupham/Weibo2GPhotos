@@ -226,7 +226,7 @@ re-uploads, while the `prost` codecs (`#[derive(Message)]` and
   finish; `commit_prepared_group` releases `PriorityGate` before local
   `settle_group_batches` database writes so background metadata RPCs are not
   starved during DB settlement.
-- Background caption, favorite, and trash RPCs wait up to
+- Background caption and favorite RPCs wait up to
   `PRIORITY_MUTATION_WAIT_SECS` while priority commits or album mutations run.
   Keeping `PRIORITY_MUTATION_WAIT_SECS` above `DEFAULT_TIMEOUT_SECS` prevents
   background calls from breaking into an active commit.
@@ -323,8 +323,10 @@ cannot undo an upload that already landed.
 
 ## Post-batch background work
 
-**Decision.** Run live caption, favorite, startup repair and displaced-photo
-Trash work on the background `PostBatchWorker`. Guarded uploads do not send a
+**Decision.** Run live caption, favorite and startup metadata repair on the
+background `PostBatchWorker`. Record displacement receipts immediately, but
+defer remote Trash until every upload/attachment worker has joined. Guarded
+uploads do not send a
 caption with the commit: once the returned media key is known, owner checks
 distinguish fresh items from library aliases. See
 [Captions and favorites](./metadata-and-covers.md#captions-and-favorites).
@@ -340,8 +342,8 @@ remains in SQLite until all its tracked owners can be verified.
   `MetadataPool` capped at `MAX_METADATA_WORKERS` when the discovery-first
   scheduler starts.
 - Live batches queue `submit_metadata` (bounded lookahead via
-  `METADATA_JOBS_IN_FLIGHT`) and `submit_trash` (`trash_displaced_targets`) onto
-  `PostBatchWorker`. Entries with `caption_applied = true` skip
+  `METADATA_JOBS_IN_FLIGHT`) onto `PostBatchWorker` and collect exact
+  album-scoped displacement targets for its final retirement drain. Entries with `caption_applied = true` skip
   `get_post_metadata`, `set_caption`, and `count_pending_captions`, and queued
   pure-favorite jobs coalesce across UIDs per `Client::set_favorites` RPC so
   background favorites stay caught up under sustained commit traffic.
@@ -351,27 +353,32 @@ remains in SQLite until all its tracked owners can be verified.
   selected accounts, leaving other accounts' pending photos untouched.
 - At the start of a live sync,
   [`sync_missing_metadata`](../../crates/w2g-sync/src/sync_run.rs) collects
-  pending metadata. Displaced-copy Trash retries run only when
-  `[safety].trash_displaced_duplicates = true`. With `--album` or `--uids`, all
-  tracked owners of an eligible library item must belong to the selected logical
-  albums and UIDs. Other items stay pending for a full sync, as does
-  library-wide recovery of missing keys. Dry runs and Live Feed Watch skip
-  startup work.
+  pending metadata. Displaced-copy Trash retries run when permitted by the
+  resolved live run plan. All tracked owners of an eligible item must belong
+  to the admitted albums and selected UIDs, with destinations verified before
+  remote changes. Other items stay pending for a later eligible sync; library-wide
+  recovery of missing keys remains full-run only. Dry runs and targeted Live Feed
+  Watch drains skip startup work.
 - When idle between live batches (and not stopping), `PostBatchWorker` drains
-  `StartupMetadataBacklog` slices (pending `displaced_trash` retries, captions
-  bounded by `STARTUP_CAPTION_SLICE`, then pending favorites).
-- Live batch metadata and startup backlog slices watch both `stop_event` and
-  `force_event`, halting immediately on graceful stop while unapplied captions
-  and favorites stay durable in `state.sqlite3`. Displaced-photo trash watches
-  only `force_event` so committed duplicate retirements finish cleaning up.
+  `StartupMetadataBacklog` caption slices bounded by `STARTUP_CAPTION_SLICE`,
+  then pending favorites.
+- Once discovery, staging, commits and reconciliation are quiescent, the
+  scheduler closes the metadata worker and drains the original startup
+  displacement snapshot and current-run album-local receipts. It rechecks
+  exact current scope, destination, receipt and active library references
+  before Trash. Uploads cannot create a competing alias during this drain.
+- Live metadata, startup repair and the final retirement drain respect stop.
+  Unapplied metadata and unresolved displaced-copy receipts remain durable
+  for the next eligible run; no new Trash RPC starts after a stop.
 - On shutdown, `PostBatchWorker::close` waits up to `METADATA_JOIN_TIMEOUT` on
   normal completion, `GRACEFUL_STOP_METADATA_TIMEOUT` on graceful stop, or a
   short grace after a zero timeout on force stop (no `metadata_timeout` event on
   immediate abort), clearing unstarted pool items on immediate abort.
 - A run without a `PostBatchWorker` keeps inline `apply_metadata_entries` and
   displaced trash behavior.
-- Auth failures (`GoogleAuthExpired`) in background metadata or displaced trash
-  record `worker.auth_error`, drain queues, and abort the sync run.
+- Auth failures (`GoogleAuthExpired`) in background metadata record
+  `worker.auth_error` and abort the sync run; auth failure during the final
+  retirement drain propagates to the run outcome.
 
 **Tuning.** Global `[runtime]` and `[favorites]` defaults live in
 [`config.example.toml`](../../config.example.toml) and
@@ -383,7 +390,7 @@ remains in SQLite until all its tracked owners can be verified.
 | `METADATA_JOBS_IN_FLIGHT` | `2` | Lookahead depth for live post-batch metadata jobs. |
 | `STARTUP_CAPTION_SLICE` | `50` | Pending captions drained per idle backlog slice. |
 | `METADATA_JOIN_TIMEOUT` | `300` s | Maximum wait on normal shutdown for queued background metadata to finish. |
-| `GRACEFUL_STOP_METADATA_TIMEOUT` | `15` s | Maximum wait on graceful stop for queued displaced-photo trash to finish. |
+| `GRACEFUL_STOP_METADATA_TIMEOUT` | `15` s | Maximum wait on graceful stop for the metadata worker to finish. |
 
 **Consequences.**
 

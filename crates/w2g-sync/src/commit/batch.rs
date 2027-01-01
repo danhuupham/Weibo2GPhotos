@@ -43,6 +43,7 @@ pub struct BatchCommitter<'a> {
     pub hash_index: Option<&'a AlbumHashIndex>,
     pub post_batch: Option<&'a PostBatchWorker>,
     pub stop_event: Option<&'a StopEvent>,
+    /// Remote retirement capability from the resolved plan, not a saved preference.
     pub trash_displaced_duplicates: bool,
     pub split_threshold: usize,
     pub curate_metadata: bool,
