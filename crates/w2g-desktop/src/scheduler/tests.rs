@@ -90,20 +90,26 @@ const SYNC_BLOCKED: ActiveSlots = ActiveSlots {
 };
 const NONE_DUE: DueActions = DueActions {
     sync: false,
-    search_and_trash: false,
+    cleanup: None,
+    skipped_cleanup: None,
 };
 const SYNC_DUE: DueActions = DueActions {
     sync: true,
-    search_and_trash: false,
+    cleanup: None,
+    skipped_cleanup: None,
 };
-const TRASH_DUE: DueActions = DueActions {
-    sync: false,
-    search_and_trash: true,
-};
-const BOTH_DUE: DueActions = DueActions {
-    sync: true,
-    search_and_trash: true,
-};
+fn trash_due() -> DueActions {
+    DueActions {
+        cleanup: Some(SearchTrashConfig::default()),
+        ..NONE_DUE
+    }
+}
+fn both_due() -> DueActions {
+    DueActions {
+        sync: true,
+        ..trash_due()
+    }
+}
 
 #[test]
 fn civil_slots_keep_nominal_gap_and_repeated_fold_labels() {
@@ -156,7 +162,7 @@ fn foreground_dispatch_requires_maintenance_opt_in() {
     let scheduler = ScheduleLoop::new();
     let cfg = settings(true, &["16:35"], 0, true, &["16:35"], 0);
     let due = SchedulerTracker::default().poll(&cfg, true, dt(2026, 5, 1, 16, 35, 0), IDLE);
-    assert_eq!(due, BOTH_DUE);
+    assert_eq!(due, both_due());
 
     // The mock has a repair queued on each tick and records the jobs it starts.
     let dispatch = |due, slots, allow_maintenance, mut last_repair_check| {
@@ -178,13 +184,19 @@ fn foreground_dispatch_requires_maintenance_opt_in() {
     };
 
     assert_eq!(
-        dispatch(due, IDLE, false, None),
+        dispatch(due.clone(), IDLE, false, None),
         (vec![ScheduledJob::Sync], true)
     );
     // A recent repair check lets us test scheduled trash without contending for its lane.
     assert_eq!(
         dispatch(due, IDLE, true, Some(Instant::now())),
-        (vec![ScheduledJob::Sync, ScheduledJob::SearchAndTrash], true)
+        (
+            vec![
+                ScheduledJob::Sync,
+                ScheduledJob::SearchAndTrash(SearchTrashConfig::default())
+            ],
+            true
+        )
     );
     assert_eq!(
         dispatch(NONE_DUE, IDLE, true, None),
@@ -207,28 +219,193 @@ fn scheduled_cleanup_retries_when_sync_finishes() {
         )
     };
     let due = poll(0, IDLE);
-    assert_eq!(due, BOTH_DUE);
+    assert_eq!(due, both_due());
     let mut checks = Some(Instant::now());
     let mut attempts = Vec::new();
     scheduler.dispatch_due(due, IDLE, true, &mut checks, |job| {
+        let conflict = matches!(job, ScheduledJob::SearchAndTrash(_));
         attempts.push(job);
-        match job {
-            ScheduledJob::SearchAndTrash => Err(BackendError::conflict("Sync owns the DB")),
-            _ => Ok(()),
+        if conflict {
+            Err(BackendError::conflict("Sync owns the DB"))
+        } else {
+            Ok(())
         }
     });
-    assert_eq!(attempts, [ScheduledJob::Sync, ScheduledJob::SearchAndTrash]);
+    assert_eq!(
+        attempts,
+        [
+            ScheduledJob::Sync,
+            ScheduledJob::SearchAndTrash(SearchTrashConfig::default())
+        ]
+    );
     assert_eq!(poll(5, SYNC_RUNNING), NONE_DUE);
     assert_eq!(poll(10, SYNC_BLOCKED), NONE_DUE);
     let due = poll(15, IDLE);
-    assert_eq!(due, TRASH_DUE);
+    assert_eq!(due, trash_due());
     let mut started = Vec::new();
     scheduler.dispatch_due(due, IDLE, true, &mut checks, |job| {
         started.push(job);
         Ok(())
     });
-    assert_eq!(started, [ScheduledJob::SearchAndTrash]);
+    assert_eq!(
+        started,
+        [ScheduledJob::SearchAndTrash(SearchTrashConfig::default())]
+    );
     assert_eq!(poll(20, IDLE), NONE_DUE);
+}
+
+fn scheduled_search() -> SearchTrashConfig {
+    use w2g_core::config_profiles::KeywordScope;
+    SearchTrashConfig {
+        include_albums: Some(vec!["Fixture".into()]),
+        keywords: [
+            ("first".into(), KeywordScope::All),
+            ("second".into(), KeywordScope::All),
+        ]
+        .into(),
+        ..Default::default()
+    }
+}
+
+fn poll_cleanup(
+    tracker: &mut SchedulerTracker,
+    desktop: &DesktopSettings,
+    scope: &SearchTrashConfig,
+    now: DateTime,
+    slots: ActiveSlots,
+) -> DueActions {
+    tracker.poll_with_claims(
+        desktop,
+        scope.has_scheduled_targets(),
+        scope,
+        now,
+        jiff::tz::offset(0).to_timestamp(now).unwrap(),
+        slots,
+        |_, _, _, _| true,
+    )
+}
+
+#[test]
+fn pending_cleanup_scope_change_skips_once_and_preserves_the_next_daily_time() {
+    let cfg = settings(false, &[], 0, true, &["09:00", "11:00"], 0);
+    let original = scheduled_search();
+    let mut both = original.clone();
+    both.scheduled_cleanup = ScheduledCleanup::Both;
+    both.scheduled_archive_allow_all_albums = true;
+    let mut narrowed = original.clone();
+    narrowed.include_albums = Some(Vec::new());
+    let mut reordered = original.clone();
+    reordered.keywords.swap_indices(0, 1);
+    assert_eq!(reordered, original); // IndexMap equality alone misses this change.
+    let mut filtered = original.clone();
+    filtered.exclude_albums.push("Other".into());
+    for changed in [both, narrowed, reordered, filtered] {
+        let mut tracker = SchedulerTracker::default();
+        let at = |minute, second| dt(2027, 1, 1, 9, minute, second);
+        assert_eq!(
+            poll_cleanup(&mut tracker, &cfg, &original, at(0, 0), SYNC_RUNNING),
+            NONE_DUE
+        );
+        let skip = poll_cleanup(&mut tracker, &cfg, &changed, at(0, 15), GPHOTOS_BUSY);
+        assert_eq!(
+            skip,
+            DueActions {
+                skipped_cleanup: Some(ScheduledCleanup::SearchAndTrash),
+                ..NONE_DUE
+            }
+        );
+        assert_eq!(
+            next_cleanup_at(&cfg, tracker.anchors().1, at(0, 15), Timestamp::UNIX_EPOCH),
+            "2027-01-01 11:00"
+        );
+        // Neither restoring the old rules nor freeing the lane can replay a consumed minute.
+        assert_eq!(
+            poll_cleanup(&mut tracker, &cfg, &original, at(0, 30), IDLE),
+            NONE_DUE
+        );
+        assert_eq!(
+            poll_cleanup(&mut tracker, &cfg, &original, at(5, 0), IDLE),
+            NONE_DUE
+        );
+        assert_eq!(
+            poll_cleanup(
+                &mut tracker,
+                &cfg,
+                &original,
+                dt(2027, 1, 1, 11, 0, 0),
+                IDLE
+            )
+            .cleanup
+            .as_ref(),
+            Some(&original)
+        );
+    }
+}
+
+#[test]
+fn changed_scope_does_not_replay_a_claim_or_reset_an_interval() {
+    let original = scheduled_search();
+    let mut changed = original.clone();
+    changed.keywords.swap_indices(0, 1);
+    for start in [Some("2027-01-01T03:00:00Z".to_owned()), None] {
+        let mut cfg = settings(false, &[], 0, true, &[], 6);
+        cfg.auto_trash_interval_start = start;
+        let mut tracker = SchedulerTracker::default();
+        tracker.sync_anchors(&cfg, dt(2027, 1, 1, 3, 0, 0));
+        let mut poll = |scope, hour, sec, slots| {
+            poll_cleanup(
+                &mut tracker,
+                &cfg,
+                scope,
+                dt(2027, 1, 1, hour, 0, sec),
+                slots,
+            )
+        };
+        assert_eq!(poll(&original, 9, 0, SYNC_RUNNING), NONE_DUE);
+        assert_eq!(
+            poll(&changed, 9, 15, IDLE).skipped_cleanup,
+            Some(ScheduledCleanup::SearchAndTrash)
+        );
+        assert_eq!(poll(&changed, 9, 30, IDLE), NONE_DUE);
+        assert_eq!(poll(&changed, 10, 0, IDLE), NONE_DUE);
+        let due = poll(&changed, 15, 0, IDLE).cleanup.unwrap();
+        assert!(JobRunner::same_cleanup_scope(&changed, &due));
+    }
+}
+
+#[test]
+fn cleanup_conflict_retains_the_original_scope_until_a_later_poll() {
+    let scheduler = ScheduleLoop::new();
+    let mut cfg = settings(false, &[], 0, true, &["09:00"], 0);
+    let original = scheduled_search();
+    let poll = |cfg: &DesktopSettings, scope: &SearchTrashConfig, second, slots| {
+        poll_cleanup(
+            &mut w2g_core::lock_mutex(&scheduler.tracker),
+            cfg,
+            scope,
+            dt(2027, 1, 1, 9, 0, second),
+            slots,
+        )
+    };
+    assert_eq!(poll(&cfg, &original, 0, SYNC_RUNNING), NONE_DUE);
+    cfg.close_to_tray = !cfg.close_to_tray;
+    cfg.auto_sync_enabled = true;
+    cfg.auto_sync_times.push("10:00".into());
+    let due = poll(&cfg, &original, 15, IDLE);
+    assert_eq!(due.cleanup.as_ref(), Some(&original));
+    scheduler.dispatch_due(due, IDLE, true, &mut Some(Instant::now()), |job| {
+        assert_eq!(job, ScheduledJob::SearchAndTrash(original.clone()));
+        Err(BackendError::conflict("held run lock"))
+    });
+    let mut changed = original.clone();
+    changed.keywords.swap_indices(0, 1);
+    let skipped = poll(&cfg, &changed, 30, IDLE);
+    assert_eq!(
+        skipped.skipped_cleanup,
+        Some(ScheduledCleanup::SearchAndTrash)
+    );
+    assert!(skipped.cleanup.is_none());
+    assert_eq!(poll(&cfg, &changed, 45, IDLE), NONE_DUE);
 }
 
 #[test]
@@ -275,7 +452,7 @@ fn test_trash_only_enabled_fires_independently() {
     );
     assert_eq!(
         tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 5), IDLE),
-        TRASH_DUE
+        trash_due()
     );
     assert_eq!(
         tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 25), IDLE),
@@ -294,7 +471,7 @@ fn test_trash_skipped_without_targets() {
     // Enabling targets later in the same minute triggers once.
     assert_eq!(
         tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 30), IDLE),
-        TRASH_DUE
+        trash_due()
     );
 }
 
@@ -308,7 +485,7 @@ fn test_distinct_times_fire_independently() {
     );
     assert_eq!(
         tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 0), IDLE),
-        TRASH_DUE
+        trash_due()
     );
 }
 
@@ -327,7 +504,7 @@ fn test_scheduled_trash_waits_until_both_lanes_are_idle() {
     );
     assert_eq!(
         tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 1, 15), IDLE),
-        TRASH_DUE
+        trash_due()
     );
 
     // A scheduled cleanup holds the database lock; a due Sync waits too.
@@ -362,7 +539,7 @@ fn test_same_minute_marks_both_jobs_due_once() {
 
     assert_eq!(
         tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 5), IDLE),
-        BOTH_DUE
+        both_due()
     );
     assert_eq!(
         tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 20), IDLE),
@@ -401,7 +578,7 @@ fn test_pending_occurrence_is_satisfied_by_running_same_kind() {
 
     for (hour, minute, blocked, running, due) in [
         (16, 35, SYNC_BLOCKED, SYNC_RUNNING, SYNC_DUE),
-        (20, 0, GPHOTOS_BUSY, TRASH_RUNNING, TRASH_DUE),
+        (20, 0, GPHOTOS_BUSY, TRASH_RUNNING, trash_due()),
     ] {
         assert_eq!(
             tracker.poll(&cfg, true, dt(2026, 5, 1, hour, minute, 0), blocked),
@@ -480,7 +657,7 @@ fn test_same_minute_deduplicates_and_next_day_fires_again() {
 
     assert_eq!(
         tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 10), IDLE),
-        TRASH_DUE
+        trash_due()
     );
     assert_eq!(
         tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 45), IDLE),
@@ -488,7 +665,7 @@ fn test_same_minute_deduplicates_and_next_day_fires_again() {
     );
     assert_eq!(
         tracker.poll(&cfg, true, dt(2026, 5, 2, 20, 0, 10), IDLE),
-        TRASH_DUE
+        trash_due()
     );
 }
 
@@ -551,7 +728,7 @@ fn test_interval_only_trash_fires_independently() {
     );
     assert_eq!(
         tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 0), IDLE),
-        TRASH_DUE
+        trash_due()
     );
     assert_eq!(tracker.anchors().1, Some(dt(2026, 5, 1, 20, 0, 0)));
 }
@@ -735,7 +912,7 @@ fn anchored_cleanup_discards_blocked_slot_after_schedule_edit_or_same_kind_work(
     );
     assert_eq!(
         poll(&mut tracker, &cfg, "2027-01-01T17:00:00Z", IDLE),
-        TRASH_DUE
+        trash_due()
     );
 }
 
@@ -781,6 +958,7 @@ fn anchored_claim_survives_restart_toggle_edit_and_clock_rollback() {
         tracker.poll_with_claims(
             cfg,
             true,
+            &SearchTrashConfig::default(),
             scheduler_local_time(stamp),
             stamp,
             slots,
@@ -841,6 +1019,7 @@ fn anchored_claim_skipped_same_job_and_failures_are_not_dispatched() {
         tracker.poll_with_claims(
             &cfg,
             true,
+            &SearchTrashConfig::default(),
             scheduler_local_time(stamp),
             stamp,
             slots,
@@ -914,6 +1093,7 @@ fn cleanup_without_permission_cannot_consume_another_schedulers_claim() {
         tracker.poll_with_claims(
             &cfg,
             allowed,
+            &SearchTrashConfig::default(),
             scheduler_local_time(stamp),
             stamp,
             IDLE,
@@ -926,5 +1106,5 @@ fn cleanup_without_permission_cannot_consume_another_schedulers_claim() {
     // The unprivileged tracker remembers that it skipped, but cannot keep an
     // independently authorized scheduler from this minute's cleanup.
     assert_eq!(poll(&mut unprivileged, true), NONE_DUE);
-    assert_eq!(poll(&mut SchedulerTracker::default(), true), TRASH_DUE);
+    assert_eq!(poll(&mut SchedulerTracker::default(), true), trash_due());
 }

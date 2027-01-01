@@ -304,6 +304,16 @@ impl ConfigService {
         self.close_to_tray.load(Ordering::Relaxed)
     }
 
+    /// Recheck the file at dispatch, even when its timestamp and size still match the cache.
+    pub(crate) fn load_validated_cleanup(
+        &self,
+    ) -> Result<w2g_core::config_profiles::SearchTrashConfig, BackendError> {
+        load_config_doc(&self.config_path)
+            .and_then(|doc| validate_config_doc(&doc))
+            .map(|validated| validated.search_trash)
+            .map_err(|error| BackendError::bad_request(error.to_string()))
+    }
+
     pub(crate) fn has_trash_targets(&self, doc: &ConfigDocument) -> bool {
         self.db_path.is_file() && doc.search_trash.has_scheduled_targets()
     }

@@ -771,7 +771,13 @@ remain durable until an eligible, verified sync can settle them.
 - Scheduled cleanup uses the DB run lock before the Google Photos maintenance
   lock and waits for Sync or Watch using the same DB. When both are due while
   idle, Sync goes first. Cleanup skips a missing database or empty cleanup
-  targets. These locks do not prevent changes made directly in Google Photos.
+  targets. A waiting cleanup keeps the scope it saw when due, including
+  keyword order. Studio and `schedule run` recheck it before dispatch and at
+  worker start. Changing the scope skips that occurrence, including after a
+  lock race. History and the log explain the skip and give the next nominal
+  time. The old occurrence is not replayed. Use **Cleanup now** to review
+  and confirm the saved scope if needed. Unrelated preferences do not cancel
+  waiting work. These locks do not prevent changes made directly in Google Photos.
 
 ### Windows startup
 

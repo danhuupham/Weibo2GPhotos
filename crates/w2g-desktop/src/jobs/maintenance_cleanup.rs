@@ -415,11 +415,53 @@ fn archive_trash_summary(sum: &ArchiveTrashSummary, dry_run: bool) -> JobText {
     JobText::lines(lines)
 }
 
+fn cleanup_scope_changed(next: String) -> JobText {
+    let text = JobText::new(
+        "Scheduled cleanup skipped: the saved scope changed while waiting. Next scheduled time: {}.",
+        [next],
+    );
+    w2g_core::logging::log_warn(
+        "desktop.scheduler",
+        Some("scheduler_cleanup_scope_changed"),
+        &[],
+        &text.english(),
+    );
+    text
+}
+
 impl JobRunner {
-    pub(crate) fn start_auto_trash(self: &Arc<Self>) -> Result<ActionRespDto, BackendError> {
-        self.start_guarded_gphotos_job(JobKind::SearchAndTrash, |runner, shutdown, progress| {
-            runner.run_auto_trash_job(shutdown, progress, None)
-        })
+    pub(crate) fn skip_scheduled_cleanup(&self, mode: ScheduledCleanup, next: String) {
+        let kind = if mode.includes_search() {
+            JobKind::SearchAndTrash
+        } else {
+            JobKind::ArchiveToTrash
+        };
+        self.record_skipped_cleanup(kind, cleanup_scope_changed(next));
+    }
+
+    pub(crate) fn start_auto_trash(
+        self: &Arc<Self>,
+        expected: SearchTrashConfig,
+        next: String,
+    ) -> Result<(), BackendError> {
+        let current = self.config.load_validated_cleanup()?;
+        if !Self::same_cleanup_scope(&expected, &current) {
+            self.skip_scheduled_cleanup(
+                expected
+                    .effective_scheduled_cleanup()
+                    .unwrap_or(expected.scheduled_cleanup),
+                next,
+            );
+            // Scope changes consume the occurrence; only real lane conflicts may requeue it.
+            return Ok(());
+        }
+        self.start_guarded_gphotos_job(
+            JobKind::SearchAndTrash,
+            move |runner, shutdown, progress| {
+                runner.run_auto_trash_job(shutdown, progress, &expected, Some(next))
+            },
+        )
+        .map(drop)
     }
 
     pub(crate) fn start_confirmed_cleanup(
@@ -429,7 +471,7 @@ impl JobRunner {
         self.start_guarded_gphotos_job(
             JobKind::SearchAndTrash,
             move |runner, shutdown, progress| {
-                runner.run_auto_trash_job(shutdown, progress, Some(&expected))
+                runner.run_auto_trash_job(shutdown, progress, &expected, None)
             },
         )
     }
@@ -477,15 +519,21 @@ impl JobRunner {
         &self,
         shutdown: &Arc<GracefulShutdown>,
         progress: &Arc<Mutex<JobProgressDto>>,
-        expected: Option<&SearchTrashConfig>,
+        expected: &SearchTrashConfig,
+        next_scheduled: Option<String>,
     ) -> Result<JobCompletion, DesktopJobError> {
         let settings = self
             .config
             .load_runtime_settings(None, None, None, false, true)
             .map_err(|e| DesktopJobError::Settings(e.message))?;
-        if let Some(expected) = expected
-            && !Self::same_cleanup_scope(expected, &settings.search_trash)
-        {
+        if !Self::same_cleanup_scope(expected, &settings.search_trash) {
+            if let Some(next) = next_scheduled {
+                return cleanup_result(
+                    cleanup_scope_changed(next),
+                    JobOutcomeKind::Cancelled,
+                    JobOutcomeCounts::default(),
+                );
+            }
             return Err(DesktopJobError::Settings(
                 crate::runtime::CLEANUP_SCOPE_CHANGED.into(),
             ));

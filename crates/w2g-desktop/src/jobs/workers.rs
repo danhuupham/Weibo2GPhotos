@@ -506,6 +506,46 @@ impl JobRunner {
         (self.notify_ui)();
     }
 
+    /// A skipped occurrence has no worker slot and must not displace the job blocking it.
+    pub(super) fn record_skipped_cleanup(&self, kind: JobKind, text: crate::types::JobText) {
+        let Ok(_work) = self.begin_inline_work() else {
+            return;
+        };
+        let now = Timestamp::now();
+        let local = now
+            .to_zoned_datetime(local_time_zone())
+            .strftime("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let mut state = w2g_core::lock_mutex(&self.state);
+        let outcome = LastJobOutcomeDto {
+            id: state.next_job_id,
+            kind,
+            ok: false,
+            interrupted: true,
+            started_at: local.clone(),
+            finished_at: local,
+            summary: text.english(),
+            local_summary: Some(Box::new(text)),
+            error: None,
+            details: Some(JobOutcomeDetails {
+                kind: JobOutcomeKind::Cancelled,
+                phase: Some(JobPhase::Queued),
+                counts: JobOutcomeCounts::default(),
+            }),
+            scope: None,
+        };
+        state.next_job_id += 1;
+        state.last_outcome = Some(outcome.clone());
+        drop(state);
+        self.persist_job_history(
+            &outcome,
+            false,
+            now.strftime("%Y-%m-%d %H:%M:%S").to_string(),
+            now,
+        );
+        (self.notify_ui)();
+    }
+
     /// Append the finished job to the bounded History log; never fails the job.
     fn persist_job_history(
         &self,

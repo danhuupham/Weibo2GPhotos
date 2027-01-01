@@ -773,6 +773,7 @@
 "[dry-run] Would trash {} uploaded item(s) from {} Archive item(s)": "[Xem trước] Sẽ chuyển vào thùng rác {} mục đã tải lên trong {} mục của Kho lưu trữ"
 "Trashed {} of {} uploaded Archive item(s) ({} listed in Google Photos Archive)": "Đã chuyển vào thùng rác {} trong {} mục đã tải lên của Kho lưu trữ (Kho lưu trữ Google Photos liệt kê {} mục)"
 "Scheduled cleanup skipped: no authorized scope.": "Đã bỏ qua dọn theo lịch: chưa cho phép phạm vi nào."
+"Scheduled cleanup skipped: the saved scope changed while waiting. Next scheduled time: {}.": "Đã bỏ qua lượt dọn dẹp vì phạm vi đã lưu thay đổi trong lúc chờ. Lịch tiếp theo: {}."
 "Search: {}; Archive: {}": "Tìm kiếm: {}; Kho lưu trữ: {}"
 "Album repair stopped before claiming more work ({} completed).": "Đã dừng sửa album trước khi nhận thêm việc (đã hoàn tất {})."
 "Repaired {} album(s) ({} processed)": "Đã sửa {} album (đã xử lý {})"

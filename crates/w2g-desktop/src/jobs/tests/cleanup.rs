@@ -975,7 +975,9 @@ fn scheduled_gphotos_mutations_hold_both_locks_until_worker_exits() {
     let db = ProcessLock::new(runner.config.lock_path_default());
     let sync = runner.config.acquire_run_lock().unwrap();
     for error in [
-        runner.start_auto_trash().unwrap_err(),
+        runner
+            .start_auto_trash(Default::default(), "2027-01-02 09:00".into())
+            .unwrap_err(),
         runner.start_repair_job().unwrap_err(),
     ] {
         assert_eq!(error.kind, BackendErrorKind::Conflict);
@@ -985,7 +987,9 @@ fn scheduled_gphotos_mutations_hold_both_locks_until_worker_exits() {
 
     maint.acquire().unwrap();
     for error in [
-        runner.start_auto_trash().unwrap_err(),
+        runner
+            .start_auto_trash(Default::default(), "2027-01-02 09:00".into())
+            .unwrap_err(),
         runner.start_repair_job().unwrap_err(),
     ] {
         assert_eq!(error.kind, BackendErrorKind::Conflict);
@@ -1028,6 +1032,84 @@ fn scheduled_gphotos_mutations_hold_both_locks_until_worker_exits() {
         assert!(!maint.probe());
         assert!(own_lock, "{kind:?} owns the DB run lock");
         assert!(!runner.snapshot_for_app_state().holds_process_lock);
+    }
+}
+
+#[test]
+fn scheduled_cleanup_validates_current_config_before_trying_a_busy_lane() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.toml");
+    let runner = make_test_runner(dir.path());
+    let _busy = runner.config.acquire_run_lock().unwrap();
+    let next = "2027-01-02 09:00";
+    let original =
+        "[search_trash]\ninclude_albums = ['Fixture']\n[search_trash.keywords]\nfirst = 'all'\n";
+    std::fs::write(&path, original).unwrap();
+    let expected = runner.config.load_validated_cleanup().unwrap();
+    // Formatting, redundant filters and unrelated preferences don't change the scope.
+    std::fs::write(&path, "[desktop]\nclose_to_tray = false\n[search_trash]\ninclude_albums = [' Fixture ', 'Fixture']\n[search_trash.keywords]\nfirst = 'all'\n").unwrap();
+    let error = runner
+        .start_auto_trash(expected.clone(), next.into())
+        .unwrap_err();
+    assert_eq!(error.kind, BackendErrorKind::Conflict);
+    std::fs::write(&path, "[search_trash\n").unwrap();
+    let error = runner.start_auto_trash(expected, next.into()).unwrap_err();
+    assert_eq!(error.kind, BackendErrorKind::BadRequest);
+    assert!(runner.snapshot_for_app_state().last_outcome.is_none());
+}
+
+#[test]
+fn scheduled_cleanup_rechecks_keyword_order_before_dispatch_and_at_worker_start() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const ORIGINAL: &str = "[search_trash]\ninclude_albums = ['Fixture']\n[search_trash.keywords]\nfirst = 'all'\nsecond = 'all'\n";
+    const CHANGED: &str = "[search_trash]\ninclude_albums = ['Fixture']\n[search_trash.keywords]\nsecond = 'all'\nfirst = 'all'\n";
+    let next = "2027-01-02 09:00";
+    for change_at_worker_start in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, ORIGINAL).unwrap();
+        let runner = make_test_runner_with_notify(
+            dir.path(),
+            Arc::new({
+                let path = path.clone();
+                let armed = AtomicBool::new(change_at_worker_start);
+                move || {
+                    // Slot reservation notifies synchronously, before spawning the worker.
+                    if armed.swap(false, Ordering::SeqCst) {
+                        std::fs::write(&path, CHANGED).unwrap();
+                    }
+                }
+            }),
+        );
+        let db = SyncDatabase::open(&runner.db_path).unwrap();
+        let expected = runner.config.load_cached().0.search_trash;
+        let _block_dispatch = (!change_at_worker_start).then(|| {
+            std::fs::write(&path, CHANGED).unwrap();
+            runner.config.acquire_run_lock().unwrap()
+        });
+        runner.start_auto_trash(expected, next.into()).unwrap();
+        runner.drain_worker_blocking();
+        let snapshot = runner.snapshot_for_app_state();
+        assert!(snapshot.active_jobs.is_empty());
+        let last = snapshot.last_outcome.unwrap();
+        assert!(last.interrupted && !last.is_failure());
+        assert_eq!(last.outcome_kind(), JobOutcomeKind::Cancelled);
+        assert_eq!(
+            last.details.unwrap().phase,
+            Some(if change_at_worker_start {
+                JobPhase::Starting
+            } else {
+                JobPhase::Queued
+            })
+        );
+        assert!(last.summary.contains("scope changed while waiting"));
+        assert!(last.summary.contains(next));
+        assert!(!last.summary.contains("Fixture"));
+        let rows = db.job_runs.recent(10).unwrap();
+        assert_eq!(rows.len(), 1);
+        let text: JobText = serde_json::from_str(&rows[0].summary).unwrap();
+        assert_eq!(text.english(), last.summary);
+        assert!(rows[0].error.is_none());
     }
 }
 
