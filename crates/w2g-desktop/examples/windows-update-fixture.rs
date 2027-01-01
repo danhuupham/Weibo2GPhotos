@@ -1,6 +1,6 @@
 //! Native Windows acceptance fixture, not shipped with Studio. A real old process exits,
 //! its helper replaces a disposable EXE, and a distinct new process claims the same home.
-//! The marked EXE is opened by Windows Shell under its normal consent policy.
+//! Downloaded candidates require Internet-origin marking and normal Windows Shell consent.
 
 #[cfg(any(windows, test))]
 use std::ffi::OsString;
@@ -8,7 +8,9 @@ use std::ffi::OsString;
 #[cfg(any(windows, test))]
 const SAFETY_CASES: &[&str] = &[
     "wrong-digest",
+    "unmarked-wrong-digest",
     "missing-zone",
+    "invalid-zone",
     "occupied-backup",
     "busy",
     "locked",
@@ -18,7 +20,15 @@ const SAFETY_CASES: &[&str] = &[
 #[cfg(any(windows, test))]
 fn attended_cases(args: &[OsString]) -> Option<&'static [&'static str]> {
     match args {
-        [_] => Some(&["invalid-image", "early-exit", "success"]),
+        [_] => Some(&[
+            "invalid-image",
+            "early-exit",
+            "success",
+            "cleanup-unknown-file",
+            "cleanup-wrong-old-digest",
+            "cleanup-locked-backup",
+            "cleanup-legacy-receiver",
+        ]),
         [_, flag] if flag == "--hosted-safety-controls" => Some(&[]),
         _ => None,
     }
@@ -79,6 +89,13 @@ mod fixture {
     // for Studio readiness. A shorter fixture deadline conceals its verdict.
     const RECEIPT_WAIT: Duration = Duration::from_secs(180);
     const NEW: &[u8] = b"W2G updater fixture: new PE overlay";
+    const CLEANUP_CASES: &[&str] = &[
+        "success",
+        "cleanup-unknown-file",
+        "cleanup-wrong-old-digest",
+        "cleanup-locked-backup",
+        "cleanup-legacy-receiver",
+    ];
     const MARK: &str = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://github.com/danhuupham/Weibo2GPhotos/releases/download/v9.9.9/weibo2gphotos.exe\r\n";
 
     fn digest(path: &Path) -> Result<[u8; 32]> {
@@ -281,8 +298,13 @@ mod fixture {
             ))?;
             if attended.is_empty() {
                 println!(
-                    "Hosted safety controls only: invalid-image, early-exit and success require attended Windows; this run is not marked update/restart acceptance"
+                    "Hosted safety controls only: restart/cleanup acceptance requires attended Windows; this run is not full native acceptance"
                 );
+            } else if !cfg!(all(feature = "test-support", debug_assertions)) {
+                return Err(FixtureError::Assertion(
+                    "build attended fixture with --features test-support (debug build)",
+                )
+                .into());
             }
             let mut failures = Vec::new();
             match local_shell_control() {
@@ -374,10 +396,58 @@ mod fixture {
             "f1297",
         ))?;
         if marker == NEW {
-            require(case == "success", "unexpected replacement was launched")?;
+            require(
+                CLEANUP_CASES.contains(&case.as_str()),
+                "unexpected replacement was launched",
+            )?;
             // Only the restarted process writes this. Keep its real lock held until the
             // controller has observed the correct PID and the helper's startup verdict.
             fs::write(root.join("new-pid"), process::id().to_string())?;
+            #[cfg(all(feature = "test-support", debug_assertions))]
+            if case != "cleanup-legacy-receiver" {
+                let mut expected: [u8; 32] = fs::read(root.join("expected-old-digest"))?
+                    .try_into()
+                    .map_err(|_| FixtureError::Assertion("invalid synthetic old digest"))?;
+                if case == "cleanup-wrong-old-digest" {
+                    expected[0] ^= 1;
+                }
+                let _locked = (case == "cleanup-locked-backup")
+                    .then(|| {
+                        OpenOptions::new()
+                            .read(true)
+                            .share_mode(1)
+                            .open(stage.join("previous.exe"))
+                    })
+                    .transpose()?;
+                let result =
+                    w2g_desktop::updates::native::fixture_recovery_cleanup(&db, "f1297", expected)?
+                        .join()
+                        .map_err(|_| FixtureError::Assertion("cleanup worker panicked"))?;
+                match (case.as_str(), result) {
+                    ("success", Ok(())) => {
+                        fs::write(root.join("cleanup-result"), b"removed")?;
+                    }
+                    ("cleanup-unknown-file", Err(error))
+                        if error.to_string() == "unexpected file in recovery stage" =>
+                    {
+                        fs::write(root.join("cleanup-result"), b"retained-unknown")?;
+                    }
+                    ("cleanup-wrong-old-digest", Err(error))
+                        if error.to_string() == "fixture previous digest mismatch" =>
+                    {
+                        fs::write(root.join("cleanup-result"), b"retained-digest")?;
+                    }
+                    ("cleanup-locked-backup", Err(error)) if error.raw_os_error() == Some(32) => {
+                        fs::write(root.join("cleanup-result"), b"retained-locked")?;
+                    }
+                    (_, Err(error)) => return Err(error.into()),
+                    _ => {
+                        return Err(
+                            FixtureError::Assertion("cleanup accepted a negative control").into(),
+                        );
+                    }
+                }
+            }
             wait(RECEIPT_WAIT, "controller receipt", || {
                 Ok(root.join("done").try_exists()?.then_some(()))
             })?;
@@ -402,7 +472,7 @@ mod fixture {
             .map_or(stage.as_path(), tempfile::TempDir::path);
         let staged = stage.join(APP);
         let mut trusted = digest(&staged)?;
-        if case == "wrong-digest" {
+        if matches!(case.as_str(), "wrong-digest" | "unmarked-wrong-digest") {
             trusted[0] ^= 1;
         }
         let arm = arm_update_handoff(stage, staged.metadata()?.len(), trusted, &home, &db);
@@ -434,7 +504,15 @@ mod fixture {
                 || Ok(root.join("cancel").try_exists()?.then_some(())),
             )?;
             return Ok(ExitCode::from(CANCELLED));
-        } else if ["wrong-digest", "missing-zone", "occupied-backup"].contains(&case.as_str()) {
+        } else if [
+            "wrong-digest",
+            "unmarked-wrong-digest",
+            "missing-zone",
+            "invalid-zone",
+            "occupied-backup",
+        ]
+        .contains(&case.as_str())
+        {
             require(
                 arm.is_err(),
                 "invalid update was armed; original app would have quit",
@@ -626,8 +704,13 @@ mod fixture {
                 .open(&staged)?
                 .write_all(NEW)?;
         }
-        if case != "missing-zone" {
+        if case == "invalid-zone" {
+            fs::write(ads(&staged), "[ZoneTransfer]\r\nZoneId=4\r\n")?;
+        } else if !matches!(case, "missing-zone" | "unmarked-wrong-digest") {
             fs::write(ads(&staged), MARK)?;
+        }
+        if case == "cleanup-unknown-file" {
+            fs::write(stage.join("unrelated-sentinel.txt"), b"do not delete")?;
         }
         if case == "changed-stage" {
             // Positive controls: same file is writable and renameable before
@@ -640,6 +723,7 @@ mod fixture {
         }
         let old_hash = digest(&target)?;
         let new_hash = digest(&staged)?;
+        fs::write(root.join("expected-old-digest"), old_hash)?;
         let mut evidence = FailureEvidence {
             case,
             root,
@@ -725,9 +809,9 @@ mod fixture {
             require(status.success(), "old fixture failed")?;
         }
         let result = stage.join("update-result.txt");
-        if case == "success" {
+        if CLEANUP_CASES.contains(&case) {
             // Await the helper's real outcome even when the new process never
-            // starts. A terminal refusal or timeout is a failed marked case.
+            // starts. A terminal refusal or timeout fails acceptance.
             let code = final_receipt(&result)?;
             require(
                 code.trim() == "restarted",
@@ -750,9 +834,45 @@ mod fixture {
                 digest(&target)? == new_hash,
                 "new image not at original path",
             )?;
+            if case != "cleanup-legacy-receiver" {
+                let cleanup = wait(Duration::from_secs(60), "cleanup receiver outcome", || {
+                    Ok(fs::read_to_string(root.join("cleanup-result")).ok())
+                })?;
+                let expected = match case {
+                    "success" => "removed",
+                    "cleanup-unknown-file" => "retained-unknown",
+                    "cleanup-wrong-old-digest" => "retained-digest",
+                    "cleanup-locked-backup" => "retained-locked",
+                    _ => return Err(FixtureError::Assertion("invalid cleanup case").into()),
+                };
+                require(cleanup == expected, "unexpected cleanup receiver outcome")?;
+            }
+            // The existing install lock disappears only when the helper releases it.
+            // The receiver itself requires the actual helper process handle to signal
+            // successful exit, before marking the exact backup for deletion.
+            wait(Duration::from_secs(45), "helper completion", || {
+                Ok((!root.join(".weibo2gphotos-update.lock").try_exists()?).then_some(()))
+            })?;
+            if case == "success" {
+                require(
+                    !stage.join("previous.exe").try_exists()?,
+                    "successful restart retained the old large EXE",
+                )?;
+            } else {
+                require(
+                    digest(&stage.join("previous.exe"))? == old_hash,
+                    "declined cleanup lost or changed recovery copy",
+                )?;
+                if case == "cleanup-unknown-file" {
+                    require(
+                        fs::read(stage.join("unrelated-sentinel.txt"))? == b"do not delete",
+                        "cleanup touched unrelated file",
+                    )?;
+                }
+            }
             require(
-                digest(&stage.join("previous.exe"))? == old_hash,
-                "original backup missing or corrupt",
+                final_receipt(&result)?.trim() == "restarted",
+                "cleanup removed the restart receipt",
             )?;
             require(
                 fs::read_to_string(ads(&target))? == MARK,
@@ -765,7 +885,7 @@ mod fixture {
                 .then_some(()))
             })?;
             println!(
-                "Observed distinct old/new PIDs {old_pid}/{pid}, unchanged home/arguments and MOTW"
+                "Observed distinct old/new PIDs {old_pid}/{pid}, unchanged home/arguments and Internet-zone state"
             );
         } else if matches!(case, "early-exit" | "invalid-image") {
             let code = final_receipt(&result)?;
@@ -870,7 +990,9 @@ mod campaign_tests {
             SAFETY_CASES,
             [
                 "wrong-digest",
+                "unmarked-wrong-digest",
                 "missing-zone",
+                "invalid-zone",
                 "occupied-backup",
                 "busy",
                 "locked",
@@ -879,7 +1001,17 @@ mod campaign_tests {
         );
         assert_eq!(
             attended_cases(std::slice::from_ref(&controller)),
-            Some(&["invalid-image", "early-exit", "success"][..])
+            Some(
+                &[
+                    "invalid-image",
+                    "early-exit",
+                    "success",
+                    "cleanup-unknown-file",
+                    "cleanup-wrong-old-digest",
+                    "cleanup-locked-backup",
+                    "cleanup-legacy-receiver",
+                ][..]
+            )
         );
         assert_eq!(
             attended_cases(&[controller.clone(), "--hosted-safety-controls".into()]),

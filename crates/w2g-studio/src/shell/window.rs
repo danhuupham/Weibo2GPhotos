@@ -312,6 +312,11 @@ impl NativeLaunch {
                         return;
                     }
                     window_started.set(true);
+                    #[cfg(windows)]
+                    w2g_desktop::updates::native::start_recovery_cleanup(
+                        self.runtime.db_path(),
+                        &self.token,
+                    );
                     log_info(
                         "desktop.window",
                         Some("desktop_started"),

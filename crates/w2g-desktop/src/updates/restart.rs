@@ -37,7 +37,7 @@ pub struct PreparedUpdate {
 }
 
 #[cfg(any(windows, test))]
-fn source_package(body: &[u8], installed_version: &str) -> Result<Package, UpdateError> {
+pub(super) fn source_package(body: &[u8], installed_version: &str) -> Result<Package, UpdateError> {
     let r: Release = serde_json::from_slice(body).map_err(|_| UpdateError::InvalidRelease)?;
     if r.draft
         || r.prerelease
@@ -50,7 +50,7 @@ fn source_package(body: &[u8], installed_version: &str) -> Result<Package, Updat
 }
 
 #[cfg(any(windows, test))]
-fn matches_artifact(mut reader: impl Read, package: &Package) -> std::io::Result<bool> {
+pub(super) fn matches_artifact(mut reader: impl Read, package: &Package) -> std::io::Result<bool> {
     let mut bytes = 0_u64;
     let mut hasher = Sha256::new();
     let mut block = [0; 32 * 1024];
@@ -77,7 +77,7 @@ fn stage_candidate<R: Read>(
     candidate: &Package,
     fetch: impl FnOnce() -> Result<R, UpdateError>,
 ) -> Result<tempfile::TempDir, UpdateError> {
-    if candidate.name != WINDOWS {
+    if candidate.name != WINDOWS || !candidate.supports_restart() {
         return Err(UpdateError::ManualOnly);
     }
     let stage = tempfile::Builder::new()
@@ -85,7 +85,7 @@ fn stage_candidate<R: Read>(
         .tempdir_in(target.parent().ok_or(UpdateError::ManualOnly)?)
         .map_err(|_| UpdateError::Destination)?;
     let path = super::transfer::stage(candidate, stage.path(), fetch)?;
-    // Same volume, private new directory. Renaming retains the checked Zone.Identifier.
+    // Same volume, private new directory. Renaming retains the required Internet-origin stream.
     std::fs::rename(path, stage.path().join(WINDOWS)).map_err(|_| UpdateError::Destination)?;
     Ok(stage)
 }

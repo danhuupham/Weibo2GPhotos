@@ -1,5 +1,5 @@
 //! Narrow Win32 operations for the portable updater. Activation is a normal Shell
-//! "open" of an Internet-zone-marked executable, not CreateProcess or "runas".
+//! "open" of the verified executable, not CreateProcess or "runas".
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -33,6 +33,11 @@ use windows_sys::Win32::UI::Shell::{
     SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+mod cleanup;
+pub use cleanup::{
+    CleanupPipe, FileIdentity, cleanup_client, delete_verified_file, file_identity, read_pipe_exact,
+};
 
 fn wide(s: &OsStr) -> io::Result<Vec<u16>> {
     let mut result: Vec<_> = s.encode_wide().collect();
@@ -325,7 +330,7 @@ fn parameters(args: &[OsString]) -> io::Result<Vec<u16>> {
     Ok(out)
 }
 
-/// Ask Windows Shell to launch this marked executable normally with the
+/// Ask Windows Shell to launch this executable normally with the
 /// original argv/cwd. The shell may ask the user or refuse. Never retry with
 /// a less restrictive execution mechanism after refusal.
 pub fn shell_open(target: &Path, args: &[OsString], cwd: &Path) -> io::Result<Option<Process>> {
