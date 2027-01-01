@@ -74,7 +74,7 @@ impl SectionExt for Section {
                 "phash same_uid_threshold cross_uid_threshold same_uid_overrides safety trash_displaced_duplicates chống trùng ngưỡng an toàn"
             }
             Self::Library(ConfigGroup::Search) => {
-                "search_trash search rules cleanup thùng rác collections keywords include_albums exclude_albums search_allow_all_albums archive_allow_all_albums từ khóa bộ sưu tập loại trừ"
+                "search_trash search rules Trash rules cleanup thùng rác collections keywords include_albums exclude_albums search_allow_all_albums archive_allow_all_albums từ khóa bộ sưu tập loại trừ"
             }
             Self::Assistant => {
                 "Markdown .md personal-workflow.md workflow show mcp --share-workflow"
@@ -90,7 +90,7 @@ impl SectionExt for Section {
                 "Startup and window",
                 "Start in the tray when I sign in to Windows",
                 "Keep Studio in the tray when I close the window",
-                "Save General",
+                "Save changes",
             ],
             Self::Connections => &[
                 "Sign in with QR…",
@@ -117,9 +117,37 @@ impl SectionExt for Section {
                 "Search & Trash",
                 "Archive to Trash",
             ],
-            Self::Library(ConfigGroup::Photos) => &["Original metadata", "Weibo metadata"],
-            Self::Library(ConfigGroup::Search) => &w2g_core::config_profiles::COLLECTION_CHOICES,
-            Self::Library(_) => &[],
+            Self::Library(ConfigGroup::Photos) => &[
+                "Original metadata",
+                "Weibo metadata",
+                "Faces only",
+                "All photos",
+                "Only one person",
+                "Filter by aspect ratio",
+                "Mark high-scoring photos as favorites",
+            ],
+            Self::Library(ConfigGroup::Search) => &[
+                "Included albums",
+                "Excluded albums",
+                "Limit to included albums",
+                "Keyword",
+                "Add keyword",
+                "Edit custom filters",
+                "Remove unsupported collections",
+                "Allow scheduled searches without an include list",
+                "Allow scheduled Archive to Trash across all albums",
+            ],
+            Self::Library(ConfigGroup::Duplicates) => &[
+                "Duplicate detection",
+                "Move replaced duplicates to Trash",
+                "Distance overrides by UID",
+                "UIDs separated by commas",
+            ],
+            Self::Library(ConfigGroup::Performance) => &[
+                "Worker limits",
+                "Face screening device",
+                "Check the feed for new posts",
+            ],
             Self::Assistant => &[
                 "Personal workflow",
                 "Import Markdown…",
@@ -132,6 +160,7 @@ impl SectionExt for Section {
                 "Configuration file",
                 "Diagnostics",
                 "Copy diagnostics",
+                "Storage & diagnostics",
                 "Studio updates",
                 "Check for updates",
                 "Update & restart",
@@ -154,6 +183,23 @@ impl SectionExt for Section {
             .chain(all_variant_names().filter(|_| self == Self::Appearance));
         let mut terms = terms.to_owned();
         push_search_key(&mut terms, self.label_key());
+        if self.category().is_some() {
+            // Kit filters literal substrings, not token intersections.
+            for &(language, _) in Language::CHOICES {
+                terms.push(' ');
+                terms.push_str(&self.navigation_label_in(language));
+            }
+        }
+        if let Self::Library(group) = self {
+            for label in crate::library::fields::labels(group) {
+                push_search_key(&mut terms, label);
+            }
+        }
+        if self == Self::Library(ConfigGroup::Search) {
+            for label in w2g_core::config_profiles::COLLECTION_CHOICES {
+                push_search_key(&mut terms, label);
+            }
+        }
         if self == Self::Schedule {
             for field in TimerField::ALL {
                 push_search_key(&mut terms, field.name());
@@ -174,8 +220,12 @@ impl SectionExt for Section {
         // Single words still retain the existing broad/partial-match behavior.
         let exact_title = search_words(query).nth(1).is_some()
             && Language::CHOICES.iter().any(|&(language, _)| {
-                let label = vietnamese_fold(language.translate(self.label_key()));
-                search_words(&label).eq(search_words(query))
+                [
+                    self.navigation_label_in(language),
+                    language.translate(self.label_key()).to_owned(),
+                ]
+                .iter()
+                .any(|label| search_words(&vietnamese_fold(label)).eq(search_words(query)))
             });
         let mut titles = String::new();
         push_search_key(&mut titles, self.label_key());

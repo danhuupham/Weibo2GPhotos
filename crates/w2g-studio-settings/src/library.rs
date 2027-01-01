@@ -1,7 +1,8 @@
 //! Independent, in-process drafts for the four library settings pages.
 pub(super) mod device;
+pub(super) mod fields;
 pub(super) mod selectors;
-#[cfg(all(test, windows, feature = "gpui-ui-test", debug_assertions))]
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 mod tests;
 mod trash;
 mod view;
@@ -233,79 +234,20 @@ impl Draft {
         window: &mut Window,
         cx: &mut Context<'_, SettingsPane>,
     ) -> Self {
-        let mut fields = Vec::new();
-        macro_rules! number {
-            ($section:ident.$key:ident, $label:literal) => {
-                fields.push(Field {
-                    id: stringify!($key),
-                    text: Text::new(
-                        group,
-                        $label,
-                        doc.$section.$key.to_string(),
-                        false,
-                        window,
-                        cx,
-                    ),
-                    apply: |next, raw| {
-                        next.$section.$key = raw.trim().parse().map_err(|_| ())?;
-                        Ok(())
-                    },
-                });
-            };
-        }
+        let fields = fields::descriptors(group)
+            .iter()
+            .map(|field| Field {
+                id: field.id,
+                text: Text::new(group, field.label, (field.read)(doc), false, window, cx),
+                apply: field.write,
+            })
+            .collect();
         let mut scope = None;
         let mut keywords = Vec::new();
         let mut overrides = Vec::new();
         match group {
-            ConfigGroup::Performance => {
-                number!(runtime.download_ceiling, "Concurrent downloads");
-                number!(runtime.upload_ceiling, "Concurrent uploads");
-                number!(runtime.cpu_threads, "CPU threads");
-                number!(runtime.ready_pool_mb, "Ready queue (MiB)");
-                number!(discovery.wall_page_delay, "Page delay (seconds)");
-                fields.push(Field {
-                    id: "feed_group_id",
-                    text: Text::new(
-                        group,
-                        "Feed group ID",
-                        doc.discovery.feed_group_id.clone(),
-                        false,
-                        window,
-                        cx,
-                    ),
-                    apply: |next, raw| {
-                        next.discovery.feed_group_id = raw.trim().into();
-                        Ok(())
-                    },
-                });
-            }
-            ConfigGroup::Photos => {
-                number!(screening.face_confidence_threshold, "Face confidence (0–1)");
-                number!(screening.min_face_ratio, "Minimum face ratio (0–1)");
-                number!(
-                    screening.multi_face_confidence_threshold,
-                    "Additional face confidence (0–1)"
-                );
-                fields.push(Field {
-                    id: "aspect_ratios",
-                    text: Text::new(
-                        group,
-                        "Aspect ratios separated by commas",
-                        doc.screening.aspect_ratios.join(", "),
-                        false,
-                        window,
-                        cx,
-                    ),
-                    apply: |next, raw| {
-                        next.screening.aspect_ratios = split_comma_tokens(raw);
-                        Ok(())
-                    },
-                });
-                number!(favorites.min_score, "Minimum favorite score (0–100)");
-            }
+            ConfigGroup::Performance | ConfigGroup::Photos => {}
             ConfigGroup::Duplicates => {
-                number!(phash.same_uid_threshold, "Same UID distance");
-                number!(phash.cross_uid_threshold, "Cross-UID distance");
                 overrides = doc
                     .phash
                     .same_uid_overrides

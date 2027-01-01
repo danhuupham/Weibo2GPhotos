@@ -92,7 +92,7 @@ $extraLarge = 'Extra Large (1920 ' + [char]0x00D7 + ' 1080)'
 $standard = 'Standard (1280 ' + [char]0x00D7 + ' 720)'
 switch ($env:W2G_UIA_PRESET_STEP) {
     'settings' { Select-Target 'Settings' $CT::TreeItem }
-    'appearance' { Select-Target 'Appearance & accessibility' $CT::TreeItem }
+    'appearance' { Select-Target 'Appearance & language' $CT::TreeItem }
     'expand' {
         $target = Find-Target 'Window size' $CT::ComboBox
         Check-Value $target $standard

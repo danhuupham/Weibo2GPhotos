@@ -82,7 +82,7 @@ scheduled_archive_allow_all_albums = false # Allow scheduled Archive-to-Trash ac
 # These filters apply to collections and keywords. Archive-to-Trash ignores them.
 # include_albums = ["Aster Vale"] # Omit for no limit. An empty list matches nothing.
 exclude_albums = []
-collections = [] # Select in Studio > Trash rules or use config set --collection.
+collections = [] # Select in Studio > Settings > Cleanup or use config set --collection.
 
 [search_trash.keywords]
 # Write one query per line, in search order. Each rule respects the shared filters above.

@@ -1,6 +1,6 @@
 use super::*;
 use crate::credentials::{CredentialEdit, Service, credential_req};
-use crate::search::search_sections;
+use crate::search::{SectionExt as _, search_sections};
 use crate::state::{SettingsFlags, timer_req};
 use crate::view::schedule::{cleanup_search_state, cleanup_view, watch_check_summary};
 use w2g_core::text::vietnamese_fold;
@@ -85,6 +85,7 @@ fn search_finds_group_titles_and_controls_in_either_language() {
         (
             Section::Appearance,
             &[
+                "Appearance & language",
                 "Appearance & accessibility",
                 "Giao diện và trợ năng",
                 "Language",
@@ -122,6 +123,7 @@ fn search_finds_group_titles_and_controls_in_either_language() {
         (
             Section::Storage,
             &[
+                "Files & diagnostics",
                 "Storage & diagnostics",
                 "Cơ sở dữ liệu thư viện",
                 "chan doan",
@@ -138,28 +140,47 @@ fn search_finds_group_titles_and_controls_in_either_language() {
             );
         }
     }
+    for query in [
+        "Same UID distance",
+        "Khoảng cách khi cùng UID",
+        "khoang cach khi cung uid",
+    ] {
+        let dup = Section::Library(w2g_desktop::config_service::ConfigGroup::Duplicates);
+        assert!(
+            dup.keywords()
+                .iter()
+                .any(|term| term.to_lowercase().contains(&query.to_lowercase())),
+            "{query}"
+        );
+        assert_eq!(
+            search_sections(&vietnamese_fold(query)).collect::<Vec<_>>(),
+            [dup]
+        );
+    }
     assert!(search_sections("unknown fixture").next().is_none());
 }
 
 #[test]
 fn storage_advanced_and_accounts_search_are_distinct() {
     for (query, expected) in [
-        ("storage & diagnostics", "Storage & diagnostics"),
-        ("local database", "Storage & diagnostics"),
-        ("Dữ liệu trên máy", "Storage & diagnostics"),
-        ("SQLite", "Storage & diagnostics"),
-        ("chan doan", "Storage & diagnostics"),
-        ("Cơ sở dữ liệu thư viện", "Storage & diagnostics"),
-        ("Lưu trữ và chẩn đoán", "Storage & diagnostics"),
-        ("Copy diagnostics", "Storage & diagnostics"),
-        ("configuration file", "Storage & diagnostics"),
-        ("config.toml", "Storage & diagnostics"),
-        ("tệp cấu hình", "Storage & diagnostics"),
-        ("nang cao", "Storage & diagnostics"),
-        ("Nâng cao", "Storage & diagnostics"),
-        ("giao dien va tro nang", "Appearance & accessibility"),
-        ("Language", "Appearance & accessibility"),
-        ("ngon ngu", "Appearance & accessibility"),
+        ("storage & diagnostics", "Files & diagnostics"),
+        ("local database", "Files & diagnostics"),
+        ("Dữ liệu trên máy", "Files & diagnostics"),
+        ("SQLite", "Files & diagnostics"),
+        ("chan doan", "Files & diagnostics"),
+        ("Cơ sở dữ liệu thư viện", "Files & diagnostics"),
+        ("Lưu trữ và chẩn đoán", "Files & diagnostics"),
+        ("Copy diagnostics", "Files & diagnostics"),
+        ("configuration file", "Files & diagnostics"),
+        ("config.toml", "Files & diagnostics"),
+        ("tệp cấu hình", "Files & diagnostics"),
+        ("nang cao", "Files & diagnostics"),
+        ("Nâng cao", "Files & diagnostics"),
+        ("giao dien va tro nang", "Appearance & language"),
+        ("Language", "Appearance & language"),
+        ("ngon ngu", "Appearance & language"),
+        ("don dep", "Cleanup"),
+        ("don dep dinh ky", "Sync & schedules"),
         ("Accounts", "Accounts"),
         ("Tài khoản", "Accounts"),
         ("Connections", "Accounts"),
@@ -207,7 +228,6 @@ fn search_continues_to_match_partial_words_within_the_same_section() {
         ("sch", Section::Schedule),
         ("goo", Section::Connections),
         ("eng", Section::Appearance),
-        ("sched clean", Section::Schedule),
         ("syn hou", Section::Schedule),
         ("goo tok", Section::Connections),
         ("viet lan", Section::Appearance),
@@ -215,6 +235,11 @@ fn search_continues_to_match_partial_words_within_the_same_section() {
     ] {
         assert!(search_sections(query).eq([expected]), "{query}");
     }
+    // Both the scheduler and its cross-scope Cleanup permissions mention scheduled cleanup.
+    assert!(search_sections("sched clean").eq([
+        Section::Schedule,
+        Section::Library(w2g_desktop::config_service::ConfigGroup::Search),
+    ]));
     assert!(search_sections("syn goo").next().is_none());
     for (query, other) in [("s", Section::Appearance), ("ti", Section::Appearance)] {
         let short = search_sections(query).collect::<Vec<_>>();
@@ -238,8 +263,11 @@ fn search_distinguishes_schedule_prefixes_from_color_scheme() {
         let query = vietnamese_fold(query);
         assert!(search_sections(&query).eq([expected]), "{query}");
     }
-    // "Cao" matches "Nâng cao" (folded into Storage & diagnostics).
-    assert!(search_sections("cao").eq([Section::Storage]));
+    // Both visible terms are relevant: high-scoring favorites and advanced configuration.
+    assert!(search_sections("cao").eq([
+        Section::Library(w2g_desktop::config_service::ConfigGroup::Photos),
+        Section::Storage,
+    ]));
 }
 
 #[test]

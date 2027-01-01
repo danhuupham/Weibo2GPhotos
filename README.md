@@ -105,9 +105,9 @@ Studio launcher. For Linux, follow the [Linux setup guide](docs/linux.md).
 
 On Linux, [mount credentials before starting](docs/linux.md#set-up-linux-sync).
 
-1. Check **Settings → Storage & diagnostics** for the app home. For a new
-   library, choose All photos and Original metadata in **Photo
-   defaults** if desired, then save.
+1. Check **Settings → System · Files & diagnostics** for the app home. For a new
+   library, choose All photos and Original metadata in **Photo rules ·
+   Defaults** if desired, then save.
 2. Open **Settings → Accounts**. On Windows, connect the correct Google Photos
    account; Weibo sign-in is optional for public posts. On Linux, check your
    mounted credentials there.

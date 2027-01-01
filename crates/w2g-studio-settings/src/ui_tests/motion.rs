@@ -81,12 +81,23 @@ fn settings_sidebar_selection_follows_description_matches(cx: &mut TestAppContex
     assert_eq!(visible(cx), Some(Section::Appearance));
     let photos = Section::Library(w2g_desktop::config_service::ConfigGroup::Photos);
     let mut previous = active_sidebar_row(cx).bounds;
-    for (keys, page) in [("tab down enter", photos), ("down enter", Section::Storage)] {
+    let cleanup = Section::Library(w2g_desktop::config_service::ConfigGroup::Search);
+    // A visible Cleanup control now also matches "fi" ("Edit custom filters").
+    for (keys, page) in [
+        ("tab down enter", photos),
+        ("down enter", cleanup),
+        ("down enter", Section::Storage),
+    ] {
         cx.simulate_keystrokes(keys);
         redraw(cx);
         assert_eq!(visible(cx), Some(page));
         let row = active_sidebar_row(cx).bounds;
-        assert!(row.top() > previous.bottom());
+        // The Kit may place adjoining section and standalone rows flush; their
+        // targets must still be distinct and non-overlapping.
+        assert!(
+            row.top() >= previous.bottom(),
+            "{page:?}: {previous:?} -> {row:?}"
+        );
         previous = row;
     }
     // Kit trims the query and keeps matches on both sides of Appearance.
@@ -186,6 +197,10 @@ fn settings_selection_is_immediate_while_content_slides_then_stops(cx: &mut Test
     });
     redraw(cx);
     assert_eq!(pane.read_with(cx, |pane, _| pane.section_epoch), 2);
+    assert_eq!(
+        pane.read_with(cx, |p, _| p.visible_page.get()),
+        Some(Section::Storage)
+    );
     assert_eq!(active_sidebar_row(cx).bounds, first);
     reduced(cx, true);
     pane.update_in(cx, |pane, window, cx| {

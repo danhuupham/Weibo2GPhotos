@@ -53,13 +53,13 @@ fn check_readonly_routes(cx: &mut TestAppContext) -> Option<()> {
     for (query, label, visible, hidden) in [
         (
             "tep cau hinh",
-            "Cài đặt · Lưu trữ và chẩn đoán",
+            "Cài đặt · Hệ thống · Tệp và chẩn đoán",
             "settings-storage-content",
             "settings-connections-content",
         ),
         (
             "local database",
-            "Cài đặt · Lưu trữ và chẩn đoán",
+            "Cài đặt · Hệ thống · Tệp và chẩn đoán",
             "settings-storage-content",
             "settings-connections-content",
         ),

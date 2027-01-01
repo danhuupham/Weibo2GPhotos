@@ -19,7 +19,7 @@ skip new-library setup and retain the same app home.
 
 **New library:** There is no `config.example.toml` beside the single EXE,
 and you do not need to download one. Open Studio. Under **Settings** →
-**Storage & diagnostics**, confirm the app home before setting up accounts.
+**System · Files & diagnostics**, confirm the app home before setting up accounts.
 Windows normally uses `%LOCALAPPDATA%\Weibo2GPhotos`. An explicit `--home`
 or `W2G_HOME` takes precedence; otherwise an existing `config.toml` or
 `state.sqlite3` in the working directory or
@@ -27,7 +27,7 @@ or `W2G_HOME` takes precedence; otherwise an existing `config.toml` or
 can select a different home.
 
 To use the settings recommended in the [example](../config.example.toml), open
-**Settings** → **Photo defaults**, choose **All photos** and **Original
+**Settings** → **Photo rules · Defaults**, choose **All photos** and **Original
 metadata**, then press **Ctrl+S**. In v0.1.0, that metadata choice is called
 **Preserve original metadata**. Studio saves the choices to `config.toml` in
 your app home. Without explicit settings, the app uses **Faces only**
@@ -194,7 +194,7 @@ Press **Alt+6** to open **Settings**. Search in English or
 Vietnamese, with or without accents. Press **Tab** from search to reach the
 page list, use the arrow keys to move and press **Enter** to open a page.
 A dot before a page name marks unsaved changes. In
-**Appearance & accessibility**, choose **Color scheme** (System, Light or
+**Appearance & language**, choose **Color scheme** (System, Light or
 Dark) alongside independent **Light theme** and **Dark theme** pickers (GPUI
 Kit's Default theme or a bundled theme for each mode), and pick **Language**
 (English, Vietnamese or **System**). System follows the
@@ -218,7 +218,7 @@ manager can still resize or tile Studio.
 
 **Apply appearance and language** saves all pending appearance and language
 previews in `studio-preferences.json` in the app home. **Cancel preview**
-restores them to their last saved values. While **Appearance & accessibility**
+restores them to their last saved values. While **Appearance & language**
 is open, **Ctrl+S** applies the preview. **Reset to defaults** previews
 appearance defaults without changing your language. The
 [format](design/desktop-studio-ui.md#appearance-and-language) includes only
@@ -235,14 +235,14 @@ Use the save button on the current page or **Ctrl+S** to apply its changes.
 | **General** on Windows | Launch at sign-in | Windows startup entry |
 | **Sync & schedules** | Live Feed Watch, sync and cleanup timers | `[desktop]` in `config.toml` |
 | **Sync & schedules** → **Scheduled Cleanup** | Selecting an Archive mode and saving allows moving tracked photos from Archive to Trash across all albums | `scheduled_cleanup` and `scheduled_archive_allow_all_albums` under `[search_trash]` in `config.toml` |
-| **Photo defaults** | Face filters, aspect ratios, favorites and metadata | `[screening]`, `[favorites]` and `[metadata]` |
-| **Duplicates** | Distance limits, UID overrides and whether to move replaced duplicates to Trash | `[phash]` and `[safety]` |
-| **Trash rules** | Collections, keyword rules, album filters and permissions for scheduled cleanup | `[search_trash]` |
-| **Performance** | Workers, memory, page delay, feed discovery and (newer builds) inference device | `[runtime]` and `[discovery]` |
+| **Photo rules · Defaults** | Face filters, aspect ratios, favorites and metadata | `[screening]`, `[favorites]` and `[metadata]` |
+| **Photo rules · Duplicates** | Distance limits, UID overrides and whether to move replaced duplicates to Trash | `[phash]` and `[safety]` |
+| **Cleanup** | Collections, keyword rules, album filters and permissions for scheduled cleanup | `[search_trash]` |
+| **System · Performance** | Workers, memory, page delay, feed discovery and (newer builds) inference device | `[runtime]` and `[discovery]` |
 | **AI Assistant** | Import, edit and save [personal instructions for trusted agents](agent-integration.md#use-a-personal-workflow) | `personal-workflow.md` in the app home, separate from public skills |
 | **Albums** → **Profile** → **Screening and favorites** | Face filters and favorite rules for the selected album | Album overrides in `state.sqlite3` |
 
-In builds with the new device picker (added after v0.1.0), use **Performance**
+In builds with the new device picker (added after v0.1.0), use **System · Performance**
 → **Face screening device** to select Automatic, CPU or an available GPU.
 Save the choice. Automatic and unavailable-GPU fallbacks can use CPU; a saved
 unavailable GPU is retained. This affects only face screening. Check the
@@ -250,7 +250,7 @@ actual effective backend with the
 [CLI diagnostics](cli-and-automation.md#edit-global-settings), not the selected
 preference alone.
 
-### Set up Trash rules
+### Set up cleanup rules
 
 1. Choose collections from the list or add keywords. Remove unsupported
    entries from an older configuration before saving.
@@ -275,7 +275,7 @@ See [Edit global settings](cli-and-automation.md#edit-global-settings) for CLI
 examples and [TOML sections](design/configuration-and-profiles.md#toml-sections)
 for defaults.
 
-**Settings** → **Storage & diagnostics** shows the database and configuration
+**Settings** → **System · Files & diagnostics** shows the database and configuration
 paths and sanitized diagnostics. Copy the configuration path, wait for active
 jobs to finish and quit Studio before editing the file. On Linux, closing the
 window exits Studio. On Windows, choose **Quit Weibo2GPhotos** from the tray
@@ -291,7 +291,7 @@ the reported counts and review the scope before making further changes. Studio
 omits unknown counts.
 
 For a sign-in problem, choose **Accounts**. In **Activity** or **Settings** →
-**Storage & diagnostics**, choose **Copy diagnostics** to copy the app version,
+**System · Files & diagnostics**, choose **Copy diagnostics** to copy the app version,
 connection states, operation, phase, last outcome and known counts. The report
 excludes names, IDs, paths and raw provider messages. Review it before sharing.
 Studio does not send it anywhere.
@@ -350,7 +350,7 @@ the assignment. Each UID belongs to one album.
 
 ### My album is missing
 
-Check the database path in **Settings** → **Storage & diagnostics**. Studio and
+Check the database path in **Settings** → **System · Files & diagnostics**. Studio and
 the CLI need the same `state.sqlite3` to share albums. The CLI option `--db`
 selects the database file. Both `W2G_HOME` and `--home` can change the
 [application home](../crates/w2g-core/src/paths.rs). Keep your
@@ -397,7 +397,7 @@ guarantee that Google Photos will allow an upload or album attachment.
 ### A schedule didn't run
 
 In Studio **Settings** → **Sync & schedules**, enable **Scheduled Sync**, choose
-a time or interval and select **Save Schedule**. An enabled Sync or Search &
+a time or interval and select **Save changes**. An enabled Sync or Search &
 Trash schedule needs a fixed time or a nonzero interval. If an older schedule is
 enabled without either, add a time or disable it and save. The
 [scheduler](design/operations.md#built-in-scheduler-and-windows-startup) runs

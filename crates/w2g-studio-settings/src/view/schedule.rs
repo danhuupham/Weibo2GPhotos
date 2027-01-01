@@ -46,7 +46,7 @@ pub(crate) fn cleanup_view(
             state: if app.config_error.as_deref()
                 == Some(w2g_core::config_profiles::UNSUPPORTED_COLLECTION)
             {
-                tr("Open Trash rules to replace unsupported collections.")
+                tr("Open Cleanup to replace unsupported collections.")
             } else if app.config_error.is_some() {
                 tr("Cleanup blocked: fix the errors in config.toml.")
             } else {
@@ -102,7 +102,7 @@ pub(crate) fn cleanup_search_state(
                 "Effective scope: Archive to Trash only. No search keywords or collections configured in config.toml.",
             )
         } else {
-            tr("To enable cleanup, add keywords or collections in Trash rules.")
+            tr("To enable cleanup, add keywords or collections in Cleanup.")
         };
         (text.to_owned(), true)
     } else if scope.active_search_sources == 0 {
@@ -477,7 +477,7 @@ impl SettingsPane {
                         row.child(
                             button(
                                 "edit-trash-rules",
-                                tr("Edit Trash rules"),
+                                tr("Edit cleanup rules"),
                                 !modal_open(window, cx),
                                 cx.listener(|pane, _, window, cx| {
                                     pane.open_section(
@@ -560,7 +560,7 @@ impl SettingsPane {
                 .any(|d| d.group == ConfigGroup::Search && d.dirty);
             let rules_warning = unsaved.then(|| {
                 let text =
-                    tr("This schedule uses saved rules. You have unsaved changes in Trash rules.");
+                    tr("This schedule uses saved rules. You have unsaved changes in Cleanup.");
                 warning(gpui::text!(text), cx)
             });
             let archive_warning = view.archive_warning.then(|| {
@@ -597,7 +597,7 @@ impl SettingsPane {
         } else if self.cleanup_schedule_dirty(cx) {
             (
                 "cleanup-dirty",
-                tr("Unsaved cleanup changes. Select Save Schedule to apply.").to_owned(),
+                tr("Unsaved cleanup changes. Select Save changes to apply.").to_owned(),
                 cx.theme().warning,
             )
         } else if self.schedule_dirty {
@@ -634,7 +634,7 @@ impl SettingsPane {
             .child(
                 button(
                     "schedule-save",
-                    tr("Save Schedule"),
+                    tr("Save changes"),
                     enabled,
                     cx.listener(|this, _, window, cx| this.save_schedule(window, cx)),
                 )

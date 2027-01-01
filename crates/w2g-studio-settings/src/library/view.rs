@@ -218,11 +218,7 @@ impl SettingsPane {
             .child(
                 button(
                     "library-save",
-                    if group == ConfigGroup::Search {
-                        tr("Save Trash rules")
-                    } else {
-                        tr("Save changes")
-                    },
+                    tr("Save changes"),
                     enabled && self.library_editable(group),
                     cx.listener(move |pane, _, window, cx| pane.save_library(group, window, cx)),
                 )
@@ -258,35 +254,48 @@ impl Draft {
         let panel = v_flex().gap_3().w_full();
         macro_rules! toggle {
             ($section:ident.$key:ident, $label:expr) => {
+                toggle!($section.$key, $label, |_: &ConfigDocument| true)
+            };
+            ($section:ident.$key:ident, $label:expr, $active:expr) => {
                 Checkbox::new(stringify!($key))
                     .label($label)
                     .checked(doc.$section.$key)
                     .debug_selector(|| stringify!($key).into())
-                    .disabled(disabled)
+                    .disabled(disabled || !($active)(doc))
                     .on_change(cx.listener(move |pane, value, _, cx| {
-                        pane.edit_library(group, |d| d.values.$section.$key = *value, cx);
+                        pane.edit_library(
+                            group,
+                            |d| {
+                                if ($active)(&d.values) {
+                                    d.values.$section.$key = *value;
+                                }
+                            },
+                            cx,
+                        );
                     }))
             };
         }
-        let fields = |range: std::ops::Range<usize>, window: &mut Window, cx: &mut App| {
-            h_flex()
-                .flex_wrap()
-                .items_end()
-                .gap_3()
-                .children(self.fields[range].iter().map(|field| {
-                    let id = field.id;
-                    field
-                        .text
-                        .render(disabled, window, cx)
-                        .flex_1()
-                        .flex_basis(NUMERIC_WIDTH)
-                        .min_w_0()
-                        .when(!matches!(id, "aspect_ratios" | "feed_group_id"), |field| {
-                            field.max_w(NUMERIC_WIDTH)
-                        })
-                        .debug_selector(move || id.into())
-                }))
-        };
+        let fields =
+            |range: std::ops::Range<usize>, active: bool, window: &mut Window, cx: &mut App| {
+                h_flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap_3()
+                    .children(self.fields[range].iter().map(|field| {
+                        let id = field.id;
+                        field
+                            .text
+                            // An edit made before changing modes must remain correctable.
+                            .render(disabled || (!active && !field.text.changed(cx)), window, cx)
+                            .flex_1()
+                            .flex_basis(NUMERIC_WIDTH)
+                            .min_w_0()
+                            .when(!matches!(id, "aspect_ratios" | "feed_group_id"), |field| {
+                                field.max_w(NUMERIC_WIDTH)
+                            })
+                            .debug_selector(move || id.into())
+                    }))
+            };
         match (group, part) {
             (ConfigGroup::Performance, Part::Main) => panel
                 .child(title(tr("Worker limits")))
@@ -294,43 +303,53 @@ impl Draft {
                     gpui::text!(tr("Use 0 for automatic limits or the default queue size.")),
                     cx,
                 ))
-                .child(fields(0..4, window, cx)),
+                .child(fields(0..4, true, window, cx)),
             (ConfigGroup::Performance, Part::More) => panel
                 .child(title(tr("Discovery")))
                 .child(toggle!(
                     discovery.feed_discovery,
                     tr("Check the feed for new posts")
                 ))
-                .child(fields(4..6, window, cx)),
+                .child(fields(4..6, true, window, cx)),
             (ConfigGroup::Photos, Part::Main) => panel
                 .child(title(tr("Screening")))
                 .child(pickers.screening(disabled))
                 .child(note(
-                    gpui::text!(tr("Faces only applies the face filters and optional aspect ratio filter.")),
+                    gpui::text!(if doc.screening.uses_face_screening() {
+                        tr("Faces only applies the face filters and optional aspect ratio filter.")
+                    } else {
+                        tr("All photos skips face and aspect-ratio filters. Your settings are kept for Faces only.")
+                    }),
                     cx,
                 ))
-                .child(toggle!(screening.solo_only, tr("Only one person")))
-                .child(fields(0..3, window, cx))
+                .child(toggle!(screening.solo_only, tr("Only one person"), |doc: &ConfigDocument| doc.screening.uses_face_screening()))
+                .child(fields(0..3, doc.screening.uses_face_screening(), window, cx))
                 .child(toggle!(
                     screening.enable_aspect_ratio_filter,
-                    tr("Filter by aspect ratio")
+                    tr("Filter by aspect ratio"), |doc: &ConfigDocument| doc.screening.uses_face_screening()
                 ))
-                .child(fields(3..4, window, cx)),
+                .child(fields(3..4, doc.screening.uses_aspect_ratio_filter(), window, cx)),
             (ConfigGroup::Photos, Part::More) => panel
-                .child(title(tr("Favorites")))
-                .child(toggle!(
-                    favorites.best_photos,
-                    tr("Mark high-scoring photos as favorites")
-                ))
-                .child(fields(4..5, window, cx))
-                .child(title(tr("Metadata")).mt_3())
+                .child(title(tr("Metadata")))
                 .child(pickers.metadata(disabled))
                 .child(note(
                     gpui::text!(tr(
                         "Original keeps existing camera metadata and skips automatic captions and favorites. Weibo uses post time and adds captions, plus qualifying favorites when enabled."
                     )),
                     cx,
-                )),
+                ))
+                .child(title(tr("Favorites")).mt_3())
+                .child(toggle!(
+                    favorites.best_photos,
+                    tr("Mark high-scoring photos as favorites"), |doc: &ConfigDocument| doc.metadata.mode.uses_weibo()
+                ))
+                .child(fields(4..5, doc.metadata.mode.uses_weibo(), window, cx))
+                .when(doc.metadata.mode.uses_weibo() && !doc.favorites.best_photos, |panel| {
+                    panel.child(note(gpui::text!(tr("Albums that enable favorites can still use this minimum score.")), cx))
+                })
+                .when(doc.metadata.mode.uses_weibo() && !doc.screening.uses_face_screening(), |panel| {
+                    panel.child(note(gpui::text!(tr("All photos does not score new photos. Previously scored photos can still qualify.")), cx))
+                }),
             (ConfigGroup::Duplicates, Part::Main) => panel
                 .child(title(tr("Duplicate detection")))
                 .child(note(
@@ -340,7 +359,7 @@ impl Draft {
                     )),
                     cx,
                 ))
-                .child(fields(0..2, window, cx))
+                .child(fields(0..2, true, window, cx))
                 .child(toggle!(
                     safety.trash_displaced_duplicates,
                     tr("Move replaced duplicates to Trash")

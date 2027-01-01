@@ -27,6 +27,7 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
     draw(cx);
 }
 
+#[cfg(windows)]
 #[gpui::test]
 fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui::TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
@@ -86,7 +87,7 @@ fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui
     click(cx, "allow-scheduled-search");
     assert!(tree(cx).contains("4 manual · 4 scheduled · 4 total"));
     click(cx, "edit-schedule");
-    assert!(tree(cx).contains("You have unsaved changes in Trash rules."));
+    assert!(tree(cx).contains("You have unsaved changes in Cleanup."));
     pane.update_in(cx, |pane, window, cx| {
         pane.cleanup_mode_choice = crate::ScheduledCleanup::Both;
         pane.refresh_dirty(cx);
@@ -152,7 +153,8 @@ fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui
         load_config_doc(&path).unwrap().screening.mode,
         w2g_core::config_profiles::ScreeningMode::AllPhotos
     );
-    assert_ne!(
+    // An All photos draft must not change the retained Faces only toggle.
+    assert_eq!(
         load_config_doc(&path).unwrap().screening.solo_only,
         saved.screening.solo_only
     );
@@ -192,4 +194,131 @@ fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui
     open(ConfigGroup::Performance, cx);
     click(cx, "library-revert");
     pane.update(cx, |pane, _| assert!(!pane.is_dirty()));
+}
+
+#[gpui::test]
+fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
+    cx: &mut gpui::TestAppContext,
+) {
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.toml");
+    let original = "[screening]\nmode = 'portrait'\nsolo_only = false\nface_confidence_threshold = 0.81\n[favorites]\nbest_photos = true\nmin_score = 88.0\n";
+    std::fs::write(&path, original).unwrap();
+    let runtime = DesktopRuntime::with_credential_store(
+        tmp.path().to_owned(),
+        path.clone(),
+        tmp.path().join("state.sqlite3"),
+        Arc::new(MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    cx.update(gpui_component::init);
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        let mut style = Style::current(cx);
+        style.language = Language::En;
+        style.reduce_motion = true;
+        w2g_studio_core::theme::update(cx, style, window.appearance());
+        SettingsPane::new(runtime, window, cx)
+    });
+    cx.simulate_resize(size(px(1200.), px(1600.)));
+    cx.simulate_accessibility_activation();
+    draw(cx);
+    pane.update_in(cx, |p, window, cx| {
+        p.open_section(Section::Library(ConfigGroup::Photos), window, cx)
+    });
+    let edit_number = |cx: &mut VisualTestContext, id: &'static str, keys: &str| {
+        draw(cx);
+        let bounds = cx.debug_bounds(id).unwrap();
+        cx.simulate_click(
+            point(bounds.center().x, bounds.bottom() - px(10.)),
+            Modifiers::default(),
+        );
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes(keys);
+        draw(cx);
+    };
+    edit_number(cx, "face_confidence_threshold", "x");
+    click(cx, "screening-mode");
+    click(cx, "library-option-All photos");
+    click(cx, "library-save");
+    assert!(pane.read_with(cx, |p, _| {
+        p.library.iter().any(|d| d.error.is_some() && d.dirty)
+    }));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    edit_number(cx, "face_confidence_threshold", "0 . 8 1");
+    click(cx, "metadata-mode");
+    click(cx, "library-option-Original metadata");
+    click(cx, "solo_only");
+    click(cx, "best_photos");
+    click(cx, "library-save");
+    let saved = load_config_doc(&path).unwrap();
+    assert!(!saved.screening.uses_face_screening());
+    assert_eq!(saved.metadata.mode, MetadataMode::Original);
+    assert!(!saved.screening.solo_only);
+    assert!(saved.favorites.best_photos);
+    assert_eq!(saved.favorites.min_score, 88.0);
+    assert_eq!(saved.screening.face_confidence_threshold, 0.81);
+    // Existing face scores remain eligible under All photos + Weibo metadata.
+    click(cx, "metadata-mode");
+    click(cx, "library-option-Weibo metadata");
+    click(cx, "best_photos");
+    click(cx, "library-save");
+    let saved = load_config_doc(&path).unwrap();
+    assert_eq!(saved.metadata.mode, MetadataMode::Weibo);
+    assert!(!saved.favorites.best_photos);
+    assert!(!saved.screening.uses_face_screening());
+
+    // A local album may opt into favorites and inherit this exact global score,
+    // even with the global default off. Exercise the rendered input and the
+    // same AlbumOverrides merge that the engine actually uses.
+    edit_number(cx, "min_score", "7 2");
+    click(cx, "library-save");
+    let mut inherited = load_config_doc(&path).unwrap();
+    w2g_core::config_profiles::AlbumOverrides {
+        favorite_best_photos: Some(true),
+        ..Default::default()
+    }
+    .apply_to(&mut inherited.screening, &mut inherited.favorites);
+    assert!(inherited.favorites.best_photos);
+    assert_eq!(inherited.favorites.min_score, 72.0);
+
+    // Category labels do not change the stored route or draft identity.
+    for query in [
+        "Same UID distance",
+        "Khoảng cách khi cùng UID",
+        "khoang cach khi cung uid",
+    ] {
+        pane.update_in(cx, |pane, window, cx| {
+            pane.settings
+                .update(cx, |s, cx| s.set_query(query, window, cx))
+        });
+        draw(cx);
+        assert_eq!(
+            pane.read_with(cx, |p, _| p.visible_page.get()),
+            Some(Section::Library(ConfigGroup::Duplicates))
+        );
+        assert!(cx.debug_bounds("same_uid_threshold").is_some());
+    }
+    // Kit filters by literal text. Its scoped Save row must follow the same
+    // bilingual result, including the actual category prefix and punctuation.
+    for (query, group) in [
+        ("Photo rules · Defaults", ConfigGroup::Photos),
+        ("Quy tắc ảnh · Mặc định", ConfigGroup::Photos),
+        ("quy tac anh · mac dinh", ConfigGroup::Photos),
+        ("System · Performance", ConfigGroup::Performance),
+        ("Hệ thống · Hiệu năng", ConfigGroup::Performance),
+    ] {
+        pane.update_in(cx, |pane, window, cx| {
+            pane.settings
+                .update(cx, |s, cx| s.set_query(query, window, cx))
+        });
+        draw(cx);
+        assert_eq!(
+            pane.read_with(cx, |p, _| p.visible_page.get()),
+            Some(Section::Library(group)),
+            "{query}"
+        );
+        assert!(cx.debug_bounds("library-save").is_some(), "{query}");
+    }
 }
