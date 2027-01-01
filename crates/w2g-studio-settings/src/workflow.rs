@@ -20,7 +20,7 @@ use w2g_studio_core::locale::{message, tr};
 #[derive(Clone, Copy)]
 enum Status {
     Unloaded,
-    Loading,
+    Loading { reload: bool },
     Unavailable(WorkflowError),
     Editing,
     Importing,
@@ -57,6 +57,8 @@ pub(super) struct Draft {
     saved: Option<String>,
     pub(super) dirty: bool,
     status: Status,
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    read_gate: Option<async_channel::Sender<()>>,
 }
 
 impl Draft {
@@ -77,6 +79,8 @@ impl Draft {
             saved: None,
             dirty: false,
             status: Status::Unloaded,
+            #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+            read_gate: None,
         }
     }
 
@@ -100,27 +104,52 @@ impl Draft {
     fn editable(&self) -> bool {
         !matches!(
             self.status,
-            Status::Unloaded | Status::Loading | Status::Unavailable(_) | Status::Importing
+            Status::Unloaded | Status::Loading { .. } | Status::Unavailable(_) | Status::Importing
         )
     }
 }
 
 impl SettingsPane {
+    /// Receive a signal after the next disk read, then drop the receiver to release its result.
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    pub fn hold_next_workflow_read_for_test(&mut self) -> async_channel::Receiver<()> {
+        let (signal, held) = async_channel::bounded(1);
+        self.workflow.read_gate = Some(signal);
+        held
+    }
+
     pub(super) fn load_workflow(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.runtime.is_demo()
             || self.saving_settings == Some(Section::Assistant)
-            || matches!(self.workflow.status, Status::Loading | Status::Importing)
+            || matches!(self.workflow.status, Status::Importing)
         {
             return;
         }
-        self.workflow.status = Status::Loading;
+        if let Status::Loading { reload } = &mut self.workflow.status {
+            // Re-entry can race a completed disk read whose result is still queued.
+            *reload = true;
+            return;
+        }
+        self.workflow.status = Status::Loading { reload: false };
         let path = self.runtime.workflow_path();
         let task = cx.background_spawn(async move { workflow::load(&path) });
+        #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+        let gate = self.workflow.read_gate.take();
         cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
+            #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+            if let Some(gate) = gate {
+                let _ = gate.try_send(());
+                gate.closed().await;
+            }
             let _ = view.update_in(cx, |pane, window, cx| {
                 let draft = &mut pane.workflow;
-                if !matches!(draft.status, Status::Loading) {
+                let Status::Loading { reload } = draft.status else {
+                    return;
+                };
+                if reload {
+                    draft.status = Status::Unloaded;
+                    pane.load_workflow(window, cx);
                     return;
                 }
                 match result {
@@ -299,7 +328,9 @@ impl SettingsPane {
         let inert = modal_open(window, cx);
         let status = match draft.status {
             _ if self.saving_settings == Some(Section::Assistant) => tr("Saving…").to_owned(),
-            Status::Unloaded | Status::Loading | Status::Importing => tr("Loading…").to_owned(),
+            Status::Unloaded | Status::Loading { .. } | Status::Importing => {
+                tr("Loading…").to_owned()
+            }
             Status::Unavailable(err) | Status::Failed(err) => error_message(err),
             Status::Saved => tr("Changes saved").to_owned(),
             Status::Editing if draft.dirty => {

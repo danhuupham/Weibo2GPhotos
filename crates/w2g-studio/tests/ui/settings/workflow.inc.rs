@@ -128,6 +128,39 @@ fn workflow_reloads_on_settings_return_but_preserves_a_dirty_draft(cx: &mut Test
 }
 
 #[gpui::test]
+fn workflow_reentry_during_a_read_never_publishes_the_old_note(cx: &mut TestAppContext) {
+    let (studio, cx, home) = compact_settings(cx, Language::En).unwrap();
+    let pane = studio
+        .read_with(cx, |root, _| root.settings.clone())
+        .unwrap();
+    let saved = home.path().join("personal-workflow.md");
+    std::fs::write(&saved, "Old snapshot").unwrap();
+    let first = pane.update(cx, |pane, _| pane.hold_next_workflow_read_for_test());
+    select_page(cx, Section::Assistant);
+    first.try_recv().expect("first read captured the old note");
+
+    let next = pane.update(cx, |pane, _| pane.hold_next_workflow_read_for_test());
+    for revision in ["Intermediate revision", "Latest revision"] {
+        cx.simulate_keystrokes("alt-1");
+        redraw(cx);
+        assert!(cx.debug_bounds("workflow-editor").is_none());
+        std::fs::write(&saved, revision).unwrap();
+        cx.simulate_keystrokes("6");
+        redraw(cx);
+        assert!(cx.debug_bounds("workflow-editor").is_some());
+        assert!(next.is_empty(), "reads must not overlap");
+    }
+    drop(first);
+    let loading = tree(cx).unwrap();
+    assert!(loading.contains("Loading…") && !loading.contains("Old snapshot"));
+    next.try_recv().expect("re-entry requested a fresh read");
+    drop(next);
+    let settled = tree(cx).unwrap();
+    assert!(settled.contains("Latest revision") && !settled.contains("Old snapshot"));
+    assert!(!studio.read_with(cx, |root, app| root.has_unsaved_form(app)));
+}
+
+#[gpui::test]
 fn workflow_discloses_sharing_and_explains_recovery_in_vietnamese(cx: &mut TestAppContext) {
     let (_studio, cx, home) = compact_settings(cx, Language::Vi).unwrap();
     let saved = home.path().join("personal-workflow.md");
