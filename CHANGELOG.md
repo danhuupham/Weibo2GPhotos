@@ -6,19 +6,6 @@ copying the full commit log.
 
 ## [Unreleased]
 
-### Changed
-
-- The four arrow keys move focus between nearby photos on the continuous
-  **Photos** wall. Press Enter to open the focused photo.
-- Long photos open at full viewer width and scroll independently of the details.
-
-### Fixed
-
-- Tall images fill taller gallery tiles without side bars. Photo Loupe accepts
-  still previews up to 8 MiB and labels fallback thumbnails.
-  **Technical details** now scrolls into view without clipping fields above
-  the copy buttons.
-
 ## [0.6.0]
 
 ### Changed
@@ -28,11 +15,21 @@ copying the full commit log.
   `personal-workflow.md` text if present, leaving the original file and any
   existing `AGENTS.md` untouched. No library data is removed. Open a trusted
   local agent in that folder.
+- The four arrow keys move focus between nearby photos on the continuous
+  **Photos** wall. Press Enter to open the focused photo.
+- Long photos open at full viewer width and scroll independently of the details.
 
 ### Removed
 
 - The app's MCP server and AI Assistant Settings page. The installed CLI,
   public operational skills and private instructions remain available.
+
+### Fixed
+
+- Tall images fill taller gallery tiles without side bars. Photo Loupe accepts
+  still previews up to 8 MiB and labels fallback thumbnails.
+  **Technical details** now scrolls into view without clipping fields above
+  the copy buttons.
 
 ## [0.5.0]
 
