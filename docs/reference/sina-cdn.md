@@ -36,30 +36,37 @@ https://wx1.sinaimg.cn/<size>/<pid><ext>
 | Prefix | Shape | Use |
 | :--- | :--- | :--- |
 | `thumb300` | 300 × 300 square | **Albums** cover tiles |
-| `orj360` | Up to 360 px wide; tall images may be cropped | First choice for the **Photos** gallery, never a full-frame Loupe preview |
-| `mw690` | Proportional | Fallback for the gallery and **Photo Loupe** |
-| `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`), CLI photo preview and first choice for **Photo Loupe** |
+| `orj360` | Up to 360 px wide; tall photos may be cropped | Last resort for the **Photos** gallery only |
+| `mw690` | Proportional, up to 690 px wide | **Photos** gallery and final fallback for **Photo Loupe** |
+| `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`), CLI photo preview, first choice for long **Photo Loupe** previews and fallback for others |
+| `mw2000` | Proportional, up to 2000 px wide | **Photo Loupe** for other photos, including those with unknown dimensions |
 | `large` | Untouched original | Download, fallback screening (`large_url`), `pic_ids` expansion fallback and explicitly opened GIF animation |
 
-**Observed `orj360` crop.** In a sample of ten tall JPEGs, three whose
-proportional heights at 360 px wide were below 1200 px kept their aspect
-ratios within one pixel. All seven taller examples returned 360 × 1200.
-In three comparisons with proportional previews, the retained content matched
-the **top** of the photo, not its center or bottom. This is an observation,
-not a CDN guarantee for all images or formats. The [Photos gallery](../design/studio-photo-wall.md)
-allows tiles as tall as 360:1200. The Loupe needs a separate proportional
-rendition to show the rest of the photo.
+**Gallery and Loupe.** The [Photos gallery](../design/studio-photo-wall.md)
+crops oriented `mw690` images locally from the top at a minimum 3:10 aspect
+ratio, not a fixed pixel size. A Lanczos3 downscale targets the column width
+in device pixels, allowing room for fullscreen. The Loupe never applies the
+gallery crop. It requests `mw1024` when the stored height exceeds twice the
+width, otherwise `mw2000`. Selection and prefetch use the same rule.
 
 **Download limits.** Gallery thumbnails, CLI photo previews and speculative
 Loupe requests allow 2 MiB per response. An explicitly opened Loupe still
 allows 8 MiB. An oversized prefetch waits for selection rather than caching a
-lower-resolution substitute. A missing, oversized or undecodable selected
-preview can fall back to `mw690`; access denials and throttling do not trigger
-size changes. GIF animation has separate limits and is requested only for the
-opened photo with motion enabled.
+lower-resolution substitute. For missing, oversized or undecodable selected
+previews, the Loupe tries `mw2000` → `mw1024` → `mw690`, starting at `mw1024`
+for long photos. The gallery can fall back from `mw690` to `orj360`. A valid
+response ends the chain. Access denials, throttling, connection errors and
+service failures never trigger a different size. GIF animation has separate
+limits and is requested only for the opened photo with motion enabled.
 
-Older short JPEG identifiers may have used extensionless Sina URLs. If every
-shard for the first canonical Studio rendition reports HTTP 404 or 410, a
+**Old JPEGs.** Some older libraries stored the literal width suffix `&690`
+as part of a short Sina photo ID. For that exact ID format, the Photos gallery
+and Loupe use one extensionless `https://ss12.sinaimg.cn/mw690/<id>&690`
+request (2 MiB limit). They keep the stored PID for selection and lookup;
+no database rewrite or general relaxation of path validation is needed.
+
+For short JPEG IDs without a suffix, if every shard for the first canonical
+Studio rendition reports HTTP 404 or 410, a
 recognized old identifier gets one proportional `ss1.sinaimg.cn/bmiddle/<pid>&690`
 preview attempt. No legacy attempt is made after a failed connection, denied
 access, throttling or a service failure. This legacy request keeps the 2 MiB
@@ -97,6 +104,6 @@ center-crops, and resizes any decoded image to a square JPEG.
 
 | Setting | Value | Defined in | What it sets |
 | :--- | :--- | :--- | :--- |
-| `ThumbSize::dir` | `small` → `thumb300`, `grid` → `orj360`, `medium` → `mw690`, `preview` → `mw1024` | [`sina_cdn.rs`](../../crates/w2g-core/src/net/sina_cdn.rs) | Studio thumbnail resolver in [`thumbnails.rs`](../../crates/w2g-studio-core/src/thumbnails.rs) and [`dashboard_cache.rs`](../../crates/w2g-desktop/src/dashboard_cache.rs). |
+| `ThumbSize::dir` | `small` → `thumb300`, `grid` → `orj360`, `medium` → `mw690`, `preview` → `mw1024`, `loupe` → `mw2000` | [`sina_cdn.rs`](../../crates/w2g-core/src/net/sina_cdn.rs) | Studio thumbnail resolver in [`thumbnails.rs`](../../crates/w2g-studio-core/src/thumbnails.rs) and [`dashboard_cache.rs`](../../crates/w2g-desktop/src/dashboard_cache.rs). |
 | `preview_url` | `mw1024` | [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs) | In-memory preview URL on `Candidate` ([`models.rs`](../../crates/w2g-sync/src/models.rs)). |
 | `large_url` | `large` | [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs) | Downloaded original URL on `Candidate` ([`models.rs`](../../crates/w2g-sync/src/models.rs)), with `pic_ids` fallback in [`parser.rs`](../../crates/w2g-weibo/src/parser.rs). |
