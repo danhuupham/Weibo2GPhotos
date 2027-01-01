@@ -116,6 +116,16 @@ fn safety_settings_reject_typos_and_non_booleans() {
 }
 
 #[test]
+fn packaged_studio_config_is_valid_and_disables_automatic_actions() {
+    let raw = include_str!("../../../../.github/scripts/packaged-studio-config.toml");
+    let doc =
+        parse_config_doc_str(raw).expect("packaged Studio smoke must use the production schema");
+    assert!(!doc.desktop.auto_sync_enabled);
+    assert!(!doc.desktop.auto_trash_enabled);
+    assert!(!doc.desktop.live_watch_enabled);
+}
+
+#[test]
 fn test_shipped_config_toml_loading() {
     let repo_root = std::env::current_dir().unwrap().join("../..");
     let example_path = repo_root.join("config.example.toml");

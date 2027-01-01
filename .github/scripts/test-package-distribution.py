@@ -11,7 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 spec = importlib.util.spec_from_file_location("distribution", Path(__file__).with_name("package-distribution.py"))
@@ -20,6 +20,9 @@ spec.loader.exec_module(dist)
 win_spec = importlib.util.spec_from_file_location("windows_distribution", Path(__file__).with_name("check-windows-distribution.py"))
 win = importlib.util.module_from_spec(win_spec)
 win_spec.loader.exec_module(win)
+packaged_spec = importlib.util.spec_from_file_location("packaged_studio", Path(__file__).with_name("smoke-packaged-windows-studio.py"))
+packaged = importlib.util.module_from_spec(packaged_spec)
+packaged_spec.loader.exec_module(packaged)
 SHA = "8e" * 20
 PIN = "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1"
 
@@ -75,6 +78,42 @@ class Packages(unittest.TestCase):
                 self.assertTrue(any(p.endswith("OFL.txt") for p in members))
                 self.assertTrue(members.isdisjoint({"config.toml", "state.sqlite3", "weibo2gphotos.pdb"}))
                 self.assertEqual(archive.read(root + "/BUILD-INFO.txt").decode(), f"version=1.2.10\ncommit={SHA}\npackage={root}\n")
+
+    def test_modern_release_smokes_the_extracted_finalized_bytes_before_checksum(self):
+        seen = []
+
+        def native_check(argv, **_opts):
+            script = Path(argv[3]).name
+            binary = Path(argv[4])
+            if script == "smoke-packaged-windows-studio.py":
+                self.assertEqual(binary.name, "weibo2gphotos.exe")
+                self.assertEqual(binary.read_bytes(), b"fixture-finalized")
+                self.assertEqual(binary.parent.parent.name, "smoke")
+                self.assertEqual(binary.parent.name, dist.PACKAGES["windows"])
+                self.assertEqual(argv[5:], [SHA, "1.2.10"])
+                self.assertFalse((self.temp / "out" / (dist.PACKAGES["windows"] + ".zip.sha256")).exists())
+            seen.append(script)
+
+        with (patch.object(dist, "smoke", return_value=False),
+              patch.object(dist.subprocess, "run", side_effect=native_check)):
+            self.make("windows", verify=True)
+            self.assertEqual(seen, ["check-windows-distribution.py", "smoke-packaged-windows-studio.py"])
+            seen.clear()
+            self.make("windows", verify=False)
+            self.assertEqual(seen, [])
+            self.make("windows-legacy", verify=True)
+            self.assertEqual(seen, ["check-windows-distribution.py"])
+
+    def test_failed_packaged_gui_smoke_cannot_publish_checksum(self):
+        def fail_gui(argv, **_opts):
+            if Path(argv[3]).name == "smoke-packaged-windows-studio.py":
+                raise subprocess.CalledProcessError(1, argv)
+
+        with (patch.object(dist, "smoke", return_value=False),
+              patch.object(dist.subprocess, "run", side_effect=fail_gui),
+              self.assertRaises(subprocess.CalledProcessError)):
+            self.make("windows", verify=True)
+        self.assertFalse((self.temp / "out" / (dist.PACKAGES["windows"] + ".zip.sha256")).exists())
 
     def test_linux_variants_support_files_and_executable_mode_only_on_binary(self):
         for kind in ("linux-studio", "linux-cli"):
@@ -314,6 +353,197 @@ class WindowsImports(unittest.TestCase):
             win.verify_directml_imports(system, legacy=True)
         with self.assertRaisesRegex(RuntimeError, "kernel32"):
             win.verify_directml_imports("unrecognized output", legacy=False)
+
+
+class PackagedStudio(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        package = self.root / packaged.PACKAGE
+        package.mkdir()
+        self.binary = package / "weibo2gphotos.exe"
+        self.binary.write_bytes(b"fixture-finalized")
+        self.marker = package / "BUILD-INFO.txt"
+        self.marker.write_text(f"version=1.2.10\ncommit={SHA}\npackage={packaged.PACKAGE}\n", encoding="utf-8")
+
+    @staticmethod
+    def empty_auth():
+        def service(status):
+            return {"source": "unset", "keyring_configured": False, "status": status}
+        return {"ok": True, "writable": True, "weibo": service("visitor"), "google_photos": service("missing")}
+
+    @staticmethod
+    def state(home):
+        return {"desktop_app": {"db_exists": True, "config_error": None, "album_count": 1,
+                                "active_job": None, "maintenance_job": None, "last_outcome": None,
+                                "db_path": str(home / "state.sqlite3"), "config_path": str(home / "config.toml"),
+                                "schedule": {"auto_sync_enabled": False, "auto_trash_enabled": False,
+                                             "live_watch_enabled": False, "run_at_login": False},
+                                "live_watch": {"enabled": False}}}
+
+    def test_refuses_local_fork_and_pr_before_launch(self):
+        env = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Windows",
+               "GITHUB_REPOSITORY": "danhuupham/Weibo2GPhotos", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_EVENT_NAME": "push"}
+        self.assertTrue(packaged.hosted_snapshot("win32", env))
+        self.assertTrue(packaged.hosted_snapshot("win32", dict(env, GITHUB_REF="refs/tags/v1.2.10")))
+        self.assertTrue(packaged.hosted_snapshot("win32", dict(env, GITHUB_EVENT_NAME="workflow_dispatch")))
+        for wrong in ({"RUNNER_ENVIRONMENT": "self-hosted"}, {"GITHUB_REPOSITORY": "fork/Weibo2GPhotos"},
+                      {"GITHUB_REF": "refs/pull/1/merge"}, {"GITHUB_EVENT_NAME": "pull_request"},
+                      {"GITHUB_REF": "refs/tags/latest"}, {"GITHUB_ACTIONS": "false"}):
+            self.assertFalse(packaged.hosted_snapshot("win32", dict(env, **wrong)))
+        self.assertFalse(packaged.hosted_snapshot("linux", env))
+        with patch.object(packaged, "hosted_snapshot", return_value=False), patch.object(packaged, "launch") as launch:
+            with self.assertRaisesRegex(RuntimeError, "refuses local execution"):
+                packaged.main([str(self.binary), SHA, "1.2.10"])
+            launch.assert_not_called()
+
+    def test_rejects_wrong_artifact_or_compatibility_siblings(self):
+        packaged.validate_package(self.binary, SHA, "1.2.10")
+        for commit, version in (("f" * 40, "1.2.10"), (SHA, "1.2.11"), (SHA, "../bad")):
+            with self.assertRaises(RuntimeError):
+                packaged.validate_package(self.binary, commit, version)
+        raw = self.root / "weibo2gphotos.exe"
+        raw.write_bytes(b"unfinalized")
+        with self.assertRaisesRegex(RuntimeError, "extracted modern release"):
+            packaged.validate_package(raw, SHA, "1.2.10")
+        sibling = self.binary.with_name("weibo2gphotos-studio.exe")
+        sibling.write_bytes(b"legacy")
+        with self.assertRaisesRegex(RuntimeError, "compatibility siblings"):
+            packaged.validate_package(self.binary, SHA, "1.2.10")
+
+    def test_closed_auth_and_authenticated_fixture_predicates(self):
+        packaged.empty_credentials(self.empty_auth())
+        for key, value in (("source", "keyring"), ("status", "read_error"), ("keyring_configured", True)):
+            auth = self.empty_auth()
+            auth["weibo"][key] = value
+            with self.assertRaisesRegex(RuntimeError, "Credential Manager"):
+                packaged.empty_credentials(auth)
+        self.assertFalse(packaged.ready_state({"desktop_app": None}, self.root))
+        self.assertTrue(packaged.ready_state(self.state(self.root), self.root))
+        for key, value in (("album_count", 2), ("album_count", True), ("db_exists", False),
+                           ("active_jobs", [{"job": "sync"}]), ("last_outcome", {}), ("config_error", "error"),
+                           ("db_path", str(self.root.parent / "not-fixture.sqlite3"))):
+            state = self.state(self.root)
+            state["desktop_app"][key] = value
+            with self.assertRaises(RuntimeError):
+                packaged.ready_state(state, self.root)
+        state = self.state(self.root)
+        state["desktop_app"]["schedule"]["live_watch_enabled"] = True
+        with self.assertRaisesRegex(RuntimeError, "automatic actions"):
+            packaged.ready_state(state, self.root)
+
+    def test_native_readiness_only_probes_visible_owned_responsive_window(self):
+        api = Mock()
+        api.IsWindowVisible.return_value = True
+        api.IsIconic.return_value = False
+
+        def box(_hwnd, rect):
+            self.assertIsInstance(rect._obj, packaged.native.w.RECT)
+            rect._obj.right, rect._obj.bottom = 960, 560
+            return True
+
+        api.GetClientRect.side_effect = box
+        api.SendMessageTimeoutW.return_value = 1
+        with patch.object(packaged.native, "owned_window", return_value=None):
+            self.assertIsNone(packaged.responsive_window(api, Mock(), 44))
+            api.SendMessageTimeoutW.assert_not_called()
+        with patch.object(packaged.native, "owned_window", return_value=123):
+            api.IsWindowVisible.return_value = False
+            self.assertIsNone(packaged.responsive_window(api, Mock(), 44))
+            api.SendMessageTimeoutW.assert_not_called()
+            api.IsWindowVisible.return_value = True
+            api.SendMessageTimeoutW.return_value = 0
+            self.assertIsNone(packaged.responsive_window(api, Mock(), 44))
+            api.SendMessageTimeoutW.return_value = 1
+            self.assertEqual(packaged.responsive_window(api, Mock(), 44), 123)
+            self.assertEqual(api.SendMessageTimeoutW.call_args.args[:6], (123, 0, 0, 0, 3, 1000))
+        with patch.object(packaged.native, "owned_window", side_effect=[123, None]):
+            self.assertIsNone(packaged.responsive_window(api, Mock(), 44))
+
+    def test_launch_isolated_or_fails_closed_and_reaps_only_own_child(self):
+        for failure, expected in (
+            (None, None), ("credentials", "Credential Manager"), ("timeout", "never became ready"),
+            ("wrong_path", "points outside fixture"), ("quit", "authenticated Quit failed"),
+            ("database", "changed synthetic"), ("binary", "executable changed"),
+        ):
+            with self.subTest(failure=failure):
+                child = Mock(pid=77)
+                child.poll.return_value = None
+                calls = []
+
+                def cli(argv, **opts):
+                    home = opts["cwd"]
+                    self.assertEqual(Path(argv[0]).read_bytes(), self.binary.read_bytes())
+                    self.assertEqual(Path(argv[0]).parent.name, "program")
+                    self.assertEqual(argv[1:3], ["--home", str(home)])
+                    self.assertEqual(opts["env"]["W2G_HOME"], str(home))
+                    command = argv[3:]
+                    calls.append(command[:2])
+                    if command == ["auth", "status", "--json"]:
+                        payload = self.empty_auth()
+                        if failure == "credentials":
+                            payload["google_photos"]["source"] = "keyring"
+                    elif command[:2] == ["album", "set"]:
+                        self.assertEqual(command, ["album", "set", "--create-only", "--name",
+                                                   packaged.native.ALBUM, "--uids", "99000001", "--json"])
+                        self.assertEqual((home / "config.toml").read_bytes(),
+                                         Path(packaged.__file__).with_name("packaged-studio-config.toml").read_bytes())
+                        payload = {"ok": True}
+                    elif command == ["status", "--json"]:
+                        payload = self.state(home)
+                        if failure == "wrong_path":
+                            payload["desktop_app"]["db_path"] = str(self.root / "wrong.sqlite3")
+                    elif command == ["quit", "--json"]:
+                        (home / ".weibo2gphotos.app.lock").write_bytes(b"")
+                        payload = {"ok": failure != "quit", "exited": failure != "quit"}
+                    else:
+                        self.fail("unexpected CLI activity")
+                    return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload).encode())
+
+                def wait(**_opts):
+                    child.poll.return_value = 0
+                    if failure == "binary":
+                        Path(popen.call_args.args[0][0]).write_bytes(b"changed")
+                    return 0
+
+                child.wait.side_effect = wait
+                after = "changed" if failure == "database" else "fixture"
+                times = [0., 0., 46.] if failure == "timeout" else [0.] * 6
+                with (patch.object(packaged.native, "fixture_environment", return_value={"SystemRoot": "C:/Windows"}),
+                      patch.object(packaged.desktop, "native_api"), patch.object(packaged.desktop, "active_session"),
+                      patch.object(packaged.native, "native_api", return_value=(Mock(), Mock())),
+                      patch.object(packaged.native, "snapshot", side_effect=["fixture", after]),
+                      patch.object(packaged, "responsive_window", return_value=None if failure == "timeout" else 123),
+                      patch.object(packaged.time, "monotonic", side_effect=times),
+                      patch.object(packaged.time, "sleep"),
+                      patch.object(packaged.subprocess, "CREATE_NO_WINDOW", 0, create=True),
+                      patch.object(packaged.subprocess, "run", side_effect=cli),
+                      patch.object(packaged.subprocess, "Popen", return_value=child) as popen):
+                    if expected is None:
+                        packaged.launch(self.binary, SHA, "1.2.10")
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, expected):
+                            packaged.launch(self.binary, SHA, "1.2.10")
+                    if failure == "credentials":
+                        popen.assert_not_called()
+                        self.assertEqual(calls, [["auth", "status"]])
+                        child.wait.assert_not_called()
+                        child.kill.assert_not_called()
+                    else:
+                        self.assertEqual(popen.call_args.args[0][-2:], ["app", "--gui-host"])
+                        self.assertEqual(popen.call_count, 1)
+                        if failure in ("timeout", "wrong_path", "quit"):
+                            child.kill.assert_called_once_with()
+                            child.wait.assert_called_once_with(timeout=10)
+                        else:
+                            self.assertEqual(calls[:4], [["auth", "status"], ["album", "set"],
+                                                        ["status", "--json"], ["quit", "--json"]])
+                            child.wait.assert_called_once_with(timeout=15)
+                            child.kill.assert_not_called()
+                    self.assertEqual(self.binary.read_bytes(), b"fixture-finalized")
+
 
 
 if __name__ == "__main__":
