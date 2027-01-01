@@ -230,6 +230,11 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
     let mut app = fixture();
     app.schedule.auto_sync_times = vec!["09:15".into(), "20:45".into()];
     app.schedule.auto_sync_interval_hours = 6;
+    app.schedule.upcoming_sync_at = vec![
+        "2027-01-01 09:15".into(),
+        "2027-01-01 15:15".into(),
+        "2027-01-01 20:45".into(),
+    ];
     pane.update_in(cx, |pane, window, cx| {
         pane.bind_schedule_for_test(&app.schedule, window, cx);
         pane.app = Some(app);
@@ -241,6 +246,8 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
         .update(|window, _| window.debug_a11y_tree_json())
         .unwrap();
     assert!(rendered.contains("Existing schedule"));
+    assert!(rendered.contains("Saved upcoming runs"));
+    assert!(rendered.contains("2027-01-01 20:45"));
     assert!(!pane.read_with(cx, |pane, _| pane.schedule_dirty));
     let click = |cx: &mut VisualTestContext, id: &str| {
         redraw(cx);
@@ -284,7 +291,7 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
     pane.update_in(cx, |pane, window, cx| {
         pane.start_picker_for_test(false).update(cx, |picker, cx| {
             picker.set_date_time(
-                gpui_component::time::date_picker::DateTime::Single(None),
+                gpui_component::date_picker::DateTime::Single(None),
                 window,
                 cx,
             );

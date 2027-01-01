@@ -9,8 +9,8 @@ use gpui_component::input::NumberInput;
 use gpui_component::scroll::{ScrollableElement as _, ScrollableMask};
 use gpui_component::select::Select;
 use gpui_component::switch::Switch;
-use gpui_component::time::{date_picker::DatePicker, time_field::TimeField};
 use gpui_component::{ActiveTheme, Disableable, h_flex, v_flex};
+use gpui_component::{date_picker::DatePicker, time_field::TimeField};
 use w2g_core::config_profiles::{
     MAX_INTERVAL_HOURS, MAX_WATCH_INTERVAL_MINUTES, MIN_WATCH_INTERVAL_MINUTES,
 };
@@ -502,14 +502,16 @@ impl SettingsPane {
         if legacy {
             clocks = clocks
                 .child(note(
-                    tr("Existing schedule: choose a new mode to change its timing."),
+                    gpui::text!(tr(
+                        "Existing schedule: choose a new mode to change its timing."
+                    )),
                     cx,
                 ))
                 .child(note(
-                    message(
+                    gpui::text!(message(
                         "Daily times: {} · Interval: {} h (from app start)",
                         &[&raw_times, &hours],
-                    ),
+                    )),
                     cx,
                 ));
         } else if anchored {
@@ -569,87 +571,90 @@ impl SettingsPane {
                         .child(start),
                 )
                 .child(note(
-                    tr("Repeats from the saved start time, even after an app restart."),
+                    gpui::text!(tr(
+                        "Repeats from the saved start time, even after an app restart."
+                    )),
                     cx,
                 ));
         } else {
-            clocks =
-                clocks
-                    .child(note(tr("Daily times (local clock)"), cx))
-                    .child(
-                        h_flex().gap_2().flex_wrap().children(
-                            raw_times
-                                .split(',')
-                                .map(str::trim)
-                                .filter(|slot| !slot.is_empty())
-                                .map(|slot| {
-                                    let slot = slot.to_owned();
-                                    let remove = slot.clone();
-                                    h_flex().gap_1().items_center().child(slot.clone()).child(
-                                        button(
-                                            gpui::SharedString::from(format!("{id}-remove-{slot}")),
-                                            tr("Remove"),
-                                            editable,
-                                            cx.listener(move |pane, _, window, cx| {
-                                                pane.change_daily_slot(
-                                                    index,
-                                                    times,
-                                                    Some(&remove),
-                                                    window,
-                                                    cx,
-                                                )
-                                            }),
-                                        ),
+            clocks = clocks
+                .child(note(gpui::text!(tr("Daily times (local clock)")), cx))
+                .child(
+                    h_flex().gap_2().flex_wrap().children(
+                        raw_times
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|slot| !slot.is_empty())
+                            .map(|slot| {
+                                let slot = slot.to_owned();
+                                let remove = slot.clone();
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(gpui::text!(slot.clone()))
+                                    .child(button(
+                                        gpui::SharedString::from(format!("{id}-remove-{slot}")),
+                                        tr("Remove"),
+                                        editable,
+                                        cx.listener(move |pane, _, window, cx| {
+                                            pane.change_daily_slot(
+                                                index,
+                                                times,
+                                                Some(&remove),
+                                                window,
+                                                cx,
+                                            )
+                                        }),
+                                    ))
+                            }),
+                    ),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .debug_selector(move || format!("timer-{}", times as usize))
+                                .child(if inert {
+                                    note(
+                                        self.slot_picker[index]
+                                            .read(cx)
+                                            .time()
+                                            .strftime("%H:%M")
+                                            .to_string(),
+                                        cx,
                                     )
-                                }),
-                        ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .debug_selector(move || format!("timer-{}", times as usize))
-                                    .child(if inert {
-                                        note(
-                                            self.slot_picker[index]
-                                                .read(cx)
-                                                .time()
-                                                .strftime("%H:%M")
-                                                .to_string(),
-                                            cx,
-                                        )
+                                    .into_any_element()
+                                } else {
+                                    TimeField::new(&self.slot_picker[index])
+                                        .disabled(!editable)
                                         .into_any_element()
-                                    } else {
-                                        TimeField::new(&self.slot_picker[index])
-                                            .disabled(!editable)
-                                            .into_any_element()
-                                    }),
+                                }),
+                        )
+                        .child(
+                            button(
+                                gpui::SharedString::from(format!("{id}-add-time")),
+                                tr("Add time"),
+                                editable,
+                                cx.listener(move |pane, _, window, cx| {
+                                    pane.change_daily_slot(index, times, None, window, cx)
+                                }),
                             )
-                            .child(
-                                button(
-                                    gpui::SharedString::from(format!("{id}-add-time")),
-                                    tr("Add time"),
-                                    editable,
-                                    cx.listener(move |pane, _, window, cx| {
-                                        pane.change_daily_slot(index, times, None, window, cx)
-                                    }),
-                                )
-                                .debug_selector(move || format!("{id}-add-time")),
-                            ),
-                    );
+                            .debug_selector(move || format!("{id}-add-time")),
+                        ),
+                );
         }
         let saved_preview = upcoming.filter(|slots| !slots.is_empty()).map(|slots| {
             note(
-                message(
+                gpui::text!(message(
                     "Saved upcoming runs: {}",
                     &[&slots
                         .iter()
                         .map(|s| s.replace('T', " "))
                         .collect::<Vec<_>>()
                         .join(" · ")],
-                ),
+                )),
                 cx,
             )
         });

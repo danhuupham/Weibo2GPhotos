@@ -12,11 +12,11 @@ use gpui::prelude::*;
 use gpui::{App, Context, Window};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::setting::SettingsState;
-use gpui_component::time::{
+use gpui_component::{
     date_picker::{DatePickerEvent, DatePickerState, DateTime as PickerDateTime},
     time_field::{TimeFieldState, TimePrecision},
 };
-use jiff::{Timestamp, civil::DateTime};
+use jiff::Timestamp;
 use std::rc::Rc;
 use std::sync::Arc;
 use w2g_core::datetime::{local_now, local_time_zone};
@@ -864,7 +864,7 @@ impl SettingsPane {
             return Ok(Some(original.clone()));
         }
         local_time_zone()
-            .to_ambiguous_zoned(local)
+            .to_ambiguous_zoned_datetime(local)
             .unambiguous()
             .map(|z| Some(z.timestamp().to_string()))
             .map_err(|_| {
@@ -916,7 +916,11 @@ impl SettingsPane {
                 // Skip gaps and folds rather than initializing an invalid draft.
                 let start = (1..=48)
                     .map(|hours| minute + jiff::SignedDuration::from_hours(hours))
-                    .find(|date_time| zone.to_ambiguous_zoned(*date_time).unambiguous().is_ok());
+                    .find(|date_time| {
+                        zone.to_ambiguous_zoned_datetime(*date_time)
+                            .unambiguous()
+                            .is_ok()
+                    });
                 self.start_picker[index].update(cx, |picker, cx| {
                     picker.set_date_time(PickerDateTime::Single(start), window, cx)
                 });
