@@ -1,21 +1,15 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_call:
-    inputs:
-      snapshot:
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  # A snapshot has its own acceptance evidence, independent of ordinary main CI.
-  group: fast-ci-${{ inputs.snapshot && github.run_id || github.event_name }}-${{ github.ref }}
+  # Supersede old PR revisions, but isolate each main, manual and release run.
+  group: fast-ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
