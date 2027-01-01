@@ -16,7 +16,6 @@ pub(crate) struct JspbWalkLabels {
     pub repeated_token_event: &'static str,
     pub walk_name: &'static str,
     pub keep_partial_on_stop: bool,
-    pub validate_envelope: bool,
 }
 
 /// Retry a Google Photos RPC under `policy`, preserving fatal auth failures and stop cancellation.
@@ -93,10 +92,9 @@ pub fn retry_mutation_rpc_finalizing<T>(
     )
 }
 
-// A malformed bin page cannot establish that a key was absent from the listing.
+// A malformed page cannot establish that a key was absent from the listing.
 // A missing or null item slot and a missing, null or empty terminal cursor
-// remain valid. Every actual item must have a usable key; checking raw rows
-// (not newly extracted keys) permits pages containing previously seen items.
+// remain valid. Validate the envelope before applying the caller's row policy.
 fn validate_jspb_envelope(payload: &Value, walk_name: &str) -> Result<(), RpcError> {
     let Some(slots) = payload.as_array() else {
         return Err(RpcError::WireDecode(format!(
@@ -109,17 +107,6 @@ fn validate_jspb_envelope(payload: &Value, walk_name: &str) -> Result<(), RpcErr
     {
         return Err(RpcError::WireDecode(format!(
             "{walk_name} page did not return a valid JSPB item list."
-        )));
-    }
-    if let Some(items) = slots.first().and_then(Value::as_array)
-        && items.iter().any(|item| {
-            item.get(DEDUP_KEY_FIELD)
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-        })
-    {
-        return Err(RpcError::WireDecode(format!(
-            "{walk_name} page contained an item without a usable deduplication key."
         )));
     }
     if slots
@@ -139,7 +126,7 @@ pub(crate) fn walk_jspb_dedup_keys(
     page_pause_sec: f64,
     stop_event: Option<&StopEvent>,
     mut fetch_page: impl FnMut(Option<&str>) -> Result<Value, RpcError>,
-    mut extract_keys: impl FnMut(&[Value], &mut HashSet<String>) -> Vec<String>,
+    mut include_item: impl FnMut(&Value) -> bool,
 ) -> Result<HashSet<String>, RpcError> {
     let mut found = HashSet::new();
     let mut token: Option<String> = None;
@@ -166,11 +153,33 @@ pub(crate) fn walk_jspb_dedup_keys(
             || fetch_page(token.as_deref()),
         )?;
         // Validate only after fetching, so a decode error never retries the RPC.
-        if labels.validate_envelope {
-            validate_jspb_envelope(&payload, labels.walk_name)?;
-        }
+        validate_jspb_envelope(&payload, labels.walk_name)?;
         let (items, next_token) = decode_jspb_items_and_token(&payload);
-        drop(extract_keys(&items, &mut found));
+        // Check raw included rows, not only newly extracted keys: an overlapping
+        // page may repeat a known key, and an explicitly unarchived row needs none.
+        let mut malformed = 0;
+        for item in &items {
+            if !include_item(item) {
+                continue;
+            }
+            if let Some(key) = item
+                .get(DEDUP_KEY_FIELD)
+                .and_then(Value::as_str)
+                .filter(|key| !key.is_empty() && key.trim() == *key)
+            {
+                // Keys are opaque identifiers. Never turn malformed padded
+                // text into a different, potentially actionable key.
+                found.insert(key.to_owned());
+            } else {
+                malformed += 1;
+            }
+        }
+        if malformed > 0 {
+            return Err(RpcError::WireDecode(format!(
+                "{} page contained {malformed} item(s) without a usable deduplication key.",
+                labels.walk_name
+            )));
+        }
         let Some(nt) = next_token else {
             return Ok(found);
         };

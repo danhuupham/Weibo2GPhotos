@@ -1,4 +1,5 @@
 use super::JobRunner;
+use super::maintenance_lane::log_name_for_job;
 use super::outcome::{DesktopJobError, JobCompletion, JobFailure};
 use super::slots::{
     ActiveJobState, JobSlotTarget, ReservedJobSlot, SpawnJobMeta, SpawnReservation,
@@ -13,7 +14,10 @@ use std::thread;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use w2g_core::datetime::{local_now, local_time_zone};
-use w2g_core::logging::{LogFieldValue, log_warn};
+use w2g_core::logging::{
+    LogFieldValue, LogLevel, log_info, log_record, log_warn, set_thread_log_job, with_log_context,
+    with_thread_log_job,
+};
 use w2g_core::shutdown::GracefulShutdown;
 use w2g_db::{NewJobRun, SyncDatabase};
 use w2g_platform::cpu::lower_current_thread_priority;
@@ -28,6 +32,7 @@ struct JobFinishGuard {
     job_id: u64,
     job_kind: JobKind,
     started_at: String,
+    started: Instant,
     lock: Option<ProcessLock>,
     result: Option<Result<JobCompletion, DesktopJobError>>,
 }
@@ -45,8 +50,11 @@ impl Drop for JobFinishGuard {
             };
             Err(DesktopJobError::Message(msg.to_owned()))
         });
-        self.runner
-            .finish_job_slot(self.job_id, self.job_kind, self.started_at.clone(), res);
+        let elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        with_log_context(&[("elapsed_ms", elapsed_ms.into())], || {
+            self.runner
+                .finish_job_slot(self.job_id, self.job_kind, self.started_at.clone(), res);
+        });
     }
 }
 
@@ -329,16 +337,36 @@ impl JobRunner {
             .name(thread_name.to_owned())
             .spawn(move || {
                 lower_current_thread_priority();
-                let mut finish_guard = JobFinishGuard {
-                    runner: Arc::clone(&runner),
-                    job_id,
-                    job_kind,
-                    started_at,
-                    lock,
-                    result: None,
-                };
-                runner.mark_worker_started(job_id);
-                finish_guard.result = Some(work(&runner));
+                // This dedicated thread dies with the job. Keep the maintenance
+                // label through JobFinishGuard, not just through the work closure.
+                if job_kind != JobKind::Sync {
+                    set_thread_log_job(Some(log_name_for_job(job_kind)));
+                }
+                with_log_context(
+                    &[
+                        ("job_id", job_id.into()),
+                        ("process_id", u64::from(std::process::id()).into()),
+                    ],
+                    || {
+                        let mut finish_guard = JobFinishGuard {
+                            runner: Arc::clone(&runner),
+                            job_id,
+                            job_kind,
+                            started_at,
+                            started: Instant::now(),
+                            lock,
+                            result: None,
+                        };
+                        log_info(
+                            "desktop.jobs",
+                            Some("job_started"),
+                            &[("kind", job_kind.as_str().into())],
+                            &format!("Started {}.", job_kind.display_label()),
+                        );
+                        runner.mark_worker_started(job_id);
+                        finish_guard.result = Some(work(&runner));
+                    },
+                );
             }) {
             Ok(handle) => handle,
             Err(source) => {
@@ -348,12 +376,7 @@ impl JobRunner {
                 };
                 let msg = spawn_err.to_string();
                 spawn_guard.finish();
-                self.finish_job_slot(
-                    job_id,
-                    job_kind,
-                    local_now().strftime("%Y-%m-%d %H:%M:%S").to_string(),
-                    Err(spawn_err),
-                );
+                self.finish_unstarted_job(job_id, job_kind, spawn_err);
                 return Err(BackendError::internal(msg));
             }
         };
@@ -365,6 +388,28 @@ impl JobRunner {
         }
         spawn_guard.finish();
         Ok(())
+    }
+
+    // Spawn failures terminate on the caller thread, not a worker. Give
+    // that terminal record its own job identity without a fake start or
+    // elapsed time, and never borrow another active sync's run label.
+    fn finish_unstarted_job(&self, id: u64, kind: JobKind, error: DesktopJobError) {
+        with_thread_log_job(log_name_for_job(kind), || {
+            with_log_context(
+                &[
+                    ("job_id", id.into()),
+                    ("process_id", u64::from(std::process::id()).into()),
+                ],
+                || {
+                    self.finish_job_slot(
+                        id,
+                        kind,
+                        local_now().strftime("%Y-%m-%d %H:%M:%S").to_string(),
+                        Err(error),
+                    )
+                },
+            );
+        });
     }
 
     pub(super) fn finish_job_slot(
@@ -414,8 +459,10 @@ impl JobRunner {
         if kind == JobKind::Sync || outcome.is_failure() {
             self.auth.invalidate();
         }
-        let history = {
+        let (history, sync_run_id, dry_run) = {
             let mut history = None;
+            let mut sync_run_id = None;
+            let mut dry_run = None;
             let mut state = w2g_core::lock_mutex(&self.state);
             if let Some(job) = state
                 .sync_job
@@ -424,6 +471,7 @@ impl JobRunner {
                 .find(|job| job.id == id)
             {
                 let phase = job.progress_snapshot(false).phase;
+                dry_run = Some(job.dry_run);
                 outcome.scope.clone_from(&job.scope);
                 // Scheduled cleanup shares a lane even when only Archive ran.
                 if kind == JobKind::SearchAndTrash && phase == JobPhase::ArchiveToTrash {
@@ -439,12 +487,8 @@ impl JobRunner {
                     })
                     .phase = Some(phase);
                 // A committed sync row already owns this result, including failures.
-                if job
-                    .activity
-                    .as_ref()
-                    .and_then(|a| a.snapshot().run_id)
-                    .is_none()
-                {
+                sync_run_id = job.activity.as_ref().and_then(|a| a.snapshot().run_id);
+                if sync_run_id.is_none() {
                     history = Some((job.dry_run, job.started_utc.clone()));
                 }
             }
@@ -453,11 +497,12 @@ impl JobRunner {
             }
             state.maint_jobs.retain(|_, j| j.id != id);
             state.last_outcome = Some(outcome.clone());
-            history
+            (history, sync_run_id, dry_run)
         };
-        if let Some((dry_run, started_utc)) = history {
-            self.persist_job_history(&outcome, dry_run, started_utc, finished);
-        }
+        let history_id = history.and_then(|(dry_run, started_utc)| {
+            self.persist_job_history(&outcome, dry_run, started_utc, finished)
+        });
+        log_job_finished(&outcome, sync_run_id, history_id, dry_run);
         (self.notify_ui)();
     }
 
@@ -468,21 +513,23 @@ impl JobRunner {
         dry_run: bool,
         started_utc: String,
         finished: Timestamp,
-    ) {
+    ) -> Option<i64> {
         if !self.db_path.is_file() {
-            return;
+            return None;
         }
         let details = outcome.details;
         let counts = details.map_or(JobOutcomeCounts::default(), |value| value.counts);
         let saturate = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
-        // Search reports are localized receipts even when only some work completed.
+        // Cleanup reports are localized receipts even when only some work completed.
         // Keep unclassified provider diagnostics behind History's explicit disclosure.
         let error = outcome.error.as_ref().filter(|error| {
-            !(outcome.kind == JobKind::SearchAndTrash
-                && outcome
-                    .local_summary
-                    .as_deref()
-                    .is_some_and(|text| text.english() == **error))
+            !(matches!(
+                outcome.kind,
+                JobKind::SearchAndTrash | JobKind::SearchAndArchive | JobKind::ArchiveToTrash
+            ) && outcome
+                .local_summary
+                .as_deref()
+                .is_some_and(|text| text.english() == **error))
         });
         let run = NewJobRun {
             kind: outcome.kind.as_str().to_owned(),
@@ -513,15 +560,17 @@ impl JobRunner {
             matched: counts.matched.map(saturate),
             remaining: counts.remaining.map(saturate),
         };
-        let result = SyncDatabase::open_existing(&self.db_path)
-            .and_then(|db| db.job_runs.insert(&run).map(|_| ()));
-        if let Err(err) = result {
-            log_warn(
-                "desktop.jobs",
-                Some("job_history_write_failed"),
-                &[("kind", LogFieldValue::from(run.kind.as_str()))],
-                &err.to_string(),
-            );
+        match SyncDatabase::open_existing(&self.db_path).and_then(|db| db.job_runs.insert(&run)) {
+            Ok(id) => Some(id),
+            Err(err) => {
+                log_warn(
+                    "desktop.jobs",
+                    Some("job_history_write_failed"),
+                    &[("kind", LogFieldValue::from(run.kind.as_str()))],
+                    &err.to_string(),
+                );
+                None
+            }
         }
     }
 
@@ -538,5 +587,353 @@ impl JobRunner {
         if let Some(sender) = w2g_core::lock_mutex(&self.failure_events).as_ref() {
             let _ = sender.send(JobFailure { id, kind, reason });
         }
+    }
+}
+
+// Do not duplicate arbitrary provider errors or localized receipt text in
+// the terminal event. The outcome, counts, phase and persisted IDs are enough
+// to correlate the detailed records with History.
+fn log_job_finished(
+    outcome: &LastJobOutcomeDto,
+    sync_run_id: Option<i64>,
+    history_id: Option<i64>,
+    dry_run: Option<bool>,
+) {
+    let mut fields = vec![
+        ("job_id", LogFieldValue::from(outcome.id)),
+        ("process_id", u64::from(std::process::id()).into()),
+        ("kind", outcome.kind.as_str().into()),
+        ("outcome", outcome.outcome_kind().as_str().into()),
+        ("ok", outcome.ok.into()),
+        ("interrupted", outcome.interrupted.into()),
+    ];
+    if let Some(id) = sync_run_id {
+        fields.push(("sync_run_id", id.into()));
+    }
+    if let Some(id) = history_id {
+        fields.push(("job_run_id", id.into()));
+    }
+    if let Some(dry_run) = dry_run {
+        fields.push(("dry_run", dry_run.into()));
+    }
+    if let Some(details) = outcome.details {
+        if let Some(phase) = details.phase {
+            fields.push(("phase", phase.as_str().into()));
+        }
+        for (key, value) in [
+            ("processed", details.counts.processed),
+            ("skipped", details.counts.skipped),
+            ("failed", details.counts.failed),
+            ("matched", details.counts.matched),
+            ("remaining", details.counts.remaining),
+        ] {
+            if let Some(value) = value {
+                fields.push((key, value.into()));
+            }
+        }
+    }
+    log_record(
+        if outcome.is_failure() {
+            LogLevel::Warning
+        } else {
+            LogLevel::Info
+        },
+        "desktop.jobs",
+        Some("job_finished"),
+        &fields,
+        &format!(
+            "Finished {}: {}.",
+            outcome.kind.display_label(),
+            outcome.outcome_kind().as_str()
+        ),
+        false,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::slots::MaintLane;
+    use super::super::tests::{make_test_runner, start_held_fixture};
+    use super::*;
+    use w2g_core::logging::{format_structured_line, parse_log_line};
+
+    #[test]
+    fn maintenance_worker_keeps_its_log_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = make_test_runner(dir.path());
+        let kind = JobKind::SearchAndTrash;
+        let slot = runner
+            .reserve_slot(
+                JobSlotTarget::Maint {
+                    lane: MaintLane::SearchDryRun,
+                    kind,
+                },
+                true,
+            )
+            .unwrap();
+        let job_id = slot.id.to_string();
+        let (send, receive) = std::sync::mpsc::channel();
+        let release =
+            start_held_fixture(&runner, slot, kind, JobPhase::SearchAndTrash, move || {
+                send.send(format_structured_line(
+                    "2027-01-01 22:00:00",
+                    LogLevel::Info,
+                    "fixture",
+                    Some("source_result"),
+                    &[],
+                    "Finished a source",
+                    false,
+                ))
+                .unwrap();
+                Ok("Synthetic result".to_owned().into())
+            });
+        release.send(()).unwrap();
+        let line = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        runner.drain_worker_blocking();
+        let parsed = parse_log_line(&line);
+        assert_eq!(parsed.field("job"), Some("search-and-trash"));
+        assert_eq!(parsed.field("job_id"), Some(job_id.as_str()));
+        assert_eq!(
+            parsed.field("process_id"),
+            Some(std::process::id().to_string().as_str())
+        );
+        assert_eq!(parsed.field("event"), Some("source_result"));
+        assert_eq!(parsed.message, "Finished a source");
+    }
+
+    #[test]
+    fn sync_and_history_log_receipts_link() {
+        use w2g_core::logging::{
+            LoggerInitOptions, read_parsed_log_entries, set_log_run_id, setup_logging,
+            shutdown_logging,
+        };
+        use w2g_sync::progress::counters::{BatchProgress, RunActivity};
+
+        // The log sink and sync run ID are intentionally process-global.
+        // Run this one test in an isolated test process rather than changing
+        // them while the rest of the desktop suite is running.
+        const MARKER: &str = "W2G_TEST_ISOLATED_LOG_RECEIPTS";
+        if std::env::var_os(MARKER).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "jobs::workers::tests::sync_and_history_log_receipts_link",
+                    "--nocapture",
+                ])
+                .env(MARKER, "1")
+                .env("W2G_LOG_LEVEL", "INFO")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("logs");
+        let path = setup_logging(&LoggerInitOptions {
+            log_dir: Some(&log_dir),
+            job: Some("desktop"),
+            enable_stderr: false,
+            singleton_threads: None,
+        })
+        .unwrap();
+        let runner = make_test_runner(dir.path());
+        let db = SyncDatabase::open(&runner.db_path).unwrap();
+        let activity = RunActivity::new();
+        let slot = runner
+            .reserve_slot(
+                JobSlotTarget::Sync {
+                    batch_progress: BatchProgress::new(),
+                    activity: activity.clone(),
+                },
+                false,
+            )
+            .unwrap();
+        let sync_job_id = slot.id.to_string();
+        let run_id = db.runs.start_sync_run(Some("fixture")).unwrap();
+        let release = start_held_fixture(
+            &runner,
+            slot,
+            JobKind::Sync,
+            JobPhase::Uploading,
+            move || {
+                // Model the real sync entry point: the audit row is created
+                // before its global run context is installed.
+                activity.set_run_id(Some(run_id));
+                set_log_run_id(Some(run_id));
+                log_info("fixture", Some("sync_work"), &[], "Synthetic sync work");
+                thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            log_info(
+                                "fixture",
+                                Some("sync_child_work"),
+                                &[],
+                                "Synthetic upload worker",
+                            );
+                        })
+                        .join()
+                        .unwrap();
+                });
+                set_log_run_id(None);
+                Ok("Synthetic sync result".to_owned().into())
+            },
+        );
+        release.send(()).unwrap();
+        runner.drain_worker_blocking();
+        // An audited sync must not receive a second maintenance History row.
+        assert!(db.job_runs.recent(10).unwrap().is_empty());
+
+        let kind = JobKind::CheckDb;
+        let slot = runner
+            .reserve_slot(
+                JobSlotTarget::Maint {
+                    lane: MaintLane::CheckDb,
+                    kind,
+                },
+                false,
+            )
+            .unwrap();
+        let maint_job_id = slot.id.to_string();
+        let release = start_held_fixture(&runner, slot, kind, JobPhase::CheckDb, || {
+            log_info("fixture", Some("maint_work"), &[], "Synthetic maintenance");
+            Ok("Synthetic maintenance receipt".to_owned().into())
+        });
+        release.send(()).unwrap();
+        runner.drain_worker_blocking();
+        let history = db.job_runs.recent(10).unwrap();
+        assert_eq!(history.len(), 1);
+        let history_id = history[0].job_run_id.to_string();
+
+        // Inject the actual failed-spawn finish path rather than trying to
+        // exhaust OS threads. It runs on a caller which can have a different
+        // active global sync and its own log label/context.
+        let unrelated_run = 98765;
+        set_log_run_id(Some(unrelated_run));
+        let mut unstarted = Vec::new();
+        for caller_label in [None, Some("fixture-caller")] {
+            set_thread_log_job(caller_label);
+            let slot = runner
+                .reserve_slot(
+                    JobSlotTarget::Maint {
+                        lane: MaintLane::CheckDb,
+                        kind,
+                    },
+                    false,
+                )
+                .unwrap();
+            let id = slot.id;
+            slot.spawn_guard.finish();
+            with_log_context(&[("job_id", "caller-marker".into())], || {
+                runner.finish_unstarted_job(
+                    id,
+                    kind,
+                    DesktopJobError::ThreadSpawn {
+                        kind: "fixture",
+                        source: std::io::Error::other("synthetic spawn failure"),
+                    },
+                );
+                log_info(
+                    "fixture",
+                    Some(if caller_label.is_some() {
+                        "caller_label_restored"
+                    } else {
+                        "caller_run_restored"
+                    }),
+                    &[],
+                    "Caller continued after spawn failure",
+                );
+            });
+            let receipt = db.job_runs.recent(1).unwrap().pop().unwrap();
+            unstarted.push((id.to_string(), receipt.job_run_id.to_string()));
+        }
+        set_thread_log_job(None);
+        set_log_run_id(None);
+
+        shutdown_logging();
+        let parsed = read_parsed_log_entries(&path, 100, None);
+        let by_event = |name: &str| {
+            parsed
+                .entries
+                .iter()
+                .find(|entry| entry.field("event") == Some(name))
+                .unwrap()
+        };
+        let by_job = |event: &str, job_id: &str| {
+            parsed
+                .entries
+                .iter()
+                .find(|entry| {
+                    entry.field("event") == Some(event) && entry.field("job_id") == Some(job_id)
+                })
+                .unwrap()
+        };
+        let run_id = run_id.to_string();
+        let process_id = std::process::id().to_string();
+        let sync_started = by_job("job_started", &sync_job_id);
+        let sync_work = by_event("sync_work");
+        let sync_child = by_event("sync_child_work");
+        let sync_finished = by_job("job_finished", &sync_job_id);
+        assert_eq!(sync_started.field("process_id"), Some(process_id.as_str()));
+        assert_eq!(sync_work.field("process_id"), Some(process_id.as_str()));
+        assert_eq!(sync_work.field("job_id"), Some(sync_job_id.as_str()));
+        assert_eq!(sync_work.field("run"), Some(run_id.as_str()));
+        assert_eq!(sync_child.field("run"), Some(run_id.as_str()));
+        assert_eq!(sync_finished.field("sync_run_id"), Some(run_id.as_str()));
+        assert_eq!(sync_finished.field("job_run_id"), None);
+        assert_eq!(sync_finished.field("process_id"), Some(process_id.as_str()));
+        assert_eq!(sync_finished.field("phase"), Some("uploading"));
+        assert!(
+            sync_finished
+                .field("elapsed_ms")
+                .unwrap()
+                .parse::<u64>()
+                .is_ok()
+        );
+
+        let maint_finished = by_job("job_finished", &maint_job_id);
+        assert_eq!(
+            maint_finished.field("job_run_id"),
+            Some(history_id.as_str())
+        );
+        assert_eq!(maint_finished.field("sync_run_id"), None);
+        assert_eq!(maint_finished.field("job"), Some("check-db"));
+        assert_eq!(
+            maint_finished.field("process_id"),
+            Some(process_id.as_str())
+        );
+        assert_eq!(maint_finished.field("phase"), Some("check_db"));
+        assert_eq!(maint_finished.field("outcome"), Some("completed"));
+
+        for (id, history_id) in unstarted {
+            let failed = by_job("job_finished", &id);
+            assert_eq!(failed.field("job"), Some("check-db"));
+            assert_eq!(failed.field("process_id"), Some(process_id.as_str()));
+            assert_eq!(failed.field("job_run_id"), Some(history_id.as_str()));
+            assert_eq!(failed.field("run"), None);
+            assert_eq!(failed.field("elapsed_ms"), None);
+            assert!(
+                !parsed
+                    .entries
+                    .iter()
+                    .any(|entry| entry.field("event") == Some("job_started")
+                        && entry.field("job_id") == Some(id.as_str()))
+            );
+        }
+        let caller_run = by_event("caller_run_restored");
+        assert_eq!(
+            caller_run.field("run"),
+            Some(unrelated_run.to_string().as_str())
+        );
+        assert_eq!(caller_run.field("job_id"), Some("caller-marker"));
+        let caller_label = by_event("caller_label_restored");
+        assert_eq!(caller_label.field("job"), Some("fixture-caller"));
+        assert_eq!(caller_label.field("run"), None);
+        assert_eq!(caller_label.field("job_id"), Some("caller-marker"));
     }
 }

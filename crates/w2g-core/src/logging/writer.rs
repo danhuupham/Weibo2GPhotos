@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -7,7 +8,7 @@ use std::sync::{LazyLock, Mutex};
 use jiff::Timestamp;
 
 use super::rotation::LOG_BACKUP_COUNT;
-use super::{FileLogger, LogLevel};
+use super::{FileLogger, LogLevel, redact_url_query};
 use crate::datetime::{local_now, local_time_zone};
 
 static SINGLETON_THREADS: LazyLock<Mutex<Vec<String>>> =
@@ -100,6 +101,7 @@ pub fn format_field_value(value: &LogFieldValue) -> String {
         LogFieldValue::Int(i) => i.to_string(),
         LogFieldValue::Float(f) => f.to_string(),
         LogFieldValue::Str(text) => {
+            let text = sanitized_text(text);
             let needs_quotes = text.is_empty()
                 || text
                     .chars()
@@ -112,7 +114,7 @@ pub fn format_field_value(value: &LogFieldValue) -> String {
                     .replace('\r', "\\r");
                 format!("\"{escaped}\"")
             } else {
-                text.clone()
+                text.into_owned()
             }
         }
     }
@@ -166,6 +168,25 @@ pub fn set_thread_log_job(job: Option<&str>) {
     THREAD_LOG_JOB.with(|slot| {
         *slot.borrow_mut() = cleaned;
     });
+}
+
+struct ThreadLogJobGuard(Option<String>);
+
+impl Drop for ThreadLogJobGuard {
+    fn drop(&mut self) {
+        THREAD_LOG_JOB.with(|slot| {
+            *slot.borrow_mut() = self.0.take();
+        });
+    }
+}
+
+/// Temporarily label records on the caller thread, suppressing any unrelated
+/// global sync run ID, then restore its previous label even on unwind.
+pub fn with_thread_log_job<R>(job: &str, f: impl FnOnce() -> R) -> R {
+    let previous = THREAD_LOG_JOB.with(|slot| slot.borrow().clone());
+    let _guard = ThreadLogJobGuard(previous);
+    set_thread_log_job(Some(job));
+    f()
 }
 
 struct LogContextGuard(Vec<(String, LogFieldValue)>);
@@ -278,26 +299,28 @@ impl FileLogger {
         }
         let stamp = now.strftime("%Y-%m-%d %H:%M:%S");
 
-        let written_line = write_file.then(|| {
-            let line = format_structured_line(
-                &stamp.to_string(),
-                level,
-                src,
-                event,
-                fields,
-                message,
-                structured_only,
-            );
-            if let Some(ref mut f) = self.file {
-                let _ = writeln!(f, "{line}");
-                let _ = f.flush();
-            }
-            line
-        });
+        // Notify live listeners only for a line whose file write and flush succeeded.
+        let written_line = write_file
+            .then(|| {
+                format_structured_line(
+                    &stamp.to_string(),
+                    level,
+                    src,
+                    event,
+                    fields,
+                    message,
+                    structured_only,
+                )
+            })
+            .filter(|line| {
+                self.file
+                    .as_mut()
+                    .is_some_and(|f| writeln!(f, "{line}").and_then(|()| f.flush()).is_ok())
+            });
 
         let stderr_line = write_stderr.then(|| {
             let module = short_logger_name(src).rsplit('.').next().unwrap_or(src);
-            let single_msg = message.split_whitespace().collect::<Vec<_>>().join(" ");
+            let single_msg = sanitized_message(message);
             format!("{stamp} [{level}] {module}: {single_msg}")
         });
 
@@ -320,6 +343,24 @@ impl FileLogger {
             write_stderr_line(&line);
         }
         written_line
+    }
+}
+
+fn sanitized_text(text: &str) -> Cow<'_, str> {
+    // Existing URL/Scotty redaction needs at least one of these separators.
+    // Avoid regex and allocation for the common identifiers/counts.
+    if text.contains(['/', '?', '&']) {
+        Cow::Owned(redact_url_query(text))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn sanitized_message(message: &str) -> String {
+    let single = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    match sanitized_text(&single) {
+        Cow::Owned(sanitized) => sanitized,
+        Cow::Borrowed(_) => single,
     }
 }
 
@@ -406,7 +447,7 @@ pub fn format_structured_line(
         };
     }
 
-    let single_msg = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    let single_msg = sanitized_message(message);
     if single_msg.is_empty() {
         format!("{stamp} {level} {fields_text}")
     } else {

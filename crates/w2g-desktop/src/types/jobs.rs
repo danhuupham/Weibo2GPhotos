@@ -162,6 +162,22 @@ impl JobText {
         }
     }
 
+    /// Compose a variable number of producer-owned lines without nested
+    /// formatting or treating source labels as translation keys.
+    pub(crate) fn lines(mut parts: Vec<Self>) -> Self {
+        if parts.len() == 1 {
+            return parts.pop().expect("one message");
+        }
+        Self {
+            key: Cow::Owned(
+                std::iter::repeat_n("{}", parts.len())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            args: JobTextArgs::Messages(parts.into_boxed_slice()),
+        }
+    }
+
     #[must_use]
     pub fn english(&self) -> String {
         self.render(|key| key)
