@@ -15,7 +15,7 @@ impl CdnFetcher for Posters {
     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError> {
         let (w, h) = match (url.split('/').nth(3), url.rsplit('/').next()) {
             (Some("mw690"), Some("stage-scroll.png")) => (180, 2475),
-            (Some("mw1024"), Some("stage-scroll.png")) => (80, 1100),
+            (Some("mw1024"), Some("stage-scroll.png")) => (240, 3300),
             (Some("mw690" | "mw2000"), Some("stage-portrait.png")) => (320, 480),
             (
                 Some("mw690" | "mw2000"),
@@ -193,7 +193,10 @@ fn render_fixture(cx: &mut HeadlessAppContext, painted: &SubmittedImages) {
     }
 
     // The inspector must show both ends of each original, not the cropped tile.
-    for (pid, full_size) in [("stage-scroll", (80, 1100)), ("stage-panorama", (1280, 80))] {
+    for (pid, full_size) in [
+        ("stage-scroll", (240, 3300)),
+        ("stage-panorama", (1280, 80)),
+    ] {
         cx.update_window(window.into(), |_, win, app| {
             let pane = studio.read(app).photos.clone().unwrap();
             pane.update(app, |pane, cx| {
@@ -211,7 +214,10 @@ fn render_fixture(cx: &mut HeadlessAppContext, painted: &SubmittedImages) {
         if pid == "stage-scroll" {
             assert_eq!(photo.bounds.origin, visible.origin);
             assert_eq!(photo.bounds.size.width, visible.size.width);
+            // The synthetic strip is tall enough to overflow even at its
+            // capped native physical width; no extra stretching is required.
             assert!(photo.bounds.size.height > visible.size.height);
+            assert!((photo.bounds.size.width.0 - full_size.0 as f32).abs() <= 1.);
         } else {
             assert_eq!(visible, photo.bounds);
         }
