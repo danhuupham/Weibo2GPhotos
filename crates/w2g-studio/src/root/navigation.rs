@@ -331,7 +331,7 @@ impl StudioRoot {
                     if let StudioRoute::Settings(section) = route {
                         pane.open_section(section, window, cx);
                     }
-                    pane.refresh(window, cx);
+                    pane.enter_workspace(window, cx);
                 });
             }
         }

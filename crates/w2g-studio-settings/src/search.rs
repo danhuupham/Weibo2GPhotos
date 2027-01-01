@@ -120,7 +120,13 @@ impl SectionExt for Section {
             Self::Library(ConfigGroup::Photos) => &["Original metadata", "Weibo metadata"],
             Self::Library(ConfigGroup::Search) => &w2g_core::config_profiles::COLLECTION_CHOICES,
             Self::Library(_) => &[],
-            Self::Assistant => &["Personal workflow", "Import Markdown…"],
+            Self::Assistant => &[
+                "Personal workflow",
+                "Import Markdown…",
+                "AI instructions",
+                "Personal note",
+                "Share workflow",
+            ],
             Self::Storage => &[
                 "Library database",
                 "Configuration file",

@@ -396,8 +396,10 @@ and resets the list when the query changes. Escape in the search box clears
 the query and keeps the current page selected.
 
 **AI Assistant** edits the [personal workflow](../agent-integration.md#use-a-personal-workflow)
-for this app home. Importing a Markdown file changes only the draft. A save
-checks the original against the current home copy under a sibling lock and
+for this app home. Returning to this page or reopening Settings with it selected
+reloads the saved note unless the draft has unsaved edits. Importing a Markdown
+file changes only the draft. A save checks the original against the current
+home copy under a sibling lock shared by Studio editors and
 replaces the note atomically. The [workflow store](../../crates/w2g-platform/src/workflow.rs)
 validates the same byte limit and file type for Studio, CLI and MCP. The text
 stays outside config, diagnostics, public skills and the library database.

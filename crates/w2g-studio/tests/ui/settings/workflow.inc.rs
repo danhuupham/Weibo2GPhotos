@@ -101,6 +101,71 @@ fn workflow_and_appearance_footers_leave_the_last_settings_page_reachable(cx: &m
 }
 
 #[gpui::test]
+fn workflow_reloads_on_settings_return_but_preserves_a_dirty_draft(cx: &mut TestAppContext) {
+    let (studio, cx, home) = compact_settings(cx, Language::En).unwrap();
+    let saved = home.path().join("personal-workflow.md");
+    std::fs::write(&saved, "First note").unwrap();
+    select_page(cx, Section::Assistant);
+    assert!(tree(cx).unwrap().contains("First note"));
+
+    cx.simulate_keystrokes("alt-1");
+    redraw(cx);
+    assert!(cx.debug_bounds("workflow-editor").is_none());
+    std::fs::write(&saved, "External revision").unwrap();
+    cx.simulate_keystrokes("6");
+    let visible = tree(cx).unwrap();
+    assert!(visible.contains("External revision") && !visible.contains("First note"));
+    assert!(!studio.read_with(cx, |root, app| root.has_unsaved_form(app)));
+
+    click(cx, "workflow-editor").unwrap();
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Local changes");
+    std::fs::write(&saved, "Later revision").unwrap();
+    cx.simulate_keystrokes("alt-6");
+    assert!(tree(cx).unwrap().contains("Local changes"));
+    assert!(studio.read_with(cx, |root, app| root.has_unsaved_form(app)));
+    assert_eq!(std::fs::read_to_string(saved).unwrap(), "Later revision");
+}
+
+#[gpui::test]
+fn workflow_discloses_sharing_and_explains_recovery_in_vietnamese(cx: &mut TestAppContext) {
+    let (_studio, cx, home) = compact_settings(cx, Language::Vi).unwrap();
+    let saved = home.path().join("personal-workflow.md");
+    std::fs::write(&saved, [0xff]).unwrap();
+    let localized = |key: &'static str| {
+        let text = Language::Vi.translate(key);
+        assert_ne!(text, key, "missing translation for {key}");
+        text
+    };
+    let invalid = "Use nonempty UTF-8 Markdown without null characters.";
+    let query = w2g_core::text::vietnamese_fold(localized("AI instructions"));
+    focus_search(cx);
+    cx.simulate_input(&query);
+    let view = tree(cx).unwrap();
+    for key in [
+        "AI Assistant",
+        "Personal workflow",
+        "Import Markdown…",
+        "workflow show prints the note. mcp --share-workflow sends the entire note to the client at startup. Use only trusted clients. Set the same absolute --home or W2G_HOME and restart MCP after edits.",
+        invalid,
+        "Retry loading",
+    ] {
+        assert!(view.contains(localized(key)), "missing localized {key}");
+    }
+    assert!(view.contains("mcp --share-workflow"));
+    assert!(cx.debug_bounds("workflow-editor").is_none());
+
+    std::fs::write(&saved, "Restored note").unwrap();
+    click(cx, "workflow-revert").unwrap();
+    assert!(tree(cx).unwrap().contains("Restored note"));
+    click(cx, "workflow-editor").unwrap();
+    cx.simulate_keystrokes("ctrl-a backspace");
+    let view = tree(cx).unwrap();
+    assert!(view.contains(localized(invalid)));
+    assert_eq!(std::fs::read_to_string(saved).unwrap(), "Restored note");
+}
+
+#[gpui::test]
 fn workflow_retries_an_unreadable_note_without_overwriting_it(cx: &mut TestAppContext) {
     let (_studio, cx, home) = compact_settings(cx, Language::En).unwrap();
     let saved = home.path().join("personal-workflow.md");

@@ -183,6 +183,9 @@ fn search_matches_rendered_labels_in_both_languages_without_substring_noise() {
         (Section::Assistant, "AI Assistant"),
         (Section::Assistant, "Personal workflow"),
         (Section::Assistant, "Import Markdown…"),
+        (Section::Assistant, "AI instructions"),
+        (Section::Assistant, "Personal note"),
+        (Section::Assistant, "Share workflow"),
         (Section::Assistant, "mcp --share-workflow"),
     ]
     .into_iter()

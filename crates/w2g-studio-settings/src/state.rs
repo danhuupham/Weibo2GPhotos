@@ -356,11 +356,8 @@ impl SettingsPane {
                 {
                     pane.discover_inference_devices(false, cx);
                 }
-                if next != previous
-                    && Section::ALL.get(next) == Some(&Section::Assistant)
-                    && !pane.workflow.dirty
-                {
-                    pane.load_workflow(window, cx);
+                if next != previous {
+                    pane.refresh_selected_workflow(window, cx);
                 }
                 previous = next;
                 cx.notify();
@@ -468,6 +465,20 @@ impl SettingsPane {
         };
         pane.refresh(window, cx);
         pane
+    }
+
+    /// Returning to a retained page does not fire the page selection observer.
+    pub fn enter_workspace(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.refresh_selected_workflow(window, cx);
+        self.refresh(window, cx);
+    }
+
+    fn refresh_selected_workflow(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.workflow.dirty
+            && self.settings.read(cx).selected_index().page_ix == Section::Assistant.index().page_ix
+        {
+            self.load_workflow(window, cx);
+        }
     }
 
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {

@@ -28,6 +28,30 @@ enum Status {
     Failed(WorkflowError),
 }
 
+fn error_message(error: WorkflowError) -> String {
+    match error {
+        WorkflowError::InvalidPath => {
+            tr("Select a regular Markdown (.md) file using an absolute path, not a link.").into()
+        }
+        WorkflowError::InvalidText => {
+            tr("Use nonempty UTF-8 Markdown without null characters.").into()
+        }
+        WorkflowError::TooLarge => message(
+            "The personal workflow cannot exceed {} KiB.",
+            &[&(workflow::MAX_BYTES / 1024)],
+        ),
+        WorkflowError::Read => tr("Cannot read the personal workflow. Check file access.").into(),
+        WorkflowError::Write => {
+            tr("Cannot save the personal workflow. Check app home permissions and try again.")
+                .into()
+        }
+        WorkflowError::Conflict => {
+            tr("The saved note changed. Copy your edits, then revert to load the latest version.")
+                .into()
+        }
+    }
+}
+
 pub(super) struct Draft {
     input: Entity<TextareaState>,
     saved: Option<String>,
@@ -276,11 +300,7 @@ impl SettingsPane {
         let status = match draft.status {
             _ if self.saving_settings == Some(Section::Assistant) => tr("Saving…").to_owned(),
             Status::Unloaded | Status::Loading | Status::Importing => tr("Loading…").to_owned(),
-            Status::Failed(WorkflowError::Conflict) => tr(
-                "The saved note changed. Copy your edits, then revert to load the latest version.",
-            )
-            .to_owned(),
-            Status::Unavailable(err) | Status::Failed(err) => err.to_string(),
+            Status::Unavailable(err) | Status::Failed(err) => error_message(err),
             Status::Saved => tr("Changes saved").to_owned(),
             Status::Editing if draft.dirty => {
                 tr("Save or revert your draft before importing another file.").to_owned()
@@ -305,7 +325,7 @@ impl SettingsPane {
         let height = (window.viewport_size().height * 0.31)
             .clamp(window.rem_size() * 8., window.rem_size() * 18.);
         let help = tr(
-            "workflow show prints the saved note. mcp --share-workflow sends it to the client at startup. Use trusted clients only, set the same absolute --home or W2G_HOME and restart MCP after edits.",
+            "workflow show prints the note. mcp --share-workflow sends the entire note to the client at startup. Use only trusted clients. Set the same absolute --home or W2G_HOME and restart MCP after edits.",
         );
         v_flex()
             .gap_2()
@@ -341,6 +361,6 @@ impl SettingsPane {
                         }),
                 )
             })
-            .child(note(gpui::text!(help), cx))
+            .child(note(gpui::text!(id = "workflow-sharing-help", help), cx))
     }
 }
