@@ -17,6 +17,7 @@ use gpui_component::{ActiveTheme, Disableable, h_flex, v_flex};
 use w2g_core::config_profiles::{
     MAX_INTERVAL_HOURS, MAX_WATCH_INTERVAL_MINUTES, MIN_WATCH_INTERVAL_MINUTES,
 };
+use w2g_core::datetime::format_local_schedule_stamp;
 use w2g_desktop::config_service::ConfigGroup;
 use w2g_desktop::types::{
     AppStateDto, CleanupScopeDto, LiveWatchState, LiveWatchStatusDto, ScheduledCleanup,
@@ -174,19 +175,19 @@ pub(crate) fn watch_check_summary(status: &LiveWatchStatusDto) -> String {
     let last = status
         .last_check_at
         .as_deref()
-        .map_or_else(|| tr("Pending").to_owned(), display_stamp);
+        .map_or_else(|| tr("Pending").to_owned(), format_local_schedule_stamp);
     let next = status
         .next_check_at
         .as_deref()
-        .map_or_else(|| "—".to_owned(), display_stamp);
+        .map_or_else(|| "—".to_owned(), format_local_schedule_stamp);
     if status.total_new_posts == 1 {
         message(
-            "Last {} · Next {} · 1 new post this session",
+            "Local time: Last {} · Next {} · 1 new post this session",
             &[&last, &next],
         )
     } else {
         message(
-            "Last {} · Next {} · {} new posts this session",
+            "Local time: Last {} · Next {} · {} new posts this session",
             &[&last, &next, &status.total_new_posts],
         )
     }
@@ -595,6 +596,10 @@ impl SettingsPane {
             clocks = clocks.child(self.daily_times_editor(index, times, id, window, cx));
         }
         let saved_preview = upcoming.filter(|slots| !slots.is_empty()).map(|slots| {
+            let slots = slots
+                .iter()
+                .map(|slot| format_local_schedule_stamp(slot))
+                .collect::<Vec<_>>();
             note(
                 gpui::text!(
                     id = gpui::SharedString::from(format!("{id}-upcoming")),
@@ -894,9 +899,4 @@ impl SettingsPane {
                 .debug_selector(|| "settings-revert-schedule".into()),
             )
     }
-}
-
-fn display_stamp(raw: &str) -> String {
-    let text = raw.replace('T', " ");
-    text.get(..16).map_or_else(|| text.clone(), str::to_owned)
 }

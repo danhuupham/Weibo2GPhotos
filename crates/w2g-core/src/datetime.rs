@@ -757,6 +757,52 @@ pub fn parse_stored_datetime(raw: &str) -> Option<ArchiveTimestamp> {
         .or_else(|| parse_naive_datetime(raw, Offset::UTC, &["%Y-%m-%d %H:%M"]))
 }
 
+/// Render a schedule snapshot's local wall time at minute precision.
+/// Runtime snapshots contain local civil times (Watch and legacy/daily
+/// schedules) or offset-aware times (anchored intervals). Do not treat a
+/// civil value as UTC or invent an offset for a nominal wall-clock slot.
+/// A known instant is shown in the current local zone, retaining its offset
+/// only when needed to distinguish a repeated local minute. Unknown text is
+/// returned verbatim. This is a display helper, not a wire-format conversion.
+#[must_use]
+pub fn format_local_schedule_stamp(raw: &str) -> String {
+    format_schedule_stamp(raw, local_time_zone)
+}
+
+fn format_schedule_stamp(raw: &str, local_zone: impl FnOnce() -> TimeZone) -> String {
+    const LOCAL_MINUTE: &str = "%Y-%m-%d %H:%M";
+    for format in [LOCAL_MINUTE, "%Y-%m-%d %H:%M:%S"] {
+        if let Ok(civil) = DateTime::strptime(format, raw) {
+            return civil.strftime(LOCAL_MINUTE).to_string();
+        }
+    }
+    let stamp = strtime::parse("%Y-%m-%d %H:%M %:z", raw)
+        .and_then(|parsed| parsed.to_timestamp())
+        .or_else(|_| raw.parse::<Timestamp>());
+    let Ok(stamp) = stamp else {
+        return raw.to_owned();
+    };
+    let zone = local_zone();
+    let local = stamp.to_zoned_datetime(zone.clone());
+    if zone
+        .to_ambiguous_zoned_datetime(local.datetime())
+        .unambiguous()
+        .is_err()
+    {
+        local.strftime("%Y-%m-%d %H:%M %:z").to_string()
+    } else {
+        local.strftime(LOCAL_MINUTE).to_string()
+    }
+}
+
+/// Display a stored UTC/offset-aware bookkeeping timestamp in local minutes.
+#[must_use]
+pub fn format_local_stored_stamp(raw: &str) -> String {
+    parse_stored_datetime(raw)
+        .and_then(ArchiveTimestamp::in_local_zone)
+        .map_or_else(|| raw.to_owned(), ArchiveTimestamp::minute_label)
+}
+
 /// Format a stored post or photo timestamp as `YYYY-MM-DD HH:MM` in Weibo time.
 #[must_use]
 pub fn format_weibo_datetime(raw: &str) -> Option<String> {
