@@ -213,6 +213,15 @@ fn oversized_prefetch_waits_for_selection_before_using_the_larger_budget(cx: &mu
             .count()
     };
     assert_eq!(requests(), 1);
+    // A → C → A rebuilds the nearby queue twice without selecting B.
+    for index in [2, 0] {
+        pane.update_in(cx, |pane, window, cx| {
+            let (uid, pid) = photo_key(&pane.page_items()[index]);
+            pane.open_photo(uid, pid, window, cx);
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(requests(), 1, "do not retry a deferred neighbor");
     cx.simulate_keystrokes("right");
     cx.run_until_parked();
     pane.read_with(cx, |pane, _| {

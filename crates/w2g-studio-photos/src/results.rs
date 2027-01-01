@@ -311,6 +311,7 @@ impl PhotosPane {
         self.edge_lock = None;
         self.extension_failure = None;
         self.previews.next_row.clear();
+        self.previews.deferred.clear();
         self.query_id = self.query_id.wrapping_add(1);
         let query_id = self.query_id;
         let refresh_generation = self.workspace_active.then_some(self.workspace_generation);

@@ -39,8 +39,11 @@ top** (↑ at the lower right) after scrolling, or press Home outside an input,
 to return to the first matching photo without changing filters or selection.
 Use the four arrow keys to focus a nearby photo without changing selection.
 Up/Down stay in the same column; Left/Right follow the current tile’s center
-into the adjacent column. The wall scrolls to reveal the target. Click a tile
-when nothing is selected, or press Enter on a focused tile to inspect it.
+into the adjacent column. The wall scrolls to reveal the target. At a column
+boundary, it scrolls just enough to move the opposite batch out of view,
+finishing the scroll as new tiles arrive if necessary. Focus stays on the
+current tile while loading.
+Click a tile when nothing is selected, or press Enter on a focused tile to inspect it.
 
 In the Loupe, Left/Right move one photo at a time and Escape closes the viewer.
 Ordinary photos fit the available space. A preview taller than twice its width

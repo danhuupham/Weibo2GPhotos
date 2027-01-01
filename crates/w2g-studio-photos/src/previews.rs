@@ -15,6 +15,8 @@ type PreviewKey = (PhotoKey, String);
 pub(super) struct Previews {
     cache: VecDeque<(PreviewKey, Arc<RenderImage>)>,
     fetching: HashSet<PreviewKey>,
+    // Negative entries must not evict decoded previews or block a selected read.
+    pub(super) deferred: VecDeque<PreviewKey>,
     pub(super) pending_failures: Vec<(PreviewKey, String)>,
     gif_job: Option<Arc<AtomicBool>>,
     pub(super) nearby: VecDeque<PreviewKey>,
@@ -116,7 +118,9 @@ impl PhotosPane {
             return;
         }
         while let Some(key) = self.previews.nearby.pop_front() {
-            if !self.previews.cache.iter().any(|(cached, _)| cached == &key) {
+            if !self.previews.deferred.contains(&key)
+                && !self.previews.cache.iter().any(|(cached, _)| cached == &key)
+            {
                 self.fetch_preview(key, cx);
                 break;
             }
@@ -172,6 +176,10 @@ impl PhotosPane {
             return;
         }
         let selected = self.loupe.target.as_ref() == Some(&key.0);
+        let query = self.query_id;
+        if selected {
+            self.previews.deferred.retain(|deferred| deferred != &key);
+        }
         let data = Arc::clone(&self.data);
         #[cfg(test)]
         let gate = self.previews.fetch_gate.take();
@@ -189,9 +197,14 @@ impl PhotosPane {
             let _ = this.update(cx, |this, cx| {
                 this.previews.fetching.remove(&key);
                 match result {
-                    // If the user stepped onto an oversized prefetch, drive_previews
-                    // can now start the selected request with its own byte limit.
-                    Ok(None) => {}
+                    Ok(None) => {
+                        // Rebuilding the nearby queue must not retry the same oversized
+                        // response. A superseded read must not mark the new query.
+                        if this.query_id == query {
+                            this.previews.deferred.push_front(key);
+                            this.previews.deferred.truncate(MAX_PREVIEWS);
+                        }
+                    }
                     Ok(Some(image)) => {
                         this.previews.cache.push_front((key, image));
                         this.previews.cache.truncate(MAX_PREVIEWS);

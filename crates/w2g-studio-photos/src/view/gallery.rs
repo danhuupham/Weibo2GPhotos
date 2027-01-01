@@ -185,8 +185,7 @@ impl PhotosPane {
                 && matches!(direction, Direction::Up | Direction::Down)
                 && let Some(origin) = window.focused(cx)
             {
-                // The last tile of a short column can be far from the wall's edge.
-                // Keep it in place until another tile is actually available.
+                // Keep focus on the origin until the new batch has been painted.
                 self.pending_arrow = Some((origin, direction));
                 self.extend_gallery(window, cx);
                 if self.extending.is_none() {

@@ -183,6 +183,96 @@ fn gallery_arrows_reveal_the_same_column_through_eviction_and_prepend(cx: &mut T
 }
 
 #[gpui::test]
+fn down_in_a_short_column_reveals_the_eviction_boundary_before_loading(cx: &mut TestAppContext) {
+    check_short_column(cx, &[4, 14, 28], 14, 40);
+}
+
+#[gpui::test]
+fn down_at_the_scroll_limit_can_reveal_the_next_batch(cx: &mut TestAppContext) {
+    check_short_column(cx, &[4], 28, 40);
+}
+
+#[gpui::test]
+fn down_into_one_final_photo_keeps_the_evicted_batch_out_of_view(cx: &mut TestAppContext) {
+    check_short_column(cx, &[4], 28, 33);
+}
+
+fn check_short_column(cx: &mut TestAppContext, portraits: &[usize], index: usize, total: i64) {
+    let home = tempfile::tempdir().unwrap();
+    seed_cleanup_pages(&home.path().join("state.sqlite3"), total - 1).unwrap();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(gpui_component::init);
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_resize(size(px(960.), px(560.)));
+    draw(cx);
+    // The focused column ends while rank 4 from the oldest batch is still visible.
+    let origin = pane.update(cx, |pane, cx| {
+        assert_eq!((pane.visible_columns, pane.filters.per_page), (4, 8));
+        let mut page = crate::feed::read_window(&pane.data, &pane.filters, Some((1, 4))).unwrap();
+        for (i, item) in page.items.iter_mut().enumerate() {
+            item.width = Some(6);
+            item.height = Some(if portraits.contains(&i) { 20 } else { 3 });
+        }
+        let key = photo_key(&page.items[index]);
+        pane.selection.toggle(&page.items[index]);
+        pane.page = Some(page);
+        pane.layout = Default::default();
+        cx.notify();
+        key
+    });
+    draw(cx);
+    let (release, gate) = async_channel::bounded(1);
+    let (limit, safe_top) = pane.update_in(cx, |pane, window, cx| {
+        let tiles = &pane.layout.tiles;
+        assert_eq!(tiles.len(), 32);
+        let max = pane.gallery_scroll.max_offset().y;
+        let boundary = tiles[4].bottom();
+        assert_eq!(boundary > max, portraits.len() == 1);
+        let start = tiles[index].top().min(max);
+        assert!(start < boundary && boundary < tiles[index].bottom());
+        pane.gallery_scroll.set_offset(gpui::point(px(0.), -start));
+        pane.tile_focus[index][0].focus(window, cx);
+        pane.page_gate = Some(gate);
+        cx.notify();
+        let shift = tiles[8..].iter().map(gpui::Bounds::top).min().unwrap();
+        (boundary.min(max), boundary - shift)
+    });
+    draw(cx);
+    cx.simulate_keystrokes("down");
+    draw(cx);
+    cx.update(|window, app| {
+        let pane = pane.read(app);
+        assert_eq!(pane.extending, Some(5));
+        assert_eq!(-pane.gallery_scroll.offset().y, limit);
+        assert!(pane.tile_focus[index][0].is_focused(window));
+        assert!(pane.selection.selected.contains_key(&origin));
+    });
+    release.try_send(()).unwrap();
+    draw(cx);
+    cx.update(|window, app| {
+        let pane = pane.read(app);
+        assert_eq!(pane.filters.page, 2);
+        // Rank 32 is the new neighbor, shifted by the evicted eight items.
+        assert!(pane.tile_focus[24][0].is_focused(window));
+        let top = -pane.gallery_scroll.offset().y;
+        assert!(
+            top >= safe_top,
+            "viewport {top} precedes safe boundary {safe_top}"
+        );
+        if total == 33 {
+            assert_eq!(pane.gallery_scroll.max_offset().y, safe_top);
+        }
+        let target = pane.layout.tiles[24];
+        assert!(
+            target.top() >= top
+                && target.bottom() <= top + pane.gallery_scroll.bounds().size.height
+        );
+        assert!(pane.selection.selected.contains_key(&origin));
+        assert_eq!(pane.selection.selected.len(), 1);
+    });
+}
+
+#[gpui::test]
 fn failed_feed_read_keeps_results_retryable_and_old_completions_cannot_restore_a_filter(
     cx: &mut TestAppContext,
 ) {

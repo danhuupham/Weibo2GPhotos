@@ -662,8 +662,10 @@ retry without discarding the previous preview. A failed gallery refresh also
 retains its displayed batch and exposes Retry while the viewer stays open;
 subsequent navigation resolves offsets from the actual displayed batch size.
 The gallery and speculative requests have a 2 MiB download limit. Only the
-selected still may use 8 MiB. A prefetch that exceeds the smaller limit waits
-for selection; other failures during promotion, including throttling, are
+selected still may use 8 MiB. Within a query, Loupe remembers up to eight
+oversized prefetches by account, photo ID and extension. Rebuilding the
+neighbor queue skips these photos until selected, without evicting decoded
+previews. Other failures during promotion, including throttling, are
 reported without a retry. Long stills can retain up to 8192 pixels in height
 within the same 1280²-pixel per-preview budget.
 Navigating replaces queued work; the details reader permits one
