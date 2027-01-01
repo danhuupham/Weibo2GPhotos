@@ -59,8 +59,14 @@ response ends the chain. Access denials, throttling, connection errors and
 service failures never trigger a different size. GIF animation has separate
 limits and is requested only for the opened photo with motion enabled.
 
-Older short JPEG identifiers may have used extensionless Sina URLs. If every
-shard for the first canonical Studio rendition reports HTTP 404 or 410, a
+**Old JPEGs.** Some older libraries stored the literal width suffix `&690`
+as part of a short Sina photo ID. For that exact ID format, the Photos gallery
+and Loupe use one extensionless `https://ss12.sinaimg.cn/mw690/<id>&690`
+request (2 MiB limit). They keep the stored PID for selection and lookup;
+no database rewrite or general relaxation of path validation is needed.
+
+For short JPEG IDs without a suffix, if every shard for the first canonical
+Studio rendition reports HTTP 404 or 410, a
 recognized old identifier gets one proportional `ss1.sinaimg.cn/bmiddle/<pid>&690`
 preview attempt. No legacy attempt is made after a failed connection, denied
 access, throttling or a service failure. This legacy request keeps the 2 MiB

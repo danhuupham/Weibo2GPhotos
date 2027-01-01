@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui::RenderImage;
 use image::{DynamicImage, Frame, ImageDecoder, ImageReader, Limits, imageops::FilterType};
 use w2g_core::net::sina_cdn::{CdnClient, CdnError, ThumbSize};
-use w2g_core::sina_cdn::legacy_sina_preview_url;
+use w2g_core::sina_cdn::{legacy_sina_preview_url, stored_width_preview_url};
 
 use w2g_desktop::dashboard_cache::{CdnFetcher, DashboardState};
 
@@ -177,6 +177,14 @@ fn fetch_thumbnail(
     ext: Option<&str>,
     rendition: Rendition,
 ) -> Result<Arc<RenderImage>, CdnError> {
+    // Width-suffixed records already identify the historical JPEG route. They
+    // are not canonical path segments and must not acquire another suffix.
+    if matches!(rendition, Rendition::Gallery(_) | Rendition::Loupe { .. })
+        && let Some(url) = ext.and_then(|ext| stored_width_preview_url(pid, ext))
+    {
+        let bytes = dashboard.cdn.fetch_bytes(&url)?;
+        return decode_thumbnail(&bytes, rendition, true).map_err(CdnError::Fetch);
+    }
     let mut source = rendition.source();
     let prefetch = matches!(
         rendition,
@@ -550,6 +558,8 @@ mod tests {
 
     const LEGACY_PID: &str = "0123abcdg7Synthetic01";
     const LEGACY_URL: &str = "https://ss1.sinaimg.cn/bmiddle/0123abcdg7Synthetic01&690";
+    const WIDTH_PID: &str = "0123abcdg7Synthetic01&690";
+    const WIDTH_URL: &str = "https://ss12.sinaimg.cn/mw690/0123abcdg7Synthetic01&690";
 
     struct LegacyRoute {
         canonical_status: u16,
@@ -580,7 +590,7 @@ mod tests {
     impl CdnFetcher for LegacyRoute {
         fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError> {
             self.requests.lock().unwrap().push(url.to_owned());
-            let code = if url == LEGACY_URL {
+            let code = if url == LEGACY_URL || url == WIDTH_URL {
                 self.legacy_status
             } else {
                 assert!(url.starts_with("https://wx1.sinaimg.cn/"), "{url}");
@@ -591,6 +601,48 @@ mod tests {
             } else {
                 Err(CdnError::Http(code))
             }
+        }
+    }
+
+    #[test]
+    fn stored_width_suffix_uses_one_extensionless_preview_and_keeps_gallery_crop_local() {
+        let home = tempfile::tempdir().unwrap();
+        let db = home.path().join("test.sqlite3");
+        let cdn = Arc::new(LegacyRoute::new(404, 200));
+        let dashboard = DashboardState::new(db.clone(), cdn.clone());
+        let tile = load_gallery_thumbnail(&dashboard, WIDTH_PID, Some(".jpg"), 690).unwrap();
+        assert_eq!(tile.size(0).height.0, 333);
+        for (size, selected) in [(LoupeSize::Standard, true), (LoupeSize::Long, false)] {
+            let preview = load_loupe_preview(&dashboard, WIDTH_PID, "JPEG", size, selected)
+                .unwrap()
+                .unwrap();
+            assert_eq!(preview.size(0).height.0, 600);
+        }
+        assert_eq!(*cdn.requests.lock().unwrap(), [WIDTH_URL; 3]);
+        assert!(!db.exists());
+    }
+
+    #[test]
+    fn stored_width_suffix_never_retries_or_accepts_arbitrary_path_segments() {
+        let home = tempfile::tempdir().unwrap();
+        for status in [403, 404, 429, 503] {
+            let cdn = Arc::new(LegacyRoute::new(200, status));
+            let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
+            for (pid, ext) in [
+                (WIDTH_PID, "png"),
+                ("0123abcdg7Synthetic01&691", "jpg"),
+                ("0123abcdg7Synthetic01&690&690", "jpg"),
+                ("../unsafe&690", "jpg"),
+                ("0123abcdgwSynthetic01&690", "jpg"),
+            ] {
+                assert!(load_gallery_thumbnail(&dashboard, pid, Some(ext), 690).is_err());
+            }
+            assert!(cdn.requests.lock().unwrap().is_empty());
+            assert_eq!(
+                load_gallery_thumbnail(&dashboard, WIDTH_PID, Some("jpg"), 690).err(),
+                Some(format!("HTTP {status}"))
+            );
+            assert_eq!(*cdn.requests.lock().unwrap(), [WIDTH_URL]);
         }
     }
 

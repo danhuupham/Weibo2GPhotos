@@ -350,16 +350,19 @@ mod tests {
 
     #[test]
     fn legacy_preview_is_one_request_even_when_missing_or_unavailable() {
-        let url =
-            crate::sina_cdn::legacy_sina_preview_url("0123abcdg7Synthetic01", ".jpg").unwrap();
-        for code in [401, 403, 404, 410, 418, 429, 503] {
-            let mut requests = Vec::new();
-            let result = fetch_from_shards(&url, None, |target| {
-                requests.push(target.to_owned());
-                Err(CdnError::Http(code))
-            });
-            assert!(matches!(result, Err(CdnError::Http(actual)) if actual == code));
-            assert_eq!(requests.as_slice(), std::slice::from_ref(&url));
+        for url in [
+            "https://ss1.sinaimg.cn/bmiddle/0123abcdg7Synthetic01&690",
+            "https://ss12.sinaimg.cn/mw690/0123abcdg7Synthetic01&690",
+        ] {
+            for code in [401, 403, 404, 410, 418, 429, 503] {
+                let mut requests = Vec::new();
+                let result = fetch_from_shards(url, None, |target| {
+                    requests.push(target.to_owned());
+                    Err(CdnError::Http(code))
+                });
+                assert!(matches!(result, Err(CdnError::Http(actual)) if actual == code));
+                assert_eq!(requests, [url]);
+            }
         }
     }
 

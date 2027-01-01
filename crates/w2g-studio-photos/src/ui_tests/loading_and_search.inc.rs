@@ -85,6 +85,41 @@ fn synthetic_thumbnails_at(
 }
 
 #[gpui::test]
+fn gallery_and_loupe_keep_the_stored_width_suffix_for_photo_identity(cx: &mut TestAppContext) {
+    use w2g_db::records::{PhotoRecord, PostRecord};
+
+    let home = tempfile::tempdir().unwrap();
+    let db = w2g_db::SyncDatabase::open(home.path().join("state.sqlite3")).unwrap();
+    let pid = "0123abcdg7Synthetic01&690";
+    let photo = PhotoRecord::new(pid, "post", w2g_core::models::PhotoStatus::Uploaded);
+    db.photos
+        .record_batch_sync(
+            "100",
+            1,
+            &["post"],
+            &[photo],
+            None,
+            &[PostRecord::new("post")],
+        )
+        .unwrap();
+    db.close();
+    let (runtime, _) = synthetic_thumbnails(&home);
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(true);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.run_until_parked();
+    click_cleanup_control(cx, "photos-media-0").unwrap();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.loupe.detail.as_ref().unwrap().item.pid, pid);
+        assert!(pane.loupe_thumbnail().is_some());
+        assert!(matches!(pane.loupe.preview, Some(Ok(_))));
+    });
+    assert!(cx.debug_bounds(LOUPE_IMAGE_SELECTOR).is_some());
+}
+
+#[gpui::test]
 fn loupe_preloads_nearby_images_across_pages_and_evicts_old_previews(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     seed_cleanup_pages(&home.path().join("state.sqlite3"), 47).unwrap();
