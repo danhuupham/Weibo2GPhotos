@@ -162,6 +162,9 @@ pub struct AlbumsPane {
     pub sync_starting: bool,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     sync_starting: bool,
+    sync_start_blocked: bool,
+    sync_admission_refreshing: bool,
+    sync_admission_pending: bool,
     preview: PreviewAlbum,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub preview_cancel: Option<StopEvent>,

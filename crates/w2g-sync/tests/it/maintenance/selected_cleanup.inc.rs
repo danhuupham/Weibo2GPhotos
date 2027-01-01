@@ -512,8 +512,32 @@ fn selected_cleanup_preserves_remote_acknowledgement_when_a_local_checkpoint_fai
         )).unwrap();
         let backend = Arc::new(MockFeMaintenanceBackend::default());
         let client = mock_gp_client(&backend);
-        let receipt = apply_photo_cleanup_preview(&path, "", Some(&client), preview, None, false)
-            .expect("remote acknowledgement must survive a failed local checkpoint");
+        let (result, log) = crate::support::capture_fixture_log(
+            dir.path(),
+            "selected_cleanup_persist_privacy",
+            || apply_photo_cleanup_preview(&path, "", Some(&client), preview, None, false),
+        );
+        let receipt =
+            result.expect("remote acknowledgement must survive a failed local checkpoint");
+        let own_lines: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("regression=selected_cleanup_persist_privacy"))
+            .collect();
+        let failures: Vec<_> = own_lines
+            .iter()
+            .filter(|line| line.contains("event=photo_action_db_persist_failed"))
+            .collect();
+        assert_eq!(failures.len(), 1, "checkpoint failure must be logged");
+        assert!(failures[0].contains(&format!("action={}", action.as_str())));
+        assert!(failures[0].contains(&format!("persisted={batch}")));
+        assert!(failures[0].contains(&format!("remote_acknowledged={batch}")));
+        assert!(failures[0].contains("synthetic checkpoint cut"));
+        assert!(own_lines.iter().all(|line| {
+            !line.contains("remote_keys=")
+                && photos
+                    .iter()
+                    .all(|photo| !line.contains(photo.dedup_key.as_deref().unwrap()))
+        }));
         assert!(!receipt.is_successful());
         assert_eq!(
             (receipt.applied, receipt.failed, receipt.skipped),

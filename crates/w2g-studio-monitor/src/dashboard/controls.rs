@@ -317,18 +317,12 @@ pub fn active_jobs(app: &AppStateDto) -> (Option<&ActiveJobDto>, Option<&ActiveJ
 #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
 #[must_use]
 pub fn can_start(app: &AppStateDto) -> bool {
-    let (sync, maintenance) = active_jobs(app);
-    sync.is_none()
-        && app.external_lock_holder.is_none()
-        && !maintenance.is_some_and(|job| job.kind == JobKind::Vacuum)
+    app.can_start_sync()
 }
 
 #[cfg(not(all(debug_assertions, feature = "gpui-ui-test")))]
 pub(super) fn can_start(app: &AppStateDto) -> bool {
-    let (sync, maintenance) = active_jobs(app);
-    sync.is_none()
-        && app.external_lock_holder.is_none()
-        && !maintenance.is_some_and(|job| job.kind == JobKind::Vacuum)
+    app.can_start_sync()
 }
 
 pub(super) fn can_force(app: &AppStateDto, id: u64) -> bool {

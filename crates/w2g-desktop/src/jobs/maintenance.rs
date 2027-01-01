@@ -114,15 +114,10 @@ impl JobRunner {
     ) -> Result<ActionRespDto, BackendError> {
         // Keep Sync/Watch from changing tracked ownership between the scope check and the RPC.
         // Acquire the DB lock before the maintenance lock, as for scheduled cleanup.
-        let db_run = matches!(
-            maint_req,
-            MaintJobReq::SearchAndTrash { dry_run: false }
-                | MaintJobReq::SearchAndArchive { dry_run: false }
-                | MaintJobReq::RestoreTrash { dry_run: false, .. }
-                | MaintJobReq::SetCovers { dry_run: false, .. }
-        )
-        .then(|| self.config.acquire_run_lock())
-        .transpose()?;
+        let db_run = job_kind
+            .requires_guarded_run_lock(dry_run)
+            .then(|| self.config.acquire_run_lock())
+            .transpose()?;
         let (lane, maybe_lock) = self.classify_and_lock_maint_job(&maint_req, job_kind)?;
         let album = match &maint_req {
             MaintJobReq::SetCovers {

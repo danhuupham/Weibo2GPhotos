@@ -34,6 +34,7 @@ fn fixture_app() -> AppStateDto {
         maintenance_job: None,
         last_outcome: None,
         external_lock_holder: None,
+        sync_start_blocked: None,
         db_exists: false,
         db_path: String::new(),
         config_path: String::new(),

@@ -156,6 +156,14 @@ pub(crate) struct TrayController {
     language: TrayLanguage,
 }
 
+fn start_sync_item(text: impl AsRef<str>, snapshot: &TrayStatusSnapshot) -> MenuItem {
+    MenuItem::new(text, !snapshot.sync_start_blocked, None)
+}
+
+fn update_start_sync_item(item: &MenuItem, snapshot: &TrayStatusSnapshot) {
+    item.set_enabled(!snapshot.sync_start_blocked);
+}
+
 impl TrayController {
     /// Construct and register the system tray icon and context menu.
     pub(super) fn new(
@@ -165,7 +173,7 @@ impl TrayController {
         let menu = Menu::new();
         let text = TrayText::new(language, initial.visual, initial.any_job_active);
         let item_open = MenuItem::new(text.open, true, None);
-        let item_start_sync = MenuItem::new(text.start, !initial.sync_active, None);
+        let item_start_sync = start_sync_item(text.start, initial);
         let item_stop_graceful = MenuItem::new(
             text.stop,
             initial.any_job_active && !initial.stop_requested,
@@ -242,7 +250,7 @@ impl TrayController {
             self.item_live_watch.set_text(text.watch);
             self.item_run_at_login.set_text(text.login);
         }
-        self.item_start_sync.set_enabled(!snap.sync_active);
+        update_start_sync_item(&self.item_start_sync, snap);
         self.item_stop_graceful
             .set_enabled(snap.any_job_active && !snap.stop_requested);
         self.item_live_watch.set_checked(snap.live_watch_enabled);
@@ -266,6 +274,29 @@ impl TrayController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_sync_menu_follows_run_lock_admission_not_sync_job_presence() {
+        let mut snapshot = TrayStatusSnapshot {
+            visual: TrayVisualState::Running,
+            sync_active: false,
+            sync_start_blocked: true,
+            any_job_active: true,
+            gphotos_busy: false,
+            stop_requested: false,
+            run_at_login: false,
+            live_watch_enabled: false,
+        };
+        // A held Restore or exclusive wipe blocks Start even without a Sync job.
+        let item = start_sync_item("Start Sync", &snapshot);
+        assert!(!item.is_enabled());
+        snapshot.sync_start_blocked = false;
+        update_start_sync_item(&item, &snapshot);
+        assert!(item.is_enabled(), "lock-free preview/discovery reset");
+        snapshot.sync_start_blocked = true;
+        update_start_sync_item(&item, &snapshot);
+        assert!(!item.is_enabled(), "new lock acquired");
+    }
 
     #[test]
     fn tray_uses_the_selected_catalog_for_every_menu_item_and_status() {

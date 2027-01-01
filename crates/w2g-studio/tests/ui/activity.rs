@@ -567,6 +567,7 @@ fn diagnostics_fixture() -> AppStateDto {
         maintenance_job: None,
         last_outcome: None,
         external_lock_holder: None,
+        sync_start_blocked: None,
         db_exists: false,
         db_path: PRIVATE.into(),
         config_path: PRIVATE.into(),

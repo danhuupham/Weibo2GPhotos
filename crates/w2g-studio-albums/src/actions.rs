@@ -251,6 +251,10 @@ impl AlbumsPane {
                 .is_some_and(|name| self.albums.iter().any(|album| album.name == name))
     }
 
+    pub(super) fn can_start_live_selected_sync(&self) -> bool {
+        !self.sync_start_blocked && self.can_start_selected_sync()
+    }
+
     fn bind_destination(
         &mut self,
         name: String,
@@ -342,7 +346,7 @@ impl AlbumsPane {
     }
 
     pub(super) fn start_selected_sync(&mut self, cx: &mut Context<'_, Self>) {
-        if self.confirmation.is_some() || !self.can_start_selected_sync() {
+        if self.confirmation.is_some() || !self.can_start_live_selected_sync() {
             return;
         }
         let Some(name) = self.selected.as_deref() else {
@@ -367,6 +371,8 @@ impl AlbumsPane {
         cx.emit(NoticeEvent::Clear(NoticeSource::Albums));
         self.sync_starting = true;
         let start = Arc::clone(&self.start_sync);
+        // The production starter re-acquires the DB run lock in the background.
+        // A stale enabled button cannot authorize a conflicting job.
         let task = cx.background_spawn(async move { start(request, &sources) });
         cx.spawn(async move |this, cx| {
             let result = task.await;

@@ -198,17 +198,11 @@ impl HistoryEntry {
         };
         // A matched count identifies a measured search result. Do not relabel a
         // generic maintenance error or infer missing counts in an older row.
-        let keys = if self.kind == JobKind::SearchAndTrash && self.counts[3].is_some() {
-            [
-                "Trashed: {}",
-                "Out-of-scope hits: {}",
-                "Failed: {}",
-                "Matched: {}",
-                "Not completed: {}",
-            ]
-        } else {
-            COUNT_KEYS
-        };
+        let mut keys = COUNT_KEYS;
+        if self.kind == JobKind::SearchAndTrash && self.counts[3].is_some() {
+            keys[0] = "Trashed: {}";
+            keys[4] = "Not completed: {}";
+        }
         let counts = self
             .counts
             .into_iter()
@@ -870,30 +864,34 @@ mod tests {
     #[test]
     fn search_history_labels_only_measured_search_counts() {
         let mut job = job_run(2, "search_and_trash", "2026-12-23 11:00:00");
-        job.processed = Some(3);
-        job.matched = Some(8);
-        job.skipped = Some(2);
-        job.failed = Some(1);
-        job.remaining = Some(4);
+        job.processed = Some(2);
+        job.matched = Some(3);
+        job.skipped = Some(5);
+        job.failed = Some(0);
+        job.remaining = Some(1);
         let labels =
             |job: &JobRunRecord| HistoryEntry::from_job(job).unwrap().summary_and_counts().1;
         assert_eq!(
             labels(&job),
             [
-                "Trashed: 3",
-                "Out-of-scope hits: 2",
-                "Failed: 1",
-                "Matched: 8",
-                "Not completed: 4"
+                "Trashed: 2",
+                "Skipped: 5",
+                "Failed: 0",
+                "Matched: 3",
+                "Not completed: 1"
             ]
         );
         job.processed = None;
         job.failed = None;
         job.remaining = None;
         job.dry_run = true;
-        assert_eq!(labels(&job), ["Out-of-scope hits: 2", "Matched: 8"]);
+        assert_eq!(labels(&job), ["Skipped: 5", "Matched: 3"]);
+        // Legacy receipts counted only excluded hits; the generic label still
+        // describes these values without claiming an unavailable breakdown.
+        job.skipped = Some(2);
+        assert_eq!(labels(&job), ["Skipped: 2", "Matched: 3"]);
         job.kind = "search_and_archive".into();
-        assert_eq!(labels(&job), ["Skipped: 2", "Matched: 8"]);
+        assert_eq!(labels(&job), ["Skipped: 2", "Matched: 3"]);
     }
 
     #[test]
@@ -999,14 +997,30 @@ mod tests {
             "Found {} · Uploaded {} · Eligible {} · Skipped {}",
             ["6".into(), "4".into(), "4".into(), "2".into()],
         );
-        for (kind, main, detail) in [
+        for (kind, main, detail, processed, skipped, matched) in [
             (
                 JobKind::SearchAndTrash,
                 JobText::new(
                     "Search apply stopped: {} trashed, {} failed, {} not completed.",
-                    ["3".into(), "0".into(), "1".into()],
+                    ["2".into(), "0".into(), "1".into()],
                 ),
-                source.clone(),
+                serde_json::from_value(serde_json::json!({
+                    "key": "{} {}",
+                    "args": {"Messages": [
+                        JobText::new(
+                            "Found {} · Uploaded {} · Eligible {} · Skipped {}",
+                            ["8".into(), "5".into(), "3".into(), "5".into()],
+                        ),
+                        JobText::new(
+                            "({} not uploaded, {} album-filtered, {} already archived)",
+                            ["3".into(), "2".into(), "0".into()],
+                        )
+                    ]}
+                }))
+                .unwrap(),
+                2,
+                5,
+                3,
             ),
             (
                 JobKind::SearchAndArchive,
@@ -1015,6 +1029,9 @@ mod tests {
                     ["3".into(), "0".into(), "1".into()],
                 ),
                 source,
+                3,
+                2,
+                4,
             ),
             (
                 JobKind::ArchiveToTrash,
@@ -1026,6 +1043,9 @@ mod tests {
                     "Archive skipped: {} with no matching local key · {} not uploaded · {} already marked trashed locally",
                     ["1".into(), "1".into(), "0".into()],
                 ),
+                3,
+                2,
+                4,
             ),
         ] {
             // Same persisted multi-message JobText contract exercised by the
@@ -1047,10 +1067,10 @@ mod tests {
                     error: None,
                     scope: None,
                     phase: Some(kind.as_str().into()),
-                    processed: Some(3),
-                    skipped: Some(2),
+                    processed: Some(processed),
+                    skipped: Some(skipped),
                     failed: Some(0),
-                    matched: Some(4),
+                    matched: Some(matched),
                     remaining: Some(1),
                 })
                 .unwrap();
@@ -1084,20 +1104,24 @@ mod tests {
             (
                 Language::En,
                 [
-                    "Search apply stopped: 3 trashed, 0 failed, 1 not completed.",
+                    "Search apply stopped: 2 trashed, 0 failed, 1 not completed.",
                     "Search apply stopped: 3 archived, 0 failed, 1 not completed.",
                     "Archive apply stopped: 3 of 4 trashed, 0 failed, 1 not completed.",
                     "Found 6 · Uploaded 4 · Eligible 4 · Skipped 2",
+                    "Found 8 · Uploaded 5 · Eligible 3 · Skipped 5 (3 not uploaded, 2 album-filtered, 0 already archived)",
+                    "Skipped: 5",
                     "Archive skipped: 1 with no matching local key · 1 not uploaded · 0 already marked trashed locally",
                 ],
             ),
             (
                 Language::Vi,
                 [
-                    "Đã dừng áp dụng kết quả tìm kiếm: 3 mục đã chuyển vào thùng rác, 0 lỗi, 1 chưa hoàn tất.",
+                    "Đã dừng áp dụng kết quả tìm kiếm: 2 mục đã chuyển vào thùng rác, 0 lỗi, 1 chưa hoàn tất.",
                     "Đã dừng áp dụng kết quả tìm kiếm: 3 mục đã lưu trữ, 0 lỗi, 1 chưa hoàn tất.",
                     "Đã dừng xử lý Kho lưu trữ: đã chuyển vào thùng rác 3 trong 4 mục, 0 lỗi, 1 chưa hoàn tất.",
                     "Tìm thấy 6 · Đã tải lên 4 · Đủ điều kiện 4 · Bỏ qua 2",
+                    "Tìm thấy 8 · Đã tải lên 5 · Đủ điều kiện 3 · Bỏ qua 5 (3 chưa tải lên, 2 bị lọc theo album, 0 đã lưu trữ)",
+                    "Đã bỏ qua: 5",
                     "Lưu trữ bỏ qua: 1 không có khóa cục bộ trùng khớp · 1 chưa tải lên · 0 đã được đánh dấu vào thùng rác cục bộ",
                 ],
             ),
@@ -1118,6 +1142,8 @@ mod tests {
             for text in expected {
                 assert!(tree.contains(text), "missing receipt {text:?}: {tree}");
             }
+            assert!(!tree.contains("Out-of-scope hits:"));
+            assert!(!tree.contains("Lượt khớp ngoài phạm vi:"));
             assert!(!tree.contains(language.translate("Show error details")));
         }
     }

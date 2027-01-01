@@ -124,6 +124,7 @@ async fn check_sync_album_action(
     ])?;
     let received = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = Arc::clone(&received);
+    let admission_runtime = runtime.clone();
     let fake_runtime = runtime.clone();
     let fake: StartScopedSync = Arc::new(move |req, sources| {
         assert_eq!(sources, ["123456"]);
@@ -208,6 +209,60 @@ async fn check_sync_album_action(
         "preview must not dispatch sync"
     );
     assert!(window.read_with(&cx, |pane, _| matches!(&pane.notice, Some(Ok(AlbumPreviewReceipt { name, report })) if name == "Ảnh" && report.new_ids == 3))?);
+    let held = w2g_desktop::runtime::acquire_update_workspace_locks(
+        admission_runtime.db_path(),
+        _tmp.path(),
+    )?;
+    window.update(&mut cx, |pane, window, cx| {
+        assert!(!pane.sync_admission_refreshing);
+        assert!(!pane.sync_start_blocked);
+        // Model delivery of an older free sample after lock acquisition.
+        // The new refresh must not be dropped behind a held roster read.
+        pane.sync_admission_refreshing = true;
+        pane.loading = true;
+        pane.refresh(window, cx);
+        pane.refresh(window, cx);
+        assert!(pane.sync_admission_pending);
+        pane.finish_sync_admission(false, cx);
+        assert!(pane.sync_admission_refreshing);
+        assert!(!pane.sync_admission_pending);
+    })?;
+    cx.run_until_parked();
+    window.update(&mut cx, |pane, _, cx| {
+        assert!(pane.sync_start_blocked);
+        assert!(!pane.sync_admission_refreshing);
+        assert!(pane.loading);
+        pane.loading = false;
+        cx.notify();
+    })?;
+    click_album_action(&mut cx, "sync-selected-album")?;
+    assert!(w2g_core::lock_mutex(&received).is_empty());
+    click_album_action(&mut cx, "inspect-album-plan")?;
+    assert!(cx.debug_bounds("sync-plan-content").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    click_album_action(&mut cx, "preview-selected-album")?;
+    assert_eq!(w2g_core::lock_mutex(&previews).len(), 2);
+    // Model release while a prior blocked sample and a roster write are
+    // still outstanding. The trailing sample must unblock without another wake.
+    drop(held);
+    window.update(&mut cx, |pane, window, cx| {
+        assert!(!pane.sync_admission_refreshing);
+        assert!(pane.sync_start_blocked);
+        pane.sync_admission_refreshing = true;
+        pane.writing = true;
+        pane.refresh(window, cx);
+        assert!(pane.sync_admission_pending);
+        pane.finish_sync_admission(true, cx);
+    })?;
+    cx.run_until_parked();
+    window.update(&mut cx, |pane, _, cx| {
+        assert!(!pane.sync_start_blocked);
+        assert!(!pane.sync_admission_refreshing);
+        assert!(pane.writing);
+        pane.writing = false;
+        cx.notify();
+    })?;
     click_album_action(&mut cx, "sync-selected-album")?;
     let seen = w2g_core::lock_mutex(&received);
     assert_eq!(

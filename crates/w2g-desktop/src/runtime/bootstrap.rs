@@ -148,6 +148,7 @@ impl DesktopRuntime {
                 scheduler,
                 watcher,
                 state_rev,
+                observed_sync_start_blocked: AtomicBool::new(false),
                 lookup_stop: StopEvent::new(),
                 notify_ui,
                 on_show_window,

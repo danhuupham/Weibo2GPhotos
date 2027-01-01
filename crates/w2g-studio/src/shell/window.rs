@@ -214,10 +214,15 @@ fn handle_tray_action(
             cx.background_executor()
                 .spawn(async move {
                     let result = match op {
-                        TrayAction::StartSync => runtime
-                            .start_sync_sync(&SyncStartReq::default())
-                            .map(|_| ())
-                            .map_err(|err| err.message),
+                        TrayAction::StartSync => {
+                            if runtime.sync_start_blocked() {
+                                return;
+                            }
+                            runtime
+                                .start_sync_sync(&SyncStartReq::default())
+                                .map(|_| ())
+                                .map_err(|err| err.message)
+                        }
                         TrayAction::StopGraceful => runtime
                             .stop_sync_sync(&SyncStopReq {
                                 force: false,
@@ -337,10 +342,10 @@ impl NativeLaunch {
         let runtime = self.runtime.clone();
         let signals = self.signals.clone();
         exec.spawn(async move {
-            let mut current = runtime.state_revision();
+            let mut current = (runtime.state_revision(), runtime.sync_start_blocked());
             while !signals.wake.is_closed() {
                 timer.timer(std::time::Duration::from_millis(250)).await;
-                let next = runtime.state_revision();
+                let next = (runtime.state_revision(), runtime.sync_start_blocked());
                 if next != current {
                     current = next;
                     signals.notify();

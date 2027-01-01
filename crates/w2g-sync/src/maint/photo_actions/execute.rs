@@ -359,7 +359,6 @@ fn execute_live_groups(
         let keys: Vec<String> = chunk.iter().map(|(k, _)| k.clone()).collect();
         match execute_rpc_chunk(client, action, &keys, sleep_enabled, stop_event) {
             Ok(()) => {
-                let remote_keys = keys.join(", ");
                 if let Err(db_err) = apply_db_chunk(rw_db, action, &keys, effective_note) {
                     log_error(
                         "maintenance.photo_actions",
@@ -367,7 +366,7 @@ fn execute_live_groups(
                         &[
                             ("action", LogFieldValue::from(action.as_str())),
                             ("persisted", LogFieldValue::from(persisted)),
-                            ("remote_keys", LogFieldValue::from(remote_keys)),
+                            ("remote_acknowledged", LogFieldValue::from(keys.len())),
                             ("error", LogFieldValue::from(db_err.to_string())),
                         ],
                         &format!(

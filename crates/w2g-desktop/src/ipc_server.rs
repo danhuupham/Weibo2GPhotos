@@ -337,6 +337,7 @@ mod tests {
                 active_jobs: Vec::new(),
                 last_outcome: None,
                 external_lock_holder: None,
+                sync_start_blocked: None,
                 db_exists: true,
                 db_path: "state.sqlite3".to_owned(),
                 config_path: "config.toml".to_owned(),

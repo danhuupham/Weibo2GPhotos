@@ -103,6 +103,8 @@ impl SyncAck {
 pub enum NoticeEvent {
     Show(NoticeSource, NoticeLevel, NoticeText),
     Clear(NoticeSource),
+    /// Consume a scope's success on navigation, but retain warnings and errors.
+    ClearSuccess(NoticeSource),
 }
 
 #[derive(Clone, Debug)]
@@ -370,6 +372,13 @@ impl Notices {
     pub fn update(&mut self, event: &NoticeEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         match event {
             NoticeEvent::Clear(source) => self.dismiss(*source, window, cx),
+            NoticeEvent::ClearSuccess(source) => {
+                if self.active.iter().any(|notice| {
+                    notice.source == *source && matches!(notice.level, NoticeLevel::Success)
+                }) {
+                    self.dismiss(*source, window, cx);
+                }
+            }
             NoticeEvent::Show(source, level, message) => {
                 self.remove(*source, window, cx);
                 self.active.insert(
