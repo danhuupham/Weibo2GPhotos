@@ -131,41 +131,92 @@ fn dashboard_activity_shows_independent_times_and_omits_blocked_runs(
 }
 
 fn check_dashboard_activity_schedules(cx: &mut gpui::TestAppContext) -> Result<(), String> {
-    const WATCH: &str = "2026-12-19 09:00:15";
-    const SYNC: &str = "2026-12-19 10:00";
-    const CLEANUP: &str = "2026-12-19 11:00";
+    use w2g_core::config_profiles::DesktopSettings;
+    use w2g_desktop::runtime::build_schedule_dto;
+    use w2g_studio_core::{
+        locale,
+        preferences::{Language, Style},
+        theme,
+    };
+
+    const WATCH_RAW: &str = "2027-01-01 23:04:48";
+    const WATCH: &str = "2027-01-01 23:04";
+    const SYNC: &str = "2027-01-02 13:05";
+    const CLEANUP: &str = "2027-01-01 23:59";
+    let _locale = locale::lock_component_locale_for_test();
     let mut app = fixture_app();
     app.db_exists = true;
     app.live_watch.enabled = true;
     app.live_watch.state = LiveWatchState::Watching;
-    app.live_watch.next_check_at = Some(WATCH.to_owned());
-    app.schedule.auto_sync_enabled = true;
-    app.schedule.next_sync_at = Some(SYNC.to_owned());
-    app.schedule.auto_trash_enabled = true;
-    app.schedule.next_trash_at = Some(CLEANUP.to_owned());
+    app.live_watch.next_check_at = Some(WATCH_RAW.to_owned());
+    // Render the daily and anchored strings produced by the actual scheduler,
+    // with a known local wall clock irrespective of the test machine's zone.
+    let zone = w2g_core::datetime::local_time_zone();
+    let date = jiff::civil::date(2027, 1, 1);
+    let now = date.at(23, 0, 0, 0);
+    let instant = |civil| {
+        zone.to_ambiguous_zoned_datetime(civil)
+            .unambiguous()
+            .unwrap()
+            .timestamp()
+    };
+    app.schedule = build_schedule_dto(
+        &DesktopSettings {
+            auto_sync_enabled: true,
+            auto_sync_times: vec!["13:05".into()],
+            auto_sync_interval_hours: 0,
+            auto_trash_enabled: true,
+            auto_trash_interval_hours: 12,
+            auto_trash_interval_start: Some(instant(date.at(23, 59, 0, 0)).to_string()),
+            ..Default::default()
+        },
+        false,
+        None,
+        None,
+        now,
+        instant(now),
+    );
+    let cleanup_raw = app.schedule.next_trash_at.clone().unwrap();
+    assert_ne!(
+        cleanup_raw, CLEANUP,
+        "fixture must exercise the offset-bearing wire timestamp"
+    );
     app.schedule.cleanup_scope = Some(CleanupScopeDto {
         configured_mode: ScheduledCleanup::ArchiveToTrash,
         allowed_mode: Some(ScheduledCleanup::ArchiveToTrash),
         ..CleanupScopeDto::default()
     });
 
-    cx.update(gpui_component::init);
+    cx.update(theme::init_kit);
     let (activity, cx) = cx.add_window_view(|_, _| ActivityFixture(app, 0));
     cx.simulate_resize(gpui::size(px(960.), px(560.)));
     cx.simulate_accessibility_activation();
-    check_activity_text(
-        &activity_tree(cx)?,
-        &[
-            "Next check",
-            WATCH,
-            "Next sync",
-            SYNC,
-            "Next cleanup",
-            CLEANUP,
-        ],
-        &[],
-    )?;
-    check_activity_layout(cx)?;
+    for language in [Language::Vi, Language::En] {
+        cx.update(|window, app| {
+            let mut style = Style::current(app);
+            style.language = language;
+            theme::update(app, style, window.appearance());
+            window.refresh();
+        });
+        let heading = language.translate("Studio schedules (local time)");
+        if language == Language::Vi {
+            assert_ne!(heading, "Studio schedules (local time)");
+        }
+        check_activity_text(
+            &activity_tree(cx)?,
+            &[
+                heading,
+                language.translate("Next check"),
+                WATCH,
+                language.translate("Next sync"),
+                SYNC,
+                language.translate("Next cleanup"),
+                CLEANUP,
+            ],
+            &[WATCH_RAW, &cleanup_raw],
+        )?;
+        check_activity_layout(cx)?;
+    }
 
     activity.update(cx, |fixture, cx| {
         fixture.0.live_watch.state = LiveWatchState::AuthExpired;
@@ -197,7 +248,7 @@ fn check_dashboard_activity_schedules(cx: &mut gpui::TestAppContext) -> Result<(
 
     activity.update(cx, |fixture, cx| {
         fixture.0.config_error = Some("Invalid synthetic settings".to_owned());
-        fixture.0.live_watch.next_check_at = Some(WATCH.to_owned());
+        fixture.0.live_watch.next_check_at = Some(WATCH_RAW.to_owned());
         fixture.0.schedule.next_sync_at = Some(SYNC.to_owned());
         cx.notify();
     });

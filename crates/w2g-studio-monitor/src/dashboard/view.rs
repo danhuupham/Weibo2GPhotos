@@ -14,6 +14,7 @@ use gpui_component::scroll::ScrollableElement;
 use gpui_component::status_bar::StatusBar;
 use gpui_component::{ActiveTheme, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use std::time::Duration;
+use w2g_core::datetime::format_local_schedule_stamp;
 use w2g_desktop::types::{AppStateDto, ConnectionStatus};
 use w2g_desktop::updates::CURRENT_VERSION;
 use w2g_studio_core::icons;
@@ -528,10 +529,10 @@ fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
         schedule.auto_sync_enabled,
         schedule.next_sync_at.as_deref(),
     ) {
-        (false, ..) => paused,
-        (_, false, _) => tr("Off"),
-        (_, _, Some(due)) => due,
-        _ => unavailable,
+        (false, ..) => paused.to_owned(),
+        (_, false, _) => tr("Off").to_owned(),
+        (_, _, Some(due)) => format_local_schedule_stamp(due),
+        _ => unavailable.to_owned(),
     };
     let cleanup = match (
         config_valid,
@@ -539,12 +540,12 @@ fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
         schedule.cleanup_scope,
         schedule.next_trash_at.as_deref(),
     ) {
-        (false, ..) => paused,
-        (_, false, ..) => tr("Off"),
-        (_, _, None, _) => tr("Scope unavailable"),
-        (_, _, Some(scope), _) if scope.allowed_mode.is_none() => tr("Blocked"),
-        (_, _, _, Some(due)) => due,
-        _ => unavailable,
+        (false, ..) => paused.to_owned(),
+        (_, false, ..) => tr("Off").to_owned(),
+        (_, _, None, _) => tr("Scope unavailable").to_owned(),
+        (_, _, Some(scope), _) if scope.allowed_mode.is_none() => tr("Blocked").to_owned(),
+        (_, _, _, Some(due)) => format_local_schedule_stamp(due),
+        _ => unavailable.to_owned(),
     };
     let warning = cx.theme().warning;
     let line = |id: &'static str,
@@ -581,9 +582,9 @@ fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
         .id("dashboard-schedules")
         .debug_selector(|| "dashboard-schedules".to_owned())
         .role(Role::Group)
-        .aria_label(tr("Studio schedules"))
+        .aria_label(tr("Studio schedules (local time)"))
         .gap_2()
-        .child(eyebrow(tr("Schedule"), cx))
+        .child(eyebrow(tr("Schedule (local time)"), cx))
         .child(line(
             "dashboard-watch-status",
             tr("Live Feed Watch"),
@@ -592,7 +593,12 @@ fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
         ))
         .when(config_valid && watch.enabled, |rows| {
             rows.when_some(watch.next_check_at.as_deref(), |rows, due| {
-                rows.child(line("dashboard-watch-next", tr("Next check"), due, None))
+                rows.child(line(
+                    "dashboard-watch-next",
+                    tr("Next check"),
+                    &format_local_schedule_stamp(due),
+                    None,
+                ))
             })
             .when_some(watch.last_error.as_ref(), |rows, error| {
                 rows.child(Banner::new(
@@ -604,11 +610,11 @@ fn render_schedules(app: &AppStateDto, cx: &App) -> Stateful<Div> {
                 ))
             })
         })
-        .child(line("dashboard-sync-status", tr("Next sync"), sync, None))
+        .child(line("dashboard-sync-status", tr("Next sync"), &sync, None))
         .child(line(
             "dashboard-cleanup-status",
             tr("Next cleanup"),
-            cleanup,
+            &cleanup,
             None,
         ))
 }
