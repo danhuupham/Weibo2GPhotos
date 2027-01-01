@@ -85,7 +85,8 @@ storage quota or a promised speed. [How the peaks were measured](docs/design/ope
 [**Download the latest stable release**](https://github.com/danhuupham/Weibo2GPhotos/releases/latest).
 No Git, Rust or source checkout required.
 
-**Updating?** In Studio Settings, choose **Update & restart** if available.
+**Updating?** In Studio Settings, choose **Check for updates**. If a newer
+version is offered, choose **Update & restart** on supported Windows installs.
 Studio keeps the same EXE and shortcut. Otherwise
 [see update instructions](docs/distributions.md#update-an-existing-installation).
 Keep your existing library.

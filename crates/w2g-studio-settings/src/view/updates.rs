@@ -2,12 +2,18 @@
 use super::{note, title};
 use crate::search::SectionExt;
 use crate::{Section, SettingsPane};
-use gpui::{Context, Div, PathPromptOptions, Window, prelude::*};
-use gpui_component::{Disableable, IconName, button::Button, h_flex, v_flex};
+use gpui::{Context, Div, PathPromptOptions, Pixels, TextRun, Window, prelude::*};
+use gpui_component::{
+    Disableable, IconName, Sizable, Theme,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    spinner::Spinner,
+    v_flex,
+};
 use std::path::PathBuf;
 use w2g_desktop::updates::{CURRENT_VERSION, Package, UpdateCheck, UpdateError};
-use w2g_studio_core::icons;
 use w2g_studio_core::{
+    icons,
     input::modal_open,
     locale::{message, tr},
 };
@@ -43,25 +49,6 @@ impl UpdateState {
         )
     }
 
-    fn restart_offer(&self) -> Option<&Package> {
-        match self {
-            Self::Available(p) if p.supports_restart() => Some(p),
-            _ => None,
-        }
-    }
-
-    fn show_start(&self) -> bool {
-        matches!(
-            self,
-            Self::Idle
-                | Self::NoRelease
-                | Self::Current
-                | Self::Saved(_)
-                | Self::Failed(_)
-                | Self::Restart(RestartState::Cancelled)
-        ) || self.restart_offer().is_some()
-    }
-
     fn package(&self) -> Option<&Package> {
         match self {
             Self::Available(p) | Self::RetryDownload(p, _) | Self::ManualFallback(p) => Some(p),
@@ -69,7 +56,7 @@ impl UpdateState {
         }
     }
 
-    fn description(&self, demo: bool) -> String {
+    fn description(&self, demo: bool, restart: bool) -> String {
         if demo {
             return error_label(UpdateError::Demo).into();
         }
@@ -78,7 +65,7 @@ impl UpdateState {
             Self::Checking => tr("Checking for a Studio update…").into(),
             Self::NoRelease => tr("No stable release has been published yet.").into(),
             Self::Current => tr("No newer stable version is available.").into(),
-            Self::Available(p) if p.supports_restart() => message("Version {} is available.", &[&p.tag()]),
+            Self::Available(p) if restart => message("Version {} is available.", &[&p.tag()]),
             Self::Available(p) => message("Version {} is available. This installation supports manual updates only.", &[&p.tag()]),
             Self::Choosing => tr("Choose a folder for the update.").into(),
             Self::Downloading => tr("Downloading and verifying the package…").into(),
@@ -128,11 +115,72 @@ fn error_label(error: UpdateError) -> &'static str {
     }
 }
 
+/// Keep a shared leading action slot, sized for the longest localized label
+/// in the current font. Kit's medium button uses small text, a 1rem icon,
+/// 0.5rem gap, and 0.625rem padding per side; allow both 1px borders as well.
+fn leading_command_width(window: &mut Window, cx: &gpui::App) -> Pixels {
+    let rem = window.rem_size();
+    let font = gpui::font(Theme::global(cx).font_family.clone());
+    [
+        tr("Check for updates"),
+        tr("Update & restart"),
+        tr("Download update"),
+    ]
+    .into_iter()
+    .map(|label| {
+        let run = TextRun {
+            len: label.len(),
+            font: font.clone(),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(label.into(), rem * 0.875, &[run], None)
+            .width
+            + rem * 2.75
+            + gpui::px(2.)
+    })
+    .fold(rem * 15., Pixels::max)
+    .ceil()
+}
+
 impl SettingsPane {
+    /// Only a known offer for this running installation may authorize a restart.
+    fn restart_offer(&self) -> Option<&Package> {
+        match &self.updates {
+            UpdateState::Available(package)
+                if self.one_click_updates && package.supports_restart() =>
+            {
+                Some(package)
+            }
+            _ => None,
+        }
+    }
+
+    fn can_check_update(&self) -> bool {
+        !self.updates.busy() && self.restart_offer().is_none()
+    }
+
     pub(super) fn studio_updates(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let demo = self.runtime.is_demo();
         let disabled = demo || modal_open(window, cx) || self.updates.busy();
-        let restart = self.one_click_updates && self.updates.show_start();
+        let restart = self.restart_offer().is_some();
+        let manual = !restart && self.updates.package().is_some();
+        // Keep the leading command slot and status area stable as checking,
+        // progress and an offer replace one another. Long recovery copy may wrap.
+        let command_width = leading_command_width(window, cx);
+        let command = |button: Button| button.w(command_width).max_w_full();
+        let check = |cx: &Context<'_, Self>| {
+            Button::new("studio-update-check")
+                .debug_selector(|| "studio-update-check".into())
+                .label(tr("Check for updates"))
+                .icon(IconName::Search)
+                .disabled(disabled)
+                .on_click(cx.listener(|pane, _, window, cx| pane.check_update(window, cx)))
+        };
         v_flex()
             .pt_2()
             .gap_2()
@@ -145,63 +193,79 @@ impl SettingsPane {
                 cx,
             ))
             .child(
-                note(
-                    gpui::text!(id = "studio-update-status", self.update_status(demo)),
-                    cx,
-                )
-                .id("studio-update-announcement")
-                .role(gpui::Role::Status),
-            )
-            .child(
                 h_flex()
+                    .items_start()
                     .gap_2()
-                    .flex_wrap()
-                    .when(restart, |row| row.child(self.restart_button(disabled, cx)))
-                    .when(!restart && !self.updates.busy(), |row| {
-                        row.child(
-                            Button::new("studio-update-check")
-                                .debug_selector(|| "studio-update-check".into())
-                                .label(tr("Check for updates"))
-                                .icon(IconName::Search)
-                                .disabled(disabled)
-                                .on_click(
-                                    cx.listener(|pane, _, window, cx| {
-                                        pane.check_update(window, cx)
-                                    }),
-                                ),
+                    .min_h(gpui::rems(2.5))
+                    .child(
+                        note(
+                            gpui::text!(id = "studio-update-status", self.update_status(demo)),
+                            cx,
                         )
-                    })
-                    .when_some(self.cancel_button(window, cx), |row, cancel| {
-                        row.child(cancel)
-                    })
-                    .when(!restart && self.updates.package().is_some(), |row| {
-                        row.child(
-                            Button::new("studio-update-download")
-                                .debug_selector(|| "studio-update-download".into())
-                                .label(tr("Download update"))
-                                .icon(IconName::ArrowDown)
-                                .disabled(disabled)
-                                .on_click(cx.listener(|pane, _, window, cx| {
-                                    pane.pick_update_folder(window, cx)
-                                })),
-                        )
-                    })
-                    .when(matches!(self.updates, UpdateState::Saved(_)), |row| {
-                        row.child(
-                            Button::new("studio-update-reveal")
-                                .label(tr("Show downloaded package"))
-                                .icon(icons::OPEN_PATH)
-                                .disabled(disabled)
-                                .on_click(cx.listener(|pane, _, window, cx| {
-                                    if pane.update_controls_active(window, cx)
-                                        && let UpdateState::Saved(path) = &pane.updates
-                                    {
-                                        cx.reveal_path(path);
-                                    }
-                                })),
-                        )
-                    }),
+                        .id("studio-update-announcement")
+                        .role(gpui::Role::Status)
+                        .flex_1()
+                        .min_w_0(),
+                    )
+                    .child(
+                        gpui::div()
+                            .size_4()
+                            .flex_none()
+                            .when(self.updates.busy(), |slot| {
+                                slot.child(Spinner::new().xsmall())
+                            }),
+                    ),
             )
+            .when(!demo, |panel| {
+                panel.child(
+                    h_flex()
+                        .debug_selector(|| "studio-update-actions".into())
+                        .min_h(gpui::rems(2.25))
+                        .gap_2()
+                        .flex_wrap()
+                        .when(restart, |row| {
+                            row.child(command(self.restart_button(disabled, cx)))
+                        })
+                        .when(manual, |row| {
+                            row.child(command(
+                                Button::new("studio-update-download")
+                                    .debug_selector(|| "studio-update-download".into())
+                                    .label(tr("Download update"))
+                                    .primary()
+                                    .icon(IconName::ArrowDown)
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(|pane, _, window, cx| {
+                                        pane.pick_update_folder(window, cx)
+                                    })),
+                            ))
+                        })
+                        .when(self.can_check_update(), |row| {
+                            row.child(if manual {
+                                check(cx)
+                            } else {
+                                command(check(cx))
+                            })
+                        })
+                        .when_some(self.cancel_button(window, cx), |row, cancel| {
+                            row.child(command(cancel))
+                        })
+                        .when(matches!(self.updates, UpdateState::Saved(_)), |row| {
+                            row.child(
+                                Button::new("studio-update-reveal")
+                                    .label(tr("Show downloaded package"))
+                                    .icon(icons::OPEN_PATH)
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(|pane, _, window, cx| {
+                                        if pane.update_controls_active(window, cx)
+                                            && let UpdateState::Saved(path) = &pane.updates
+                                        {
+                                            cx.reveal_path(path);
+                                        }
+                                    })),
+                            )
+                        }),
+                )
+            })
     }
 
     fn update_controls_active(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
@@ -212,10 +276,7 @@ impl SettingsPane {
     }
 
     fn check_update(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.update_controls_active(window, cx)
-            || self.updates.busy()
-            || (self.one_click_updates && self.updates.show_start())
-        {
+        if !self.update_controls_active(window, cx) || !self.can_check_update() {
             return;
         }
         self.updates = UpdateState::Checking;
@@ -246,7 +307,7 @@ impl SettingsPane {
     }
 
     fn pick_update_folder(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.update_controls_active(window, cx) {
+        if !self.update_controls_active(window, cx) || self.restart_offer().is_some() {
             return;
         }
         let Some(package) = self.updates.package() else {

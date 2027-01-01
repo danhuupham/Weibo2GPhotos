@@ -9,7 +9,7 @@ use gpui_component::{
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use w2g_desktop::runtime::DesktopRuntime;
-use w2g_desktop::updates::{Package, PreparedUpdate, UpdateCheck};
+use w2g_desktop::updates::{Package, PreparedUpdate};
 
 #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 pub(crate) type UpdateFixture = async_channel::Receiver<Result<Outcome, UpdateError>>;
@@ -37,35 +37,20 @@ impl VerifiedUpdate {
 }
 
 pub(crate) enum Outcome {
-    Current,
-    NoRelease,
-    Manual(Package),
     Fallback(Package),
     Verified(Package, VerifiedUpdate),
     Cancelled,
 }
 
-fn check_and_prepare(
+fn prepare_offer(
     runtime: &DesktopRuntime,
-    expected: Option<Package>,
+    package: Package,
     cancelled: &AtomicBool,
 ) -> Result<Outcome, UpdateError> {
-    let package = if let Some(expected) = expected {
-        // The displayed offer is pinned; prepare_studio_update rechecks its tag and digest.
-        expected
-    } else {
-        match runtime.check_studio_update()? {
-            UpdateCheck::Current => return Ok(Outcome::Current),
-            UpdateCheck::NoRelease => return Ok(Outcome::NoRelease),
-            UpdateCheck::Available(package) => package,
-        }
-    };
     if cancelled.load(Ordering::Acquire) {
         return Ok(Outcome::Cancelled);
     }
-    if !package.supports_restart() {
-        return Ok(Outcome::Manual(package));
-    }
+    // The displayed offer is pinned; prepare_studio_update rechecks its tag and digest.
     match runtime.prepare_studio_update(&package) {
         Ok(stage) => Ok(Outcome::Verified(package, VerifiedUpdate::Package(stage))),
         Err(
@@ -82,7 +67,7 @@ impl RestartState {
     pub(super) fn description(&self) -> String {
         match self {
             Self::Preparing(cancelled) if !cancelled.load(Ordering::Acquire) => {
-                tr("Checking for an update and verifying the download before restarting…").into()
+                tr("Downloading and verifying the update before restarting…").into()
             }
             Self::Preparing(_) | Self::Cancelled => {
                 tr("Update cancelled. Studio will not restart.").into()
@@ -129,16 +114,16 @@ impl SettingsPane {
     }
 
     pub(super) fn update_status(&self, demo: bool) -> String {
-        if !demo && self.one_click_updates && self.updates.show_start() {
-            if let Some(reason) = self.restart_blocker() {
-                return reason.into();
-            }
-            if matches!(self.updates, UpdateState::Idle) {
-                return tr("Studio will restart only if a newer verified update is available.")
-                    .into();
-            }
+        let restart = !demo && self.restart_offer().is_some();
+        let status = self.updates.description(demo, restart);
+        if restart {
+            let detail = self
+                .restart_blocker()
+                .unwrap_or_else(|| tr("Windows may ask you to confirm the new executable."));
+            format!("{status} {detail}")
+        } else {
+            status
         }
-        self.updates.description(demo)
     }
 
     pub(super) fn restart_button(&self, disabled: bool, cx: &Context<'_, Self>) -> Button {
@@ -179,15 +164,15 @@ impl SettingsPane {
     }
 
     fn start_one_click(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.one_click_updates
-            || !self.updates.show_start()
-            || !self.update_controls_active(window, cx)
+        if !self.update_controls_active(window, cx)
             || window.has_active_prompt()
             || self.restart_blocker().is_some()
         {
             return;
         }
-        let expected = self.updates.restart_offer().cloned();
+        let Some(expected) = self.restart_offer().cloned() else {
+            return;
+        };
         let cancelled = Arc::new(AtomicBool::new(false));
         self.updates = UpdateState::Restart(RestartState::Preparing(cancelled.clone()));
         cx.notify();
@@ -200,7 +185,7 @@ impl SettingsPane {
             if let Some(outcomes) = fixture {
                 return outcomes.recv().await.unwrap_or(Err(UpdateError::Network));
             }
-            check_and_prepare(&runtime, expected, &stop)
+            prepare_offer(&runtime, expected, &stop)
         });
         cx.spawn_in(window, async move |pane, cx| {
             let result = task.await;
@@ -226,9 +211,6 @@ impl SettingsPane {
             UpdateState::Restart(RestartState::Cancelled)
         } else {
             match result {
-                Ok(Outcome::NoRelease) => UpdateState::NoRelease,
-                Ok(Outcome::Current) => UpdateState::Current,
-                Ok(Outcome::Manual(p)) => UpdateState::Available(p),
                 Ok(Outcome::Fallback(p)) => UpdateState::ManualFallback(p),
                 Ok(Outcome::Cancelled) => UpdateState::Restart(RestartState::Cancelled),
                 Err(e) => UpdateState::Failed(e),
@@ -238,7 +220,8 @@ impl SettingsPane {
                     if !self.update_controls_active(window, cx) || window.has_active_prompt() {
                         UpdateState::Restart(RestartState::Cancelled)
                     } else if self.restart_blocker().is_some() {
-                        UpdateState::Idle
+                        // Keep the known offer, but the user must explicitly retry.
+                        UpdateState::Available(package)
                     } else {
                         self.handoff_verified_update(package, prepared, window, cx);
                         return;

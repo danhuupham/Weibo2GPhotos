@@ -87,6 +87,18 @@ impl Package {
         }
     }
 
+    /// UI-only eligible offer for synthetic check/prepare tests. Its dummy Linux
+    /// asset and digest cannot pass the native Windows release/provenance checks.
+    #[cfg(all(feature = "test-support", debug_assertions))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn restart_offer_test_fixture(tag: &str) -> Self {
+        Self {
+            restart_eligible: true,
+            ..Self::manual_test_fixture(tag)
+        }
+    }
+
     fn url(&self) -> String {
         asset_url(&self.tag, self.name)
     }

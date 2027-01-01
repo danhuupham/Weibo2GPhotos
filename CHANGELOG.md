@@ -13,6 +13,12 @@ copying the full commit log.
   `workflow show` or opt a client in with `mcp --share-workflow`. The existing
   `--personal-workflow FILE` option still works for a separate note.
 
+### Changed
+
+- Settings shows **Check for updates** until a newer version is available,
+  then offers **Update & restart** on supported Windows installations or a
+  verified manual download elsewhere.
+
 ## [0.4.1]
 
 ### Added
