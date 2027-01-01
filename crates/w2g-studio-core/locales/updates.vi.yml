@@ -32,6 +32,6 @@
 "Studio could not start the update. Check for updates again or download the package manually.": "Studio không thể bắt đầu cập nhật. Hãy kiểm tra cập nhật lại hoặc tải gói cập nhật thủ công."
 "Studio could not prepare an in-place update here. Choose Download update to save a verified copy instead.": "Studio không thể chuẩn bị bản cập nhật tại chỗ. Hãy chọn Tải bản cập nhật để lưu một bản đã xác minh."
 "Version {} is available.": "Đã có phiên bản {}."
-"Studio will restart only if a newer verified update is available.": "Studio chỉ khởi động lại nếu có bản mới hơn đã được xác minh."
-"Checking for an update and verifying the download before restarting…": "Đang kiểm tra bản cập nhật và xác minh tệp tải về trước khi khởi động lại…"
+"Windows may ask you to confirm the new executable.": "Windows có thể yêu cầu bạn xác nhận mở tệp thực thi mới."
+"Downloading and verifying the update before restarting…": "Đang tải và xác minh bản cập nhật trước khi khởi động lại…"
 "Update cancelled. Studio will not restart.": "Đã hủy cập nhật. Studio sẽ không khởi động lại."

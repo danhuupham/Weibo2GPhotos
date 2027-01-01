@@ -120,12 +120,13 @@ releases can report the same version.
 
 ## Update an existing installation
 
-Open **Settings → Storage & diagnostics**. On supported portable Windows
-installations, save edits and finish active jobs, then choose **Update &
-restart** once. Studio checks for a newer stable release, verifies both the
-installed EXE and the download, and restarts only if there is an update.
-Opening Settings never starts an update. You can cancel before the handoff;
-leaving the page also cancels the restart. The offline demo makes no requests.
+Open **Settings → Storage & diagnostics** and choose **Check for updates**.
+Studio checks for a newer stable release without downloading or installing it.
+If an update is available on a supported portable Windows installation, save
+edits and finish active jobs, then choose **Update & restart** once. Studio
+verifies the installed EXE and the download before restarting. You can cancel
+before the handoff; leaving the page also cancels the restart. Opening Settings
+never starts a request, and the offline demo makes none.
 
 The replacement keeps the same executable path, launch settings and app home.
 Follow any Windows security prompt yourself. The updater never
@@ -146,7 +147,9 @@ the newer app may already have opened; follow the
 After verifying the new installation and retaining your backups, you can
 remove that update's recovery folder. Studio does not delete older backups.
 
-If your Settings shows **Check for updates** followed by **Prepare update**,
+If an older version shows **Update & restart** before checking, it checks and
+restarts in a single action. If it shows **Check for updates** followed by
+**Prepare update**,
 use those two actions first. Then choose **Update & restart** to install.
 
 **Don't see an in-place update after checking?** The v0.2.0 release and
