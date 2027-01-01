@@ -188,6 +188,7 @@ fn workspace_digits_belong_to_focused_clock_text_and_picker(cx: &mut TestAppCont
     use gpui::Focusable as _;
 
     let temp = tempfile::tempdir().unwrap();
+    drop(w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3")).unwrap());
     let runtime = fixture_runtime(temp.path());
     let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
     let studio = root.read_with(cx, |kit, _| StudioRoot::entity(kit).unwrap());
@@ -227,13 +228,16 @@ fn workspace_digits_belong_to_focused_clock_text_and_picker(cx: &mut TestAppCont
     // Explicit navigation still works, and other workspaces' text and
     // non-searchable dropdowns own unmodified keys too.
     cx.simulate_keystrokes("alt-2");
-    click(cx, "photos-note-search");
+    click(cx, "photos-album");
     cx.simulate_input("123456");
     studio.read_with(cx, |studio, app| {
         assert_eq!(studio.page, Workspace::Photos);
         let photos = studio.photos.as_ref().unwrap().read(app);
-        assert_eq!(photos.note.read(app).value(), "123456");
+        let picker = &photos.pickers.states[w2g_studio_photos::Picker::Album.index()];
+        assert_eq!(picker.read(app).query(app).as_ref(), "123456");
+        assert!(photos.filters.album.is_empty());
     });
+    cx.simulate_keystrokes("escape");
     click(cx, "photos-status");
     assert!(cx.debug_bounds("photos-status-option-all").is_some());
     cx.simulate_keystrokes("1 2 3 4 5 6");

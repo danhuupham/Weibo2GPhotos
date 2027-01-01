@@ -266,6 +266,13 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
                 pane.filters.order = PhotoSortOrder::Newest;
                 pane.selection.clear();
                 populate_grid(pane, &fixture).unwrap();
+                let page = pane.page.as_mut().unwrap();
+                page.items[1].status = "failed".to_owned();
+                page.items[2].status = "multi_face".to_owned();
+                pane.thumbnails.insert(
+                    photo_key(&page.items[1]),
+                    Err("synthetic thumbnail failure".to_owned()),
+                );
                 cx.notify();
             });
             settle_gallery_layout(visual);
@@ -307,89 +314,94 @@ fn gallery_tracks_toolbar_inset_and_keeps_metadata_meaningful(cx: &mut TestAppCo
             );
             assert_eq!(visual.debug_bounds("photos-media-0"), Some(media));
 
+            // The same visible result and selection should have exactly the
+            // same tile controls, caption and status regardless of sort mode.
+            let before_select = photo_control_bounds(visual, "photos-select-0").unwrap();
+            let before = inspect_summaries(&tree(visual));
+            let before_caption = visual.debug_bounds("photos-caption-0").unwrap();
             pane.update(visual, |pane, cx| {
-                pane.filters.order = PhotoSortOrder::Score;
-                let page = pane.page.as_mut().unwrap();
-                page.items[1].status = "failed".to_owned();
-                page.items[2].status = "multi_face".to_owned();
+                pane.filters.order = PhotoSortOrder::Uploads;
                 cx.notify();
             });
             settle_gallery_layout(visual);
+            let after_select = photo_control_bounds(visual, "photos-select-0").unwrap();
             let labels = tree(visual);
-            assert!(labels.contains(language.translate("Uploaded")));
-            assert!(labels.contains("★") && labels.contains("Live"));
-            assert!(labels.contains("Mùa thu Hà Nội 微博精选"));
-            assert_score_and_failure_fit(visual, language, &labels);
+            assert_eq!(inspect_summaries(&labels), before);
+            assert_eq!(visual.debug_bounds("photos-media-0"), Some(media));
+            assert_eq!(
+                visual.debug_bounds("photos-caption-0"),
+                Some(before_caption)
+            );
+            assert_eq!(after_select, before_select);
+            assert_score_absent_and_failure_fits(visual, language, &labels);
             assert_eq!(
                 pane.read_with(visual, |pane, _| pane.selection.selected.len()),
                 1
             );
         }
-        // A portrait on a narrow screen must fit the score and the selection target.
+        // On a narrow screen the failed marker and selection target still fit.
         visual.simulate_resize(size(px(640.), px(480.)));
         visual.run_until_parked();
         pane.update(visual, |pane, cx| {
             pane.selection.clear();
-            pane.filters.order = PhotoSortOrder::Score;
+            pane.filters.order = PhotoSortOrder::Uploads;
             populate_grid(pane, &fixture).unwrap();
             let page = pane.page.as_mut().unwrap();
             page.items[1].status = "failed".to_owned();
             page.items[2].status = "multi_face".to_owned();
+            pane.thumbnails.insert(
+                photo_key(&page.items[1]),
+                Err("synthetic thumbnail failure".to_owned()),
+            );
             cx.notify();
         });
         settle_gallery_layout(visual);
         let labels = tree(visual);
-        assert_score_and_failure_fit(visual, language, &labels);
+        assert_score_absent_and_failure_fits(visual, language, &labels);
     }
 }
 
 #[cfg(debug_assertions)]
-fn assert_score_and_failure_fit(cx: &mut VisualTestContext, language: Language, tree: &str) {
-    assert!(tree.contains(language.translate("Photo score")) && tree.contains("100.0"));
+fn inspect_summaries(tree: &str) -> std::collections::BTreeMap<String, String> {
+    let tree: serde_json::Value = serde_json::from_str(tree).expect("valid accessibility tree");
+    let summaries: std::collections::BTreeMap<_, _> = tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(|node| {
+            let aria = &node["aria"];
+            let summary = aria["description"].as_str()?;
+            let title = aria["label"].as_str()?;
+            (aria["role"] == "Button"
+                && title.contains("Mùa thu Hà Nội 微博精选")
+                && title.contains(".jpg")
+                && !summary.is_empty())
+            .then(|| (title.to_owned(), summary.to_owned()))
+        })
+        .collect();
+    assert!(!summaries.is_empty(), "expected rendered tile descriptions");
+    summaries
+}
+
+#[cfg(debug_assertions)]
+fn assert_score_absent_and_failure_fits(
+    cx: &mut VisualTestContext,
+    language: Language,
+    tree: &str,
+) {
+    assert!(!tree.contains(language.translate("Photo score")) && !tree.contains("100.0"));
     assert!(tree.contains(language.translate("Failed")));
+    assert!(tree.contains(language.translate("Thumbnail unavailable")));
+    assert!(cx.debug_bounds("photos-score-0").is_none());
     let media = cx.debug_bounds("photos-media-0").unwrap();
-    let score = cx.debug_bounds("photos-score-0").unwrap();
-    assert_eq!(media.intersect(&score), score);
     let select = photo_control_bounds(cx, "photos-select-0").unwrap();
-    assert!(!score.intersects(&select));
+    assert_eq!(media.intersect(&select), select);
     let failed = cx.debug_bounds("photos-failed-1").unwrap();
     let tile = cx.debug_bounds("photos-media-1").unwrap();
     assert_eq!(tile.intersect(&failed), failed);
     let select = photo_control_bounds(cx, "photos-select-1").unwrap();
     assert!(!failed.intersects(&select));
     assert!(cx.debug_bounds("photos-failed-2").is_none());
-    assert_score_text_fits(cx, score, "100.0");
-}
-
-#[cfg(debug_assertions)]
-fn assert_score_text_fits(
-    cx: &mut VisualTestContext,
-    bounds: gpui::Bounds<gpui::Pixels>,
-    text: &str,
-) {
-    let measured = cx.update(|window, app| {
-        let run = gpui::TextRun {
-            len: text.len(),
-            font: gpui::font(gpui_component::Theme::global(app).font_family.clone()),
-            color: gpui::black(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        window
-            .text_system()
-            .shape_line(
-                text.to_owned().into(),
-                window.rem_size() * 0.75,
-                &[run],
-                None,
-            )
-            .width
-    });
-    assert!(
-        bounds.size.width + px(1.) >= measured,
-        "{text} bounds {bounds:?} are narrower than shaped text {measured:?}"
-    );
 }
 
 #[cfg(debug_assertions)]

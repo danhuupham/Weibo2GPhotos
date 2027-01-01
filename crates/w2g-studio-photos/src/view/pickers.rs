@@ -12,11 +12,11 @@ use gpui_component::group_box::GroupBox;
 use gpui_component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_component::skeleton::Skeleton;
-use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _};
+use gpui_component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyleSized as _};
 use w2g_core::text::{vietnamese_fold, vietnamese_sort_key};
 use w2g_db::queries::PhotoSortOrder;
 use w2g_studio_core::icons;
-use w2g_studio_core::input::{modal_open, number, studio_input_with_inert};
+use w2g_studio_core::input::{modal_open, number};
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::motion::HoverIconExt as _;
 use w2g_studio_core::preferences::Language;
@@ -24,6 +24,7 @@ use w2g_studio_core::theme::{language, paint_scope, shortcut_tooltip};
 
 // Kit measures even offscreen variable rows, in batches of 24 per frame.
 const MAX_WRAPPED_CHOICES: usize = 48;
+const PICKER_SIZE: gpui_component::Size = gpui_component::Size::Small;
 
 // The native window maximize/restore glyphs are not fullscreen controls.
 fn fullscreen_presentation(
@@ -45,12 +46,6 @@ fn fullscreen_presentation(
     }
 }
 
-const SORTS: &[(PhotoSortOrder, &str)] = &[
-    (PhotoSortOrder::Newest, "Newest taken"),
-    (PhotoSortOrder::Oldest, "Oldest taken"),
-    (PhotoSortOrder::Uploads, "Latest uploaded"),
-    (PhotoSortOrder::Score, "Highest score"),
-];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[doc(hidden)]
 pub enum Picker {
@@ -206,6 +201,7 @@ impl SelectItem for StatusChoice {
 #[derive(Clone)]
 struct SortChoice {
     value: PhotoSortOrder,
+    slug: &'static str,
     label: &'static str,
 }
 
@@ -221,12 +217,7 @@ impl SelectItem for SortChoice {
     }
 
     fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let slug = match self.value {
-            PhotoSortOrder::Newest => "newest",
-            PhotoSortOrder::Oldest => "oldest",
-            PhotoSortOrder::Uploads => "uploads",
-            PhotoSortOrder::Score => "score",
-        };
+        let slug = self.slug;
         div()
             .debug_selector(move || format!("photos-sort-option-{slug}"))
             .child(self.label)
@@ -244,13 +235,18 @@ fn status_choices(lang: Language) -> Vec<StatusChoice> {
 }
 
 fn sort_choices(lang: Language) -> Vec<SortChoice> {
-    SORTS
-        .iter()
-        .map(|(value, label)| SortChoice {
-            value: *value,
-            label: lang.translate(label),
-        })
-        .collect()
+    [
+        (PhotoSortOrder::Newest, "newest", "Newest taken"),
+        (PhotoSortOrder::Oldest, "oldest", "Oldest taken"),
+        (PhotoSortOrder::Uploads, "uploads", "Latest uploaded"),
+    ]
+    .into_iter()
+    .map(|(value, slug, label)| SortChoice {
+        value,
+        slug,
+        label: lang.translate(label),
+    })
+    .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -398,6 +394,10 @@ impl PhotoPickers {
         }
     }
 
+    pub(super) fn focus_album(&self, window: &mut Window, cx: &mut App) {
+        self.triggers[Picker::Album.index()].focus(window, cx);
+    }
+
     pub(super) fn contains_popup_focus(&self, window: &Window, cx: &App) -> bool {
         let combobox_open = self
             .states
@@ -423,13 +423,6 @@ impl PhotosPane {
         !self.filters.album.is_empty()
             || !self.filters.uid.is_empty()
             || !self.filters.status.is_empty()
-            || !self.filters.note.trim().is_empty()
-    }
-
-    fn can_reset_filters(&self, cx: &App) -> bool {
-        self.has_filters()
-            || self.filters.order != PhotoSortOrder::Newest
-            || !self.note.read(cx).value().trim().is_empty()
     }
 
     pub(super) fn filter_bar(
@@ -439,38 +432,34 @@ impl PhotosPane {
         cx: &mut Context<'_, Self>,
     ) -> GroupBox {
         let modal_inert = self.dialog_is_open() || modal_open(window, cx);
-        let note_input = studio_input_with_inert(
-            &self.note,
-            "Find by note…",
-            "Find by note…",
-            false,
-            modal_inert,
-            gpui_component::Size::Medium,
-            window,
-            cx,
-        );
         GroupBox::new()
             .id("photos-filters")
             .content_style(gpui::StyleRefinement::default().py_2())
             .flex_none()
             .child(
                 row()
-                    .when(compact, Styled::gap_1p5)
+                    .gap_x_4()
                     .child(
-                        div()
-                            .debug_selector(|| "photos-note-search".to_owned())
-                            .flex_1()
-                            .min_w(px(if compact { 128. } else { 140. }))
-                            .child(note_input),
+                        row()
+                            .debug_selector(|| "photos-filter-group".to_owned())
+                            .max_w_full()
+                            .when(compact, Styled::gap_1p5)
+                            .child(self.picker_control(Picker::Album, compact, modal_inert))
+                            .child(self.picker_control(Picker::Account, compact, modal_inert))
+                            .child(self.status_select_control(compact, modal_inert))
+                            .child(self.clear_filters_button(modal_inert, cx))
+                            .child(self.picker_retry_control(modal_inert, cx)),
                     )
-                    .child(self.picker_control(Picker::Album, compact, modal_inert))
-                    .child(self.picker_control(Picker::Account, compact, modal_inert))
-                    .child(self.status_select_control(compact, modal_inert))
-                    .child(self.sort_select_control(compact, modal_inert))
-                    .child(self.reset_filters_button(modal_inert, cx))
-                    .child(self.picker_retry_control(modal_inert, cx))
-                    .child(self.query_tools(cx))
-                    .child(self.fullscreen_button(window, modal_inert, compact, cx)),
+                    .child(
+                        row()
+                            .debug_selector(|| "photos-view-group".to_owned())
+                            .max_w_full()
+                            .when(!compact, Styled::ml_auto)
+                            .when(compact, Styled::gap_1p5)
+                            .child(self.sort_select_control(compact, modal_inert))
+                            .child(self.query_tools(cx))
+                            .child(self.fullscreen_button(window, modal_inert, compact, cx)),
+                    ),
             )
     }
 
@@ -546,7 +535,7 @@ impl PhotosPane {
             .child(
                 Select::new(&self.pickers.status)
                     .id("photos-status-select")
-                    .small()
+                    .with_size(PICKER_SIZE)
                     .h_8()
                     .w_full()
                     .menu_width(rems(12.))
@@ -566,7 +555,7 @@ impl PhotosPane {
             .child(
                 Select::new(&self.pickers.sort)
                     .id("photos-sort-select")
-                    .small()
+                    .with_size(PICKER_SIZE)
                     .h_8()
                     .w_full()
                     .menu_width(rems(10.5))
@@ -613,33 +602,35 @@ impl PhotosPane {
         }
         if self.pickers.retry_focus.is_focused(window) {
             // The Retry button disappears during the refresh. Return to a scope trigger.
-            self.pickers.triggers[Picker::Album.index()].focus(window, cx);
+            self.pickers.focus_album(window, cx);
         }
         self.refresh(window, cx);
         true
     }
 
-    fn reset_filters_button(&self, inert: bool, cx: &Context<'_, Self>) -> Button {
+    fn clear_filters_button(&self, inert: bool, cx: &Context<'_, Self>) -> Button {
         let generation = self.workspace_generation;
         Button::new("photos-reset")
-            .label(tr("Reset filters"))
-            .icon(IconName::RefreshCw)
+            .label(tr("Clear filters"))
+            .icon(gpui_component::Icon::new(icons::CLEAR_FILTERS))
             .h_8()
             .flex_none()
-            .disabled(inert || !self.can_reset_filters(cx))
+            .disabled(inert || !self.has_filters())
             .debug_selector(|| "photos-reset-filters".to_owned())
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !this.accepts_rendered_action(generation, window, cx)
                     || this.dialog_is_open()
-                    || !this.can_reset_filters(cx)
+                    || !this.has_filters()
                 {
                     return;
                 }
-                this.reset(window, cx);
-                // Reset disables this button; keep keyboard shortcuts attached to Photos.
+                this.filters.album.clear();
+                this.filters.uid.clear();
+                this.filters.status.clear();
+                // The button becomes disabled. Keep focus in Photos and change only
+                // the filter scope, preserving sort and the user's explicit selection.
                 this.focus.focus(window, cx);
-                // This changes the query even when a filtered page is still loading.
-                this.load(true, window, cx);
+                this.change_filter(window, cx);
             }))
     }
 
@@ -676,8 +667,7 @@ impl PhotosPane {
             .flex_none()
             .child(
                 Combobox::new(state)
-                    // Compact menu rows, but keep the trigger level with note search.
-                    .small()
+                    .with_size(PICKER_SIZE)
                     .h_8()
                     .w_full()
                     .menu_width(rems(14.))
@@ -689,8 +679,10 @@ impl PhotosPane {
                     .empty(move |_, cx| {
                         let status = div()
                             .id("photos-picker-status")
+                            .debug_selector(|| "photos-picker-status".into())
                             .role(Role::Status)
                             .aria_label(empty_label)
+                            .input_text_size(PICKER_SIZE)
                             .px_2()
                             .py_1();
                         if choices == PickerChoices::Loading {

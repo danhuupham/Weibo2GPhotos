@@ -128,6 +128,25 @@ class ThumbnailCountsTest(unittest.TestCase):
             self.assertIsNone(bench.settled_thumbnail_counts(transient, expected))
 
 
+class OptionCursorTest(unittest.TestCase):
+    def test_highlight_must_be_unique_and_in_the_matching_list(self):
+        options = {"All statuses", "Uploaded"}
+        def cursor(*lists):
+            return bench.option_highlighted(dict(enumerate(lists)), options.issubset, "Uploaded")
+        self.assertTrue(cursor([("All statuses", False), ("Uploaded", True), ("Failed", False)]))
+        self.assertFalse(cursor([("All statuses", True), ("Uploaded", True)]))
+        self.assertFalse(cursor([("Uploaded", True)], [("All statuses", False)]))
+        self.assertFalse(cursor([("All statuses", True), ("Uploaded", False)]))
+
+
+    def test_accepts_only_known_before_and_after_date_sort_menus(self):
+        dates = {"Newest taken", "Oldest taken", "Latest uploaded"}
+        self.assertTrue(bench.date_sort_options(dates))
+        self.assertTrue(bench.date_sort_options(dates | {"Highest score"}))
+        self.assertFalse(bench.date_sort_options(dates | {"Other"}))
+        self.assertFalse(bench.date_sort_options(dates - {"Newest taken"}))
+
+
 class PaginationTest(unittest.TestCase):
     def test_requires_a_settled_unambiguous_summary(self):
         for name in ("Loading photos…", "20,000 photos · Page 400 of 800 · Loading photos…",

@@ -9,7 +9,7 @@ use crate::masonry::Direction;
 pub(super) use gallery::gallery_metrics_for;
 use gallery::{BACK_TO_TOP_SIZE, PHOTO_BOTTOM_INSET, PHOTO_GUTTER_REM, gallery_width};
 use gpui::prelude::*;
-use gpui::{App, Context, Div, Focusable as _, KeyDownEvent, Role, SharedString, Window, div, px};
+use gpui::{App, Context, Div, KeyDownEvent, Role, SharedString, Window, div, px};
 use gpui_component::ActiveTheme as _;
 use std::borrow::Cow;
 use std::time::Duration;
@@ -224,14 +224,9 @@ impl PhotosPane {
         {
             cx.stop_propagation();
         } else if !self.dialog_is_open() && !self.pickers.contains_popup_focus(window, cx) {
-            let outside_input = !self
-                .note
-                .read(cx)
-                .focus_handle(cx)
-                .contains_focused(window, cx);
-            let plain = event.keystroke.modifiers == gpui::Modifiers::none() && outside_input;
+            let plain = event.keystroke.modifiers == gpui::Modifiers::none();
             match key {
-                "f" if ctrl => self.focus_search(window, cx),
+                "f" if ctrl && !modal_open(window, cx) => self.pickers.focus_album(window, cx),
                 "home" if plain && !event.is_held => self.back_to_top(window, cx),
                 "pageup" | "pagedown" if plain => {
                     let height = self.gallery_scroll.bounds().size.height;

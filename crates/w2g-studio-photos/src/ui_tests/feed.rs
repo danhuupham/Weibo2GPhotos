@@ -603,10 +603,7 @@ fn back_to_top_returns_to_the_filtered_origin_even_with_an_evicted_first_batch(
         .map(|n| (format!("dedup-{n}"), "stage portrait".into()))
         .collect();
     let db = w2g_db::SyncDatabase::open(&path).unwrap();
-    assert_eq!(
-        db.photos.mark_archived_notes_by_dedup_keys(&notes).unwrap(),
-        150
-    );
+    assert_eq!(db.photos.mark_trashed_by_dedup_keys(&notes).unwrap(), 150);
     drop(db);
     let version = w2g_db::db_version_token(&path);
     let (runtime, _) = synthetic_thumbnails(&home);
@@ -618,9 +615,6 @@ fn back_to_top_returns_to_the_filtered_origin_even_with_an_evicted_first_batch(
         pane.filters.uid = "100".into();
         pane.filters.status = "uploaded".into();
         pane.filters.order = w2g_db::queries::PhotoSortOrder::Oldest;
-        pane.filters.note = "stage".into();
-        pane.note
-            .update(cx, |field, cx| field.set_value("stage", window, cx));
         pane.change_filter(window, cx);
         pane
     })
@@ -661,10 +655,18 @@ fn back_to_top_returns_to_the_filtered_origin_even_with_an_evicted_first_batch(
         assert!(pane.extending.is_some());
         pane.query_id
     });
-    pane.update_in(cx, |pane, window, cx| pane.focus_search(window, cx));
+    let trigger = cx
+        .debug_bounds("photos-account")
+        .expect("existing account picker");
+    cx.simulate_click(trigger.center(), Modifiers::none());
+    draw(cx);
+    // Navigation keys inside the searchable picker belong to its list, not the gallery.
+    assert!(cx.debug_bounds("photos-picker-all").is_some());
     cx.simulate_keystrokes("home");
     draw(cx);
     assert!(pane.read_with(cx, |pane, _| pane.page.as_ref().unwrap().page > 1));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
     for (language, label) in [
         (Language::En, "Back to top"),
         (Language::Vi, "Lên đầu danh sách"),
@@ -977,7 +979,7 @@ fn marquee_drag_selects_visible_tiles_and_keeps_hidden_selection(cx: &mut TestAp
         cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
         draw(cx);
         pane.update_in(cx, |pane, window, cx| {
-            assert!(!pane.selection_action_ready(cx));
+            assert!(!pane.selection_action_ready());
             // Even a stale callback or direct keyboard command is refused.
             for kind in [PhotoActionKind::Archive, PhotoActionKind::Trash] {
                 pane.request_action(kind, window, cx);
@@ -1010,10 +1012,10 @@ fn marquee_drag_selects_visible_tiles_and_keeps_hidden_selection(cx: &mut TestAp
         });
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
         draw(cx);
-        pane.update(cx, |pane, cx| {
+        pane.update(cx, |pane, _| {
             assert!(!pane.marquee.active() && !pane.dialog_is_open());
             assert_eq!(pane.selection.selected, expected);
-            assert!(pane.selection_action_ready(cx));
+            assert!(pane.selection_action_ready());
             assert!(pane.action_gate.take().is_some(), "no cleanup job ran");
         });
         assert!(

@@ -22,7 +22,7 @@ use w2g_desktop::config_service::ConfigGroup;
 use w2g_desktop::types::{
     AppStateDto, CleanupScopeDto, LiveWatchState, LiveWatchStatusDto, ScheduledCleanup,
 };
-use w2g_studio_core::input::{inert_input_mirror, modal_open, studio_input};
+use w2g_studio_core::input::{StudioInput, inert_input_mirror, modal_open};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion;
 use w2g_studio_core::route::SettingsSection as Section;
@@ -288,14 +288,10 @@ impl SettingsPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
-        let input = studio_input(
-            &self.timers[field as usize],
-            field.name(),
-            field.placeholder(),
-            !self.schedule_flags_editable(),
-            window,
-            cx,
-        );
+        let input = StudioInput::new(&self.timers[field as usize], field.name())
+            .placeholder(field.placeholder())
+            .disabled(!self.schedule_flags_editable())
+            .render(window, cx);
         div().w(gpui::rems(field.input_width())).max_w_full().child(
             Form::new().child(
                 Field::new().label(label.into()).child(
@@ -733,14 +729,10 @@ impl SettingsPane {
             .all(|slot| w2g_core::config_profiles::validate_hhmm(slot).is_ok());
         let inert = modal_open(window, cx);
         let editable = self.schedule_flags_editable() && !inert;
-        let list = studio_input(
-            state,
-            field.name(),
-            field.placeholder(),
-            !editable,
-            window,
-            cx,
-        );
+        let list = StudioInput::new(state, field.name())
+            .placeholder(field.placeholder())
+            .disabled(!editable)
+            .render(window, cx);
         let entry = div().w_64().max_w_full().child(
             Form::new().child(
                 Field::new()

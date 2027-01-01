@@ -6,7 +6,7 @@ use gpui::{Context, Div, Window, div, rems};
 use gpui_component::accordion::Accordion;
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::{ActiveTheme as _, IconName, v_flex};
-use w2g_studio_core::input::studio_input;
+use w2g_studio_core::input::StudioInput;
 use w2g_studio_core::locale::tr;
 use w2g_studio_core::motion::HoverIconExt as _;
 use w2g_studio_core::theme::{empty_state, section_title};
@@ -176,14 +176,11 @@ impl AlbumsPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
-        let input = studio_input(
-            &self.fields[kind as usize],
-            kind.label(),
-            kind.hint(),
-            self.writing,
-            window,
-            cx,
-        );
+        let input = StudioInput::new(&self.fields[kind as usize], kind.label())
+            .placeholder(kind.hint())
+            .clearable(kind == Field::Han)
+            .disabled(self.writing)
+            .render(window, cx);
         div()
             .flex()
             .flex_col()

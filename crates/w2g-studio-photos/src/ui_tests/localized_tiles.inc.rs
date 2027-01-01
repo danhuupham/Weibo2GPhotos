@@ -239,42 +239,36 @@ fn thumbnail_cache_evicts_off_page_entries_at_the_limit(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn pressing_enter_in_note_search_submits_immediately_without_debounce(cx: &mut TestAppContext) {
-    use gpui::Focusable as _;
-
-    let temp = tempfile::tempdir().expect("create an isolated Studio home");
-    let runtime = offline_runtime(DesktopRuntime::with_credential_store(
-        temp.path().to_path_buf(),
-        temp.path().join("config.toml"),
-        temp.path().join("state.sqlite3"),
-        Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
-        Arc::new(|| {}),
-        Arc::new(|| {}),
-    ));
+fn typing_in_the_album_picker_only_filters_the_wall_after_confirmation(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    seed_account_cleanup(&home.path().join("state.sqlite3")).unwrap();
+    let (runtime, _) = synthetic_thumbnails(&home);
     cx.update(gpui_component::init);
-    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx))
-        .expect("mount Photos in Kit Root");
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
     cx.run_until_parked();
-    let initial_query_id = pane.read_with(cx, |pane, _| pane.query_id);
-    cx.update(|window, app| {
-        pane.read(app)
-            .note
-            .read(app)
-            .focus_handle(app)
-            .focus(window, app);
+    let initial = pane.read_with(cx, |pane, _| pane.query_id);
+    assert!(cx.debug_bounds("photos-note-search").is_none());
+    pane.update_in(cx, |pane, window, cx| pane.focus.focus(window, cx));
+    cx.simulate_keystrokes("ctrl-f");
+    cx.run_until_parked();
+    let trigger = pane.read_with(cx, |pane, _| {
+        pane.pickers.triggers[Picker::Album.index()].clone()
     });
-    cx.simulate_input("urgent");
+    assert!(cx.update(|window, _| trigger.is_focused(window)));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.update(|window, app| window.draw(app).clear(app));
+    cx.simulate_input("album a");
+    cx.run_until_parked();
     pane.read_with(cx, |pane, _| {
-        assert!(
-            pane.filters.note.is_empty(),
-            "debounce must hold the note filter before Enter"
-        );
-        assert_eq!(pane.query_id, initial_query_id);
+        assert!(pane.filters.album.is_empty());
+        assert_eq!(pane.query_id, initial);
     });
     cx.simulate_keystrokes("enter");
-    pane.read_with(cx, |pane, _| {
-        assert_eq!(pane.filters.note, "urgent");
-        assert!(pane.query_id > initial_query_id);
-    });
     cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.filters.album, "Album A");
+        assert_ne!(pane.query_id, initial);
+        assert!(pane.filters.query().q.is_none());
+    });
 }

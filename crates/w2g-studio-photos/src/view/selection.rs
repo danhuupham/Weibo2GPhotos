@@ -179,7 +179,7 @@ impl PhotosPane {
             if !cleanup && eligible == 0 {
                 continue;
             }
-            let enabled = self.selection_action_ready(cx) && eligible > 0;
+            let enabled = self.selection_action_ready() && eligible > 0;
             let text = tr(kind.display_label());
             let label = format!("{text} ({eligible})");
             let opener = window
@@ -215,7 +215,7 @@ impl PhotosPane {
                             if this.accepts_rendered_action(generation, window, cx)
                                 && this.query_id == query
                                 && this.selection.revision == selection_revision
-                                && this.selection_action_ready(cx)
+                                && this.selection_action_ready()
                             {
                                 opener.focus(window, cx);
                                 this.request_action(kind, window, cx);

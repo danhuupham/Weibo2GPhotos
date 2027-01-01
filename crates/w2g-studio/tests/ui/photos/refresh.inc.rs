@@ -159,15 +159,15 @@ fn studio_refresh_keeps_settled_empty_and_populated_photos_visible(cx: &mut Test
     for (width, height) in sizes {
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
-        let settled = note_search_status(cx).expect("render the settled empty Photos view");
-        assert_eq!(settled.0, ["No photos yet", "Results: 0"]);
+        let settled = gallery_status_labels(cx).expect("render the settled empty Photos view");
+        assert_eq!(settled, ["No photos yet", "Results: 0"]);
         let gallery = cx.debug_bounds("photos-gallery").unwrap();
         let footer = cx.debug_bounds("photos-query-tools").unwrap();
         check_photos_refresh_interval(&pane, cx, &clock, &refresh_key, |cx, pending| {
-            let labels = note_search_status(cx).expect("keep the settled empty Photos view");
-            assert_eq!(labels.0[0], "No photos yet");
+            let labels = gallery_status_labels(cx).expect("keep the settled empty Photos view");
+            assert_eq!(labels[0], "No photos yet");
             assert_eq!(
-                labels.0[1],
+                labels[1],
                 if pending {
                     "Results: 0 · Loading photos…"
                 } else {
@@ -190,9 +190,9 @@ fn studio_refresh_keeps_settled_empty_and_populated_photos_visible(cx: &mut Test
     let token = w2g_db::db_version_token(&db_path);
     check_photos_refresh_interval(&pane, cx, &clock, &refresh_key, |cx, pending| {
         if pending {
-            let labels = note_search_status(cx)
+            let labels = gallery_status_labels(cx)
                 .expect("the previous empty page remains until the new DB read settles");
-            assert_eq!(labels.0, ["No photos yet", "Results: 0 · Loading photos…"]);
+            assert_eq!(labels, ["No photos yet", "Results: 0 · Loading photos…"]);
         } else {
             assert_eq!(
                 photos_refresh_summary(cx).expect("retain the rendered page summary"),

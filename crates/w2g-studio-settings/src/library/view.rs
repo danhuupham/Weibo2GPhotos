@@ -10,7 +10,7 @@ use gpui_component::{
     setting::{SettingGroup, SettingPage},
     v_flex,
 };
-use w2g_studio_core::input::{inert_text_mirror, modal_open, studio_input};
+use w2g_studio_core::input::{StudioInput, inert_text_mirror, modal_open};
 use w2g_studio_core::motion::HoverIconExt as _;
 
 const NUMERIC_WIDTH: gpui::Rems = gpui::rems(15.);
@@ -19,7 +19,10 @@ impl Text {
     pub(super) fn render(&self, disabled: bool, window: &mut Window, cx: &mut App) -> Div {
         let label = tr(self.label);
         let input = match &self.input {
-            AnyInputState::Input(input) => studio_input(input, label, "", disabled, window, cx),
+            AnyInputState::Input(input) => StudioInput::new(input, label)
+                .placeholder("")
+                .disabled(disabled)
+                .render(window, cx),
             AnyInputState::Textarea(_) if modal_open(window, cx) => {
                 inert_text_mirror(&self.value(cx), "", false, disabled, Size::Medium, None, cx)
                     .into_any_element()

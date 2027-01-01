@@ -117,7 +117,7 @@ impl PhotosPane {
     ) {
         let viewport = self.gallery_scroll.bounds();
         if self.busy
-            || self.results_loading(cx)
+            || self.loading
             || self.error.is_some()
             || self.page_items().is_empty()
             || self.layout.tiles.len() != self.page_items().len()
@@ -149,7 +149,7 @@ impl PhotosPane {
 
     fn marquee_valid(&self, drag: &Drag, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
         !self.busy
-            && !self.results_loading(cx)
+            && !self.loading
             && self.query_id == drag.query
             && self.selection.revision == drag.revision
             && self.gallery_scroll.bounds() == drag.viewport

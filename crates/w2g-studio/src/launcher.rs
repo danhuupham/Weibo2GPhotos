@@ -9,7 +9,7 @@ use gpui::{
     point, prelude::*, px, rems,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, IndexPath, Sizable,
+    ActiveTheme, Disableable as _, Icon, IconName, IndexPath, Sizable,
     alert::Alert,
     button::{Button, ButtonVariants},
     command::{Command, CommandItem, CommandState},
@@ -582,6 +582,27 @@ impl Render for Launcher {
                     .text_color(cx.theme().muted_foreground)
                     .child(shortcut_hint("↑/↓", tr("Navigate")))
                     .child(shortcut_hint("Enter", tr("Open or run")))
+                    // Command owns its query field; use its public state API rather
+                    // than overlaying a button on the editor or copying the query.
+                    .child(
+                        Button::new("launcher-clear-query")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Close)
+                            .tooltip(tr("Clear search"))
+                            .accessibility_label(tr("Clear search"))
+                            .debug_selector(|| "launcher-clear-query".into())
+                            .disabled(self.query.is_empty() || self.dismissed)
+                            .on_click(cx.listener(|launcher, _, window, cx| {
+                                if launcher.dismissed {
+                                    return;
+                                }
+                                launcher.command.update(cx, |command, cx| {
+                                    command.set_query("", window, cx);
+                                    command.focus(window, cx);
+                                });
+                            })),
+                    )
                     .child(
                         Button::new("launcher-close")
                             .ghost()

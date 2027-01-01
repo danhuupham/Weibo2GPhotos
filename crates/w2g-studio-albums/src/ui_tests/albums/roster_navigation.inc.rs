@@ -699,3 +699,64 @@ fn roster_cover_badges_and_filter_agree_across_year_shards(cx: &mut TestAppConte
         );
     });
 }
+
+#[gpui::test]
+fn clear_album_search_and_optional_name_without_resetting_profile(cx: &mut TestAppContext) {
+    use gpui_base::test_support;
+
+    let (_home, runtime) = preview_test_runtime(&[("Maple", "123"), ("Oak", "456")]).unwrap();
+    let (pane, cx) =
+        add_album_view(cx, |window, app| AlbumsPane::new(runtime, window, app)).unwrap();
+    cx.run_until_parked();
+    pane.update_in(cx, |pane, window, cx| {
+        pane.show_album("Maple".into(), window, cx);
+        pane.stage = Stage::Profile;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let (search, han, name, ids) = pane.read_with(cx, |pane, _| {
+        (
+            pane.search.clone(),
+            pane.fields[Field::Han as usize].clone(),
+            pane.fields[Field::Name as usize].clone(),
+            pane.fields[Field::Uids as usize].clone(),
+        )
+    });
+    let clear = |cx: &mut VisualTestContext, field: &Entity<gpui_component::input::InputState>| {
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            let scope = test_support::scope(window, &[], &("input", field.entity_id()).into());
+            test_support::find(window, &scope, &"clean".into()).map(|button| button.bounds())
+        })
+    };
+    for field in [&search, &han, &name, &ids] {
+        assert!(
+            clear(cx, field).is_none(),
+            "empty fields and required identifiers have no X"
+        );
+    }
+    cx.update(|window, app| han.read(app).focus_handle(app).focus(window, app));
+    cx.simulate_input("枫");
+    cx.run_until_parked();
+    cx.update(|window, app| search.read(app).focus_handle(app).focus(window, app));
+    cx.simulate_input("zzzz");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("album-roster-row-0").is_none());
+    let button = clear(cx, &search).expect("non-empty search has a Clear button");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("album-roster-row-0").is_some());
+    pane.read_with(cx, |pane, app| {
+        assert!(search.read(app).value().is_empty());
+        assert_eq!(pane.draft.han, "枫");
+        assert_eq!(pane.selected.as_deref(), Some("Maple"));
+    });
+    let button = clear(cx, &han).expect("optional name has a Clear button");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.draft.han.is_empty());
+        assert_eq!(pane.draft.name, "Maple");
+        assert_eq!(pane.draft.uids_text, "123");
+    });
+}

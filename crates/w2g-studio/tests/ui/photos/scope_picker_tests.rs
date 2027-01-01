@@ -178,6 +178,45 @@ fn filter_popups_are_compact_without_shrinking_the_toolbar(cx: &mut TestAppConte
         });
         cx.run_until_parked();
         let (rem, scale) = cx.update(|window, _| (window.rem_size(), window.scale_factor()));
+        let filter = cx.debug_bounds("photos-filter-group").unwrap();
+        let view = cx.debug_bounds("photos-view-group").unwrap();
+        assert!(!filter.intersects(&view), "toolbar groups must not overlap");
+        if width >= 960. {
+            // The filter controls stay together and sort/count/fullscreen stay
+            // together. At a compact width the whole group may wrap, rather
+            // than clipping labels or squeezing individual controls.
+            for (group, selectors) in [
+                (
+                    filter,
+                    ["photos-album", "photos-account", "photos-status"].as_slice(),
+                ),
+                (
+                    view,
+                    ["photos-sort", "photos-query-tools", "photos-fullscreen"].as_slice(),
+                ),
+            ] {
+                for selector in selectors {
+                    let control = cx.debug_bounds(selector).unwrap();
+                    assert_eq!(group.intersect(&control), control, "{selector}");
+                    assert!(
+                        f32::from(control.center().y - group.center().y).abs() <= 1.,
+                        "{selector} must stay with its group at {width}px"
+                    );
+                }
+            }
+        }
+        if width == 1440. {
+            assert!(
+                f32::from(filter.center().y - view.center().y).abs() <= 1.,
+                "both groups fit one row at a wide viewport"
+            );
+        }
+        if width == 640. {
+            assert!(
+                view.top() >= filter.bottom(),
+                "small-screen fallback should wrap the view group below the filters"
+            );
+        }
         for (id, option, max_width) in [
             ("photos-album", "photos-picker-all", 14.),
             ("photos-account", "photos-picker-all", 14.),
@@ -194,16 +233,7 @@ fn filter_popups_are_compact_without_shrinking_the_toolbar(cx: &mut TestAppConte
                 trigger.left() >= px(0.) && trigger.right() <= px(width),
                 "{id}: {trigger:?}"
             );
-            let first = cx.debug_bounds("photos-album").unwrap();
-            if width == 960. {
-                assert_eq!(trigger.top(), first.top(), "the 960px toolbar fits one row");
-            }
-            if width == 640. && id == "photos-sort" {
-                assert!(
-                    trigger.top() > first.top(),
-                    "small-screen fallback should wrap"
-                );
-            }
+
             cx.simulate_click(trigger.center(), Modifiers::none());
             cx.run_until_parked();
             // Kit measures the menu on one frame and fits its scrollable items
@@ -357,20 +387,20 @@ fn focus_leaving_the_picker_discards_uncommitted_search(cx: &mut TestAppContext)
             .is_some()
     );
     assert!(cx.debug_bounds("photos-picker-all").is_none());
-    let (note, scope) = pane.read_with(cx, |pane, app| {
+    let (account, scope) = pane.read_with(cx, |pane, _| {
         (
-            gpui::Focusable::focus_handle(pane.note.read(app), app),
-            pane.pickers.scopes[0].clone(),
+            pane.pickers.triggers[Picker::Account.index()].clone(),
+            pane.pickers.scopes[Picker::Album.index()].clone(),
         )
     });
     assert!(cx.update(|window, app| scope.contains_focused(window, app)));
     cx.update(|window, app| {
-        pane.update(app, |pane, cx| pane.focus_search_for_test(window, cx));
+        account.focus(window, app);
         // GPUI dispatches the stock control's blur on the next focused frame.
         window.draw(app).clear(app);
     });
     cx.run_until_parked();
-    assert!(cx.update(|window, _| note.is_focused(window)));
+    assert!(cx.update(|window, _| account.is_focused(window)));
     pane.read_with(cx, |pane, app| {
         let state = pane.pickers.states[0].read(app);
         assert_eq!(
@@ -498,9 +528,8 @@ fn deferred_picker_feedback_uses_the_studio_language(cx: &mut TestAppContext) {
     assert!(empty.contains("Không có lựa chọn phù hợp."));
     assert!(!empty.contains("No matching choices."));
 
-    cx.update(|window, app| {
-        pane.update(app, |pane, cx| pane.focus_search_for_test(window, cx));
-    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
     pane.read_with(cx, |pane, _| {
         let snapshot = pane.pickers.snapshots[0]
             .as_ref()
@@ -517,4 +546,167 @@ fn deferred_picker_feedback_uses_the_studio_language(cx: &mut TestAppContext) {
     let failed = tree(cx);
     assert!(failed.contains("Không tải được tùy chọn lọc."));
     assert!(!failed.contains("Could not load filter options."));
+}
+
+#[gpui::test]
+fn input_audit_picker_feedback_matches_populated_row_metrics(cx: &mut TestAppContext) {
+    let _locale = locale::lock_component_locale_for_test();
+    let (_temp, _studio, _pane, cx) = fixture(cx);
+    for (width, language, font) in [(1440., Language::En, 16), (960., Language::Vi, 18)] {
+        cx.simulate_resize(size(px(width), px(700.)));
+        cx.update(|window, app| {
+            let mut style = Style::current(app);
+            style.language = language;
+            style.size = font;
+            theme::update(app, style, window.appearance());
+        });
+        cx.run_until_parked();
+        open(cx, Picker::Album);
+        let row = cx
+            .debug_bounds("photos-picker-all")
+            .expect("populated label");
+        type_query(cx, "sda");
+        let empty = cx.debug_bounds("photos-picker-status").expect("no match");
+        // A narrow, translated empty message can legitimately wrap. Measure the
+        // line count at the result rows' Kit small-text size, not at the
+        // observed empty-state height: this still detects a larger default font.
+        let (padding, lines) = cx.update(|window, _| {
+            let rem = window.rem_size();
+            let label = language.translate("No matching choices.");
+            let shaped = window
+                .text_system()
+                .shape_text(
+                    label.into(),
+                    rem * 0.875,
+                    &[window.text_style().to_run(label.len())],
+                    Some(empty.size.width - rem),
+                    None,
+                )
+                .expect("shape the status text at the result font");
+            (rem * 0.5, 1 + shaped[0].wrap_boundaries.len())
+        });
+        assert_eq!(
+            empty.size.height - padding,
+            row.size.height * lines as f32,
+            "feedback and result labels at {font}px"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn input_audit_picker_search_matches_choices_not_photo_errors(cx: &mut TestAppContext) {
+    use w2g_core::models::PhotoStatus;
+    use w2g_db::records::{PhotoRecord, PostRecord};
+
+    let (temp, _studio, pane, cx) = fixture(cx);
+    let db = w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3")).unwrap();
+    let mut with_error = PhotoRecord::new("timeout", "post", PhotoStatus::Failed);
+    with_error.last_error = Some("timeout".to_owned());
+    db.photos
+        .record_batch_sync(
+            "31001",
+            1,
+            &["post"],
+            &[
+                with_error,
+                PhotoRecord::new("ok", "post", PhotoStatus::Uploaded),
+            ],
+            Some(HANOI),
+            &[PostRecord::new("post")],
+        )
+        .unwrap();
+    drop(db);
+    pane.update_in(cx, |pane, window, cx| pane.refresh(window, cx));
+    cx.run_until_parked();
+    let totals = |cx: &mut VisualTestContext| {
+        pane.read_with(cx, |pane, _| {
+            (pane.page.as_ref().unwrap().total, pane.query_id)
+        })
+    };
+    let all = totals(cx);
+    assert_eq!(all.0, 2);
+    assert!(cx.debug_bounds("photos-note-search").is_none());
+    cx.simulate_keystrokes("ctrl-f");
+    let album = pane.read_with(cx, |pane, _| {
+        pane.pickers.triggers[Picker::Album.index()].clone()
+    });
+    assert!(cx.update(|window, _| album.is_focused(window)));
+    cx.simulate_keystrokes("enter");
+    type_query(cx, "timeout");
+    assert_eq!(query(&pane, cx, Picker::Album).as_ref(), "timeout");
+    assert!(cx.debug_bounds("photos-picker-status").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(query(&pane, cx, Picker::Album).is_empty());
+    assert_eq!(
+        totals(cx),
+        all,
+        "an uncommitted picker query must not filter photo results"
+    );
+    open(cx, Picker::Album);
+    type_query(cx, "ha noi");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.filters.album, HANOI);
+        assert_eq!(
+            pane.page.as_ref().unwrap().total,
+            2,
+            "include photos without errors"
+        );
+    });
+}
+
+#[gpui::test]
+fn photo_sort_picker_offers_only_date_orders_in_both_languages(cx: &mut TestAppContext) {
+    use w2g_db::queries::PhotoSortOrder;
+
+    let _locale = locale::lock_component_locale_for_test();
+    let (_temp, _studio, pane, cx) = fixture(cx);
+    for language in [Language::En, Language::Vi] {
+        cx.update(|window, app| {
+            let mut style = Style::current(app);
+            style.language = language;
+            theme::update(app, style, window.appearance());
+        });
+        cx.run_until_parked();
+        let tree = |cx: &mut VisualTestContext| {
+            cx.update(|window, app| {
+                window.refresh();
+                window.draw(app).clear(app);
+                window.debug_a11y_tree_json().unwrap()
+            })
+        };
+        let trigger = cx.debug_bounds("photos-sort").unwrap();
+        cx.simulate_click(trigger.center(), Modifiers::none());
+        cx.run_until_parked();
+        let options = tree(cx);
+        for (selector, label) in [
+            ("photos-sort-option-newest", "Newest taken"),
+            ("photos-sort-option-oldest", "Oldest taken"),
+            ("photos-sort-option-uploads", "Latest uploaded"),
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+            assert!(options.contains(language.translate(label)), "{label}");
+        }
+        assert!(cx.debug_bounds("photos-sort-option-score").is_none());
+        assert!(!options.contains("Highest score") && !options.contains("Điểm cao nhất"));
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.filters.order),
+            PhotoSortOrder::Uploads
+        );
+
+        cx.simulate_click(trigger.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up up enter");
+        cx.run_until_parked();
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.filters.order),
+            PhotoSortOrder::Newest
+        );
+    }
 }

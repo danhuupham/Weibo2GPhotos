@@ -274,17 +274,12 @@ impl PhotosPane {
     }
 
     /// The adjacent batch and the nearest scroll position that allows safe eviction.
-    fn needed_batch(
-        &self,
-        retry: Option<Direction>,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> Option<(i64, Pixels)> {
+    fn needed_batch(&self, retry: Option<Direction>, window: &Window) -> Option<(i64, Pixels)> {
         let page = self.page.as_ref()?;
         if !self.workspace_active
             || self.busy
             || self.dialog_is_open()
-            || self.results_loading(cx)
+            || self.loading
             || self.marquee.tracking()
             || self.extending.is_some()
             || self.extension_failure.is_some()
@@ -347,7 +342,7 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some((next, top)) = self.needed_batch(retry, window, cx) else {
+        let Some((next, top)) = self.needed_batch(retry, window) else {
             return;
         };
         if w2g_studio_core::input::modal_open(window, cx) {
@@ -385,7 +380,7 @@ impl PhotosPane {
                 this.extending = None;
                 if this.workspace_generation == generation
                     && !w2g_studio_core::input::modal_open(window, cx)
-                    && let Some((needed, top)) = this.needed_batch(retry, window, cx)
+                    && let Some((needed, top)) = this.needed_batch(retry, window)
                     && needed == next
                     && top.clamp(px(0.), this.gallery_scroll.max_offset().y)
                         == -this.gallery_scroll.offset().y

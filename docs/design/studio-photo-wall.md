@@ -43,8 +43,9 @@ or quits automatically.
 
 Browsing does not run face detection or update stored face metadata. Hover or
 keyboard-focus a tile to reveal a single-line caption and its lower-right
-selection circle. A selected photo keeps its circle visible. **Highest score**
-also shows the score on the image.
+selection circle. A selected photo keeps its circle visible. Sort by time
+taken (newest or oldest) or latest upload. The viewer shows a photo’s score
+in its technical details.
 
 Scroll the gallery or press Page Up/Down to move by a viewport. Use **Back to
 top** (↑ at the lower right) after scrolling, or press Home outside an input,

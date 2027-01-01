@@ -22,18 +22,16 @@ use w2g_sync::maint::photo_actions::{
 struct ReviewContext {
     generation: u64,
     query: u64,
-    search: u64,
     selected: BTreeMap<PhotoKey, String>,
     visible: HashSet<PhotoKey>,
 }
 
 impl ReviewContext {
-    fn current(&self, pane: &PhotosPane, cx: &Context<'_, PhotosPane>) -> bool {
+    fn current(&self, pane: &PhotosPane) -> bool {
         pane.workspace_active
             && pane.workspace_generation == self.generation
             && pane.query_id == self.query
-            && pane.search_id == self.search
-            && pane.selection_action_ready(cx)
+            && pane.selection_action_ready()
             && pane.selection.selected == self.selected
             && pane.visible_photos() == self.visible
     }
@@ -57,12 +55,12 @@ fn checked_preview(
 }
 
 impl PhotosPane {
-    pub(super) fn selection_action_ready(&self, cx: &Context<'_, Self>) -> bool {
+    pub(super) fn selection_action_ready(&self) -> bool {
         self.page.is_some()
             && self.error.is_none()
             && !self.busy
             && !self.marquee.tracking()
-            && !self.results_loading(cx)
+            && !self.loading
     }
 
     pub(super) fn request_action(
@@ -72,7 +70,7 @@ impl PhotosPane {
         cx: &mut Context<'_, Self>,
     ) {
         if !self.workspace_active
-            || !self.selection_action_ready(cx)
+            || !self.selection_action_ready()
             || self.dialog_is_open()
             || modal_open(window, cx)
         {
@@ -100,7 +98,6 @@ impl PhotosPane {
         let context = ReviewContext {
             generation: self.workspace_generation,
             query: self.query_id,
-            search: self.search_id,
             selected: self.selection.selected.clone(),
             visible,
         };
@@ -112,7 +109,7 @@ impl PhotosPane {
             let _ = this.update_in(cx, |pane, window, cx| {
                 pane.busy = false;
                 cx.notify();
-                if !context.current(pane, cx) || pane.dialog_is_open() || modal_open(window, cx) {
+                if !context.current(pane) || pane.dialog_is_open() || modal_open(window, cx) {
                     return;
                 }
                 match result {
@@ -162,7 +159,7 @@ impl PhotosPane {
             {
                 return;
             }
-            let apply = *accepted && context.current(pane, cx);
+            let apply = *accepted && context.current(pane);
             pane.dismiss_cleanup(window, cx);
             pane.focus.focus(window, cx);
             if apply && let Some(preview) = approved.take() {

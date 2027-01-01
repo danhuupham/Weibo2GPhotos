@@ -4,13 +4,6 @@ fn photos_fullscreen_preserves_the_gallery_and_restores_studio_chrome(cx: &mut T
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("state.sqlite3");
     seed_cleanup_pages(&path, 239).unwrap();
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "UPDATE photos SET last_error = 'synthetic fixture', note_fold = 'synthetic fixture'",
-            [],
-        )
-        .unwrap();
     let version = w2g_db::db_version_token(&path);
     let runtime = offline_runtime(DesktopRuntime::with_credential_store(
         home.path().to_path_buf(),
@@ -38,16 +31,14 @@ fn photos_fullscreen_preserves_the_gallery_and_restores_studio_chrome(cx: &mut T
     });
     settle_gallery_layout(cx);
     let pane = studio.read_with(cx, |studio, _| studio.photos.clone().unwrap());
-    pane.update_in(cx, |pane, window, cx| {
-        pane.note
-            .update(cx, |input, cx| input.set_value("fixture", window, cx));
-        pane.focus_search_for_test(window, cx);
-    });
+    click_cleanup_control(cx, "photos-album").unwrap();
+    cx.simulate_input("Album A");
+    cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     settle_gallery_layout(cx);
     let selection = pane.update(cx, |pane, cx| {
         assert_eq!(pane.filters.status, "uploaded");
-        assert_eq!(pane.filters.note, "fixture");
+        assert_eq!(pane.filters.album, "Album A");
         let key = photo_key(&pane.page_items()[0]);
         pane.selection.selected.insert(key, "uploaded".into());
         cx.notify();
@@ -76,7 +67,7 @@ fn photos_fullscreen_preserves_the_gallery_and_restores_studio_chrome(cx: &mut T
     assert!(before.1 < 0.);
     let normal_gallery = cx.debug_bounds("photos-gallery").unwrap();
     let check_anchor = |cx: &mut VisualTestContext| {
-        pane.read_with(cx, |pane, app| {
+        pane.read_with(cx, |pane, _| {
             let after = viewport_sample(pane, Some(&before.0)).unwrap();
             assert_eq!(after.0, before.0);
             assert!(
@@ -84,8 +75,7 @@ fn photos_fullscreen_preserves_the_gallery_and_restores_studio_chrome(cx: &mut T
                 "{before:?} -> {after:?}"
             );
             assert_eq!(pane.filters.status, "uploaded");
-            assert_eq!(pane.filters.note, "fixture");
-            assert_eq!(pane.note.read(app).value().as_ref(), "fixture");
+            assert_eq!(pane.filters.album, "Album A");
             assert_eq!(pane.selection.selected, selection);
             assert!(!pane.loading);
         });
@@ -124,7 +114,7 @@ fn photos_fullscreen_preserves_the_gallery_and_restores_studio_chrome(cx: &mut T
     assert!(wide_gallery.size.width > normal_gallery.size.width);
     assert!(wide_gallery.size.height > normal_gallery.size.height);
     check_anchor(cx);
-    assert!(cx.debug_bounds("photos-note-search").is_some());
+    assert!(cx.debug_bounds("photos-album").is_some());
     assert!(cx.debug_bounds("photos-back-to-top").is_some());
     assert!(cx.debug_bounds("photos-selection-bar").is_some());
 
@@ -174,8 +164,8 @@ fn photos_fullscreen_preserves_the_gallery_and_restores_studio_chrome(cx: &mut T
     settle_gallery_layout(cx);
     check_chrome(cx, false);
     assert_eq!(
-        pane.read_with(cx, |pane, _| pane.filters.note.clone()),
-        "fixture"
+        pane.read_with(cx, |pane, _| pane.filters.album.clone()),
+        "Album A"
     );
     // A held click belongs to the rendered workspace/target, not a replacement route.
     let opener = cx.debug_bounds("photos-fullscreen").unwrap().center();
@@ -217,7 +207,7 @@ fn photos_fullscreen_preserves_the_gallery_and_restores_studio_chrome(cx: &mut T
         assert!(cx.update(|window, _| action_focus.is_focused(window)));
     }
 
-    // Discoverable localized labels and focus retention from the search input.
+    // Discoverable localized labels and focus retention from the album picker.
     studio.update_in(cx, |studio, window, cx| {
         let mut style = Style::current(cx);
         style.language = Language::Vi;
@@ -225,15 +215,16 @@ fn photos_fullscreen_preserves_the_gallery_and_restores_studio_chrome(cx: &mut T
     });
     settle_gallery_layout(cx);
     assert_action_label(cx, "Toàn màn hình");
-    pane.update_in(cx, |pane, window, cx| {
-        pane.focus_search_for_test(window, cx)
+    cx.simulate_keystrokes("ctrl-f");
+    let album_focus = pane.read_with(cx, |pane, _| {
+        pane.pickers.triggers[Picker::Album.index()].clone()
     });
-    let search_focus = cx.update(|window, app| window.focused(app).unwrap());
+    assert!(cx.update(|window, _| album_focus.is_focused(window)));
     cx.simulate_keystrokes("f11");
     settle_gallery_layout(cx);
     check_chrome(cx, true);
     assert_action_label(cx, "Thoát toàn màn hình");
-    assert!(cx.update(|window, _| search_focus.is_focused(window)));
+    assert!(cx.update(|window, _| album_focus.is_focused(window)));
     cx.simulate_event(gpui::KeyDownEvent {
         keystroke: gpui::Keystroke::parse("f11").unwrap(),
         is_held: true,

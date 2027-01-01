@@ -16,13 +16,13 @@ use gpui_component::{
     ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _, h_flex,
 };
 use std::sync::Arc;
-use w2g_db::queries::{PhotoItem, PhotoSortOrder};
+use w2g_db::queries::PhotoItem;
 use w2g_studio_core::icons;
 use w2g_studio_core::input::{COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, number};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::{self, HoverIconExt as _, MotionOffset};
 use w2g_studio_core::theme::{
-    empty_state, media_selection_mark, numeric_font_in, photo_caption_colors, photo_status_color,
+    empty_state, media_selection_mark, photo_caption_colors, photo_status_color,
     recessed_well_surface,
 };
 
@@ -108,7 +108,7 @@ impl PhotosPane {
         let (title, description) = if self.has_filters() {
             (
                 tr("No photos match these filters"),
-                tr("Try fewer filters or a different search."),
+                tr("Try selecting another album, account or status."),
             )
         } else {
             (
@@ -130,20 +130,6 @@ impl PhotosPane {
                 description,
                 cx,
             ))
-            .when(!self.filters.note.trim().is_empty(), |panel| {
-                panel.child(
-                    Button::new("clear-note")
-                        .label(tr("Clear note search"))
-                        .debug_selector(|| "clear-note".into())
-                        .on_click(cx.listener(|pane, _, window, cx| {
-                            pane.search_id = pane.search_id.wrapping_add(1);
-                            pane.note
-                                .update(cx, |input, cx| input.set_value("", window, cx));
-                            pane.filters.note.clear();
-                            pane.change_filter(window, cx);
-                        })),
-                )
-            })
     }
 
     pub(super) fn move_gallery_focus(
@@ -152,7 +138,7 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        if self.results_loading(cx)
+        if self.loading
             || self.busy
             || self.marquee.tracking()
             || self.tile_focus.is_empty()
@@ -256,10 +242,7 @@ impl PhotosPane {
                 .child(overlay)
                 .vertical_scrollbar(&self.gallery_scroll)
         };
-        if self.results_loading(cx)
-            && !self.retaining_refresh_results(cx)
-            && self.page_items().is_empty()
-        {
+        if self.loading && !self.retaining_refresh && self.page_items().is_empty() {
             return wrap(scroll.child(loading_photo_grid(columns, card_width, cx)));
         }
         if let Some(error) = &self.error {
@@ -305,7 +288,7 @@ impl PhotosPane {
             && !self.dialog_is_open()
             && self.workspace_active
             && !self.busy
-            && !self.results_loading(cx)
+            && !self.loading
             && !w2g_studio_core::input::modal_open(window, cx);
         let page = self.page.as_ref().expect("non-empty gallery");
         let edges = crate::feed::Edges::for_page(page, &self.layout);
@@ -365,7 +348,7 @@ impl PhotosPane {
             });
         }
         wrap(scroll.child(grid)).when(
-            self.show_back_to_top() && !self.results_loading(cx) && !self.busy,
+            self.show_back_to_top() && !self.loading && !self.busy,
             |body| {
                 let label = tr("Back to top");
                 body.child(
@@ -410,7 +393,7 @@ impl PhotosPane {
             self.layout.tiles[index],
             self.selection.selected.contains_key(&key),
         );
-        let enabled = !self.results_loading(cx) && !self.busy;
+        let enabled = !self.loading && !self.busy;
         let can_select = enabled && !self.marquee.tracking();
         let generation = self.workspace_generation;
         let query = self.query_id;
@@ -509,12 +492,7 @@ impl PhotosPane {
             (false, false) => "",
         };
         let status = format!("{}{flags}", photo_status_label(&photo.status));
-        let score = (self.filters.order == PhotoSortOrder::Score)
-            .then(|| format!("{:.1}", photo.photo_score));
         let mut summary = status.clone();
-        if let Some(value) = &score {
-            summary.push_str(&format!(" · {}: {value}", tr("Photo score")));
-        }
         if let Some(label) = description {
             summary.push_str(&format!(" · {label}"));
         }
@@ -593,23 +571,6 @@ impl PhotosPane {
                         .child(Icon::new(IconName::TriangleAlert).size_4()),
                 )
             })
-            .when_some(score, |tile, value| {
-                tile.child(
-                    numeric_font_in(div(), cx)
-                        .debug_selector(move || format!("photos-score-{index}"))
-                        .absolute()
-                        .bottom_1()
-                        .left_1()
-                        .rounded_md()
-                        .px_1()
-                        .py_0p5()
-                        .text_xs()
-                        .whitespace_nowrap()
-                        .bg(cx.theme().background.opacity(0.94))
-                        .text_color(cx.theme().foreground)
-                        .child(gpui::text!(id = "tile-score", value)),
-                )
-            })
             .when(caption_visible, |tile| {
                 tile.child(
                     h_flex()
@@ -617,11 +578,7 @@ impl PhotosPane {
                         .absolute()
                         .left_0()
                         .right_0()
-                        .when_else(
-                            self.filters.order == PhotoSortOrder::Score,
-                            Styled::bottom_8,
-                            Styled::bottom_0,
-                        )
+                        .bottom_0()
                         .h_8()
                         .gap_1()
                         .overflow_hidden()
@@ -706,7 +663,7 @@ impl PhotosPane {
                         if this.query_id != query
                             || this.marquee.suppresses_click(event)
                             || !this.accepts_rendered_action(generation, window, cx)
-                            || this.results_loading(cx)
+                            || this.loading
                             || !this
                                 .page_items()
                                 .iter()
@@ -779,7 +736,7 @@ impl PhotosPane {
     }
 
     fn select_tile(&mut self, key: &PhotoKey, range: bool, cx: &mut Context<'_, Self>) {
-        if self.results_loading(cx) || self.busy || self.marquee.tracking() {
+        if self.loading || self.busy || self.marquee.tracking() {
             return;
         }
         if let Some(page) = &self.page {
@@ -803,8 +760,8 @@ impl PhotosPane {
                 .get(&photo_key(photo))
                 .is_some_and(Result::is_err)
         });
-        let pending = self.results_loading(cx);
-        let retaining = self.retaining_refresh_results(cx) || self.extending.is_some();
+        let pending = self.loading;
+        let retaining = self.retaining_refresh || self.extending.is_some();
         let summary: SharedString = format!("{}: {}", tr("Results"), number(total)).into();
         let announcement = if retaining {
             format!("{summary} · {}", tr("Loading photos…")).into()

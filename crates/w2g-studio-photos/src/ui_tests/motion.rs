@@ -10,7 +10,7 @@ fn mount<'a>(
     Arc<SyntheticThumbs>,
     &'a mut VisualTestContext,
 ) {
-    seed_note_cleanup(&home.path().join("state.sqlite3")).unwrap();
+    seed_account_cleanup(&home.path().join("state.sqlite3")).unwrap();
     let (runtime, cdn) = synthetic_thumbnails(home);
     cx.update(|app| {
         gpui_component::init(app);

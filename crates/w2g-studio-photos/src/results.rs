@@ -1,19 +1,16 @@
 use crate::loupe::{Loupe, LoupeDetailsScroll};
 use crate::view::gallery_metrics_for;
 use crate::{Filters, PhotoPickers, PhotosPane, PickerChoices, Selection};
-use gpui::{AppContext as _, Context, Entity, Focusable as _, ScrollHandle, Window};
+use gpui::{AppContext as _, Context, ScrollHandle, Window};
 use gpui_component::WindowExt as _;
-use gpui_component::input::{InputEvent, InputState};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::Duration;
 use w2g_core::shutdown::StopEvent;
 use w2g_db::ReadOnlyPool;
 use w2g_db::queries::PhotoItem;
 use w2g_desktop::dashboard_cache::DashboardState;
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_studio_core::input::content_viewport;
-use w2g_studio_core::locale::tr;
 use w2g_studio_core::theme::init_kit;
 use w2g_studio_core::thumbnails::cdn_fetcher;
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
@@ -32,19 +29,7 @@ impl PhotosPane {
 
     pub fn new(runtime: DesktopRuntime, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         init_kit(cx);
-        let note = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find by note…")));
-        let mut subscriptions = vec![cx.subscribe_in(
-            &note,
-            window,
-            |this, field, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => this.note_changed(field, window, cx),
-                InputEvent::PressEnter {
-                    secondary: false,
-                    shift: false,
-                } => this.submit_note(field, window, cx),
-                _ => {}
-            },
-        )];
+        let mut subscriptions = Vec::new();
         let pickers = PhotoPickers::new(window, cx, &mut subscriptions);
         subscriptions.push(cx.observe_window_activation(window, |pane, window, cx| {
             if !window.is_window_active() && pane.marquee.cancel() {
@@ -89,7 +74,6 @@ impl PhotosPane {
             retained_loupe_refresh: false,
             error: None,
             query_id: 0,
-            search_id: 0,
             page_epoch: 0,
             loaded_filters: None,
             fullscreen_request: None,
@@ -107,7 +91,6 @@ impl PhotosPane {
             albums: Vec::new(),
             users: Vec::new(),
             picker_choices: PickerChoices::Loading,
-            note,
             pickers,
             picker_choices_revision: 0,
             selection: Selection::default(),
@@ -154,8 +137,7 @@ impl PhotosPane {
     pub(super) fn reload_current(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         // Receipts must invalidate even an in-flight read, but never capture old
         // rows as the anchor for a new filter, page jump, or Loupe navigation.
-        let retain = self.page.is_some()
-            && (!self.results_loading(cx) || self.retaining_refresh_results(cx));
+        let retain = self.page.is_some() && (!self.loading || self.retaining_refresh);
         if retain {
             self.remember_viewport();
         }
@@ -187,9 +169,6 @@ impl PhotosPane {
             per_page: self.filters.per_page,
             ..Filters::default()
         };
-        self.note
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.search_id = self.search_id.wrapping_add(1);
         self.selection.clear();
         self.reset_scroll();
     }
@@ -213,7 +192,7 @@ impl PhotosPane {
         let Some(page) = &self.page else { return };
         if !self.workspace_active
             || self.busy
-            || self.results_loading(cx)
+            || self.loading
             || self.dialog_is_open()
             || w2g_studio_core::input::modal_open(window, cx)
             || page.items.is_empty()
@@ -233,61 +212,6 @@ impl PhotosPane {
             self.load(false, window, cx);
         } else {
             cx.notify();
-        }
-    }
-
-    fn note_pending(&self, cx: &Context<'_, Self>) -> bool {
-        self.note.read(cx).value().trim() != self.filters.note.trim()
-    }
-
-    pub(super) fn results_loading(&self, cx: &Context<'_, Self>) -> bool {
-        self.loading || self.note_pending(cx)
-    }
-
-    pub(super) fn retaining_refresh_results(&self, cx: &Context<'_, Self>) -> bool {
-        self.retaining_refresh && !self.note_pending(cx)
-    }
-
-    fn note_changed(
-        &mut self,
-        field: &Entity<InputState>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.marquee.cancel();
-        self.search_id = self.search_id.wrapping_add(1);
-        let id = self.search_id;
-        let text = field.read(cx).value().trim().to_owned();
-        cx.notify();
-        if self.filters.note.trim() == text.as_str() {
-            return;
-        }
-        let timer = cx.background_executor().timer(Duration::from_millis(250));
-        cx.spawn_in(window, async move |this, cx| {
-            timer.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.search_id == id && this.filters.note.trim() != text.as_str() {
-                    this.filters.note = text;
-                    this.change_filter(window, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn submit_note(
-        &mut self,
-        field: &Entity<InputState>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.search_id = self.search_id.wrapping_add(1);
-        let text = field.read(cx).value().trim().to_owned();
-        if self.filters.note.trim() == text.as_str() {
-            cx.notify();
-        } else {
-            self.filters.note = text;
-            self.change_filter(window, cx);
         }
     }
 
@@ -497,11 +421,6 @@ impl PhotosPane {
     }
 
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub fn focus_search_for_test(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.focus_search(window, cx);
-    }
-
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub fn run_action_for_test(
         &mut self,
         kind: PhotoActionKind,
@@ -512,10 +431,6 @@ impl PhotosPane {
         + 'static,
     ) {
         self.run_action(kind, window, cx, work);
-    }
-
-    pub(super) fn focus_search(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.note.read(cx).focus_handle(cx).focus(window, cx);
     }
 }
 
