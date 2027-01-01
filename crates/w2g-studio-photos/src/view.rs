@@ -271,11 +271,12 @@ impl Render for PhotosPane {
         let columns = usize::try_from(cols).unwrap_or_default();
         // A cached tile also serves F11 on the same display. Size new decodes in device pixels.
         let full_column = gallery_width(width, rem_size, true) / cols as f32;
-        self.thumbnail_width = (full_column * window.scale_factor()).ceil() as u32;
+        let pixel_width = (full_column * window.scale_factor()).ceil() as u32;
         let gap = window.pixel_snap(window.rem_size() * 0.25);
         let tile_width = ((px(available) + gap) / columns as f32 - gap).floor();
         let page_size_changed = cols * rows != self.filters.per_page;
-        if page_size_changed || self.layout.geometry_changed(columns, tile_width, gap) {
+        let reflow = self.layout.geometry_changed(columns, tile_width, gap);
+        if page_size_changed || reflow {
             self.marquee.cancel();
         }
         let at_origin = self.page.as_ref().is_some_and(|page| page.page == 1)
@@ -285,8 +286,7 @@ impl Render for PhotosPane {
         // geometry before fitting; only a batch-size change requires a new read.
         if !self.loading
             && self.loupe.pending_offset.is_none()
-            && (page_size_changed
-                || (!at_origin && self.layout.geometry_changed(columns, tile_width, gap)))
+            && (page_size_changed || (!at_origin && reflow))
         {
             self.remember_viewport();
         }
@@ -322,6 +322,7 @@ impl Render for PhotosPane {
         if !self.loading {
             self.restore_viewport();
         }
+        self.update_thumbnail_viewport(pixel_width.clamp(1, 690), reflow, cx);
         div()
             .id("photos-pane")
             .track_focus(&self.focus)

@@ -5,12 +5,20 @@ use gpui::{AppContext as _, Context, RenderImage};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use w2g_studio_core::thumbnails::{LOUPE_MAX_PIXELS, load_loupe_preview};
+use w2g_studio_core::thumbnails::{LOUPE_MAX_PIXELS, LoupeSize, load_loupe_preview};
 
 // One long still can take as much RAM as several ordinary previews.
 pub(super) const MAX_PREVIEWS: usize = 8;
 const MAX_PREVIEW_BYTES: usize = LOUPE_MAX_PIXELS as usize * 4;
-type PreviewKey = (PhotoKey, String);
+type PreviewKey = (PhotoKey, String, LoupeSize);
+
+pub(super) fn preview_key(photo: &w2g_db::queries::PhotoItem) -> PreviewKey {
+    (
+        photo_key(photo),
+        photo.ext.clone(),
+        LoupeSize::from_dimensions(photo.width, photo.height),
+    )
+}
 
 #[derive(Default)]
 pub(super) struct Previews {
@@ -72,7 +80,13 @@ impl Previews {
 #[test]
 fn large_previews_evict_the_least_recently_used_image_before_the_count_limit() {
     let mut previews = Previews::default();
-    let key = |pid: u32| ((String::from("100"), pid.to_string()), String::from(".jpg"));
+    let key = |pid: u32| {
+        (
+            (String::from("100"), pid.to_string()),
+            String::from(".jpg"),
+            LoupeSize::Standard,
+        )
+    };
     let image = Arc::new(RenderImage::new([image::Frame::new(
         image::RgbaImage::new(2048, 2048),
     )]));
@@ -104,7 +118,7 @@ impl PhotosPane {
             .filter_map(|delta| {
                 let i = index?.checked_add_signed(delta)?;
                 if let Some(item) = items.get(i) {
-                    Some((photo_key(item), item.ext.clone()))
+                    Some(preview_key(item))
                 } else {
                     self.previews.next_row.get(i - items.len()).cloned()
                 }
@@ -122,7 +136,7 @@ impl PhotosPane {
             return;
         };
         if self.loupe.preview.is_none() {
-            let key = (photo_key(&detail.item), detail.item.ext.clone());
+            let key = preview_key(&detail.item);
             if let Some((_, error)) = self
                 .previews
                 .pending_failures
@@ -223,8 +237,8 @@ impl PhotosPane {
             if let Some(gate) = gate {
                 let _ = gate.recv().await;
             }
-            let ((_, pid), ext) = &key;
-            let result = load_loupe_preview(&data, pid, ext, selected);
+            let ((_, pid), ext, size) = &key;
+            let result = load_loupe_preview(&data, pid, ext, *size, selected);
             (key, result)
         });
         cx.spawn(async move |this, cx| {

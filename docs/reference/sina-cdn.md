@@ -36,28 +36,24 @@ https://wx1.sinaimg.cn/<size>/<pid><ext>
 | Prefix | Shape | Use |
 | :--- | :--- | :--- |
 | `thumb300` | 300 × 300 square | **Albums** cover tiles |
-| `orj360` | Up to 360 px wide; tall images may be cropped | **Photos** gallery fallback only, never a full-frame Loupe preview |
-| `mw690` | Proportional, up to 690 px wide | First choice for the **Photos** gallery and final fallback for **Photo Loupe** |
-| `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`), CLI photo preview and first **Photo Loupe** fallback |
-| `mw2000` | Proportional, up to 2000 px wide | First choice for selected and prefetched **Photo Loupe** previews |
+| `mw690` | Proportional, up to 690 px wide | **Photos** gallery and fallback for **Photo Loupe** |
+| `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`), CLI photo preview and **Photo Loupe** for long photos |
+| `mw2000` | Proportional, up to 2000 px wide | **Photo Loupe** for other photos, including those with unknown dimensions |
 | `large` | Untouched original | Download, fallback screening (`large_url`), `pic_ids` expansion fallback and explicitly opened GIF animation |
 
-**Observed `orj360` crop.** In a sample of ten tall JPEGs, three whose
-proportional heights at 360 px wide were below 1200 px kept their aspect
-ratios within one pixel. All seven taller examples returned 360 × 1200.
-In three comparisons with proportional previews, the retained content matched
-the **top** of the photo, not its center or bottom. This is an observation,
-not a CDN guarantee for all images or formats. The [Photos gallery](../design/studio-photo-wall.md)
-applies the same 3:10 top crop locally to oriented `mw690` images, not a fixed
-pixel size. A Lanczos3 downscale targets the column width in device pixels,
-allowing room for fullscreen. The Loupe never applies the gallery crop.
+**Gallery and Loupe.** The [Photos gallery](../design/studio-photo-wall.md)
+crops oriented `mw690` images locally from the top at a minimum 3:10 aspect
+ratio, not a fixed pixel size. A Lanczos3 downscale targets the column width
+in device pixels, allowing room for fullscreen. The Loupe never applies the
+gallery crop. It requests `mw1024` when the stored height exceeds twice the
+width, otherwise `mw2000`. Selection and prefetch use the same rule.
 
 **Download limits.** Gallery thumbnails, CLI photo previews and speculative
 Loupe requests allow 2 MiB per response. An explicitly opened Loupe still
 allows 8 MiB. An oversized prefetch waits for selection rather than caching a
 lower-resolution substitute. Missing, oversized or undecodable selected
-previews can fall back from `mw2000` to `mw1024`, then `mw690`. The gallery
-can fall back from `mw690` to `orj360`. Access denials and throttling do not
+previews can fall back directly to `mw690` from either Loupe size. The gallery
+has no smaller size. Access denials and throttling do not
 trigger size changes. GIF animation has separate limits and is requested only for the
 opened photo with motion enabled.
 
@@ -100,6 +96,6 @@ center-crops, and resizes any decoded image to a square JPEG.
 
 | Setting | Value | Defined in | What it sets |
 | :--- | :--- | :--- | :--- |
-| `ThumbSize::dir` | `small` → `thumb300`, `grid` → `orj360`, `medium` → `mw690`, `preview` → `mw1024`, `loupe` → `mw2000` | [`sina_cdn.rs`](../../crates/w2g-core/src/net/sina_cdn.rs) | Studio thumbnail resolver in [`thumbnails.rs`](../../crates/w2g-studio-core/src/thumbnails.rs) and [`dashboard_cache.rs`](../../crates/w2g-desktop/src/dashboard_cache.rs). |
+| `ThumbSize::dir` | `small` → `thumb300`, `medium` → `mw690`, `preview` → `mw1024`, `loupe` → `mw2000` | [`sina_cdn.rs`](../../crates/w2g-core/src/net/sina_cdn.rs) | Studio thumbnail resolver in [`thumbnails.rs`](../../crates/w2g-studio-core/src/thumbnails.rs) and [`dashboard_cache.rs`](../../crates/w2g-desktop/src/dashboard_cache.rs). |
 | `preview_url` | `mw1024` | [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs) | In-memory preview URL on `Candidate` ([`models.rs`](../../crates/w2g-sync/src/models.rs)). |
 | `large_url` | `large` | [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs) | Downloaded original URL on `Candidate` ([`models.rs`](../../crates/w2g-sync/src/models.rs)), with `pic_ids` fallback in [`parser.rs`](../../crates/w2g-weibo/src/parser.rs). |

@@ -651,8 +651,11 @@ by name. Options include Aurora Light; Ayu, Catppuccin, Everforest, Flexoki,
 Mellifluous and Solarized; and Tokyo Moon, Night and Storm (dark). See the [asset notices](../../THIRD_PARTY_NOTICES.md).
 Workspaces run
 blocking queries, thumbnail fetches and cover work on the background
-executor. Photos limits in-flight thumbnail work, drops evicted images from the
-GPU cache and preloads the first row of the next page after the visible grid.
+executor. Photos runs up to four thumbnail workers and retains at most 128
+entries and 128 MiB of decoded gallery pixels. It normally preloads the next
+row. Under memory pressure it keeps the nearest tiles, drops evicted textures
+and refills the viewport plus a half-screen buffer as it moves. Larger device
+columns upgrade cached tiles; outdated smaller results cannot replace them.
 Photo Loupe caches up to eight decoded stills (64 MiB total) in RAM, not on disk. After
 the current preview loads, it requests up to two photos in the direction of
 travel and one in the opposite direction, one at a time. It can reuse the
@@ -663,7 +666,7 @@ retains its displayed batch and exposes Retry while the viewer stays open;
 subsequent navigation resolves offsets from the actual displayed batch size.
 The gallery and speculative requests have a 2 MiB download limit. Only the
 selected still may use 8 MiB. Within a query, Loupe remembers up to eight
-oversized prefetches by account, photo ID and extension. Rebuilding the
+oversized prefetches by account, photo ID, extension and requested Loupe size. Rebuilding the
 neighbor queue skips these photos until selected, without evicting decoded
 previews. Other failures during promotion, including throttling, are
 reported without a retry. A single preview can use the entire cache budget
@@ -672,7 +675,8 @@ evicted first. The visible photo remains open even if evicted from the cache.
 Navigating replaces queued work; the details reader permits one
 blocking lookup and one latest pending request. A retained gallery refresh
 re-reads the open photo's local record and eligible cover slot without
-replacing its image. Displayed detail errors remain semantic for localization;
+replacing its image unless the extension or requested size changes. Displayed
+detail errors remain semantic for localization;
 a failed refresh keeps the former snapshot clearly marked and disables cover
 picks. Only one local cover selection and job handoff can be pending, even
 when the user changes photos. Closing the viewer stops further preview

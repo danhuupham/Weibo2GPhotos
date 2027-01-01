@@ -15,7 +15,7 @@ impl CdnFetcher for Posters {
     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError> {
         let (w, h) = match (url.split('/').nth(3), url.rsplit('/').next()) {
             (Some("mw690"), Some("stage-scroll.png")) => (180, 2475),
-            (Some("mw2000"), Some("stage-scroll.png")) => (80, 1100),
+            (Some("mw1024"), Some("stage-scroll.png")) => (80, 1100),
             (Some("mw690" | "mw2000"), Some("stage-portrait.png")) => (320, 480),
             (
                 Some("mw690" | "mw2000"),

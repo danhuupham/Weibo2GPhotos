@@ -180,7 +180,7 @@ fn loupe_crossfades_a_long_strip_at_the_same_width_and_scroll_offset(cx: &mut Te
         fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
             let width = match url.split('/').nth(3) {
                 Some("mw690") => 120,
-                Some("mw2000") => 240,
+                Some("mw1024") => 240,
                 _ => panic!("unexpected poster rendition: {url}"),
             };
             let mut bytes = std::io::Cursor::new(Vec::new());
@@ -191,7 +191,25 @@ fn loupe_crossfades_a_long_strip_at_the_same_width_and_scroll_offset(cx: &mut Te
         }
     }
     let home = tempfile::tempdir().unwrap();
-    seed_note_cleanup(&home.path().join("state.sqlite3")).unwrap();
+    let mut poster = w2g_db::records::PhotoRecord::new(
+        "poster",
+        "post",
+        w2g_core::models::PhotoStatus::Uploaded,
+    );
+    poster.width = Some(240);
+    poster.height = Some(4800);
+    w2g_db::SyncDatabase::open(home.path().join("state.sqlite3"))
+        .unwrap()
+        .photos
+        .record_batch_sync(
+            "100",
+            1,
+            &["post"],
+            &[poster],
+            None,
+            &[w2g_db::records::PostRecord::new("post")],
+        )
+        .unwrap();
     let (mut runtime, _) = synthetic_thumbnails(&home);
     runtime.fixture_cdn = Some(Arc::new(Poster));
     cx.update(|app| {

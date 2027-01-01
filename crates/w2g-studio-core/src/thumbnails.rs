@@ -48,18 +48,31 @@ pub fn load_thumbnail(
     fetch_thumbnail(dashboard, pid, ext, Rendition::Standard(size)).map_err(|err| err.to_string())
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum LoupeSize {
+    Standard,
+    Long,
+}
+
+impl LoupeSize {
+    #[must_use]
+    pub fn from_dimensions(width: Option<i64>, height: Option<i64>) -> Self {
+        match (width, height) {
+            (Some(w), Some(h)) if w > 0 && h > w.saturating_mul(2) => Self::Long,
+            _ => Self::Standard,
+        }
+    }
+}
+
 /// An oversized speculative preview is deferred, not a failure or a lower-quality cache hit.
 pub fn load_loupe_preview(
     dashboard: &DashboardState,
     pid: &str,
     ext: &str,
+    size: LoupeSize,
     selected: bool,
 ) -> Result<Option<Arc<RenderImage>>, String> {
-    let rendition = if selected {
-        Rendition::Selected
-    } else {
-        Rendition::Prefetch
-    };
+    let rendition = Rendition::Loupe { size, selected };
     match fetch_thumbnail(dashboard, pid, Some(ext), rendition) {
         Ok(image) => Ok(Some(image)),
         Err(CdnError::Oversized(_)) if !selected => Ok(None),
@@ -85,8 +98,7 @@ pub fn load_gallery_thumbnail(
 #[derive(Clone, Copy)]
 enum Rendition {
     Gallery(u32),
-    Prefetch,
-    Selected,
+    Loupe { size: LoupeSize, selected: bool },
     Standard(ThumbSize),
 }
 
@@ -94,7 +106,10 @@ impl Rendition {
     fn source(self) -> ThumbSize {
         match self {
             Self::Gallery(_) => ThumbSize::Medium,
-            Self::Prefetch | Self::Selected => ThumbSize::Loupe,
+            Self::Loupe { size, .. } => match size {
+                LoupeSize::Standard => ThumbSize::Loupe,
+                LoupeSize::Long => ThumbSize::Preview,
+            },
             Self::Standard(size) => size,
         }
     }
@@ -123,12 +138,14 @@ impl Rendition {
         }
         let edge = match self.source() {
             ThumbSize::Loupe => return fit_preview(image, 16384., LOUPE_MAX_PIXELS),
+            ThumbSize::Preview if matches!(self, Self::Loupe { .. }) => {
+                return fit_preview(image, 16384., LOUPE_MAX_PIXELS);
+            }
             ThumbSize::Preview if image.height() > 2 * image.width() => {
                 return fit_preview(image, 8192., 1280 * 1280);
             }
             ThumbSize::Preview => 1280,
             ThumbSize::Small => 300,
-            ThumbSize::Grid => 360,
             ThumbSize::Medium => 690,
         };
         if image.width() > edge || image.height() > edge {
@@ -160,21 +177,21 @@ fn fetch_thumbnail(
     rendition: Rendition,
 ) -> Result<Arc<RenderImage>, CdnError> {
     let mut source = rendition.source();
-    let fallbacks: &[ThumbSize] = match rendition {
-        Rendition::Gallery(_) => &[ThumbSize::Grid],
-        Rendition::Selected | Rendition::Prefetch | Rendition::Standard(ThumbSize::Loupe) => {
-            &[ThumbSize::Preview, ThumbSize::Medium]
+    let prefetch = matches!(
+        rendition,
+        Rendition::Loupe {
+            selected: false,
+            ..
         }
-        Rendition::Standard(ThumbSize::Preview) => &[ThumbSize::Medium],
-        Rendition::Standard(_) => &[],
-    };
-    let mut fallback = fallbacks.iter().copied();
+    );
+    let mut fallback =
+        matches!(source, ThumbSize::Loupe | ThumbSize::Preview).then_some(ThumbSize::Medium);
     loop {
         let (url, resolved_ext) = dashboard
             .resolve_thumb_url_with_ext_blocking(pid, ext, source)
             .map_err(CdnError::Fetch)?
             .ok_or_else(|| CdnError::Fetch("unknown pid".to_owned()))?;
-        let fetched = if matches!(rendition, Rendition::Selected) {
+        let fetched = if matches!(rendition, Rendition::Loupe { selected: true, .. }) {
             dashboard.cdn.fetch_selected_preview(&url)
         } else {
             dashboard.cdn.fetch_bytes(&url)
@@ -193,13 +210,11 @@ fn fetch_thumbnail(
                 Ok(image) => return Ok(image),
                 Err(error) => CdnError::Fetch(error),
             },
-            Err(error @ CdnError::Oversized(_)) if matches!(rendition, Rendition::Prefetch) => {
-                return Err(error);
-            }
+            Err(error @ CdnError::Oversized(_)) if prefetch => return Err(error),
             Err(error) if error.permits_smaller_rendition() => error,
             Err(error) => return Err(error),
         };
-        let Some(next) = fallback.next() else {
+        let Some(next) = fallback.take() else {
             return Err(error);
         };
         source = next;
@@ -272,7 +287,6 @@ mod tests {
     struct MockRenditions {
         large: Option<Vec<u8>>,
         medium: Option<Vec<u8>>,
-        grid: Option<Vec<u8>>,
         requests: Mutex<Vec<String>>,
     }
 
@@ -287,10 +301,6 @@ mod tests {
                     .ok_or_else(|| CdnError::Oversized("fixture".into())),
                 "mw690" => self
                     .medium
-                    .clone()
-                    .ok_or_else(|| CdnError::Oversized("fixture".into())),
-                "orj360" => self
-                    .grid
                     .clone()
                     .ok_or_else(|| CdnError::Oversized("fixture".into())),
                 other => panic!("unexpected rendition: {other}"),
@@ -311,7 +321,6 @@ mod tests {
             let cdn = Arc::new(MockRenditions {
                 large: None,
                 medium: Some(png(source.0, source.1)),
-                grid: None,
                 requests: Mutex::default(),
             });
             let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
@@ -354,71 +363,89 @@ mod tests {
     }
 
     #[test]
-    fn gallery_recovers_from_unusable_mw690_with_orj360() {
+    fn gallery_stops_on_oversized_or_corrupt_mw690() {
         let home = tempfile::tempdir().unwrap();
         for medium in [None, Some(b"\xff\xd8\xff\xe0\0\x10JFIF".to_vec())] {
             let cdn = Arc::new(MockRenditions {
                 large: None,
                 medium,
-                grid: Some(png(20, 30)),
                 requests: Mutex::default(),
             });
             let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
-            let render = load_gallery_thumbnail(&dashboard, "poster", Some("png"), 690).unwrap();
-            assert_eq!(render.as_bytes(0).unwrap().len(), 20 * 30 * 4);
-            assert_eq!(*cdn.requests.lock().unwrap(), ["mw690", "orj360"]);
+            assert!(load_gallery_thumbnail(&dashboard, "poster", Some("png"), 690).is_err());
+            assert_eq!(*cdn.requests.lock().unwrap(), ["mw690"]);
         }
     }
+
     #[test]
-    fn oversize_long_static_preview_uses_a_full_frame_medium_rendition() {
+    fn oversized_prefetch_defers_until_selection_then_uses_full_frame_medium() {
         let home = tempfile::tempdir().unwrap();
         let cdn = Arc::new(MockRenditions {
             large: None,
             medium: Some(png(320, 4400)),
-            grid: None,
             requests: Mutex::default(),
         });
         let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
-        assert!(
-            load_loupe_preview(&dashboard, "poster", "png", false)
+        for size in [LoupeSize::Long, LoupeSize::Standard] {
+            assert!(
+                load_loupe_preview(&dashboard, "poster", "png", size, false)
+                    .unwrap()
+                    .is_none()
+            );
+            let image = load_loupe_preview(&dashboard, "poster", "png", size, true)
                 .unwrap()
-                .is_none()
-        );
-        assert_eq!(*cdn.requests.lock().unwrap(), ["mw2000"]);
-        let image = load_loupe_preview(&dashboard, "poster", "png", true)
-            .unwrap()
-            .unwrap();
-        let size = image.size(0);
-        assert_eq!((size.width.0, size.height.0), (320, 4400));
+                .unwrap();
+            let actual = image.size(0);
+            assert_eq!((actual.width.0, actual.height.0), (320, 4400));
+        }
         assert_eq!(
             *cdn.requests.lock().unwrap(),
-            ["mw2000", "mw2000", "mw1024", "mw690"]
+            ["mw1024", "mw1024", "mw690", "mw2000", "mw2000", "mw690"]
         );
+    }
 
-        // The generic thumbnail API has no later selection to defer to.
-        cdn.requests.lock().unwrap().clear();
-        load_thumbnail(&dashboard, "poster", Some("png"), ThumbSize::Preview).unwrap();
-        assert_eq!(*cdn.requests.lock().unwrap(), ["mw1024", "mw690"]);
+    #[test]
+    fn only_known_portraits_over_twice_as_tall_as_wide_are_long() {
+        for (w, h) in [
+            (None, Some(20)),
+            (Some(10), None),
+            (Some(0), Some(10)),
+            (Some(10), Some(20)),
+            (Some(i64::MAX), Some(i64::MAX)),
+        ] {
+            assert_eq!(LoupeSize::from_dimensions(w, h), LoupeSize::Standard);
+        }
+        assert_eq!(
+            LoupeSize::from_dimensions(Some(10), Some(21)),
+            LoupeSize::Long
+        );
     }
 
     #[test]
     fn loupe_preserves_the_same_detail_for_selected_and_prefetched_photos() {
         let home = tempfile::tempdir().unwrap();
-        let cdn = Arc::new(MockRenditions {
-            large: Some(png(2000, 1000)),
-            medium: None,
-            grid: None,
-            requests: Mutex::default(),
-        });
-        let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
-        for selected in [false, true] {
-            let image = load_loupe_preview(&dashboard, "poster", "png", selected)
-                .unwrap()
-                .unwrap();
-            let size = image.size(0);
-            assert_eq!((size.width.0, size.height.0), (2000, 1000));
+        for (size, dir, dims) in [
+            (LoupeSize::Standard, "mw2000", (2000, 1000)),
+            (LoupeSize::Long, "mw1024", (500, 4200)),
+        ] {
+            let cdn = Arc::new(MockRenditions {
+                large: Some(png(dims.0, dims.1)),
+                medium: None,
+                requests: Mutex::default(),
+            });
+            let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
+            for selected in [false, true] {
+                let image = load_loupe_preview(&dashboard, "poster", "png", size, selected)
+                    .unwrap()
+                    .unwrap();
+                let actual = image.size(0);
+                assert_eq!(
+                    (actual.width.0, actual.height.0),
+                    (dims.0 as i32, dims.1 as i32)
+                );
+            }
+            assert_eq!(*cdn.requests.lock().unwrap(), [dir, dir]);
         }
-        assert_eq!(*cdn.requests.lock().unwrap(), ["mw2000", "mw2000"]);
     }
 
     #[test]
@@ -427,7 +454,15 @@ mod tests {
         DynamicImage::new_rgb8(799, 16380)
             .write_to(&mut jpeg, ImageFormat::Jpeg)
             .unwrap();
-        let render = decode_thumbnail(jpeg.get_ref(), Rendition::Selected, true).unwrap();
+        let render = decode_thumbnail(
+            jpeg.get_ref(),
+            Rendition::Loupe {
+                size: LoupeSize::Long,
+                selected: true,
+            },
+            true,
+        )
+        .unwrap();
         let size = render.size(0);
         assert_eq!((size.width.0, size.height.0), (799, 16380));
     }
@@ -450,14 +485,14 @@ mod tests {
                 let cdn = Arc::new(Http(code, Mutex::default()));
                 let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
                 let result = if loupe {
-                    load_loupe_preview(&dashboard, "poster", "jpg", true).map(Option::unwrap)
+                    load_loupe_preview(&dashboard, "poster", "jpg", LoupeSize::Standard, true)
+                        .map(Option::unwrap)
                 } else {
                     load_gallery_thumbnail(&dashboard, "poster", Some("jpg"), 690)
                 };
                 assert_eq!(result.err(), Some(format!("HTTP {code}")));
                 let expected: &[&str] = match (code, loupe) {
-                    (404 | 410, true) => &["mw2000", "mw1024", "mw690"],
-                    (404 | 410, false) => &["mw690", "orj360"],
+                    (404 | 410, true) => &["mw2000", "mw690"],
                     (_, true) => &["mw2000"],
                     (_, false) => &["mw690"],
                 };
@@ -519,8 +554,20 @@ mod tests {
         for code in [404, 410] {
             for (rendition, expected) in [
                 (Rendition::Gallery(690), (100, 333)),
-                (Rendition::Selected, (100, 600)),
-                (Rendition::Standard(ThumbSize::Preview), (100, 600)),
+                (
+                    Rendition::Loupe {
+                        size: LoupeSize::Standard,
+                        selected: true,
+                    },
+                    (100, 600),
+                ),
+                (
+                    Rendition::Loupe {
+                        size: LoupeSize::Long,
+                        selected: false,
+                    },
+                    (100, 600),
+                ),
                 (Rendition::Standard(ThumbSize::Small), (50, 300)),
             ] {
                 let cdn = Arc::new(LegacyRoute::new(code, 200));
@@ -572,7 +619,7 @@ mod tests {
             assert!(load_gallery_thumbnail(&dashboard, pid, Some(ext), 690).is_err());
             assert_eq!(
                 *cdn.requests.lock().unwrap(),
-                ["mw690", "orj360"].map(|dir| format!("https://wx1.sinaimg.cn/{dir}/{pid}.{ext}"))
+                [format!("https://wx1.sinaimg.cn/mw690/{pid}.{ext}")]
             );
         }
         let cdn = Arc::new(LegacyRoute::new(404, 200));

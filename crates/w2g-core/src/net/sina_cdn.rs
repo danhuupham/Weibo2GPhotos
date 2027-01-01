@@ -89,7 +89,6 @@ pub fn sina_redirect_policy() -> reqwest::redirect::Policy {
 pub enum ThumbSize {
     #[default]
     Small,
-    Grid,
     Medium,
     Preview,
     Loupe,
@@ -101,7 +100,6 @@ impl ThumbSize {
     pub const fn dir(self) -> &'static str {
         match self {
             Self::Small => "thumb300",
-            Self::Grid => "orj360",
             Self::Medium => "mw690",
             Self::Preview => "mw1024",
             Self::Loupe => "mw2000",
