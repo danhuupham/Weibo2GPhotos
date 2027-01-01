@@ -6,6 +6,13 @@ copying the full commit log.
 
 ## [Unreleased]
 
+### Added
+
+- **Settings → AI Assistant** imports and edits a private Markdown workflow
+  shared across trusted agents using the same app home. Read it with
+  `workflow show` or opt a client in with `mcp --share-workflow`. The existing
+  `--personal-workflow FILE` option still works for a separate note.
+
 ## [0.4.1]
 
 ### Added

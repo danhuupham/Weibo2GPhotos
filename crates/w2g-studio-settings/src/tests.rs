@@ -180,6 +180,10 @@ fn search_matches_rendered_labels_in_both_languages_without_substring_noise() {
         (Section::Schedule, WATCH_CHECK_LABEL),
         (Section::Appearance, DEFAULT_FONT_LABEL),
         (Section::Appearance, RESET_STYLE_LABEL),
+        (Section::Assistant, "AI Assistant"),
+        (Section::Assistant, "Personal workflow"),
+        (Section::Assistant, "Import Markdown…"),
+        (Section::Assistant, "mcp --share-workflow"),
     ]
     .into_iter()
     .chain(all_variant_names().map(|name| (Section::Appearance, name)))

@@ -18,6 +18,7 @@ mod system_directml;
 pub mod update_native;
 #[cfg(windows)]
 pub mod win32;
+pub mod workflow;
 
 /// Process-local singleton worker thread names omitted from structured `thread=` log fields.
 pub const SINGLETON_LOG_THREADS: &[&str] = &[

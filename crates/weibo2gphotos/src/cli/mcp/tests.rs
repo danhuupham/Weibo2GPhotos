@@ -6,6 +6,7 @@ pub(super) fn test_server(home: &Path) -> Server {
             allow_network: true,
             allow_album_writes: false,
             personal_workflow: None,
+            share_workflow: false,
         },
         home,
         &home.join("config.toml"),
@@ -22,13 +23,13 @@ fn workflow_requires_an_explicit_regular_markdown_file() {
     let directory = work.path().join("directory.md");
     std::fs::create_dir(&directory).unwrap();
     for path in [Path::new("relative.md"), &other, &directory] {
-        assert!(session_instructions(Some(path)).is_err());
+        assert!(session_instructions(Some(("--personal-workflow", path))).is_err());
     }
     #[cfg(unix)]
     {
         let link = work.path().join("link.md");
         std::os::unix::fs::symlink(&other, &link).unwrap();
-        assert!(session_instructions(Some(&link)).is_err());
+        assert!(session_instructions(Some(("--personal-workflow", &link))).is_err());
     }
 }
 

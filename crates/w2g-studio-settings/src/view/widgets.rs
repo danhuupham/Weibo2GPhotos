@@ -73,6 +73,7 @@ impl SettingsPane {
                 .as_ref()
                 .is_some_and(|original| section.style_changes(original, style).is_some()),
             Section::Schedule => self.schedule_dirty,
+            Section::Assistant => self.workflow.dirty,
             Section::Library(group) => self.library.iter().any(|d| d.group == group && d.dirty),
             Section::Storage => false,
         };
@@ -138,6 +139,12 @@ impl SettingsPane {
                 .description(preview)
                 .group(self.appearance(modal_inert, cx)),
             Section::Library(group) => self.library_page(page, group, cx),
+            Section::Assistant => page
+                .icon(IconName::FileText)
+                .description(tr(
+                    "Save updates only personal-workflow.md in the app home. Never include secrets.",
+                ))
+                .group(group.item(custom("workflow", Self::workflow_editor))),
             Section::Storage => page
                 .icon(IconName::HardDrive)
                 .description(tr("Library database, configuration file and diagnostics."))

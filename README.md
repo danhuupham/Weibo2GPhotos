@@ -146,8 +146,10 @@ scheduled cleanup has separate permissions. See the
 
 A local agent with terminal access can run the installed CLI directly, from
 lookup to verification. Start with `weibo2gphotos skills guide`. No source
-checkout or MCP server is required. Optional MCP support can deliver a private
-workflow or provide limited tools to a client without terminal access.
+checkout or MCP server is required. In **Settings → AI Assistant**, save one
+personal workflow for trusted agents. Set an absolute `W2G_HOME` or `--home`
+and read it with `weibo2gphotos workflow show`. MCP shares the note only
+with clients explicitly configured to receive it.
 
 [Use a local agent, load preferences or export skills](docs/agent-integration.md).
 

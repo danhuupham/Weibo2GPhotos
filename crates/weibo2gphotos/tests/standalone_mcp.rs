@@ -33,9 +33,10 @@ fn command(home: &Path) -> Command {
 
 impl TestClient {
     async fn connect(home: &Path, flags: &[&str]) -> Self {
-        let mut child = command(home)
-            .arg("mcp")
-            .args(flags)
+        Self::start(command(home).arg("mcp").args(flags)).await
+    }
+    async fn start(cmd: &mut Command) -> Self {
+        let mut child = cmd
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -45,6 +46,14 @@ impl TestClient {
         let pipes = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
         let service = ().serve(pipes).await.expect("stdio handshake");
         Self { service, child }
+    }
+    fn instructions(&self) -> String {
+        self.service
+            .peer_info()
+            .unwrap()
+            .instructions
+            .clone()
+            .unwrap()
     }
     async fn call(&self, name: &str, args: Value) -> Result<Value, ServiceError> {
         self.service
@@ -202,13 +211,7 @@ fn personal_workflow_is_opt_in_and_only_sent_at_initialization() {
                 let note = "# Private fixture\nPrefer the credited name for 示例.\n";
                 std::fs::write(&file, format!("\u{feff}{note}")).unwrap();
                 let default = TestClient::connect(&home, &[]).await;
-                let base = default
-                    .service
-                    .peer_info()
-                    .unwrap()
-                    .instructions
-                    .clone()
-                    .unwrap();
+                let base = default.instructions();
                 assert!(base.contains("use the installed CLI"));
                 assert!(!base.contains(note));
                 default.stop().await;
@@ -216,8 +219,7 @@ fn personal_workflow_is_opt_in_and_only_sent_at_initialization() {
                 let c =
                     TestClient::connect(&home, &["--personal-workflow", file.to_str().unwrap()])
                         .await;
-                let peer = c.service.peer_info().unwrap();
-                let instructions = peer.instructions.as_deref().unwrap();
+                let instructions = c.instructions();
                 assert!(instructions.starts_with(&base));
                 assert!(instructions.ends_with(note));
                 assert!(!instructions.contains('\u{feff}'));
@@ -249,6 +251,99 @@ fn personal_workflow_is_opt_in_and_only_sent_at_initialization() {
 }
 
 #[test]
+fn saved_workflow_is_private_until_enabled_per_client_and_refreshed_on_restart() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            timeout(TIMEOUT, async {
+                let work = tempfile::tempdir().unwrap();
+                let home = work.path().join("private home");
+                let file = w2g_platform::workflow::path(&home);
+                let note = "# Private saved fixture\nPrefer the first source.";
+                w2g_platform::workflow::save(&file, None, note).unwrap();
+                let default =
+                    TestClient::connect(&home, &["--allow-network", "--allow-album-writes"]).await;
+                assert!(!default.instructions().contains(note));
+                default.stop().await;
+                let client = TestClient::connect(&home, &["--share-workflow"]).await;
+                assert!(client.instructions().ends_with(note));
+                let resources = client.service.list_all_resources().await.unwrap();
+                assert_eq!(resources.len(), 4);
+                let tools = client.service.list_all_tools().await.unwrap();
+                assert!(
+                    !tools
+                        .iter()
+                        .any(|t| matches!(t.name.as_ref(), "apply_album_change" | "find_uid"))
+                );
+                assert_eq!(
+                    client
+                        .call("read_skill", json!({"name":"personal-workflow"}))
+                        .await
+                        .unwrap()["code"],
+                    "unknown_skill"
+                );
+                let updated = "# Revised fixture";
+                w2g_platform::workflow::save(&file, Some(note), updated).unwrap();
+                let direct = command(&home)
+                    .args(["workflow", "show"])
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(direct.status.success() && direct.stderr.is_empty());
+                assert_eq!(direct.stdout, updated.as_bytes());
+                client.stop().await;
+                let fresh = TestClient::start(
+                    Command::new(env!("CARGO_BIN_EXE_weibo2gphotos"))
+                        .current_dir(work.path())
+                        .env("W2G_HOME", &home)
+                        .env("W2G_CREDENTIALS_DIR", home.join("missing-credentials"))
+                        .args(["mcp", "--share-workflow"]),
+                )
+                .await;
+                let instructions = fresh.instructions();
+                assert!(instructions.ends_with(updated) && !instructions.contains(note));
+                fresh.stop().await;
+                assert!(!home.join("state.sqlite3").exists());
+            })
+            .await
+            .expect("bounded test");
+        });
+}
+
+#[test]
+fn sharing_requires_one_explicit_trusted_source_before_stdio() {
+    let work = tempfile::tempdir().unwrap();
+    let dir = work.path();
+    std::fs::write(dir.join("config.toml"), "").unwrap();
+    let file = w2g_platform::workflow::path(dir);
+    std::fs::write(&file, "untrusted-marker-note").unwrap();
+    for extra in [
+        vec![],
+        vec!["--home", "."],
+        vec![
+            "--home",
+            dir.to_str().unwrap(),
+            "--personal-workflow",
+            file.to_str().unwrap(),
+        ],
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_weibo2gphotos"))
+            .current_dir(dir)
+            .env_remove("W2G_HOME")
+            .args(["mcp", "--share-workflow"])
+            .args(extra)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success() && output.stdout.is_empty());
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(message.contains("--share-workflow") && !message.contains("untrusted-marker-note"));
+    }
+}
+
+#[test]
 fn invalid_personal_workflows_fail_before_stdio_without_echoing_private_data() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -257,6 +352,18 @@ fn invalid_personal_workflows_fail_before_stdio_without_echoing_private_data() {
         .block_on(async {
             let work = tempfile::tempdir().unwrap();
             let home = work.path().join("library");
+            let missing = command(&home)
+                .args(["mcp", "--share-workflow"])
+                .stdin(Stdio::null())
+                .output()
+                .await
+                .unwrap();
+            assert!(!missing.status.success() && missing.stdout.is_empty());
+            assert!(
+                String::from_utf8(missing.stderr)
+                    .unwrap()
+                    .contains("--share-workflow")
+            );
             let path = work.path().join("private-file.md");
             for data in [
                 None,

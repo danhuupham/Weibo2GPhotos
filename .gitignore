@@ -17,3 +17,7 @@ Thumbs.db
 /studio-window-size.json
 # Dashboard caches contain database paths and may live in nested app homes.
 studio-dashboard-cache.json
+# Private workflow and atomic write sidecars, including nested app homes.
+personal-workflow.md
+.personal-workflow.md.lock
+.personal-workflow.md.*.tmp

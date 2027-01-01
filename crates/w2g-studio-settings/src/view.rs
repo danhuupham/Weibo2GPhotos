@@ -54,6 +54,7 @@ impl SettingsPane {
         let actions = match section {
             Section::General if cfg!(windows) => self.general_actions(inert, cx),
             Section::Schedule => self.schedule_actions(inert, cx),
+            Section::Assistant if !self.runtime.is_demo() => self.workflow_actions(inert, cx),
             Section::Library(group) => {
                 let draft = self.library.iter().find(|d| d.group == group)?;
                 self.library_actions(draft, inert, cx)
@@ -85,10 +86,15 @@ impl SettingsPane {
                     let sidebar = settings_sidebar_width(panels.read(cx).sizes(), size.width);
                     h_flex()
                         .size_full()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
                         .child(div().w(sidebar).min_w_0())
-                        .child(actions.flex_none().px_4())
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .h_full()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .child(actions.flex_none().px_4()),
+                        )
                 })),
         )
     }
@@ -138,6 +144,13 @@ impl Render for SettingsPane {
         }
         let draft_footer = self.draft_footer(modal_inert, cx);
         let preview = self.preview_actions(modal_inert, draft_footer.is_none(), window, cx);
+        // Keep the full-height sidebar beside both 3rem action rows. GPUI 0.3's
+        // List repeats accessibility nodes when End has to reveal a clipped row.
+        if !modal_inert {
+            let rows = u8::from(draft_footer.is_some()) + u8::from(preview.is_some());
+            sidebar_style.size.height = Some(gpui::Length::Auto);
+            sidebar_style.margin.bottom = Some(gpui::rems(-3. * f32::from(rows)).into());
+        }
         let settings = Settings::new(SETTINGS_ID)
             .state(&self.settings)
             .searchable(!modal_inert)
@@ -146,10 +159,10 @@ impl Render for SettingsPane {
         v_flex()
             .debug_selector(|| "settings-workspace".into())
             .size_full()
+            .overflow_hidden()
             .child(
                 div()
                     .relative()
-                    .overflow_hidden()
                     .flex_1()
                     .min_h_0()
                     .debug_selector(|| "settings-form-viewport".into())

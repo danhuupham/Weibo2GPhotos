@@ -336,28 +336,36 @@ impl SettingsPane {
             state.set_selected_index(Section::Connections.index(), cx);
         });
         let mut previous = settings.read(cx).selected_index().page_ix;
-        subscriptions.push(cx.observe(&settings, move |pane, state, cx| {
-            let next = state.read(cx).selected_index().page_ix;
-            if next != previous && Section::ALL.get(next) != Some(&Section::Storage) {
-                pane.updates.cancel_preparation();
-            }
-            // Kit notifies after drawing a search-driven selection. Only explicit
-            // navigation changes the page before its header has been rendered.
-            if next != previous && pane.visible_page.get() != Section::ALL.get(next).copied() {
-                pane.section_epoch = pane.section_epoch.wrapping_add(1);
-                pane.section_direction = if next > previous { 1 } else { -1 };
-            }
-            if next != previous
-                && Section::ALL.get(next)
-                    == Some(&Section::Library(
-                        w2g_desktop::config_service::ConfigGroup::Performance,
-                    ))
-            {
-                pane.discover_inference_devices(false, cx);
-            }
-            previous = next;
-            cx.notify();
-        }));
+        subscriptions.push(
+            cx.observe_in(&settings, window, move |pane, state, window, cx| {
+                let next = state.read(cx).selected_index().page_ix;
+                if next != previous && Section::ALL.get(next) != Some(&Section::Storage) {
+                    pane.updates.cancel_preparation();
+                }
+                // Kit notifies after drawing a search-driven selection. Only explicit
+                // navigation changes the page before its header has been rendered.
+                if next != previous && pane.visible_page.get() != Section::ALL.get(next).copied() {
+                    pane.section_epoch = pane.section_epoch.wrapping_add(1);
+                    pane.section_direction = if next > previous { 1 } else { -1 };
+                }
+                if next != previous
+                    && Section::ALL.get(next)
+                        == Some(&Section::Library(
+                            w2g_desktop::config_service::ConfigGroup::Performance,
+                        ))
+                {
+                    pane.discover_inference_devices(false, cx);
+                }
+                if next != previous
+                    && Section::ALL.get(next) == Some(&Section::Assistant)
+                    && !pane.workflow.dirty
+                {
+                    pane.load_workflow(window, cx);
+                }
+                previous = next;
+                cx.notify();
+            }),
+        );
         let pickers = AppearancePickers::new(window, cx, &mut subscriptions);
         let library_pickers =
             crate::library::selectors::LibraryPickers::new(window, cx, &mut subscriptions);
@@ -412,6 +420,7 @@ impl SettingsPane {
             #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
             manual_check_fixture: None,
             library: Vec::new(),
+            workflow: crate::workflow::Draft::new(window, cx, &mut subscriptions),
             devices: Default::default(),
             library_pickers,
             settings,
@@ -648,6 +657,7 @@ impl SettingsPane {
         self.previewing()
             || self.general_dirty()
             || self.schedule_dirty
+            || self.workflow.dirty
             || self.library.iter().any(|draft| draft.dirty)
             || self.credentials.as_ref().is_some_and(|c| c.dirty)
     }
@@ -669,6 +679,7 @@ impl SettingsPane {
         self.revert_schedule(window, cx);
         self.revert_general(cx);
         self.revert_library(None, window, cx);
+        self.discard_workflow(window, cx);
         if let Some(form) = self.credentials.as_mut()
             && !form.saving
         {

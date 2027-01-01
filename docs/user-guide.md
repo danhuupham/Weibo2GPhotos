@@ -239,6 +239,7 @@ Use the save button on the current page or **Ctrl+S** to apply its changes.
 | **Duplicates** | Distance limits, UID overrides and whether to move replaced duplicates to Trash | `[phash]` and `[safety]` |
 | **Trash rules** | Collections, keyword rules, album filters and permissions for scheduled cleanup | `[search_trash]` |
 | **Performance** | Workers, memory, page delay, feed discovery and (newer builds) inference device | `[runtime]` and `[discovery]` |
+| **AI Assistant** | Import, edit and save [personal instructions for trusted agents](agent-integration.md#use-a-personal-workflow) | `personal-workflow.md` in the app home, separate from public skills |
 | **Albums** → **Profile** → **Screening and favorites** | Face filters and favorite rules for the selected album | Album overrides in `state.sqlite3` |
 
 In builds with the new device picker (added after v0.1.0), use **Performance**

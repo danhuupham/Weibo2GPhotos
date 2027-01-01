@@ -10,7 +10,7 @@ mod maintenance_handlers;
 mod sync_handlers;
 
 use crate::cli::maintenance::{cmd_check_db, cmd_stats, cmd_status};
-use crate::cli::{Cli, Commands, OutputFormat, headless, schedule};
+use crate::cli::{Cli, Commands, OutputFormat, WorkflowCommand, headless, schedule};
 use crate::error::AppError;
 use auth_handlers::dispatch_auth_command;
 use ipc_control::{handle_quit, handle_stop, launch_desktop_studio};
@@ -35,6 +35,7 @@ use w2g_core::paths::{
 };
 use w2g_core::shutdown::GracefulShutdown;
 use w2g_db::SyncDatabase;
+use w2g_platform::workflow;
 use w2g_sync::models::SyncStats;
 use w2g_sync::sync_run::ModelDownloader;
 
@@ -85,6 +86,23 @@ fn resolve_cli_paths(cli: &Cli) -> (PathBuf, PathBuf, PathBuf) {
     let config_path = resolve_explicit_or_default(cli.config.as_deref(), DEFAULT_CONFIG_FILENAME);
     let db_path = resolve_explicit_or_default(cli.db.as_deref(), DEFAULT_DB_FILENAME);
     (app_home, config_path, db_path)
+}
+
+fn show_workflow(home: &Path, io: &mut CliIo<'_>) -> Result<i32, AppError> {
+    let markdown = workflow::load(&workflow::path(home))
+        .map_err(|error| AppError::InvalidInput(error.to_string()))?
+        .ok_or_else(|| AppError::InvalidInput(
+            "No personal workflow saved for this app home. Use Settings > AI Assistant to save one.".into(),
+        ))?;
+    if let Some(format) = io.format {
+        format.write(
+            io.out,
+            &serde_json::json!({"ok": true, "markdown": markdown}),
+        )?;
+    } else {
+        io.out.write_all(markdown.as_bytes())?;
+    }
+    Ok(0)
 }
 
 fn load_gp_auth_data() -> Result<String, AppError> {
@@ -176,11 +194,28 @@ pub(super) fn dispatch_with_io(
         format: command.output_format(),
     };
 
+    // Never source instructions from a working directory selected by automatic
+    // config/database discovery. Both terminal and MCP clients can start in a checkout.
+    let reads_saved_workflow = matches!(command, Commands::Workflow(_))
+        || matches!(command, Commands::Mcp(args) if args.share_workflow);
+    if reads_saved_workflow
+        && !cli.home.as_deref().map_or_else(
+            || std::env::var("W2G_HOME").is_ok_and(|value| Path::new(value.trim()).is_absolute()),
+            Path::is_absolute,
+        )
+    {
+        io.emit_error(
+            "workflow show and mcp --share-workflow require an absolute --home or W2G_HOME.",
+        );
+        return 1;
+    }
+
     let res: Result<i32, AppError> = match command {
         Commands::Mcp(args) => {
             super::mcp::serve(args, &paths.app_home, &paths.config_path, &paths.db_path)
         }
         Commands::Skills(args) => super::agent_skills::run(args, io.out),
+        Commands::Workflow(WorkflowCommand::Show(_)) => show_workflow(&paths.app_home, &mut io),
         Commands::Watch(args) => headless::watch(
             &paths.app_home,
             &paths.config_path,

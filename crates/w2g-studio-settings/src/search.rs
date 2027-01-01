@@ -76,6 +76,9 @@ impl SectionExt for Section {
             Self::Library(ConfigGroup::Search) => {
                 "search_trash search rules cleanup thùng rác collections keywords include_albums exclude_albums search_allow_all_albums archive_allow_all_albums từ khóa bộ sưu tập loại trừ"
             }
+            Self::Assistant => {
+                "Markdown .md personal-workflow.md workflow show mcp --share-workflow"
+            }
             Self::Storage => {
                 "Storage local files paths database SQLite diagnostics photo history \
                  Advanced configuration file config.toml \
@@ -117,6 +120,7 @@ impl SectionExt for Section {
             Self::Library(ConfigGroup::Photos) => &["Original metadata", "Weibo metadata"],
             Self::Library(ConfigGroup::Search) => &w2g_core::config_profiles::COLLECTION_CHOICES,
             Self::Library(_) => &[],
+            Self::Assistant => &["Personal workflow", "Import Markdown…"],
             Self::Storage => &[
                 "Library database",
                 "Configuration file",
