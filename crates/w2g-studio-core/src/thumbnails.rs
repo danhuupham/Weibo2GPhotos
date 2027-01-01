@@ -150,6 +150,18 @@ pub fn load_gallery_thumbnail(
         .map_err(|err| err.to_string())
 }
 
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum PreviewDetail {
+    Invalid,
+    Usable,
+    Expected,
+}
+
+fn preview_pixels(image: &RenderImage) -> i64 {
+    let size = image.size(0);
+    i64::from(size.width.0) * i64::from(size.height.0)
+}
+
 #[derive(Clone, Copy)]
 enum Rendition {
     Gallery(u32),
@@ -249,19 +261,27 @@ impl Rendition {
         }
     }
 
-    fn validates_native_preview(self, source: ThumbSize, pid: &str, image: &RenderImage) -> bool {
+    fn native_preview_detail(
+        self,
+        source: ThumbSize,
+        pid: &str,
+        image: &RenderImage,
+    ) -> PreviewDetail {
         let Self::Loupe {
             size: LoupeSize::NativeMedium | LoupeSize::NativePreview,
             ..
         } = self
         else {
-            return true;
+            return PreviewDetail::Expected;
         };
         let Some((w, h)) = parse_sina_pid_dimensions(pid) else {
-            return false;
+            return PreviewDetail::Invalid;
         };
         let size = image.size(0);
         let (actual_w, actual_h) = (i64::from(size.width.0), i64::from(size.height.0));
+        if actual_w <= 0 || actual_h <= 0 {
+            return PreviewDetail::Invalid;
+        }
         // A small tier was chosen to fit the entire known native image. If
         // the CDN supplies a proportional but undersized image (including a
         // rendition rotated before applying its cap), try the larger route.
@@ -276,26 +296,45 @@ impl Rendition {
                 }
             ) && source == ThumbSize::Preview;
         let matches_expected = |w: u32, h: u32| {
-            let width_cap = match (native_required, source) {
-                (false, ThumbSize::Medium) => 690,
-                (false, ThumbSize::Loupe) => 2000,
+            let route_cap = match source {
+                ThumbSize::Medium => 690,
+                ThumbSize::Preview => 1024,
+                ThumbSize::Loupe => 2000,
                 _ => w,
             };
-            let expected_w = w.min(width_cap);
-            let expected_h = ((u64::from(h) * u64::from(expected_w) / u64::from(w)).max(1)) as u32;
-            let (expected_w, expected_h) = fit_preview_dimensions(
-                expected_w,
-                expected_h,
-                f64::from(LOUPE_MAX_EDGE),
-                LOUPE_MAX_PIXELS,
-            );
+            let fit_width_cap = |cap| {
+                let width = w.min(cap);
+                let height = ((u64::from(h) * u64::from(width) / u64::from(w)).max(1)) as u32;
+                let (width, height) = fit_preview_dimensions(
+                    width,
+                    height,
+                    f64::from(LOUPE_MAX_EDGE),
+                    LOUPE_MAX_PIXELS,
+                );
+                (i64::from(width), i64::from(height))
+            };
+            let (expected_w, expected_h) =
+                fit_width_cap(if native_required { w } else { route_cap });
+            let (usable_w, usable_h) = fit_width_cap(route_cap);
             // Allow integer rounding (the CDN and our pixel budget can each
             // round once), but reject a crop or a tiny placeholder.
-            (actual_w * i64::from(h) - actual_h * i64::from(w)).abs() <= 2 * i64::from(w.max(h))
-                && actual_w + 1 >= i64::from(expected_w)
-                && actual_h + 1 >= i64::from(expected_h)
+            if (actual_w * i64::from(h) - actual_h * i64::from(w)).abs() > 2 * i64::from(w.max(h))
+                || (actual_w == 1 && actual_h == 1 && (w > 1 || h > 1))
+            {
+                return PreviewDetail::Invalid;
+            }
+            if actual_w + 1 >= expected_w && actual_h + 1 >= expected_h {
+                PreviewDetail::Expected
+            } else if 2 * actual_w >= usable_w && 2 * actual_h >= usable_h {
+                // Assess that route's own width cap, even when its native
+                // target is larger because the CDN rotated before resizing.
+                // Keep the uncropped result while trying to recover detail.
+                PreviewDetail::Usable
+            } else {
+                PreviewDetail::Invalid
+            }
         };
-        actual_w > 0 && actual_h > 0 && (matches_expected(w, h) || matches_expected(h, w))
+        matches_expected(w, h).max(matches_expected(h, w))
     }
 }
 
@@ -341,6 +380,9 @@ fn fetch_thumbnail(
             ..
         }
     );
+    // Retain at most the most detailed usable full-frame response while the
+    // bounded native-width ladder tries to recover the remaining detail.
+    let mut best_partial: Option<Arc<RenderImage>> = None;
     loop {
         let (url, resolved_ext) = dashboard
             .resolve_thumb_url_with_ext_blocking(pid, ext, source)
@@ -362,10 +404,20 @@ fn fetch_thumbnail(
         }
         let error = match fetched {
             Ok(bytes) => match decode_thumbnail(&bytes, rendition, source != ThumbSize::Small) {
-                Ok(image) if rendition.validates_native_preview(source, pid, &image) => {
-                    return Ok(image);
-                }
-                Ok(_) => {
+                Ok(image) => {
+                    let detail = rendition.native_preview_detail(source, pid, &image);
+                    if detail == PreviewDetail::Expected {
+                        return Ok(best_partial
+                            .filter(|best| preview_pixels(best) > preview_pixels(&image))
+                            .unwrap_or(image));
+                    }
+                    if detail == PreviewDetail::Usable
+                        && best_partial
+                            .as_ref()
+                            .is_none_or(|best| preview_pixels(&image) > preview_pixels(best))
+                    {
+                        best_partial = Some(image);
+                    }
                     CdnError::InvalidImage("preview is cropped or lacks expected image detail")
                 }
                 Err(error) => CdnError::Fetch(error),
@@ -374,7 +426,10 @@ fn fetch_thumbnail(
             Err(error) if error.permits_smaller_rendition() => error,
             Err(error) => return Err(error),
         };
-        source = rendition.fallback(source, &error).ok_or(error)?;
+        let Some(next) = rendition.fallback(source, &error) else {
+            return best_partial.ok_or(error);
+        };
+        source = next;
     }
 }
 
@@ -767,6 +822,123 @@ mod tests {
             (690, 4140)
         );
         assert_eq!(*cdn.requests.lock().unwrap(), ["mw1024", "mw690"]);
+    }
+
+    #[test]
+    fn adaptive_native_loupe_retains_the_best_usable_full_frame() {
+        struct Ladder {
+            medium: Vec<u8>,
+            preview: Result<Vec<u8>, u16>,
+            large: u16,
+            requests: Mutex<Vec<String>>,
+        }
+        impl CdnFetcher for Ladder {
+            fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError> {
+                let dir = url.split('/').nth(3).unwrap();
+                self.requests.lock().unwrap().push(dir.to_owned());
+                match dir {
+                    "mw690" => Ok(self.medium.clone()),
+                    "mw1024" => self.preview.clone().map_err(CdnError::Http),
+                    "mw2000" => Err(CdnError::Http(self.large)),
+                    _ => panic!("unexpected rendition: {dir}"),
+                }
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let pid = "001SyntheticPidExamplj30go2s0q00";
+        for selected in [false, true] {
+            for (medium, preview, expected) in [
+                ((500, 3000), Err(404), Some((500, 3000))),
+                ((690, 115), Err(404), Some((690, 115))),
+                ((60, 10), Err(404), None),
+                ((450, 2700), Ok(png(500, 3000)), Some((500, 3000))),
+                ((500, 3000), Ok(png(450, 2700)), Some((500, 3000))),
+                ((1, 1), Err(404), None),
+                ((60, 360), Err(404), None),
+                ((500, 500), Err(404), None),
+            ] {
+                let cdn = Arc::new(Ladder {
+                    medium: png(medium.0, medium.1),
+                    preview,
+                    large: 404,
+                    requests: Mutex::default(),
+                });
+                let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
+                let result =
+                    load_loupe_preview(&dashboard, pid, "jpg", LoupeSize::NativeMedium, selected);
+                if let Some(expected) = expected {
+                    let image = result.unwrap().unwrap();
+                    assert_eq!((image.size(0).width.0, image.size(0).height.0), expected);
+                } else {
+                    assert!(
+                        result.is_err(),
+                        "a tiny or cropped image is not a full-frame fallback"
+                    );
+                }
+                assert_eq!(*cdn.requests.lock().unwrap(), ["mw690", "mw1024", "mw2000"]);
+            }
+        }
+        // NativePreview can also fall back to a nominally complete 690
+        // rendition. Do not replace a better proportional response with it.
+        let cdn = Arc::new(Ladder {
+            medium: png(690, 4140),
+            preview: Ok(png(800, 4800)),
+            large: 404,
+            requests: Mutex::default(),
+        });
+        let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
+        let image = load_loupe_preview(
+            &dashboard,
+            "001SyntheticPidExamplj30p0460q00",
+            "jpg",
+            LoupeSize::NativePreview,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!((image.size(0).width.0, image.size(0).height.0), (800, 4800));
+        assert_eq!(*cdn.requests.lock().unwrap(), ["mw1024", "mw2000", "mw690"]);
+
+        // A later access denial or throttling is terminal, even if a prior
+        // response had some useful detail.
+        for code in [401, 403, 418, 429, 503] {
+            let cdn = Arc::new(Ladder {
+                medium: png(500, 3000),
+                preview: Err(code),
+                large: 404,
+                requests: Mutex::default(),
+            });
+            let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
+            assert_eq!(
+                load_loupe_preview(&dashboard, pid, "jpg", LoupeSize::NativeMedium, true).err(),
+                Some(format!("HTTP {code}"))
+            );
+            assert_eq!(*cdn.requests.lock().unwrap(), ["mw690", "mw1024"]);
+        }
+    }
+
+    #[test]
+    fn adaptive_native_loupe_does_not_cache_an_inferior_prefetch_when_larger_exceeds_budget() {
+        let home = tempfile::tempdir().unwrap();
+        let cdn = Arc::new(MockRenditions {
+            medium: Some(png(500, 3000)),
+            ..Default::default()
+        });
+        let dashboard = DashboardState::new(home.path().join("test.sqlite3"), cdn.clone());
+        let pid = "001SyntheticPidExamplj30go2s0q00";
+        // Prefetch must defer an over-budget upgrade so selection can retry.
+        assert!(
+            load_loupe_preview(&dashboard, pid, "jpg", LoupeSize::NativeMedium, false)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(*cdn.requests.lock().unwrap(), ["mw690", "mw1024"]);
+        cdn.requests.lock().unwrap().clear();
+        let image = load_loupe_preview(&dashboard, pid, "jpg", LoupeSize::NativeMedium, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!((image.size(0).width.0, image.size(0).height.0), (500, 3000));
+        assert_eq!(*cdn.requests.lock().unwrap(), ["mw690", "mw1024"]);
     }
 
     #[test]

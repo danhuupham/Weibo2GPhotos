@@ -53,8 +53,13 @@ orientation and fit the decoder limits, the Loupe starts at `mw690` or
 ordinary photos. Selection and prefetch use the same rule. The smaller
 native-width route rejects incompatible aspect ratios and insufficient
 decoded detail, allowing a larger proportional preview to recover from a
-rotation or poor rendition. Resizing the window or changing DPI resamples
-retained pixels locally without requesting another CDN rendition.
+rotation or poor rendition. If larger routes are missing or unusable, it
+keeps the best proportional full frame with at least half the width and
+height expected for its rendition's width cap. Tiny or cropped responses
+are not substitutes.
+Speculative oversized upgrades still defer until selection; access
+denials and throttling stop immediately. Resizing the window or changing
+DPI resamples retained pixels locally without another CDN request.
 
 **Download limits.** Gallery thumbnails, CLI photo previews and speculative
 Loupe requests allow 2 MiB per response. An explicitly opened Loupe still

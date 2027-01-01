@@ -71,6 +71,8 @@ jobs:
       - &rust
         name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: 1.101.0
 
       - &cargo-cache
         name: Cache Cargo artifacts
@@ -113,7 +115,7 @@ jobs:
         run: cargo clippy --locked -p w2g-desktop --all-targets --features demo,test-support -- -D warnings
 
       - name: Lint GPUI workspaces and tests
-        run: cargo clippy --locked -p w2g-studio-core -p w2g-studio-albums -p w2g-studio-photos -p w2g-studio-settings -p w2g-studio-monitor -p w2g-studio -p weibo2gphotos --all-targets --features gpui-ui-test,studio-demo -- -D warnings
+        run: python -B .github/scripts/dev-check.py lint --studio
 
       - name: Exercise GPUI workspaces with synthetic fixtures
         run: python -B .github/scripts/dev-check.py studio --all

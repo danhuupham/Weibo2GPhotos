@@ -30,7 +30,8 @@ live evidence.
 - For Studio, drive the actual control and assert dispatched intent or
   refusal, focus and visible outcome. Reproduce the reported viewport or
   scale; use native verification for OS-specific behavior. A launch smoke
-  or a helper's stand-ins are not end-to-end behavior evidence.
+  or a helper's stand-ins are not end-to-end behavior evidence. For a failing
+  UI test, use the [GPUI diagnosis guide](references/gpui-testing.md).
 
 ## Change recipes
 
