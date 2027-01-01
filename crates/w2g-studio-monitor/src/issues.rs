@@ -539,17 +539,20 @@ impl IssuesPane {
                     .when(self.report.is_some(), |layout| {
                         layout.child(note(tr("Showing the last available results.")))
                     })
-                    .child(h_flex().child(
-                        Button::new("issue-retry-read").label(tr("Retry")).on_click(
-                            move |_, _, cx| {
-                                retry.update(cx, |pane, cx| {
-                                    pane.loaded_version = None;
-                                    pane.last_read = None;
-                                    pane.refresh(cx);
-                                });
-                            },
+                    .child(
+                        h_flex().child(
+                            Button::new("issue-retry-read")
+                                .label(tr("Retry"))
+                                .icon(IconName::RefreshCw)
+                                .on_click(move |_, _, cx| {
+                                    retry.update(cx, |pane, cx| {
+                                        pane.loaded_version = None;
+                                        pane.last_read = None;
+                                        pane.refresh(cx);
+                                    });
+                                }),
                         ),
-                    )),
+                    ),
             ));
         }
         banners

@@ -221,12 +221,6 @@ fn resolve_exact_picks(
                 "A selected cover for “{name}” has no saved Google Photos destination."
             ))
         })?;
-        let year = (!cover.primary).then_some(record.start_year);
-        if let Some(owner) = db.conflicting_album_binding(&cover.album_id, Some((name, year)))? {
-            return Err(MaintError::Validation(format!(
-                "A saved destination for “{name}” is also bound to {owner:?}; no covers were applied."
-            )));
-        }
         resolved.push(cover);
     }
     let no_matching = resolved.is_empty();
@@ -293,6 +287,18 @@ fn prepare_cover_plan(
             pick,
         }) => return prepare_pinned_cover(db, name, title, album_id, pick),
     };
+    // Every selected destination must belong exclusively to its saved slot.
+    // Resolve the entire requested scope before any worker or RPC starts;
+    // a legacy title filter still excludes unrelated picks.
+    for cover in &resolved {
+        let year = (!cover.primary).then_some(cover.record.start_year);
+        let name = cover.logical_album.as_str();
+        if let Some(owner) = db.conflicting_album_binding(&cover.album_id, Some((name, year)))? {
+            return Err(MaintError::Validation(format!(
+                "A saved destination for “{name}” is also bound to {owner:?}; no covers were applied."
+            )));
+        }
+    }
     let (plan, plan_unresolved) = build_cover_plan(&resolved, db)?;
     unresolved.extend(plan_unresolved);
     Ok((plan, unresolved, no_matching))

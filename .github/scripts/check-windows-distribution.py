@@ -5,6 +5,7 @@ import ctypes
 from ctypes import wintypes
 import errno
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -42,14 +43,24 @@ def verify_webgpu_imports(report, *, legacy):
     require(found_delay != legacy, "missing portable Dawn delay import or unexpected legacy import")
 
 
-def check_directml_imports(exe, *, legacy):
+def msvc_dumpbin():
+    # vswhere -find recursively traversed MSVC on the hosted runner and timed
+    # out. Query the installation and use its documented default x64 toolset.
     locator = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
-    tools = subprocess.check_output([locator, "-latest", "-products", "*", "-requires",
-                                     "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-utf8", "-find",
-                                     r"VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe"], encoding="utf-8", timeout=15)
-    candidates = [Path(line) for line in tools.splitlines() if line.strip()]
-    require(candidates, "cannot find MSVC dumpbin to verify the final EXE")
-    report = subprocess.check_output([candidates[0], "/NOLOGO", "/IMPORTS", exe], timeout=30)
+    installation = Path(subprocess.check_output(
+        [locator, "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+         "-utf8", "-property", "installationPath"], encoding="utf-8-sig", timeout=60).strip())
+    require(installation.is_absolute(), "cannot locate Visual Studio installation")
+    vc = installation / "VC"
+    version = (vc / "Auxiliary/Build/Microsoft.VCToolsVersion.default.txt").read_text(encoding="utf-8-sig").strip()
+    require(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version), "invalid default MSVC toolset version")
+    tool = vc / "Tools/MSVC" / version / "bin/Hostx64/x64/dumpbin.exe"
+    require(tool.is_file(), "cannot find default MSVC dumpbin to verify the final EXE")
+    return tool
+
+
+def check_directml_imports(exe, *, legacy):
+    report = subprocess.check_output([msvc_dumpbin(), "/NOLOGO", "/IMPORTS", exe], timeout=30)
     text = report.decode("ascii", errors="replace")
     verify_directml_imports(text, legacy=legacy)
     verify_webgpu_imports(text, legacy=legacy)

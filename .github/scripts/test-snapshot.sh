@@ -31,8 +31,17 @@ grep -Fxq '    branches: [main]' "$main_workflow"
 grep -Fxq '  group: main-distribution-snapshot' "$main_workflow"
 grep -Fxq '  cancel-in-progress: true' "$main_workflow"
 grep -Fxq '    uses: ./.github/workflows/snapshot.yml' "$main_workflow"
-grep -Fxq '      snapshot: true' "$here/../workflows/snapshot.yml"
-grep -Fq 'inputs.snapshot && github.run_id || github.event_name' "$here/../workflows/ci.yml"
+# Fast checks run once: inside a full snapshot or directly for covered docs.
+ci_workflow=$here/../workflows/ci.yml
+reject grep -Eq '^  push:' "$ci_workflow"
+grep -Fxq '  pull_request:' "$ci_workflow"
+grep -Fxq '  workflow_call:' "$ci_workflow"
+grep -Fq "github.event_name == 'pull_request' && github.ref || github.run_id" "$ci_workflow"
+grep -Fxq '    uses: ./.github/workflows/ci.yml' "$here/../workflows/snapshot.yml"
+docs_job=$(sed -n '/^  docs-ci:$/,/^$/p' "$main_workflow")
+grep -Fxq "    if: needs.scope.outputs.full == 'false'" <<<"$docs_job"
+grep -Fxq '    uses: ./.github/workflows/ci.yml' <<<"$docs_job"
+grep -Fxq '    needs: [scope, docs-ci, snapshot]' "$main_workflow"
 reject grep -Fq 'main-distribution-snapshot' "$here/../workflows/release.yml"
 reject grep -Eq '^  (push|pull_request[^:]*):' "$here/../workflows/snapshot.yml"
 grep -Fxq "    if: needs.provenance.outputs.snapshot == ''" "$here/../workflows/release.yml"
@@ -168,9 +177,17 @@ reject env RESULTS=invalid bash "$guard" acceptance
 )
 for full in true false; do
   expected=skipped
-  if [[ $full == true ]]; then expected=success; fi
-  RESULTS=$(jq -nc --arg full "$full" --arg result "$expected" '{scope:{result:"success",outputs:{full:$full}},snapshot:{result:$result}}')
+  docs=success
+  if [[ $full == true ]]; then expected=success; docs=skipped; fi
+  RESULTS=$(jq -nc --arg full "$full" --arg result "$expected" --arg docs "$docs" \
+    '{scope:{result:"success",outputs:{full:$full}},snapshot:{result:$result},"docs-ci":{result:$docs}}')
   bash "$guard" main-acceptance
+  reject env RESULTS="$(jq -c 'del(.["docs-ci"])' <<< "$RESULTS")" bash "$guard" main-acceptance
+  for state in success skipped failure cancelled; do
+    if [[ $state != "$docs" ]]; then
+      reject env RESULTS="$(jq -c --arg result "$state" '.["docs-ci"].result=$result' <<< "$RESULTS")" bash "$guard" main-acceptance
+    fi
+  done
   for state in failure cancelled; do
     reject env RESULTS="$(jq -c --arg result "$state" '.snapshot.result=$result' <<< "$RESULTS")" bash "$guard" main-acceptance
   done

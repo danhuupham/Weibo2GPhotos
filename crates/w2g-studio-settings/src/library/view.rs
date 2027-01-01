@@ -112,7 +112,7 @@ impl SettingsPane {
     ) -> SettingPage {
         let (icon, desc) = match group {
             ConfigGroup::Performance => (
-                IconName::LayoutDashboard,
+                IconName::Cpu,
                 tr("Manage worker limits, memory and feed discovery."),
             ),
             ConfigGroup::Photos => (
