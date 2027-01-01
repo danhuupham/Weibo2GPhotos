@@ -269,6 +269,9 @@ impl Render for PhotosPane {
             gallery_metrics_for(width, f32::from(viewport.height), rem_size, fullscreen);
         let available = gallery_width(width, rem_size, fullscreen);
         let columns = usize::try_from(cols).unwrap_or_default();
+        // A cached tile also serves F11 on the same display. Size new decodes in device pixels.
+        let full_column = gallery_width(width, rem_size, true) / cols as f32;
+        self.thumbnail_width = (full_column * window.scale_factor()).ceil() as u32;
         let gap = window.pixel_snap(window.rem_size() * 0.25);
         let tile_width = ((px(available) + gap) / columns as f32 - gap).floor();
         let page_size_changed = cols * rows != self.filters.per_page;

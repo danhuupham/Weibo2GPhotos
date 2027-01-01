@@ -87,6 +87,7 @@ impl PhotosPane {
             hovered_photo: None,
             hovered_select: None,
             visible_columns: 0,
+            thumbnail_width: 690,
             prefetched_query: None,
             albums: Vec::new(),
             users: Vec::new(),

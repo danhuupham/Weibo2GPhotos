@@ -28,7 +28,7 @@ impl SyntheticThumbs {
         selected: bool,
     ) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
         self.requests.fetch_add(1, Ordering::SeqCst);
-        if let Some((_, filename)) = url.split_once("/mw1024/") {
+        if let Some((_, filename)) = url.split_once("/mw2000/") {
             self.previews.lock().unwrap().push(filename.to_owned());
             if !selected && self.oversized.lock().unwrap().as_deref() == Some(filename) {
                 return Err(w2g_core::net::sina_cdn::CdnError::Oversized(
@@ -83,7 +83,7 @@ fn loupe_preloads_nearby_images_across_pages_and_evicts_old_previews(cx: &mut Te
     assert_eq!(pane.read_with(cx, |pane, _| pane.previews.cached_len()), 0);
     assert!(
         cdn.previews.lock().unwrap().is_empty(),
-        "the wall does not load mw1024"
+        "the wall does not load mw2000"
     );
     let expected = pane.update_in(cx, |pane, window, cx| {
         let items = pane.page_items();
@@ -926,6 +926,7 @@ fn thumbnail_workers_pause_after_leaving_photos_and_resume_on_return(cx: &mut Te
     cx.update(gpui_component::init);
     let (pane, cx) =
         mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).expect("mount Photos");
+    cx.simulate_scale_factor_change(1.);
     cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
     cx.run_until_parked();
     let evicted = pane.update_in(cx, |pane, window, cx| {
@@ -967,7 +968,8 @@ fn thumbnail_workers_pause_after_leaving_photos_and_resume_on_return(cx: &mut Te
                 .sum::<usize>()
         })
     };
-    let bytes_per_thumb = 360 * 360 * 4;
+    // Five columns across 1600 px minus the two gallery gutters at 1×.
+    let bytes_per_thumb = 312 * 312 * 4;
     assert_eq!(
         (cdn.requests.load(Ordering::SeqCst), retained(cx)),
         (THUMB_WORKERS, (THUMB_WORKERS - 1) * bytes_per_thumb),

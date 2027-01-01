@@ -653,7 +653,7 @@ Workspaces run
 blocking queries, thumbnail fetches and cover work on the background
 executor. Photos limits in-flight thumbnail work, drops evicted images from the
 GPU cache and preloads the first row of the next page after the visible grid.
-Photo Loupe keeps up to eight decoded previews in memory, not on disk. After
+Photo Loupe caches up to eight decoded stills (64 MiB total) in RAM, not on disk. After
 the current preview loads, it requests up to two photos in the direction of
 travel and one in the opposite direction, one at a time. It can reuse the
 next page's first row. If a page turn fails or its requested row no longer
@@ -666,8 +666,9 @@ selected still may use 8 MiB. Within a query, Loupe remembers up to eight
 oversized prefetches by account, photo ID and extension. Rebuilding the
 neighbor queue skips these photos until selected, without evicting decoded
 previews. Other failures during promotion, including throttling, are
-reported without a retry. Long stills can retain up to 8192 pixels in height
-within the same 1280²-pixel per-preview budget.
+reported without a retry. A single preview can use the entire cache budget
+(up to 16,384 pixels per edge and 16,777,216 BGRA pixels). Older entries are
+evicted first. The visible photo remains open even if evicted from the cache.
 Navigating replaces queued work; the details reader permits one
 blocking lookup and one latest pending request. A retained gallery refresh
 re-reads the open photo's local record and eligible cover slot without

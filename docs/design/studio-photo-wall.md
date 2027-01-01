@@ -10,10 +10,13 @@ and cleanup limited to the current page. The Albums cover pager is unchanged.
 Photos uses a continuous wall instead of pages. Up to five columns share the
 available width. Each photo’s stored dimensions determine its height before
 the thumbnail arrives. Tile aspect ratios range from 3:10 to 2:1; missing
-dimensions produce a square. The gallery fills each tile without side bars,
-centering any extra crop. It requests `orj360`, which can show only the top
-of a long photo, while the Loupe requests proportional `mw1024`.
-Both can fall back to [`mw690`](../reference/sina-cdn.md#sizes-requested-by-the-app).
+dimensions produce a square. The gallery requests `mw690`. For long photos,
+Studio keeps the top at a 3:10 width-to-height ratio before downscaling for
+the display (for example, the first 2300 rows at 690 px wide). The gallery
+centers any remaining crop to fill the tile. `orj360` is a fallback only.
+
+The Loupe requests a separate, uncropped `mw2000` preview. It can fall back
+to [`mw1024` or `mw690`](../reference/sina-cdn.md#sizes-requested-by-the-app).
 If no full preview loads, the viewer labels any cached thumbnail it displays
 instead.
 
@@ -47,8 +50,11 @@ same neighboring batch without moving focus back to the wall.
 Click a tile when nothing is selected, or press Enter on a focused tile to inspect it.
 
 In the Loupe, Left/Right move one photo at a time and Escape closes the viewer.
+The viewer grows with the window and uses the full dialog area in fullscreen.
 Ordinary photos fit the available space. A preview taller than twice its width
-opens at the top, sized to the available width. If it overflows, scroll over
+opens at the top, sized to the available width, even while only the thumbnail
+is ready. The full preview fades in at the same scroll position, or replaces
+the thumbnail immediately with reduced motion. If it overflows, scroll over
 the image or use Up/Down, Page Up/Down or Home/End. The information panel
 scrolls independently. Gallery tiles and prefetched previews do not play GIFs.
 An opened GIF loops while selected unless reduced motion is on. If the original

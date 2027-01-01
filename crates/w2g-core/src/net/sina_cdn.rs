@@ -92,6 +92,7 @@ pub enum ThumbSize {
     Grid,
     Medium,
     Preview,
+    Loupe,
 }
 
 impl ThumbSize {
@@ -103,6 +104,7 @@ impl ThumbSize {
             Self::Grid => "orj360",
             Self::Medium => "mw690",
             Self::Preview => "mw1024",
+            Self::Loupe => "mw2000",
         }
     }
 }

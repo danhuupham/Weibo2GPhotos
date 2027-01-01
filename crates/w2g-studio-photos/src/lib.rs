@@ -186,6 +186,7 @@ pub struct PhotosPane {
     hovered_photo: Option<PhotoKey>,
     hovered_select: Option<PhotoKey>,
     visible_columns: usize,
+    thumbnail_width: u32,
     prefetched_query: Option<(u64, usize, i64)>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub albums: Vec<AlbumRow>,

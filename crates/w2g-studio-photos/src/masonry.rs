@@ -4,6 +4,7 @@ use crate::{PhotoKey, PhotosPane, photo_key};
 use gpui::{Bounds, Pixels, point, px, size};
 use std::collections::HashSet;
 use w2g_db::queries::PhotoItem;
+use w2g_studio_core::thumbnails::MIN_TILE_ASPECT;
 
 #[derive(Default)]
 pub(super) struct Masonry {
@@ -14,8 +15,6 @@ pub(super) struct Masonry {
     gap: Pixels,
 }
 
-// Match the observed orj360 portrait crop; keep panoramas at most twice as wide as tall.
-const MIN_TILE_ASPECT: f32 = 360. / 1200.;
 const MAX_TILE_ASPECT: f32 = 2.;
 
 fn aspect(width: Option<i64>, height: Option<i64>) -> f32 {

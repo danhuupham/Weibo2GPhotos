@@ -54,12 +54,13 @@ impl PhotosPane {
             self.fetching.insert(key.clone());
             let data = Arc::clone(&self.data);
             let remote = key.1.clone();
+            let pixel_width = self.thumbnail_width;
             let stop = Arc::clone(&self.stop);
             let task = cx.background_spawn(async move {
                 if stop.is_set() {
                     return Err(tr("Thumbnail request cancelled").to_owned());
                 }
-                load_gallery_thumbnail(&data, &remote, Some(&ext))
+                load_gallery_thumbnail(&data, &remote, Some(&ext), pixel_width)
             });
             cx.spawn(async move |this, cx| {
                 let result = task.await;

@@ -14,7 +14,7 @@ impl w2g_desktop::dashboard_cache::CdnFetcher for ConcertGif {
             self.originals.lock().unwrap().push(file.to_owned());
             return Ok(self.animated.clone());
         }
-        Ok(if url.ends_with(".gif") && !url.contains("/mw1024/") {
+        Ok(if url.ends_with(".gif") && !url.contains("/mw2000/") {
             self.animated.clone()
         } else {
             self.still.clone()

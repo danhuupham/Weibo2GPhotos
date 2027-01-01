@@ -174,6 +174,64 @@ fn selection_reverses_without_reflow_and_reduced_motion_unmounts_immediately(
 }
 
 #[gpui::test]
+fn loupe_crossfades_a_long_strip_at_the_same_width_and_scroll_offset(cx: &mut TestAppContext) {
+    struct Poster;
+    impl w2g_desktop::dashboard_cache::CdnFetcher for Poster {
+        fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
+            let width = match url.split('/').nth(3) {
+                Some("mw690") => 120,
+                Some("mw2000") => 240,
+                _ => panic!("unexpected poster rendition: {url}"),
+            };
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::new(width, width * 20)
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            Ok(bytes.into_inner())
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    seed_note_cleanup(&home.path().join("state.sqlite3")).unwrap();
+    let (mut runtime, _) = synthetic_thumbnails(&home);
+    runtime.fixture_cdn = Some(Arc::new(Poster));
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_reduce_motion(false);
+    });
+    let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx)).unwrap();
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    cx.run_until_parked();
+    tick(cx, 500);
+    let (release, gate) = async_channel::bounded(1);
+    pane.update(cx, |pane, _| pane.previews.fetch_gate = Some(gate));
+    click_cleanup_control(cx, "photos-media-0").unwrap();
+    tick(cx, 220);
+    let well = bounds(cx, LOUPE_WELL_SELECTOR);
+    let tile = bounds(cx, LOUPE_IMAGE_SELECTOR);
+    assert_eq!(tile.origin, well.origin);
+    assert_eq!(tile.size.width, well.size.width);
+    assert!((tile.size.height / tile.size.width - 10. / 3.).abs() < 0.01);
+    cx.simulate_keystrokes("down");
+    let scrolled = bounds(cx, LOUPE_IMAGE_SELECTOR);
+    assert!(scrolled.top() < tile.top());
+    release.try_send(()).unwrap();
+    cx.run_until_parked();
+    tick(cx, 32);
+    assert_eq!(bounds(cx, "photos-loupe-underlay"), scrolled);
+    let full = bounds(cx, LOUPE_IMAGE_SELECTOR);
+    assert_eq!(full.origin, scrolled.origin);
+    assert_eq!(full.size.width, scrolled.size.width);
+    assert_eq!(full.size.height, well.size.width * 20.);
+    tick(cx, 220);
+    assert!(cx.debug_bounds("photos-loupe-underlay").is_none());
+    assert_eq!(bounds(cx, LOUPE_IMAGE_SELECTOR), full);
+    cx.simulate_keystrokes("end");
+    assert_eq!(bounds(cx, LOUPE_IMAGE_SELECTOR).bottom(), well.bottom());
+    cx.simulate_keystrokes("home");
+    assert_eq!(bounds(cx, LOUPE_IMAGE_SELECTOR).origin, well.origin);
+}
+
+#[gpui::test]
 fn loupe_exit_keeps_its_own_texture_until_unmount_during_reopen(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let (pane, _, cx) = mount(cx, &home);
