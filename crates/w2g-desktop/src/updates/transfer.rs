@@ -56,36 +56,39 @@ pub(super) fn download(client: &Client, package: &Package) -> Result<Response, U
     Ok(r)
 }
 
+/// Verify and fingerprint the Internet-zone stream without altering it. The
+/// hash checks the retained stream, not the identity of the publisher.
+#[cfg(any(windows, test))]
+pub(super) fn internet_zone_digest(reader: impl Read) -> std::io::Result<[u8; 32]> {
+    let mut text = String::new();
+    reader.take(4097).read_to_string(&mut text)?;
+    let mut zones = text.lines();
+    if text.len() > 4096
+        || text.contains('\0')
+        || zones.next() != Some("[ZoneTransfer]")
+        || zones
+            .clone()
+            .any(|line| line.contains('\r') || line.trim_start().starts_with('['))
+        || !zones
+            .filter_map(|line| {
+                let (key, _) = line.split_once('=')?;
+                key.trim().eq_ignore_ascii_case("ZoneId").then_some(line)
+            })
+            .eq(["ZoneId=3"])
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid Internet zone on the verified executable",
+        ));
+    }
+    Ok(Sha256::digest(text.as_bytes()).into())
+}
+
 pub(super) fn stage<R: Read>(
     package: &Package,
     folder: &Path,
     fetch: impl FnOnce() -> Result<R, UpdateError>,
 ) -> Result<PathBuf, UpdateError> {
-    stage_verified(package, folder, fetch, true)
-}
-
-/// Only the verified, private in-place update path may omit generating a
-/// separate Internet-zone stream. Do not modify an existing stream.
-#[cfg(any(windows, test))]
-pub(super) fn stage_restart<R: Read>(
-    package: &Package,
-    folder: &Path,
-    fetch: impl FnOnce() -> Result<R, UpdateError>,
-) -> Result<PathBuf, UpdateError> {
-    if package.name != super::WINDOWS || !package.supports_restart() {
-        return Err(UpdateError::ManualOnly);
-    }
-    stage_verified(package, folder, fetch, false)
-}
-
-fn stage_verified<R: Read>(
-    package: &Package,
-    folder: &Path,
-    fetch: impl FnOnce() -> Result<R, UpdateError>,
-    add_download_zone: bool,
-) -> Result<PathBuf, UpdateError> {
-    #[cfg(not(windows))]
-    let _ = add_download_zone;
     // The installed binary and user data are never destinations. Only validated release
     // tags and compiled-in asset names form the filename; folders come from the OS picker.
     let final_path = folder.join(format!("{}-{}", package.tag, package.name));
@@ -121,21 +124,48 @@ fn stage_verified<R: Read>(
         .sync_all()
         .map_err(|_| UpdateError::Destination)?;
     #[cfg(windows)]
-    if add_download_zone && package.name == super::WINDOWS {
-        // A manual EXE download retains its Internet-zone marker. Mark the
-        // temporary file before publishing, failing closed on unsupported volumes.
+    let zone_guard = if package.name == super::WINDOWS {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Deny concurrent writers while permitting the same-volume rename.
+        const SHARE_READ_DELETE: u32 = 1 | 4;
+        // A verified hash is not publisher authentication. Both manual and
+        // restart downloads retain the Internet-origin security signal.
+        // Never replace an existing stream. Failed creation or invalid
+        // existing metadata prevents publication rather than downgrading it.
         let mut zone = tmp.path().as_os_str().to_os_string();
         zone.push(":Zone.Identifier");
-        let mut stream =
-            std::fs::File::create_new(Path::new(&zone)).map_err(|_| UpdateError::InternetZone)?;
-        write!(
-            stream,
-            "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={}\r\n",
-            package.url()
+        Some(
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .share_mode(SHARE_READ_DELETE)
+                .open(Path::new(&zone))
+            {
+                Ok(mut stream) => {
+                    write!(
+                        stream,
+                        "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={}\r\n",
+                        package.url()
+                    )
+                    .and_then(|()| stream.sync_all())
+                    .map_err(|_| UpdateError::InternetZone)?;
+                    stream
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stream = std::fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(SHARE_READ_DELETE)
+                        .open(Path::new(&zone))
+                        .map_err(|_| UpdateError::InternetZone)?;
+                    internet_zone_digest(&stream).map_err(|_| UpdateError::InternetZone)?;
+                    stream
+                }
+                Err(_) => return Err(UpdateError::InternetZone),
+            },
         )
-        .and_then(|()| stream.sync_all())
-        .map_err(|_| UpdateError::InternetZone)?;
-    }
+    } else {
+        None
+    };
     tmp.persist_noclobber(&final_path).map_err(|e| {
         if e.error.kind() == std::io::ErrorKind::AlreadyExists {
             UpdateError::AlreadyExists
@@ -143,12 +173,44 @@ fn stage_verified<R: Read>(
             UpdateError::Destination
         }
     })?;
+    #[cfg(windows)]
+    drop(zone_guard);
     Ok(final_path)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::cdn;
+    use super::{cdn, internet_zone_digest};
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn internet_zone_validation_requires_a_single_internet_zone_and_bounded_content() {
+        let valid = b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.invalid/update.exe\r\n";
+        assert_eq!(
+            internet_zone_digest(valid.as_slice()).unwrap(),
+            <[u8; 32]>::from(Sha256::digest(valid))
+        );
+        for invalid in [
+            "",
+            "ZoneId=3",
+            "[ZoneTransfer]\nZoneId=4",
+            "[ZoneTransfer]\nZoneId=0",
+            "[ZoneTransfer]\nZoneId=3\nZoneId=4",
+            "[ZoneTransfer]\nZoneId=3\n zoneid = 0",
+            "[ZoneTransfer]\n\u{00a0}ZoneId=3",
+            "[ZoneTransfer]\nZoneId=3\nHostUrl=x\rZoneId=0",
+            "[ZoneTransfer]\nZoneId=3\n[ZoneTransfer]\nZoneId=0",
+            "[ZoneTransfer]\nZoneId=3\0",
+            "[ZoneTransfer]\nHostUrl=https://example.invalid",
+        ] {
+            assert!(
+                internet_zone_digest(invalid.as_bytes()).is_err(),
+                "{invalid}"
+            );
+        }
+        let oversized = format!("[ZoneTransfer]\nZoneId=3\nHostUrl={}", "x".repeat(4096));
+        assert!(internet_zone_digest(oversized.as_bytes()).is_err());
+    }
 
     #[test]
     fn redirect_must_be_the_exact_github_https_asset_service() {

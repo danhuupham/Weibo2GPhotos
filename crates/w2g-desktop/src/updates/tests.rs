@@ -191,6 +191,45 @@ fn executable_is_not_published_if_internet_zone_cannot_be_set() {
     assert_eq!(result, Err(UpdateError::InternetZone));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+#[cfg(windows)]
+#[test]
+fn occupied_zone_writer_prevents_publishing_a_download() {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let UpdateCheck::Available(p) = decode(&release(), "1.9.9", WINDOWS).unwrap() else {
+        panic!("expected a standalone EXE");
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut writer = None;
+    let result = transfer::stage(&p, dir.path(), || {
+        let staging = fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut zone = staging.into_os_string();
+        zone.push(":Zone.Identifier");
+        // Keep an existing writer open, with a valid initial Internet-zone
+        // stream. Validation must deny incompatible sharing before publishing.
+        let mut stream = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(1 | 2 | 4)
+            .open(zone)
+            .unwrap();
+        stream.write_all(b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        stream.sync_all().unwrap();
+        writer = Some(stream);
+        Ok(DATA)
+    });
+    assert_eq!(result, Err(UpdateError::InternetZone));
+    assert!(!dir.path().join(format!("{}-{WINDOWS}", p.tag)).exists());
+    drop(writer);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
 #[test]
 fn failed_verification_never_leaves_a_partial_archive() {
     let p = package();

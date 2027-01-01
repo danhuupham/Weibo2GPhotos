@@ -26,22 +26,12 @@ impl Outcome {
     }
 }
 
-/// The image's data stream and any existing Internet-zone stream remain guarded.
+/// The image's data stream and required Internet-zone stream remain guarded.
 /// The rename-access handle is the exact object from which the digest was read.
 pub(super) struct VerifiedImage<F> {
     image: F,
-    zone: Option<ZoneReceipt>,
-}
-
-struct ZoneReceipt {
-    _file: File,
-    digest: [u8; 32],
-}
-
-impl<F> VerifiedImage<F> {
-    fn zone_digest(&self) -> Option<[u8; 32]> {
-        self.zone.as_ref().map(|zone| zone.digest)
-    }
+    _zone: File,
+    zone_digest: [u8; 32],
 }
 
 fn verify<F: Borrow<File>>(
@@ -59,37 +49,20 @@ fn verify<F: Borrow<File>>(
             "release content no longer matches its verified receipt",
         ));
     }
-    // Private in-place staging no longer manufactures a zone stream. If one
-    // exists, leave it intact and retain the existing conservative validation.
-    // Sharing is per NTFS stream. FILE_SHARE_DELETE permits the handle rename.
+    // Sharing is per NTFS stream. The required Internet-zone stream is
+    // separately guarded against writes. FILE_SHARE_DELETE permits the rename.
     let mut path = path.as_os_str().to_owned();
     path.push(":Zone.Identifier");
-    let zone = match OpenOptions::new()
+    let zone = OpenOptions::new()
         .read(true)
         .share_mode(zone_share)
-        .open(&path)
-    {
-        Ok(zone) => {
-            let mut text = String::new();
-            (&zone).take(4097).read_to_string(&mut text)?;
-            if text.len() > 4096
-                || !matches!(text.lines().next(), Some("[ZoneTransfer]"))
-                || !text
-                    .lines()
-                    .filter_map(|l| l.strip_prefix("ZoneId="))
-                    .eq(["3"])
-            {
-                return Err(invalid("invalid Internet zone on the verified executable"));
-            }
-            Some(ZoneReceipt {
-                _file: zone,
-                digest: Sha256::digest(text.as_bytes()).into(),
-            })
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-        Err(err) => return Err(err),
-    };
-    Ok(VerifiedImage { image: file, zone })
+        .open(&path)?;
+    let zone_digest = super::super::transfer::internet_zone_digest(&zone)?;
+    Ok(VerifiedImage {
+        image: file,
+        _zone: zone,
+        zone_digest,
+    })
 }
 
 pub(super) fn verify_new(
@@ -113,10 +86,10 @@ pub(super) fn verify_new(
 fn verify_installed(
     path: &Path,
     req: &Request,
-    original_zone: Option<[u8; 32]>,
+    original_zone: [u8; 32],
 ) -> io::Result<VerifiedImage<File>> {
     let installed = verify(pinned(path)?, path, req, SHARE_READ)?;
-    if original_zone.is_some() && installed.zone_digest() != original_zone {
+    if installed.zone_digest != original_zone {
         return Err(invalid(
             "existing Internet zone changed during installation",
         ));
@@ -264,7 +237,7 @@ pub(super) fn apply(
     {
         return (Outcome::NotInstalled, None);
     }
-    let original_zone = verified.zone_digest();
+    let original_zone = verified.zone_digest;
     drop(verified);
 
     // Reopen the newly named image read-only so the Windows Shell can open
@@ -275,7 +248,7 @@ pub(super) fn apply(
         verify_installed(target, req, original_zone),
     ) else {
         // No new code was launched. If the image is still our candidate but
-        // its existing zone stream could not be confirmed, restore the old one.
+        // its required zone stream could not be confirmed, restore the old one.
         return (
             restore(
                 target,
@@ -304,7 +277,7 @@ pub(super) fn apply(
     };
     let args: Vec<_> = req.args.iter().map(|s| OsString::from_wide(s)).collect();
     // Keep the actual verified image open, denying write/delete while
-    // Windows Shell decides whether to allow this program.
+    // Windows Shell decides whether to allow this Internet-marked program.
     let launch_path = target.to_owned();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let worker = std::thread::Builder::new()
@@ -398,60 +371,53 @@ mod tests {
     }
 
     #[test]
-    fn native_verified_commit_preserves_present_zone_and_accepts_verified_unmarked_stage() {
-        for mark in [None, Some(NEW_ZONE)] {
-            let temp = tempfile::tempdir().unwrap();
-            let stage = temp.path().join(".w2g-update-test");
-            fs::create_dir(&stage).unwrap();
-            let staged = stage.join(TARGET);
-            let installed = temp.path().join(TARGET);
-            fs::write(&installed, OLD).unwrap();
-            fs::write(zone_path(&installed), OLD_ZONE).unwrap();
-            let previous = stage.join(PREVIOUS);
-            win::copy_image_new(&installed, &previous).unwrap();
-            fs::write(&staged, NEW).unwrap();
-            if let Some(mark) = mark {
-                fs::write(zone_path(&staged), mark).unwrap();
-            }
-            let directory = win::open_install_directory(temp.path()).unwrap();
-            let old = pinned(&installed).unwrap();
-            let req = candidate_receipt();
-            let candidate = verify_new(&staged, &req, &old, &directory).unwrap();
-            let original_zone = candidate.zone_digest();
-            assert_eq!(
-                original_zone,
-                mark.map(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)))
-            );
-            drop(old);
-            win::replace_image(&candidate.image, &directory, installed.file_name().unwrap())
-                .unwrap();
-            drop(candidate);
-            let installed_guard = verify_installed(&installed, &req, original_zone).unwrap();
-            assert_eq!(installed_guard.zone_digest(), original_zone);
-            if let Some(mark) = mark {
-                assert_eq!(fs::read(zone_path(&installed)).unwrap(), mark);
-            } else {
-                assert!(!zone_path(&installed).try_exists().unwrap());
-            }
-            assert_eq!(fs::read(&installed).unwrap(), NEW);
-            assert_eq!(fs::read(&previous).unwrap(), OLD);
-            assert_eq!(fs::read(zone_path(&previous)).unwrap(), OLD_ZONE);
-        }
+    fn native_verified_commit_requires_and_preserves_exact_internet_zone() {
+        let temp = tempfile::tempdir().unwrap();
+        let stage = temp.path().join(".w2g-update-test");
+        fs::create_dir(&stage).unwrap();
+        let staged = stage.join(TARGET);
+        let installed = temp.path().join(TARGET);
+        fs::write(&installed, OLD).unwrap();
+        fs::write(zone_path(&installed), OLD_ZONE).unwrap();
+        let previous = stage.join(PREVIOUS);
+        win::copy_image_new(&installed, &previous).unwrap();
+        fs::write(&staged, NEW).unwrap();
+        let directory = win::open_install_directory(temp.path()).unwrap();
+        let old = pinned(&installed).unwrap();
+        let req = candidate_receipt();
+        // Correct bytes alone cannot authorize launching an unmarked download.
+        assert!(verify_new(&staged, &req, &old, &directory).is_err());
+        fs::write(zone_path(&staged), NEW_ZONE).unwrap();
+        let candidate = verify_new(&staged, &req, &old, &directory).unwrap();
+        let original_zone = candidate.zone_digest;
+        assert_eq!(original_zone, <[u8; 32]>::from(Sha256::digest(NEW_ZONE)));
+        drop(old);
+        win::replace_image(&candidate.image, &directory, installed.file_name().unwrap()).unwrap();
+        drop(candidate);
+        let installed_guard = verify_installed(&installed, &req, original_zone).unwrap();
+        assert_eq!(installed_guard.zone_digest, original_zone);
+        assert_eq!(fs::read(zone_path(&installed)).unwrap(), NEW_ZONE);
+        assert_eq!(fs::read(&installed).unwrap(), NEW);
+        assert_eq!(fs::read(&previous).unwrap(), OLD);
+        assert_eq!(fs::read(zone_path(&previous)).unwrap(), OLD_ZONE);
     }
 
     #[test]
-    fn native_verification_rejects_wrong_bytes_and_changed_or_invalid_existing_zone() {
+    fn native_verification_rejects_wrong_bytes_and_missing_changed_or_invalid_zone() {
         let temp = tempfile::tempdir().unwrap();
         let installed = temp.path().join(TARGET);
-        fs::write(&installed, OLD).unwrap();
-        assert!(verify_installed(&installed, &candidate_receipt(), None).is_err());
+        let original = Sha256::digest(NEW_ZONE).into();
         fs::write(&installed, NEW).unwrap();
-        let original = Some(Sha256::digest(NEW_ZONE).into());
         assert!(verify_installed(&installed, &candidate_receipt(), original).is_err());
+        fs::write(zone_path(&installed), NEW_ZONE).unwrap();
+        assert!(verify_installed(&installed, &candidate_receipt(), original).is_ok());
+        fs::write(&installed, OLD).unwrap();
+        assert!(verify_installed(&installed, &candidate_receipt(), original).is_err());
+        fs::write(&installed, NEW).unwrap();
         fs::write(zone_path(&installed), OLD_ZONE).unwrap();
         assert!(verify_installed(&installed, &candidate_receipt(), original).is_err());
         fs::write(zone_path(&installed), b"[ZoneTransfer]\r\nZoneId=4\r\n").unwrap();
-        assert!(verify_installed(&installed, &candidate_receipt(), None).is_err());
+        assert!(verify_installed(&installed, &candidate_receipt(), original).is_err());
         assert_eq!(
             fs::read(zone_path(&installed)).unwrap(),
             b"[ZoneTransfer]\r\nZoneId=4\r\n"

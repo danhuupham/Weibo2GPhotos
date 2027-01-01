@@ -1,6 +1,6 @@
 //! Native Windows acceptance fixture, not shipped with Studio. A real old process exits,
 //! its helper replaces a disposable EXE, and a distinct new process claims the same home.
-//! Both marked and unmarked EXEs use Windows Shell under its normal consent policy.
+//! Downloaded candidates require Internet-origin marking and normal Windows Shell consent.
 
 #[cfg(any(windows, test))]
 use std::ffi::OsString;
@@ -9,6 +9,7 @@ use std::ffi::OsString;
 const SAFETY_CASES: &[&str] = &[
     "wrong-digest",
     "unmarked-wrong-digest",
+    "missing-zone",
     "invalid-zone",
     "occupied-backup",
     "busy",
@@ -23,7 +24,6 @@ fn attended_cases(args: &[OsString]) -> Option<&'static [&'static str]> {
             "invalid-image",
             "early-exit",
             "success",
-            "unmarked-success",
             "cleanup-unknown-file",
             "cleanup-wrong-old-digest",
             "cleanup-locked-backup",
@@ -91,7 +91,6 @@ mod fixture {
     const NEW: &[u8] = b"W2G updater fixture: new PE overlay";
     const CLEANUP_CASES: &[&str] = &[
         "success",
-        "unmarked-success",
         "cleanup-unknown-file",
         "cleanup-wrong-old-digest",
         "cleanup-locked-backup",
@@ -299,7 +298,7 @@ mod fixture {
             ))?;
             if attended.is_empty() {
                 println!(
-                    "Hosted safety controls only: eight restart/cleanup cases require attended Windows; this run is not full native acceptance"
+                    "Hosted safety controls only: restart/cleanup acceptance requires attended Windows; this run is not full native acceptance"
                 );
             } else if !cfg!(all(feature = "test-support", debug_assertions)) {
                 return Err(FixtureError::Assertion(
@@ -425,7 +424,7 @@ mod fixture {
                         .join()
                         .map_err(|_| FixtureError::Assertion("cleanup worker panicked"))?;
                 match (case.as_str(), result) {
-                    ("success" | "unmarked-success", Ok(())) => {
+                    ("success", Ok(())) => {
                         fs::write(root.join("cleanup-result"), b"removed")?;
                     }
                     ("cleanup-unknown-file", Err(error))
@@ -508,6 +507,7 @@ mod fixture {
         } else if [
             "wrong-digest",
             "unmarked-wrong-digest",
+            "missing-zone",
             "invalid-zone",
             "occupied-backup",
         ]
@@ -706,9 +706,7 @@ mod fixture {
         }
         if case == "invalid-zone" {
             fs::write(ads(&staged), "[ZoneTransfer]\r\nZoneId=4\r\n")?;
-        } else if !matches!(case, "unmarked-success" | "unmarked-wrong-digest")
-            && !case.starts_with("cleanup-")
-        {
+        } else if !matches!(case, "missing-zone" | "unmarked-wrong-digest") {
             fs::write(ads(&staged), MARK)?;
         }
         if case == "cleanup-unknown-file" {
@@ -813,7 +811,7 @@ mod fixture {
         let result = stage.join("update-result.txt");
         if CLEANUP_CASES.contains(&case) {
             // Await the helper's real outcome even when the new process never
-            // starts. A terminal refusal or timeout fails either acceptance case.
+            // starts. A terminal refusal or timeout fails acceptance.
             let code = final_receipt(&result)?;
             require(
                 code.trim() == "restarted",
@@ -841,7 +839,7 @@ mod fixture {
                     Ok(fs::read_to_string(root.join("cleanup-result")).ok())
                 })?;
                 let expected = match case {
-                    "success" | "unmarked-success" => "removed",
+                    "success" => "removed",
                     "cleanup-unknown-file" => "retained-unknown",
                     "cleanup-wrong-old-digest" => "retained-digest",
                     "cleanup-locked-backup" => "retained-locked",
@@ -855,7 +853,7 @@ mod fixture {
             wait(Duration::from_secs(45), "helper completion", || {
                 Ok((!root.join(".weibo2gphotos-update.lock").try_exists()?).then_some(()))
             })?;
-            if matches!(case, "success" | "unmarked-success") {
+            if case == "success" {
                 require(
                     !stage.join("previous.exe").try_exists()?,
                     "successful restart retained the old large EXE",
@@ -876,17 +874,10 @@ mod fixture {
                 final_receipt(&result)?.trim() == "restarted",
                 "cleanup removed the restart receipt",
             )?;
-            if case == "success" {
-                require(
-                    fs::read_to_string(ads(&target))? == MARK,
-                    "installed EXE lost its internet zone",
-                )?;
-            } else {
-                require(
-                    !ads(&target).try_exists()?,
-                    "unmarked private candidate acquired a generated internet zone",
-                )?;
-            }
+            require(
+                fs::read_to_string(ads(&target))? == MARK,
+                "installed EXE lost its internet zone",
+            )?;
             fs::write(root.join("done"), b"observed")?;
             wait(Duration::from_secs(10), "new fixture shutdown", || {
                 Ok((root.join("new-exiting").try_exists()?
@@ -1000,6 +991,7 @@ mod campaign_tests {
             [
                 "wrong-digest",
                 "unmarked-wrong-digest",
+                "missing-zone",
                 "invalid-zone",
                 "occupied-backup",
                 "busy",
@@ -1014,7 +1006,6 @@ mod campaign_tests {
                     "invalid-image",
                     "early-exit",
                     "success",
-                    "unmarked-success",
                     "cleanup-unknown-file",
                     "cleanup-wrong-old-digest",
                     "cleanup-locked-backup",

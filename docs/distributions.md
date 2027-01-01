@@ -130,15 +130,15 @@ before the handoff; leaving the page also cancels the restart. Opening Settings
 never starts a request, and the offline demo makes none.
 
 The replacement keeps the same executable path, launch settings and app home.
-The private one-click update verifies the exact official release bytes without
-adding an Internet-zone marker to its download. Any existing marker on the
-candidate is preserved. A retained recovery copy also keeps the previous
-executable's marker. Manual EXE downloads still receive the Internet-zone
-marker.
-The updater in an older installation may still add a marker to its next update.
-Windows can independently warn or refuse activation. Follow any Windows
-security prompt yourself. The updater never requests administrator privileges
-or replaces your database, settings or credentials. Run Studio normally, not as administrator.
+Both automatic restart and manual EXE downloads require a Windows
+Internet-origin marker. The updater adds one if absent and preserves an
+existing valid marker without overwriting it; missing or invalid markers at
+handoff cause refusal. The download hash verifies release bytes, not publisher
+identity. A retained recovery copy also keeps the previous executable's
+marker. Windows can independently warn or refuse activation. Follow any
+Windows security prompt yourself. The updater never requests administrator
+privileges or replaces your database, settings or credentials. Run Studio
+normally, not as administrator.
 
 If Studio does not reopen, look beside the installed EXE for the newest
 `.w2g-update-…` folder. It holds the previous program (`previous.exe`) and a
@@ -198,13 +198,12 @@ window and authenticated IPC, quits cleanly and verifies that the executable
 and fixture are unchanged. This is not an Internet-marked update acceptance.
 
 The [native Windows preflight](../.github/workflows/windows-desktop-preflight.yml)
-runs the seven native updater safety cases and the independent, fresh local
+runs the eight native updater safety cases and the independent, fresh local
 Shell activation control using `--hosted-safety-controls`. Real file
 restoration tests after a simulated prelaunch refusal also run in the Windows
-unit tests. Hosted safety success does not establish a full restart with
-either a marked or unmarked candidate. The independent local Shell control
-is not an update. The runner cannot reliably complete ordinary Windows
-security decisions.
+unit tests. Hosted safety success does not establish a full Internet-marked
+restart. The independent local Shell control is not an update. The runner
+cannot reliably complete ordinary Windows security decisions.
 
 For changes to the in-place updater, handoff or applicable packaging, also
 run the full acceptance fixture from an isolated checkout on a normal,
@@ -216,17 +215,16 @@ cargo build --locked -p w2g-desktop --features test-support --example windows-up
 ```
 
 The no-argument invocation requires all fifteen cases, including actual marked
-loader refusal, early exit, successful restart with marked and unmarked
-private candidates, and recovery cleanup success/refusal controls, plus
-the independent local Shell control. The debug fixture's test-only verifier
-uses the synthetic old executable digest instead of GitHub release metadata. It creates
-disposable synthetic EXEs and app homes under TEMP; never substitute an
-installed Studio binary or a personal library. Only the
-operator may make normal Windows security decisions. Do not alter protections,
+loader refusal, early exit, successful marked restart, and recovery cleanup
+success/refusal controls, plus the independent local Shell control. The debug
+fixture's test-only verifier uses the synthetic old executable digest instead
+of GitHub release metadata. It creates disposable synthetic EXEs and app homes
+under TEMP; never substitute an installed Studio binary or a personal library.
+Only the operator may make normal Windows security decisions. Do not alter protections,
 remove Internet-zone marks or bypass security prompts. Record the reviewed
 source commit, Windows build, exit code and all case results (including the
 distinct old/new PID receipt for a successful restart) in the PR before merge.
-A refusal or timeout in either successful-restart case fails acceptance.
+A refusal or timeout in any expected successful-restart case fails acceptance.
 
 
 ## Publish a stable version (maintainers)

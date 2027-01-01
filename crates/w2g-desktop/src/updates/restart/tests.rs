@@ -127,7 +127,7 @@ fn manual_offer_cannot_enter_private_restart_stage() {
 
 #[cfg(windows)]
 #[test]
-fn private_restart_does_not_add_or_remove_zone_streams() {
+fn private_restart_adds_missing_internet_zone_and_preserves_existing_valid_zone() {
     use std::{fs, path::PathBuf};
     fn zone(path: &std::path::Path) -> PathBuf {
         let mut name = path.as_os_str().to_owned();
@@ -145,29 +145,42 @@ fn private_restart_does_not_add_or_remove_zone_streams() {
     .unwrap();
     pkg.restart_eligible = true;
     let stage = stage_candidate(&exe, &pkg, || Ok(bytes.as_slice())).unwrap();
-    assert!(!zone(&stage.path().join(WINDOWS)).try_exists().unwrap());
+    assert_eq!(
+        fs::read_to_string(zone(&stage.path().join(WINDOWS))).unwrap(),
+        format!("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={}\r\n", pkg.url())
+    );
     assert_eq!(fs::read(stage.path().join(WINDOWS)).unwrap(), bytes);
     drop(stage);
-    // Simulate a marker written by the system while the download is staged.
-    let os_mark = b"[ZoneTransfer]\r\nZoneId=4\r\n";
-    let stage = stage_candidate(&exe, &pkg, || {
-        let folder = home
-            .path()
-            .read_dir()
-            .unwrap()
-            .flatten()
-            .find(|entry| entry.file_type().unwrap().is_dir())
-            .unwrap()
-            .path();
-        let staging_file = folder.read_dir().unwrap().next().unwrap().unwrap().path();
-        fs::write(zone(&staging_file), os_mark).unwrap();
-        Ok(bytes.as_slice())
-    })
-    .unwrap();
+    // Simulate markers written by the system during staging. Keep the valid
+    // Internet-zone stream byte-for-byte; refuse an invalid/stronger marker.
+    let stage_with_marker = |mark: &[u8]| {
+        stage_candidate(&exe, &pkg, || {
+            let folder = home
+                .path()
+                .read_dir()
+                .unwrap()
+                .flatten()
+                .find(|entry| entry.file_type().unwrap().is_dir())
+                .unwrap()
+                .path();
+            let staging_file = folder.read_dir().unwrap().next().unwrap().unwrap().path();
+            fs::write(zone(&staging_file), mark).unwrap();
+            Ok(bytes.as_slice())
+        })
+    };
+    let os_mark =
+        b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.invalid/existing-source.exe\r\n";
+    let stage = stage_with_marker(os_mark).unwrap();
     assert_eq!(fs::read(stage.path().join(WINDOWS)).unwrap(), bytes);
     assert_eq!(
         fs::read(zone(&stage.path().join(WINDOWS))).unwrap(),
         os_mark
     );
+    drop(stage);
+    assert_eq!(
+        stage_with_marker(b"[ZoneTransfer]\r\nZoneId=4\r\n").unwrap_err(),
+        UpdateError::InternetZone
+    );
+    assert_eq!(home.path().read_dir().unwrap().count(), 1);
     assert_eq!(fs::read(&exe).unwrap(), b"old synthetic executable");
 }

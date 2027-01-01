@@ -84,8 +84,8 @@ fn stage_candidate<R: Read>(
         .prefix(".w2g-update-")
         .tempdir_in(target.parent().ok_or(UpdateError::ManualOnly)?)
         .map_err(|_| UpdateError::Destination)?;
-    let path = super::transfer::stage_restart(candidate, stage.path(), fetch)?;
-    // Same volume, private new directory. Renaming retains any existing alternate streams.
+    let path = super::transfer::stage(candidate, stage.path(), fetch)?;
+    // Same volume, private new directory. Renaming retains the required Internet-origin stream.
     std::fs::rename(path, stage.path().join(WINDOWS)).map_err(|_| UpdateError::Destination)?;
     Ok(stage)
 }
