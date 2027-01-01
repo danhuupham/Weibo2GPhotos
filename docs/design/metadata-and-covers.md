@@ -39,7 +39,10 @@ portrait and landscape albums. The components contribute equally to a score from
 - `face_filter` usually scores the `mw1024` preview. For a match, Stage 2
   rescores the normalized box at `/large` dimensions.
 - If the preview is skipped, unavailable or undecodable, Stage 2 runs YuNet on
-  `/large`.
+  `/large`. [Long vertical photos](screening-and-deduplication.md#long-vertical-photos)
+  identified in Faces only mode are screened and hashed from the original rather
+  than reusing a potentially cropped preview. Their face bounds still refer to
+  the complete image.
 - A long edge under `960` px or a non-flat monochrome frame gives
   `photo_score = 0.0`. Monochrome frames meet both thresholds of pixel standard
   deviation above `10.0` and mean HSV saturation below `20.0`.

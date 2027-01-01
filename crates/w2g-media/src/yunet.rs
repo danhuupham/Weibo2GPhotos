@@ -74,21 +74,27 @@ impl FaceRow {
     /// Return a copy of this detection with coordinates and box size multiplied by `factor`.
     #[must_use]
     pub fn scaled(&self, factor: f32) -> Self {
+        self.in_source_frame(factor, factor, 0.0)
+    }
+
+    /// Map a full-width view to its source, including integer resize rounding
+    /// on each axis and its vertical position within the original photo.
+    pub(crate) fn in_source_frame(&self, sx: f32, sy: f32, top: f32) -> Self {
         Self {
-            x: self.x * factor,
-            y: self.y * factor,
-            w: self.w * factor,
-            h: self.h * factor,
-            re_x: self.re_x * factor,
-            re_y: self.re_y * factor,
-            le_x: self.le_x * factor,
-            le_y: self.le_y * factor,
-            nose_x: self.nose_x * factor,
-            nose_y: self.nose_y * factor,
-            rm_x: self.rm_x * factor,
-            rm_y: self.rm_y * factor,
-            lm_x: self.lm_x * factor,
-            lm_y: self.lm_y * factor,
+            x: self.x * sx,
+            y: self.y * sy + top,
+            w: self.w * sx,
+            h: self.h * sy,
+            re_x: self.re_x * sx,
+            re_y: self.re_y * sy + top,
+            le_x: self.le_x * sx,
+            le_y: self.le_y * sy + top,
+            nose_x: self.nose_x * sx,
+            nose_y: self.nose_y * sy + top,
+            rm_x: self.rm_x * sx,
+            rm_y: self.rm_y * sy + top,
+            lm_x: self.lm_x * sx,
+            lm_y: self.lm_y * sy + top,
             score: self.score,
         }
     }

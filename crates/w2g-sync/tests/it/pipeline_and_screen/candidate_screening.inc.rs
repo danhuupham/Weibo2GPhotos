@@ -219,6 +219,325 @@ fn two_stage_preview_rejection_skips_original_download() {
 }
 
 #[test]
+fn long_photo_screens_original_instead_of_cropped_or_low_detail_preview() {
+    let dir = TempDir::new().unwrap();
+    let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+    let (ratio, gif) = default_screen_filters();
+    let known = "001SyntheticPidExamplj605k1jkq00xx"; // 200 x 2,000
+    assert_eq!(
+        w2g_core::sina_cdn::parse_sina_pid_dimensions(known),
+        Some((200, 2000))
+    );
+    let preview_url = "https://wx1.sinaimg.cn/mw1024/mock.jpg";
+    let original_url = "https://wx1.sinaimg.cn/large/mock.jpg";
+    let original = make_test_jpeg(200, 2000, 2, 3, 4);
+    for (pid, preview_height, preview_verdict, original_verdict, status) in [
+        // A CDN preview cropped at the top can look square, even when the PID is tall.
+        (
+            known,
+            40,
+            FaceVerdict::NoFace,
+            FaceVerdict::Ok,
+            ScreenOutcome::Matched,
+        ),
+        // No PID dimensions: a reduced tall preview may miss a face or a second subject.
+        (
+            "unknown",
+            120,
+            FaceVerdict::NoFace,
+            FaceVerdict::Ok,
+            ScreenOutcome::Matched,
+        ),
+        (
+            "unknown",
+            120,
+            FaceVerdict::Ok,
+            FaceVerdict::MultiFace,
+            ScreenOutcome::MultiFace,
+        ),
+        (
+            "unknown",
+            120,
+            FaceVerdict::NoFace,
+            FaceVerdict::NoFace,
+            ScreenOutcome::NoFace,
+        ),
+    ] {
+        let media = MockMedia::default();
+        media.previews.lock().unwrap().insert(
+            preview_url.to_owned(),
+            make_test_jpeg(40, preview_height, 2, 3, 4),
+        );
+        media
+            .originals
+            .lock()
+            .unwrap()
+            .insert(original_url.to_owned(), Ok(Some(original.clone())));
+        let face = MockFaceAnalyzer::default();
+        face.verdict_by_width
+            .lock()
+            .unwrap()
+            .extend([(40, preview_verdict), (200, original_verdict)]);
+        let mut ctx = screening_ctx(&db, &media, &face, &ratio, &gif, None);
+        ctx.face_policy.solo_only = true;
+        let cand = Candidate::new("post", pid, original_url).with_preview_url(preview_url);
+        let out = process_candidate(cand, &ctx);
+        assert_eq!(out.result.status, status, "{pid}, {preview_verdict:?}");
+        assert_eq!(
+            (out.result.width, out.result.height),
+            (Some(200), Some(2000))
+        );
+        let requests = media.fetched_urls.lock().unwrap();
+        if pid == known {
+            assert_eq!(requests.as_slice(), [original_url]);
+        } else {
+            assert_eq!(requests.as_slice(), [preview_url, original_url]);
+        }
+    }
+}
+
+#[test]
+fn long_photo_square_preview_match_does_not_hide_original_multiface_or_change_hash() {
+    let dir = TempDir::new().unwrap();
+    let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+    let (ratio, gif) = default_screen_filters();
+    let preview = "https://wx1.sinaimg.cn/mw1024/opaque.jpg";
+    let original = "https://wx1.sinaimg.cn/large/opaque.jpg";
+    let media = MockMedia::default();
+    let square = crate::support::make_patterned_jpeg(40, 40, 17);
+    let strip = crate::support::make_patterned_jpeg(200, 1200, 31);
+    let original_hash = compute_phash_from_bytes(&strip).unwrap();
+    assert_ne!(Some(original_hash), compute_phash_from_bytes(&square));
+    media
+        .previews
+        .lock()
+        .unwrap()
+        .insert(preview.to_owned(), square);
+    media
+        .originals
+        .lock()
+        .unwrap()
+        .insert(original.to_owned(), Ok(Some(strip)));
+    let face = MockFaceAnalyzer::default();
+    let mut ctx = screening_ctx(&db, &media, &face, &ratio, &gif, None);
+    ctx.face_policy.solo_only = true;
+    let run = || {
+        process_candidate(
+            Candidate::new("post", "opaque", original).with_preview_url(preview),
+            &ctx,
+        )
+    };
+
+    face.verdict_by_width
+        .lock()
+        .unwrap()
+        .insert(200, FaceVerdict::MultiFace);
+    let out = run();
+    assert_eq!(out.result.status, ScreenOutcome::MultiFace);
+    assert_eq!(out.result.face_count, Some(2));
+    assert!(out.result.data.is_none());
+    assert_eq!(
+        media.fetched_urls.lock().unwrap().as_slice(),
+        [preview, original]
+    );
+
+    media.fetched_urls.lock().unwrap().clear();
+    face.verdict_by_width
+        .lock()
+        .unwrap()
+        .insert(200, FaceVerdict::Ok);
+    let out = run();
+    assert_eq!(out.result.status, ScreenOutcome::Matched);
+    assert_eq!(
+        (out.result.width, out.result.height),
+        (Some(200), Some(1200))
+    );
+    assert_eq!(out.phash_u64, Some(original_hash));
+    assert_eq!(
+        media.fetched_urls.lock().unwrap().as_slice(),
+        [preview, original]
+    );
+}
+
+#[test]
+fn long_photo_rotated_png_is_screened_in_its_oriented_frame() {
+    use image::{ExtendedColorType, ImageEncoder};
+    use w2g_media::aspect_ratio::get_image_dimensions_from_bytes;
+    use w2g_media::decode::decode_oriented_dimensions;
+
+    let dir = TempDir::new().unwrap();
+    let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+    let (_, gif) = default_screen_filters();
+    let preview = "https://wx1.sinaimg.cn/mw1024/opaque.png";
+    let original = "https://wx1.sinaimg.cn/large/opaque.png";
+    let media = MockMedia::default();
+    let mut strip = Vec::new();
+    let mut encoder = image::codecs::png::PngEncoder::new(&mut strip);
+    // TIFF IFD0 orientation 6 (rotate 90 degrees clockwise), with no real metadata.
+    encoder.set_exif_metadata(
+        b"II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00".to_vec()
+    ).unwrap();
+    encoder
+        .write_image(&vec![0; 1200 * 200 * 3], 1200, 200, ExtendedColorType::Rgb8)
+        .unwrap();
+    assert_eq!(get_image_dimensions_from_bytes(&strip), Some((1200, 200)));
+    assert_eq!(decode_oriented_dimensions(&strip), Some((200, 1200)));
+    media
+        .previews
+        .lock()
+        .unwrap()
+        .insert(preview.to_owned(), make_test_jpeg(40, 40, 1, 2, 3));
+    media
+        .originals
+        .lock()
+        .unwrap()
+        .insert(original.to_owned(), Ok(Some(strip)));
+    let face = MockFaceAnalyzer::default();
+    face.verdict_by_width
+        .lock()
+        .unwrap()
+        .insert(200, FaceVerdict::MultiFace);
+    let ratio = w2g_media::aspect_ratio::AspectRatioFilter::new(Some(&["1:1", "1:6"]), true, false);
+    let ctx = screening_ctx(&db, &media, &face, &ratio, &gif, None);
+    let out = process_candidate(
+        Candidate::new("post", "opaque", original).with_preview_url(preview),
+        &ctx,
+    );
+    assert_eq!(out.result.status, ScreenOutcome::MultiFace);
+    assert_eq!(
+        (out.result.width, out.result.height),
+        (Some(200), Some(1200))
+    );
+    assert_eq!(
+        media.fetched_urls.lock().unwrap().as_slice(),
+        [preview, original]
+    );
+}
+
+#[test]
+fn long_photo_cropped_ratio_is_decided_by_original() {
+    let dir = TempDir::new().unwrap();
+    let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+    let (_, gif) = default_screen_filters();
+    let preview = "https://wx1.sinaimg.cn/mw1024/opaque.jpg";
+    let original = "https://wx1.sinaimg.cn/large/opaque.jpg";
+    let media = MockMedia::default();
+    media
+        .previews
+        .lock()
+        .unwrap()
+        .insert(preview.to_owned(), make_test_jpeg(40, 120, 1, 2, 3));
+    media.originals.lock().unwrap().insert(
+        original.to_owned(),
+        Ok(Some(make_test_jpeg(200, 1200, 1, 2, 3))),
+    );
+    let face = MockFaceAnalyzer::default();
+    for (allowed, expected) in [
+        ("1:6", ScreenOutcome::Matched),
+        ("1:4", ScreenOutcome::InvalidRatio),
+    ] {
+        media.fetched_urls.lock().unwrap().clear();
+        let ratio = w2g_media::aspect_ratio::AspectRatioFilter::new(Some(&[allowed]), true, true);
+        let ctx = screening_ctx(&db, &media, &face, &ratio, &gif, None);
+        let out = process_candidate(
+            Candidate::new("post", "opaque", original).with_preview_url(preview),
+            &ctx,
+        );
+        assert_eq!(out.result.status, expected, "{allowed}");
+        assert_eq!(
+            (out.result.width, out.result.height),
+            (Some(200), Some(1200))
+        );
+        assert_eq!(
+            media.fetched_urls.lock().unwrap().as_slice(),
+            [preview, original]
+        );
+    }
+}
+
+#[test]
+fn long_photo_keeps_explicit_aspect_multi_face_and_all_photos_rules() {
+    let dir = TempDir::new().unwrap();
+    let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+    let (ratio, gif) = default_screen_filters();
+    let squares = w2g_media::aspect_ratio::AspectRatioFilter::new(Some(&["1:1"]), true, true);
+    let known = "001SyntheticPidExamplj605k1jkq00xx";
+    let preview = "https://wx1.sinaimg.cn/mw1024/mock.jpg";
+    let original = "https://wx1.sinaimg.cn/large/mock.jpg";
+    let media = MockMedia::default();
+    media
+        .previews
+        .lock()
+        .unwrap()
+        .insert(preview.to_owned(), make_test_jpeg(40, 80, 2, 3, 4));
+    let face = MockFaceAnalyzer {
+        default_verdict: FaceVerdict::MultiFace,
+        ..Default::default()
+    };
+    let run = |pid, ctx: &_| {
+        process_candidate(
+            Candidate::new("post", pid, original).with_preview_url(preview),
+            ctx,
+        )
+    };
+    let out = run(
+        known,
+        &screening_ctx(&db, &media, &face, &squares, &gif, None),
+    );
+    assert_eq!(out.result.status, ScreenOutcome::InvalidRatio);
+    assert!(media.fetched_urls.lock().unwrap().is_empty());
+
+    let mut ctx = screening_ctx(&db, &media, &face, &ratio, &gif, None);
+    let out = run("unknown", &ctx);
+    assert_eq!(out.result.status, ScreenOutcome::MultiFace);
+    assert_eq!(media.fetched_urls.lock().unwrap().as_slice(), [preview]);
+
+    media.fetched_urls.lock().unwrap().clear();
+    media.originals.lock().unwrap().insert(
+        original.to_owned(),
+        Ok(Some(make_test_jpeg(200, 2000, 2, 3, 4))),
+    );
+    ctx.face_filter = None; // All photos still uses its preview without invoking an analyzer.
+    let out = run(known, &ctx);
+    assert_eq!(out.result.status, ScreenOutcome::Matched);
+    assert_eq!(out.result.face_count, None);
+    assert_eq!(
+        media.fetched_urls.lock().unwrap().as_slice(),
+        [preview, original]
+    );
+}
+
+#[test]
+fn long_photo_original_failure_is_not_recorded_as_no_face() {
+    let dir = TempDir::new().unwrap();
+    let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+    let (ratio, gif) = default_screen_filters();
+    let media = MockMedia::default();
+    let preview = "https://wx1.sinaimg.cn/mw1024/strip.jpg";
+    let original = "https://wx1.sinaimg.cn/large/strip.jpg";
+    media
+        .previews
+        .lock()
+        .unwrap()
+        .insert(preview.to_owned(), make_test_jpeg(32, 200, 1, 2, 3));
+    let face = MockFaceAnalyzer {
+        default_verdict: FaceVerdict::NoFace,
+        ..Default::default()
+    };
+    let ctx = screening_ctx(&db, &media, &face, &ratio, &gif, None);
+    let out = process_candidate(
+        Candidate::new("post", "strip", original).with_preview_url(preview),
+        &ctx,
+    );
+    assert_eq!(out.result.status, ScreenOutcome::Failed);
+    assert!(!out.result.screened);
+    assert_eq!(
+        media.fetched_urls.lock().unwrap().as_slice(),
+        [preview, original]
+    );
+}
+
+#[test]
 fn higher_quality_candidate_displaces_committed_copy_in_album_index() {
     let dir = TempDir::new().unwrap();
     let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);

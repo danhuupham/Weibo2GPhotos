@@ -13,9 +13,9 @@ use w2g_core::sina_cdn::{is_sina_gif_pid, parse_sina_pid_dimensions};
 use w2g_db::core::SyncDatabase;
 use w2g_gphotos::dedup::{calculate_sha1_hash, sha1_bytes_to_dedup_key};
 use w2g_media::aspect_ratio::{AspectRatioFilter, get_image_dimensions_from_bytes};
-use w2g_media::decode::{decode_rgb8, is_structurally_valid_image};
+use w2g_media::decode::{decode_oriented_dimensions, decode_rgb8, is_structurally_valid_image};
 use w2g_media::exif_mutate::pin_jpeg_exif_time;
-use w2g_media::face_filter::FacePolicy;
+use w2g_media::face_filter::{FacePolicy, is_long_vertical};
 use w2g_media::gif_filter::GifFilter;
 use w2g_media::phash::compute_phash_from_rgb;
 use w2g_media::phash_index::{AlbumHashIndex, Reservation};
@@ -215,6 +215,19 @@ fn check_pre_large_phash_duplicate(
     Ok(())
 }
 
+// Header-only format checks generally suffice; PNG/WebP fast paths report raw
+// dimensions, so resolve orientation of extreme aspect ratios before deciding
+// whether face screening requires the full original. An unreadable header here
+// leaves dimensions unknown until the bounded pixel decode.
+fn screening_header_dims(data: &[u8], face_screening: bool) -> Option<(u32, u32)> {
+    let (w, h) = get_image_dimensions_from_bytes(data)?;
+    if face_screening && (is_long_vertical(w, h) || is_long_vertical(h, w)) {
+        decode_oriented_dimensions(data)
+    } else {
+        Some((w, h))
+    }
+}
+
 pub(crate) fn screen_preview_bytes(
     cand: &Candidate,
     cand_uid: &str,
@@ -229,9 +242,18 @@ pub(crate) fn screen_preview_bytes(
                 .with_filename(filename),
         ));
     }
-    let ratio_eval = ctx.aspect_ratio_filter.evaluate_bytes(preview_bytes);
-    let preview_dims = ratio_eval.dimensions;
-    if !ratio_eval.is_valid {
+    let face_screening = ctx.face_filter.is_some();
+    let preview_dims = ctx
+        .aspect_ratio_filter
+        .enabled
+        .then(|| screening_header_dims(preview_bytes, face_screening))
+        .flatten();
+    // A tall preview may show only part of the strip, including a different
+    // aspect ratio from the original. Never reject it on that provisional ratio.
+    if face_screening && preview_dims.is_some_and(|(w, h)| is_long_vertical(w, h)) {
+        return Ok(None);
+    }
+    if preview_dims.is_some_and(|(w, h)| !ctx.aspect_ratio_filter.matches(w, h)) {
         return Err(Box::new(
             ProcessedCandidate::rejected(
                 cand.clone(),
@@ -252,6 +274,11 @@ pub(crate) fn screen_preview_bytes(
         );
         return Ok(None);
     };
+    // The strip may be cropped or lack detail. Use the existing original-only path:
+    // one face pass and one pHash over the same oriented frame that supplies the bounds.
+    if face_screening && is_long_vertical(pw, ph) {
+        return Ok(None);
+    }
     let scr = screen_rgb(
         &rgb,
         pw,
@@ -415,11 +442,9 @@ pub(crate) fn screen_fetched_original(
         ));
     }
 
-    let ratio_eval = ctx.aspect_ratio_filter.evaluate_bytes(&large_bytes);
-    let header_dims = ratio_eval
-        .dimensions
-        .or_else(|| get_image_dimensions_from_bytes(&large_bytes));
-    if !ratio_eval.is_valid {
+    let face_screening = ctx.face_filter.is_some();
+    let header_dims = screening_header_dims(&large_bytes, face_screening);
+    if header_dims.is_some_and(|(w, h)| !ctx.aspect_ratio_filter.matches(w, h)) {
         return Err(Box::new(
             ProcessedCandidate::rejected(
                 cand.clone(),
@@ -435,6 +460,8 @@ pub(crate) fn screen_fetched_original(
         .as_ref()
         .is_some_and(|pm| pm.phash_u64.is_some())
         && let Some((orig_w, orig_h)) = header_dims
+        // A formerly ordinary-looking preview might have been cropped.
+        && !(face_screening && is_long_vertical(orig_w, orig_h))
         && is_structurally_valid_image(&large_bytes)
         && let Some(mut pm) = preview_matched
     {
@@ -470,8 +497,24 @@ pub(crate) fn screen_fetched_original(
         ));
     };
     let large_dims = Some((orig_w, orig_h));
+    if face_screening
+        && is_long_vertical(orig_w, orig_h)
+        && !ctx.aspect_ratio_filter.matches(orig_w, orig_h)
+    {
+        return Err(Box::new(
+            ProcessedCandidate::rejected(
+                cand.clone(),
+                ScreenOutcome::InvalidRatio,
+                *bytes_downloaded,
+            )
+            .with_filename(filename)
+            .with_dims(large_dims),
+        ));
+    }
 
-    let final_screen = if let Some(mut pm) = preview_matched {
+    let final_screen = if let Some(mut pm) =
+        preview_matched.filter(|_| !(face_screening && is_long_vertical(orig_w, orig_h)))
+    {
         // Preview already passed YuNet at <=1024px; avoid re-running ONNX on /large.
         pm.screen.width = Some(orig_w);
         pm.screen.height = Some(orig_h);
@@ -749,8 +792,12 @@ fn prefilter_candidate(
                 .with_dims(Some((pw, ph))),
         ));
     }
-    let skip_preview =
-        pid_dims.is_some_and(|(pw, ph)| pw.max(ph) <= SMALL_ORIGINAL_PREVIEW_SKIP_DIM);
+    // A tall original's mw1024 rendition may even look square. Do not use it
+    // to reject the photo or transfer a face box into a different frame.
+    let skip_preview = pid_dims.is_some_and(|(pw, ph)| {
+        pw.max(ph) <= SMALL_ORIGINAL_PREVIEW_SKIP_DIM
+            || (ctx.face_filter.is_some() && is_long_vertical(pw, ph))
+    });
     Ok(skip_preview)
 }
 

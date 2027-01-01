@@ -13,6 +13,9 @@ use w2g_core::models::NormalizedFaceBox;
 use crate::image_ops::resize_inter_area_u8;
 use crate::photo_scorer::compute_photo_score;
 
+mod strips;
+pub use strips::is_long_vertical;
+
 pub use crate::yunet::{
     FaceFilterError, FaceRow, OrtYunetDetector, YUNET_DEFAULT_REL_PATH, YUNET_MIN_BYTES,
     YUNET_NMS_THRESHOLD, YUNET_ONNX_MAGIC, YUNET_SHA256, YUNET_TOP_K, YUNET_URL, YunetBackend,
@@ -625,32 +628,28 @@ impl<D: YunetDetector> ClearFaceFilter<D> {
         compute_photo_score(orig_box, orig_w, orig_h)
     }
 
-    fn analyze_resized_rgb(
-        &self,
+    fn finish_analysis(
         policy: FacePolicy,
-        resized: &[u8],
-        w: usize,
-        h: usize,
-        orig_w: u32,
-        orig_h: u32,
+        frame: &[u8],
+        (w, h): (usize, usize),
+        (orig_w, orig_h): (u32, u32),
+        detections: Result<(Vec<FaceRow>, f32), FaceFilterError>,
     ) -> FaceAnalysis {
-        let effective_min_size = (policy.min_face_ratio * w.max(h) as f64) as f32;
-        let (rows, best_raw_score) =
-            match self.detect_with_second_pass(policy, resized, w, h, effective_min_size) {
-                Ok(result) => result,
-                Err(err) => {
-                    log_warn(
-                        "media.face_filter",
-                        Some("second_pass_detect_failed"),
-                        &[("error", LogFieldValue::from(err.to_string()))],
-                        &format!("Face detection failed on a resized frame: {err}"),
-                    );
-                    return FaceAnalysis {
-                        verdict: FaceVerdict::DecodeError,
-                        ..Default::default()
-                    };
-                }
-            };
+        let (rows, best_raw_score) = match detections {
+            Ok(result) => result,
+            Err(err) => {
+                log_warn(
+                    "media.face_filter",
+                    Some("second_pass_detect_failed"),
+                    &[("error", LogFieldValue::from(err.to_string()))],
+                    &format!("Face detection did not finish: {err}"),
+                );
+                return FaceAnalysis {
+                    verdict: FaceVerdict::DecodeError,
+                    ..Default::default()
+                };
+            }
+        };
         if rows.is_empty() {
             return FaceAnalysis {
                 verdict: FaceVerdict::NoFace,
@@ -678,7 +677,10 @@ impl<D: YunetDetector> ClearFaceFilter<D> {
                 ..Default::default()
             };
         }
-        let is_monochrome = is_monochrome_quarter_stride_rgb(resized, w, h);
+        // Color and composition describe the whole photo, not an individual
+        // face tile. Use the same bounded color sample as ordinary screening.
+        let (sample, sw, sh) = resize_to_max_dim_rgb(frame, w, h, INFERENCE_MAX_DIM);
+        let is_monochrome = is_monochrome_quarter_stride_rgb(&sample, sw, sh);
         let photo_score = if is_monochrome {
             0.0
         } else {
@@ -696,7 +698,7 @@ impl<D: YunetDetector> ClearFaceFilter<D> {
 
     /// Analyze encoded image bytes, returning `FaceVerdict` and `photo_score`.
     ///
-    /// Resize only when the long edge exceeds [`INFERENCE_MAX_DIM`].
+    /// Each inference view is bounded by [`INFERENCE_MAX_DIM`].
     #[must_use]
     pub fn analyze_bytes(&self, data: &[u8]) -> FaceAnalysis {
         self.analyze_bytes_with_policy(data, self.policy())
@@ -745,9 +747,25 @@ impl<D: YunetDetector> ClearFaceFilter<D> {
                 ..Default::default()
             };
         }
+        if is_long_vertical(orig_w, orig_h) {
+            return Self::finish_analysis(
+                policy,
+                rgb,
+                (orig_w as usize, orig_h as usize),
+                (orig_w, orig_h),
+                self.detect_strip(policy, rgb, orig_w, orig_h),
+            );
+        }
         let (resized, w, h) =
             resize_to_max_dim_rgb(rgb, orig_w as usize, orig_h as usize, INFERENCE_MAX_DIM);
-        self.analyze_resized_rgb(policy, &resized, w, h, orig_w, orig_h)
+        let min_size = (policy.min_face_ratio * w.max(h) as f64) as f32;
+        Self::finish_analysis(
+            policy,
+            &resized,
+            (w, h),
+            (orig_w, orig_h),
+            self.detect_with_second_pass(policy, &resized, w, h, min_size),
+        )
     }
 }
 

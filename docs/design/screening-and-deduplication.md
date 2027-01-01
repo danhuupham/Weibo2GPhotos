@@ -34,7 +34,7 @@ nor classified as video.
 
 | Stage | Check | Outcome |
 | :--- | :--- | :--- |
-| Local PID | Base-36 size from `j2`/`j3`/`j6` PIDs | Reject invalid aspect ratios early; skip preview for small originals (`<= 1280` px) |
+| Local PID | Base-36 size from `j2`/`j3`/`j6` PIDs | Reject invalid aspect ratios early; skip preview for small originals (`<= 1280` px) or known tall images in Faces only |
 | GIF filter | `g2`/`g3`/`g6` PIDs (even `.jpg`), `image/gif` or `GIF87a`/`GIF89a` | Reject locally or stop preview on attempt 1 |
 | Stage 1 (preview) | GIF, aspect ratio, RGB decode and YuNet face check | Compute pHash on match |
 | Stage 2 (original) | Re-check GIF and aspect ratio, then validate container | Reuse matched preview if valid; otherwise decode and run YuNet on `/large` |
@@ -93,7 +93,7 @@ Gate identifiers and types:
 - `lower_current_thread_priority()` applies `THREAD_PRIORITY_LOWEST` and Windows
   EcoQoS to keep background CPU use low.
 - `ClearFaceFilter` requires a face whose longer side reaches `min_face_ratio`
-  of the preview's long edge. Faces with `score >= 0.90`
+  of the inference view's long edge (see below for strips). Faces with `score >= 0.90`
   (`FACE_SIZE_GRACE_SCORE`) receive a 20% size allowance (`SIZE_GRACE = 0.8`).
 - With `solo_only` enabled, two or more distinct high-confidence faces after IoU
   deduplication cause rejection.
@@ -103,6 +103,26 @@ Gate identifiers and types:
   `FaceAnalyzer::analyze_rgb` call, so one image can pass one album's solo gate
   and fail another's; direct `ClearFaceFilter` calls without a policy use its
   stored defaults.
+
+### Long vertical photos
+
+When an oriented image is at least three times as tall as it is wide, shrinking
+the whole image can erase a face near the bottom. In Faces only mode the
+detector scans overlapping, full-width views, normally two image widths tall.
+It measures minimum face size against that local span, not the whole strip.
+For extreme strips it enlarges the views to cover every row with at most 16
+views; each uses the usual bounded inference and fallback passes. It maps all
+boxes back into the full photo before counting distinct faces and scoring
+composition. A failure in any view is not recorded as “no face.”
+
+A known tall PID goes directly to the original after the usual GIF/aspect
+checks. If the source dimensions are unknown but the preview is visibly tall,
+check the original's shape and faces: the CDN may crop a strip. If a fetched
+original turns out to be tall, use its pixels for face bounds and pHash, even
+when the preview was square and passed. An opaque PID and a non-tall preview
+that fails screening still give no reason to fetch an unseen original. The
+configured aspect limits remain in force and existing records are not
+reclassified. All photos mode still skips detection.
 
 ### Second pass
 
@@ -132,7 +152,7 @@ accepted faces.
 
 | Key | Default | Effect |
 | :--- | :--- | :--- |
-| `min_face_ratio` | `0.05` | Minimum face size as a fraction of the preview's long edge, about 51 px on `mw1024`. |
+| `min_face_ratio` | `0.05` | Minimum face size relative to the inference view (the local two-width span on long vertical photos). |
 | `face_confidence_threshold` | `0.80` | Confidence a face needs to pass the gate. |
 | `multi_face_confidence_threshold` | `0.85` | Confidence a face needs to count toward the solo filter. |
 | `solo_only` | `true` | Reject photos with two or more distinct high-confidence faces. |

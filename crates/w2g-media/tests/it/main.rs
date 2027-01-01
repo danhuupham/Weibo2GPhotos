@@ -321,6 +321,52 @@ mod tests {
     }
 
     #[test]
+    fn long_strip_native_cpu_screens_synthetic_faces_and_preserves_full_frame_location() {
+        use w2g_core::config_profiles::InferenceDevice;
+        use w2g_media::face_filter::{ClearFaceFilter, FaceVerdict};
+        let model = find_offline_yunet_model().expect("pinned offline YuNet model");
+        let cpu = OrtYunetDetector::from_path_with_device(&model, &InferenceDevice::Cpu).unwrap();
+        // This geometric drawing needs the same low diagnostic confidence as
+        // the standalone inference fixture, not a change to production policy.
+        let filter = ClearFaceFilter::with_detector(cpu, 0.05, 0.08, true, 0.05);
+        let (drawing, w, _) = synthetic_rgb_face();
+        let h = 3600;
+        let mut rgb = [210, 190, 180].repeat(w * h);
+        assert_eq!(
+            filter.analyze_rgb(&rgb, w as u32, h as u32).verdict,
+            FaceVerdict::NoFace
+        );
+        let late = 3100 * w * 3;
+        rgb[late..late + drawing.len()].copy_from_slice(&drawing);
+        let one = filter.analyze_rgb(&rgb, w as u32, h as u32);
+        assert_eq!((one.verdict, one.face_count), (FaceVerdict::Ok, 1));
+        // Compare against the actual model on the isolated last view. A detector
+        // box on a drawing is not the outline of its painted oval: assert pixel-
+        // accurate projection instead of assuming an exact face localization.
+        let view_h = 2 * w;
+        let view_top = h - view_h;
+        let reference = filter.analyze_rgb(&rgb[view_top * w * 3..], w as u32, view_h as u32);
+        let (rx, ry, rw, rh) = reference.best_box_norm.expect("face in isolated last view");
+        let (x, y, bw, bh) = one.best_box_norm.expect("normalized face bounds");
+        assert!((x - rx).abs() * (w as f64) < 1.0);
+        assert!((bw - rw).abs() * (w as f64) < 1.0);
+        assert!((y * h as f64 - (view_top as f64 + ry * view_h as f64)).abs() < 1.0);
+        assert!((bh * h as f64 - rh * view_h as f64).abs() < 1.0);
+        let center_y = (y + bh * 0.5) * h as f64;
+        assert!(
+            (3100.0..3350.0).contains(&center_y),
+            "face outside the drawing: {one:?}"
+        );
+        // Paste the identical diagnostic scene at the same offset within the
+        // first view. This isolates separation from the model's sensitivity
+        // to stride alignment at the intentionally low 0.05 confidence.
+        let early = late - view_top * w * 3;
+        rgb[early..early + drawing.len()].copy_from_slice(&drawing);
+        let two = filter.analyze_rgb(&rgb, w as u32, h as u32);
+        assert_eq!((two.verdict, two.face_count), (FaceVerdict::MultiFace, 2));
+    }
+
+    #[test]
     fn test_score_for_dimensions_and_analyze_rgb() {
         use w2g_media::decode::decode_rgb8;
         use w2g_media::face_filter::{ClearFaceFilter, FaceFilterError, FaceRow, YunetDetector};
