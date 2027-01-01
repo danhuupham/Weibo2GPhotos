@@ -69,13 +69,21 @@ fn refresh_is_available_during_lookup_without_displacing_a_matching_album() {
 fn settings_fallback_does_not_append_to_existing_album_results() {
     use w2g_studio_core::route::SettingsSection as Section;
 
-    for query in ["cleanup mode", "don dep"] {
+    for (query, section) in [
+        ("cleanup mode", Section::Schedule),
+        ("don dep dinh ky", Section::Schedule),
+        (
+            "don dep",
+            Section::Library(w2g_desktop::config_service::ConfigGroup::Search),
+        ),
+    ] {
         assert!(matching_entries(query, None, None).is_empty(), "{query}");
         let entries = matching_entries(query, Some(&[]), None);
         assert_eq!(entries.len(), 1, "{query}");
         assert_eq!(
             entries[0].action,
-            LauncherAction::Navigate(StudioRoute::Settings(Section::Schedule))
+            LauncherAction::Navigate(StudioRoute::Settings(section)),
+            "{query}"
         );
     }
     let albums = [AlbumConfigDto {

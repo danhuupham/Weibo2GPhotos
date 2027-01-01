@@ -186,8 +186,11 @@ impl SectionExt for Section {
         if self.category().is_some() {
             // Kit filters literal substrings, not token intersections.
             for &(language, _) in Language::CHOICES {
+                let label = self.navigation_label_in(language);
                 terms.push(' ');
-                terms.push_str(&self.navigation_label_in(language));
+                terms.push_str(&label);
+                terms.push(' ');
+                terms.push_str(&label.replace(" · ", " "));
             }
         }
         if let Self::Library(group) = self {

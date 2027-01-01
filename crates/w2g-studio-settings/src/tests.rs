@@ -161,6 +161,52 @@ fn search_finds_group_titles_and_controls_in_either_language() {
 }
 
 #[test]
+fn grouped_destinations_accept_natural_queries_without_the_separator() {
+    use w2g_desktop::config_service::ConfigGroup;
+
+    for (section, queries) in [
+        (
+            Section::Library(ConfigGroup::Photos),
+            &[
+                "Photo rules Defaults",
+                "Quy tắc ảnh Mặc định",
+                "quy tac anh mac dinh",
+            ][..],
+        ),
+        (
+            Section::Library(ConfigGroup::Performance),
+            &[
+                "System Performance",
+                "Hệ thống Hiệu năng",
+                "he thong hieu nang",
+            ],
+        ),
+        (
+            Section::Storage,
+            &[
+                "System Files & diagnostics",
+                "Hệ thống Tệp và chẩn đoán",
+                "he thong tep va chan doan",
+            ],
+        ),
+    ] {
+        for query in queries {
+            assert!(
+                section
+                    .keywords()
+                    .iter()
+                    .any(|term| term.to_lowercase().contains(&query.to_lowercase())),
+                "Kit must find {query}"
+            );
+            assert_eq!(
+                search_sections(&vietnamese_fold(query)).collect::<Vec<_>>(),
+                [section]
+            );
+        }
+    }
+}
+
+#[test]
 fn storage_advanced_and_accounts_search_are_distinct() {
     for (query, expected) in [
         ("storage & diagnostics", "Files & diagnostics"),

@@ -259,29 +259,47 @@ fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
     assert!(saved.favorites.best_photos);
     assert_eq!(saved.favorites.min_score, 88.0);
     assert_eq!(saved.screening.face_confidence_threshold, 0.81);
-    // Existing face scores remain eligible under All photos + Weibo metadata.
+    // Neither All photos + Weibo nor Faces only + Original permits automatic
+    // favorites. Ordinary interaction must retain both saved controls.
     click(cx, "metadata-mode");
     click(cx, "library-option-Weibo metadata");
     click(cx, "best_photos");
+    edit_number(cx, "min_score", "7 2");
     click(cx, "library-save");
     let saved = load_config_doc(&path).unwrap();
     assert_eq!(saved.metadata.mode, MetadataMode::Weibo);
-    assert!(!saved.favorites.best_photos);
     assert!(!saved.screening.uses_face_screening());
+    assert!(
+        saved.favorites.best_photos,
+        "All photos must not edit favorites"
+    );
+    assert_eq!(saved.favorites.min_score, 88.0);
 
-    // A local album may opt into favorites and inherit this exact global score,
-    // even with the global default off. Exercise the rendered input and the
-    // same AlbumOverrides merge that the engine actually uses.
+    click(cx, "screening-mode");
+    click(cx, "library-option-Faces only");
+    click(cx, "metadata-mode");
+    click(cx, "library-option-Original metadata");
+    click(cx, "best_photos");
     edit_number(cx, "min_score", "7 2");
     click(cx, "library-save");
-    let mut inherited = load_config_doc(&path).unwrap();
-    w2g_core::config_profiles::AlbumOverrides {
-        favorite_best_photos: Some(true),
-        ..Default::default()
-    }
-    .apply_to(&mut inherited.screening, &mut inherited.favorites);
-    assert!(inherited.favorites.best_photos);
-    assert_eq!(inherited.favorites.min_score, 72.0);
+    let saved = load_config_doc(&path).unwrap();
+    assert!(saved.screening.uses_face_screening());
+    assert_eq!(saved.metadata.mode, MetadataMode::Original);
+    assert!(saved.favorites.best_photos);
+    assert_eq!(saved.favorites.min_score, 88.0);
+
+    // Faces + Weibo permits both controls. Even when the global default is
+    // off, an opted-in album may inherit the edited global threshold.
+    click(cx, "metadata-mode");
+    click(cx, "library-option-Weibo metadata");
+    click(cx, "best_photos");
+    edit_number(cx, "min_score", "7 2");
+    click(cx, "library-save");
+    let saved = load_config_doc(&path).unwrap();
+    assert!(saved.screening.uses_face_screening());
+    assert_eq!(saved.metadata.mode, MetadataMode::Weibo);
+    assert!(!saved.favorites.best_photos);
+    assert_eq!(saved.favorites.min_score, 72.0);
 
     // Category labels do not change the stored route or draft identity.
     for query in [
@@ -304,10 +322,16 @@ fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
     // bilingual result, including the actual category prefix and punctuation.
     for (query, group) in [
         ("Photo rules · Defaults", ConfigGroup::Photos),
+        ("Photo rules Defaults", ConfigGroup::Photos),
         ("Quy tắc ảnh · Mặc định", ConfigGroup::Photos),
         ("quy tac anh · mac dinh", ConfigGroup::Photos),
+        ("Quy tắc ảnh Mặc định", ConfigGroup::Photos),
+        ("quy tac anh mac dinh", ConfigGroup::Photos),
         ("System · Performance", ConfigGroup::Performance),
+        ("System Performance", ConfigGroup::Performance),
         ("Hệ thống · Hiệu năng", ConfigGroup::Performance),
+        ("Hệ thống Hiệu năng", ConfigGroup::Performance),
+        ("he thong hieu nang", ConfigGroup::Performance),
     ] {
         pane.update_in(cx, |pane, window, cx| {
             pane.settings

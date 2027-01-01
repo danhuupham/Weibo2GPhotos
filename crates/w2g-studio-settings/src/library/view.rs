@@ -251,6 +251,8 @@ impl Draft {
     ) -> Div {
         let group = self.group;
         let doc = &self.values;
+        let favorites_available =
+            |doc: &ConfigDocument| doc.metadata.mode.allows_automatic_favorites(&doc.screening);
         let panel = v_flex().gap_3().w_full();
         macro_rules! toggle {
             ($section:ident.$key:ident, $label:expr) => {
@@ -341,14 +343,14 @@ impl Draft {
                 .child(title(tr("Favorites")).mt_3())
                 .child(toggle!(
                     favorites.best_photos,
-                    tr("Mark high-scoring photos as favorites"), |doc: &ConfigDocument| doc.metadata.mode.uses_weibo()
+                    tr("Mark high-scoring photos as favorites"), favorites_available
                 ))
-                .child(fields(4..5, doc.metadata.mode.uses_weibo(), window, cx))
-                .when(doc.metadata.mode.uses_weibo() && !doc.favorites.best_photos, |panel| {
+                .child(fields(4..5, favorites_available(doc), window, cx))
+                .when(favorites_available(doc) && !doc.favorites.best_photos, |panel| {
                     panel.child(note(gpui::text!(tr("Albums that enable favorites can still use this minimum score.")), cx))
                 })
-                .when(doc.metadata.mode.uses_weibo() && !doc.screening.uses_face_screening(), |panel| {
-                    panel.child(note(gpui::text!(tr("All photos does not score new photos. Previously scored photos can still qualify.")), cx))
+                .when(!favorites_available(doc), |panel| {
+                    panel.child(note(gpui::text!(tr("Automatic favorites require Faces only and Weibo metadata. Your preferences are kept.")), cx))
                 }),
             (ConfigGroup::Duplicates, Part::Main) => panel
                 .child(title(tr("Duplicate detection")))
