@@ -22,13 +22,45 @@ if $check_only; then
         echo 'ORT cache must be an absolute, canonical directory without linked artifact roots.' >&2
         exit 1
     fi
-    for directory in "$ORT_CACHE_DIR"/dfbin/*; do
-        if [[ -L "$directory" ]]; then
-            echo 'Linked ORT artifact root; not inspected.' >&2
-            exit 1
+fi
+
+refuse_artifact_path() {
+    if $check_only; then
+        echo 'Unexpected ORT cache artifact path; not inspected.' >&2
+    else
+        echo '::error::Unexpected ONNX Runtime cache artifact path; refusing to remove it.' >&2
+    fi
+    exit 1
+}
+
+directory_or_absent() {
+    if [[ -L "$1" || ( -e "$1" && ! -d "$1" ) ]]; then
+        refuse_artifact_path
+    fi
+}
+
+# Missing roots are a normal cold cache. An existing file (or link) in a
+# directory position instead blocks future downloads; never call it healthy.
+directory_or_absent "$ORT_CACHE_DIR"
+directory_or_absent "$ORT_CACHE_DIR/dfbin"
+for directory in "$ORT_CACHE_DIR"/dfbin/*; do
+    directory_or_absent "$directory"
+done
+
+artifact_incomplete() {
+    local directory=$1 webgpu=$2 library
+    directory_or_absent "$directory"
+    # A nonempty directory can satisfy -s. Reject wrong-type objects and
+    # links before checking sizes, even if another required file is missing;
+    # recovery must not delete an unexpected object under the archive name.
+    for library in "$directory/libonnxruntime.a" "$directory/libwebgpu_dawn.so"; do
+        if [[ -L "$library" || ( -e "$library" && ! -f "$library" ) ]]; then
+            refuse_artifact_path
         fi
     done
-fi
+    [[ ! -f "$directory/libonnxruntime.a" || ! -s "$directory/libonnxruntime.a" ]] ||
+        { $webgpu && [[ ! -f "$directory/libwebgpu_dawn.so" || ! -s "$directory/libwebgpu_dawn.so" ]]; }
+}
 
 remove_incomplete() {
     local directory=$1 relative=${1#"$ORT_CACHE_DIR"/dfbin/}
@@ -79,8 +111,7 @@ for output in "$target"/*/build/ort-sys-*/output "$target"/*/build/ort-sys/*/run
                 }; then
                     echo 'Unexpected ORT cache artifact path; not inspected.' >&2
                     exit 1
-                elif [[ ! -s "$directory/libonnxruntime.a" ]] ||
-                    { $webgpu && [[ ! -s "$directory/libwebgpu_dawn.so" ]]; }; then
+                elif artifact_incomplete "$directory" "$webgpu"; then
                     # ort-sys will skip downloading if its final directory
                     # exists at all, so package-clean alone is insufficient.
                     remove_incomplete "$directory"
@@ -101,9 +132,12 @@ for directory in "$ORT_CACHE_DIR"/dfbin/*/*; do
         echo 'Linked ORT cache artifact; not inspected.' >&2
         exit 1
     fi
+    webgpu=false
+    if [[ "$relative" == "$webgpu_entry" ]]; then
+        webgpu=true
+    fi
     if [[ "$relative" =~ ^[A-Za-z0-9_-]+/[0-9a-f]{64}$ ]] &&
-        { [[ ! -s "$directory/libonnxruntime.a" ]] ||
-          [[ "$relative" == "$webgpu_entry" && ! -s "$directory/libwebgpu_dawn.so" ]]; }; then
+        artifact_incomplete "$directory" "$webgpu"; then
         remove_incomplete "$directory"
     fi
 done
