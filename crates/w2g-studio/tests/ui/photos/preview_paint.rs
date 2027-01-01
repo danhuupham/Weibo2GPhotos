@@ -264,7 +264,7 @@ fn photos_paints_full_portraits_centered_panoramas_and_full_loupe_previews() {
     let painted = SubmittedImages::default();
     let mut cx = HeadlessAppContext::with_platform(
         Arc::new(gpui::NoopTextSystem),
-        Arc::new(gpui_kit_assets::Assets),
+        Arc::new(w2g_studio_core::icons::StudioAssets),
         {
             let painted = painted.clone();
             move || Ok(Some(Box::new(painted.clone())))

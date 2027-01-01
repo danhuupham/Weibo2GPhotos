@@ -3,10 +3,11 @@ use crate::{SettingsPane, show_notice};
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Window};
 use gpui_component::button::Button;
-use gpui_component::{Disableable, IconName, h_flex, v_flex};
+use gpui_component::{Disableable, h_flex, v_flex};
 use w2g_studio_core::diagnostics::{
     DIAGNOSTICS_DISCLOSURE, copy_diagnostics_button, diagnostics_clipboard,
 };
+use w2g_studio_core::icons;
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::HoverIconExt as _;
 use w2g_studio_core::notices::NoticeSource;
@@ -73,7 +74,7 @@ impl SettingsPane {
                                         );
                                     }
                                 }))
-                                .hover_icon(IconName::Copy),
+                                .hover_icon(icons::COPY),
                         ),
                     ),
             )
@@ -105,7 +106,7 @@ fn local_path(label: &str, id: &'static str, path: Option<&str>, cx: &App) -> Di
                                 copy_path.clone(),
                             ));
                         })
-                        .hover_icon(IconName::Copy),
+                        .hover_icon(icons::COPY),
                 ),
         )
     } else {

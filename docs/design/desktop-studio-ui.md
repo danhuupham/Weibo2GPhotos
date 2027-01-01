@@ -20,6 +20,20 @@ For design and implementation, use the
 [GPUI Kit design guides](../../.agents/skills/gpui-kit-design-guides/SKILL.md)
 and [GPUI Kit coding skill](../../.agents/skills/gpui-kit/SKILL.md).
 
+### Action icons
+
+Use the Kit/Lucide family throughout Studio. Reuse the semantic action
+mappings in [Studio icons](../../crates/w2g-studio-core/src/icons.rs) for
+refresh and retry, copy, file browsing and reveal, sync start and stop, plan
+inspection, fullscreen enter and exit, and trash. The existing theme action
+chooses the sun or moon for its target appearance. Use Kit's native caption
+glyphs for native window controls, not for fullscreen. Distinct navigation,
+decorative and status glyphs can use Kit directly. Keep clear text on commands
+where it carries their meaning, including Save, Revert and Cancel.
+`StudioAssets` composes Kit's default icons with only six additional Lucide
+glyphs and is registered at the application and native test entry points.
+Don't embed the full icon catalogue or copy its SVGs into Studio.
+
 ### Shell layout and shortcuts
 
 Select a [Studio window](../../crates/w2g-studio/src/shell/window.rs) size

@@ -18,7 +18,6 @@ gpui-studio = [
     "dep:async-channel",
     "dep:gpui",
     "dep:gpui-component",
-    "dep:gpui-kit-assets",
 ]
 studio-demo = ["gpui-studio", "w2g-studio-core/studio-demo"]
 gpui-ui-test = [
@@ -37,7 +36,6 @@ w2g-studio-core = { path = "../w2g-studio-core", optional = true }
 async-channel = { workspace = true, optional = true }
 gpui = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
-gpui-kit-assets = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 w2g-core = { path = "../w2g-core", features = ["net"] }
@@ -48,7 +46,6 @@ w2g-studio-core = { path = "../w2g-studio-core" }
 async-channel.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
-gpui-kit-assets.workspace = true
 
 [dev-dependencies]
 image = { workspace = true, features = ["png"] }

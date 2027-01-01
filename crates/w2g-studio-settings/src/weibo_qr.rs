@@ -20,6 +20,7 @@ use w2g_core::shutdown::StopEvent;
 use w2g_weibo::models::WeiboError;
 use w2g_weibo::qr_login::{DEFAULT_QR_POLL_INTERVAL, QrLoginResult, QrPollOutcome, WeiboQrSession};
 
+use w2g_studio_core::icons;
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::{self, HoverIconExt as _};
 
@@ -308,7 +309,7 @@ pub(super) fn render_qr_dialog(
         .label(refresh_label)
         .disabled(busy)
         .on_click(move |event, window, cx| on_refresh(event, window, cx))
-        .hover_icon(IconName::RefreshCw);
+        .hover_icon(icons::REFRESH);
 
     let cancel_btn = Button::new("weibo-qr-cancel")
         .debug_selector(|| "weibo-qr-cancel".to_owned())

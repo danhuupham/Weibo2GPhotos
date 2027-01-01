@@ -8,7 +8,9 @@ use gpui_component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::toolbar::{Toolbar, ToolbarGroup};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Collapsible, Disableable as _, IconName, Sizable as _, h_flex};
+use gpui_component::{
+    ActiveTheme, Collapsible, Disableable as _, Icon, IconName, Sizable as _, h_flex,
+};
 use std::sync::Arc;
 use w2g_studio_albums::AlbumsPane;
 use w2g_studio_core::assets::W2G_LOGO_PNG;
@@ -24,7 +26,7 @@ use w2g_studio_core::route::{
     ToggleLauncher, Workspace,
 };
 use w2g_studio_core::theme::paint_scope;
-use w2g_studio_core::{motion, theme};
+use w2g_studio_core::{icons, motion, theme};
 use w2g_studio_monitor::dashboard;
 use w2g_studio_monitor::dashboard::DashboardPane;
 use w2g_studio_settings::SettingsPane;
@@ -357,7 +359,7 @@ impl StudioRoot {
                                                     .debug_selector(|| "studio-exit-gallery-fullscreen".into())
                                                     .disabled(waiting)
                                                     .when(!compact, |button| button.label(label))
-                                                    .icon(IconName::Minimize)
+                                                    .icon(icons::EXIT_FULLSCREEN)
                                                     .on_click(cx.listener(move |root, _, window, cx| {
                                                         if !waiting && root.workspace_epoch == epoch && root.page != Workspace::Photos
                                                             && window.is_fullscreen() && !modal_open(window, cx)
@@ -398,7 +400,7 @@ impl StudioRoot {
                                             .on_click(cx.listener(|studio, _, window, cx| {
                                                 studio.refresh_status(window, cx);
                                             }))
-                                            .hover_icon(IconName::RefreshCw),
+                                            .hover_icon(icons::REFRESH),
                                     )
                                     .content(divider(cx))
                                     .content(self.render_activity_button(
@@ -454,7 +456,7 @@ impl StudioRoot {
         if library_locked {
             button.icon(IconName::TriangleAlert).into_any_element()
         } else {
-            button.hover_icon(crate::activity_sheet::activity_icon())
+            button.hover_icon(Icon::new(icons::ACTIVITY))
         }
     }
 

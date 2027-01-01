@@ -16,6 +16,7 @@ use gpui_component::{ActiveTheme, Disableable as _, Icon, IconName, Sizable as _
 use std::time::Duration;
 use w2g_desktop::types::{AppStateDto, ConnectionStatus};
 use w2g_desktop::updates::CURRENT_VERSION;
+use w2g_studio_core::icons;
 use w2g_studio_core::input::{content_viewport, number};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::{self, HoverIcon, HoverIconExt as _, MotionOffset};
@@ -234,7 +235,7 @@ impl Render for DashboardPane {
                         div().flex().child(
                             Button::new("retry-dashboard")
                                 .label(tr("Retry"))
-                                .icon(IconName::RefreshCw)
+                                .icon(icons::REFRESH)
                                 .debug_selector(|| "dashboard-retry-overview".to_owned())
                                 .on_click(move |_, _, cx| {
                                     entity.update(cx, Self::reload);

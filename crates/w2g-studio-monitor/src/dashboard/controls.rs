@@ -8,9 +8,10 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::dialog::{DialogEntrance, DialogFooter, DialogId};
-use gpui_component::{ActiveTheme, Disableable, IconName, WindowExt as _, h_flex};
+use gpui_component::{ActiveTheme, Disableable, WindowExt as _, h_flex};
 use std::rc::Rc;
 use w2g_desktop::types::{ActiveJobDto, AppStateDto, JobKind, SyncStartReq, SyncStopReq};
+use w2g_studio_core::icons;
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion::{self, HoverIconExt as _};
 use w2g_studio_core::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText, SyncAck};
@@ -64,7 +65,7 @@ impl DashboardPane {
                         if compact {
                             button.into_any_element()
                         } else {
-                            button.hover_icon(IconName::Play)
+                            button.hover_icon(icons::START_SYNC)
                         }
                     }),
                 );

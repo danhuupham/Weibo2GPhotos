@@ -129,7 +129,7 @@ fn open_named(
     let ready = Rc::clone(&opened);
     let install_preferences = StudioRoot::load_preferences(&runtime);
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::Assets)
+        .with_assets(w2g_studio_core::icons::StudioAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             StudioRoot::init_kit(cx);

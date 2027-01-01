@@ -10,6 +10,7 @@ use gpui_component::{
 };
 use w2g_studio_core::{
     diagnostics::{DIAGNOSTICS_DISCLOSURE, copy_diagnostics_button, diagnostics_clipboard},
+    icons,
     input::content_viewport,
     locale::tr,
     motion::{self, HoverIcon, HoverIconExt as _},
@@ -19,12 +20,6 @@ use w2g_studio_core::{
 use w2g_studio_monitor::dashboard::{DashboardPane, render_activity};
 
 use crate::root::{ReturnFocus, StudioRoot};
-
-/// The full Lucide catalog is not part of Kit's default asset bundle.
-pub(crate) fn activity_icon() -> Icon {
-    crate::icons::embedded_icon(gpui_kit_assets::IconName::Activity)
-        .unwrap_or_else(|| Icon::new(IconName::Bell))
-}
 
 // The overlay is a retained view. Observe the Studio owner because dashboard
 // snapshots and copy receipts can change while the sheet is already open.
@@ -163,23 +158,22 @@ impl StudioRoot {
             let links = [
                 (
                     "History",
-                    Some(HoverIcon::from(IconName::FileText)),
+                    HoverIcon::from(Workspace::History.icon()),
                     StudioRoute::Workspace(Workspace::History),
                 ),
                 (
                     "Failed photos",
-                    Some(HoverIcon::from(IconName::CircleAlert)),
+                    HoverIcon::from(IconName::CircleAlert),
                     StudioRoute::PhotosStatus("failed".into()),
                 ),
                 (
                     "Open trash",
-                    crate::icons::embedded_icon(gpui_kit_assets::IconName::Trash)
-                        .map(|icon| HoverIcon::tilt(icon, -8.)),
+                    HoverIcon::tilt(Icon::new(icons::TRASH), -8.),
                     StudioRoute::PhotosStatus("trashed".into()),
                 ),
                 (
                     Section::Connections.label_key(),
-                    Some(HoverIcon::from(IconName::Network)),
+                    HoverIcon::from(IconName::Network),
                     StudioRoute::Settings(Section::Connections),
                 ),
             ]
@@ -222,7 +216,7 @@ impl StudioRoot {
 
     pub(crate) fn activity_route_button(
         key: &'static str,
-        icon: Option<HoverIcon>,
+        icon: HoverIcon,
         route: StudioRoute,
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
@@ -235,10 +229,7 @@ impl StudioRoot {
                 root.close_activity(window, cx);
                 root.navigate_from(route.clone(), previous, window, cx);
             }))
-            .map(|button| match icon {
-                Some(icon) => button.hover_icon(icon),
-                None => button.into_any_element(),
-            })
+            .hover_icon(icon)
     }
 
     fn activity_diagnostics(&self, cx: &Context<'_, Self>) -> Div {
@@ -254,7 +245,7 @@ impl StudioRoot {
                     cx.notify();
                 }
             }))
-            .hover_icon(IconName::Copy);
+            .hover_icon(icons::COPY);
         let refresh = Button::new("retry-status")
             .debug_selector(|| "retry-activity-status".into())
             .label(tr("Refresh status"))
@@ -263,7 +254,7 @@ impl StudioRoot {
                 root.dashboard.update(cx, DashboardPane::reload);
                 cx.notify();
             }))
-            .hover_icon(IconName::RefreshCw);
+            .hover_icon(icons::REFRESH);
         v_flex()
             .w_full()
             .gap_2()

@@ -11,6 +11,7 @@ pub mod appearance;
 pub mod assets;
 pub mod diagnostics;
 pub mod gif_preview;
+pub mod icons;
 pub mod input;
 pub mod locale;
 pub mod motion;

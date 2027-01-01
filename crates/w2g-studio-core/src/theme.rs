@@ -479,6 +479,35 @@ mod tests {
 
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     #[gpui::test]
+    fn theme_toggle_icon_describes_the_target_mode(cx: &mut gpui::TestAppContext) {
+        use gpui_component::IconNamed as _;
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for (appearance, expected_path, expected_label) in [
+                (
+                    WindowAppearance::Light,
+                    "icons/moon.svg",
+                    "Switch to dark mode",
+                ),
+                (
+                    WindowAppearance::Dark,
+                    "icons/sun.svg",
+                    "Switch to light mode",
+                ),
+            ] {
+                let mut style = Style::default();
+                style.color_scheme = Preference::System;
+                update(cx, style, appearance);
+                let (icon, label) = toggle_action(cx);
+                assert_eq!(icon.path().as_ref(), expected_path);
+                assert_eq!(label, tr(expected_label));
+            }
+        });
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[gpui::test]
     fn default_themes_keep_kit_surfaces_and_share_the_studio_accent(cx: &mut gpui::TestAppContext) {
         use crate::appearance::{DarkTheme, LightTheme};
 

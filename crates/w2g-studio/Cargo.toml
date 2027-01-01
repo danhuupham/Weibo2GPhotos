@@ -34,12 +34,10 @@ gpui-studio = [
     "dep:async-channel",
     "dep:gpui",
     "dep:gpui-component",
-    "dep:gpui-kit-assets",
     "dep:gpui_platform",
     "dep:image",
     "dep:jiff",
     "dep:rand",
-    "dep:rust-embed",
     "dep:tempfile",
 ]
 studio-demo = [
@@ -79,12 +77,10 @@ w2g-studio-settings = { path = "../w2g-studio-settings", optional = true }
 async-channel = { workspace = true, optional = true }
 gpui = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
-gpui-kit-assets = { workspace = true, optional = true }
 gpui_platform = { workspace = true, features = ["wayland", "x11"], optional = true }
 image = { workspace = true, features = ["jpeg", "png", "webp"], optional = true }
 jiff = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
-rust-embed = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
@@ -103,14 +99,12 @@ w2g-studio-settings = { path = "../w2g-studio-settings" }
 async-channel.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
-gpui-kit-assets.workspace = true
 gpui_platform.workspace = true
 image = { workspace = true, features = ["jpeg", "png", "webp"] }
 jiff.workspace = true
 muda.workspace = true
 rand.workspace = true
 raw-window-handle = "0.6"
-rust-embed.workspace = true
 tempfile.workspace = true
 tray-icon.workspace = true
 

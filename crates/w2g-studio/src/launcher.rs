@@ -9,7 +9,7 @@ use gpui::{
     actions, div, point, prelude::*, px, rems,
 };
 use gpui_component::{
-    ActiveTheme, IconName, IndexPath, Sizable,
+    ActiveTheme, Icon, IconName, IndexPath, Sizable,
     alert::Alert,
     button::{Button, ButtonVariants},
     command::{Command, CommandItem, CommandState},
@@ -24,6 +24,7 @@ use w2g_core::text::vietnamese_fold;
 
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_desktop::types::{AlbumConfigDto, HanMode, SinoLookupReq, SinoLookupRespDto};
+use w2g_studio_core::icons;
 use w2g_studio_core::input::content_viewport;
 use w2g_studio_core::motion::{
     self, HoverIcon, MotionOffset, STAGGER_CAP_LAUNCHER, SlideFadeSample,
@@ -426,17 +427,16 @@ impl Launcher {
             .items(self.entries.iter().enumerate().map(|(ix, entry)| {
                 let icon = match &entry.action {
                     LauncherAction::Navigate(route) => HoverIcon::from(route.workspace().icon()),
-                    LauncherAction::Sync(LauncherJob::FullSync) => HoverIcon::from(IconName::Play),
+                    LauncherAction::Sync(LauncherJob::FullSync) => {
+                        HoverIcon::from(icons::START_SYNC)
+                    }
                     LauncherAction::Sync(LauncherJob::StopSync { .. }) => {
-                        crate::icons::embedded_icon(gpui_kit_assets::IconName::CircleStop)
-                            .map_or_else(|| HoverIcon::from(IconName::Square), HoverIcon::from)
+                        HoverIcon::from(Icon::new(icons::STOP))
                     }
-                    LauncherAction::Refresh => HoverIcon::from(IconName::RefreshCw),
+                    LauncherAction::Refresh => HoverIcon::from(icons::REFRESH),
                     LauncherAction::ToggleTheme => HoverIcon::from(toggle_action(cx).0),
-                    LauncherAction::Activity => {
-                        HoverIcon::from(crate::activity_sheet::activity_icon())
-                    }
-                    LauncherAction::InspectSyncPlan => HoverIcon::from(IconName::FileText),
+                    LauncherAction::Activity => HoverIcon::from(Icon::new(icons::ACTIVITY)),
+                    LauncherAction::InspectSyncPlan => HoverIcon::from(icons::INSPECT_PLAN),
                     LauncherAction::Close => HoverIcon::from(IconName::Close),
                 };
                 let item = CommandItem::new()
@@ -689,7 +689,7 @@ impl Launcher {
                         Button::new("copy-han-viet")
                             .debug_selector(|| "copy-han-viet".into())
                             .label(tr("Copy"))
-                            .icon(IconName::Copy)
+                            .icon(icons::COPY)
                             .on_click(cx.listener(|launcher, _, _, cx| {
                                 if let Lookup::Ready(text) = &launcher.lookup {
                                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));

@@ -260,7 +260,7 @@ impl NativeLaunch {
         let window_started = Rc::clone(&started);
         let install_preferences = StudioRoot::load_preferences(&self.runtime);
         gpui_platform::application()
-            .with_assets(gpui_kit_assets::Assets)
+            .with_assets(w2g_studio_core::icons::StudioAssets)
             .with_quit_mode(QuitMode::LastWindowClosed)
             .run(move |cx: &mut App| {
                 StudioRoot::init_kit(cx);
