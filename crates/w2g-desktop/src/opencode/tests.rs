@@ -248,3 +248,23 @@ fn shutdown_drains_pending_starts_and_refuses_future_admission() {
     ));
     sessions.shutdown_blocking();
 }
+
+#[test]
+fn opaque_nested_code_mode_permission_is_not_displayed_or_authorized() {
+    let (_home, _sessions, app, events) = fixture("nested_permission", START);
+    assert!(matches!(event(&events), AgentEvent::Ready { .. }));
+    app.prompt("synthetic".into()).unwrap();
+    assert_eq!(event(&events), AgentEvent::Text("nested refused".into()));
+    assert_eq!(event(&events), AgentEvent::TurnComplete);
+}
+
+#[test]
+fn javascript_whitespace_cannot_route_followup_text_to_slash_command() {
+    let (_home, _sessions, app, events) = fixture("slash", START);
+    assert!(matches!(event(&events), AgentEvent::Ready { .. }));
+    assert_eq!(app.prompt("\u{feff} \t".into()), Err(AgentError::Limit));
+    for input in ["first", "\u{feff} /review", "\t\u{feff}\u{00a0}/compact"] {
+        app.prompt(input.into()).unwrap();
+        assert_eq!(event(&events), AgentEvent::TurnComplete);
+    }
+}

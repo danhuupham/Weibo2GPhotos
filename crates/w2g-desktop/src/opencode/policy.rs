@@ -4,16 +4,9 @@ use serde_json::{Value, json};
 
 pub(super) fn settings(mode: &str) -> Value {
     let mut permissions = vec![json!({"action":"*","resource":"*","effect":"deny"})];
-    // Code Mode may request nested tools. Unknown actions, subagents, edits,
-    // raw OpenCode API calls, web fetch and integrations are not needed here.
-    for action in [
-        "read",
-        "glob",
-        "grep",
-        "external_directory",
-        "execute",
-        "shell",
-    ] {
+    // Code Mode may attribute a nested operation to its opaque outer script.
+    // Only direct calls with visible arguments can be authorized.
+    for action in ["read", "glob", "grep", "external_directory", "shell"] {
         permissions.push(json!({"action":action,"resource":"*","effect":"ask"}));
     }
     let policies: Vec<_> = [
@@ -34,6 +27,7 @@ pub(super) fn settings(mode: &str) -> Value {
             "title": {"disabled": true},
             "summary": {"disabled": true}
         },
+        "experimental": {"full_codemode": false, "codemode_agents": false},
         "compaction": {"auto": false, "background": false},
         "policies": policies,
     })

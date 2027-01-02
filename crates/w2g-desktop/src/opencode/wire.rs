@@ -365,7 +365,6 @@ fn question(params: &Value) -> Option<(String, String)> {
     };
     let understood = match name {
         "shell" => has("command") && (has("cwd") || has("workdir")),
-        "execute" => has("code"),
         "read" => has("filePath") || has("path"),
         "grep" | "glob" => has("pattern"),
         "external_directory" => has("parentDir") || has("path"),

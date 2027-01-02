@@ -19,7 +19,10 @@ source checkout, a separate Weibo2GPhotos server or adding the app to PATH.
    starts OpenCode and shows the actual provider/model. Choose **Send with this
    model** to submit the request. Later messages in that chat use the same
    session. Check each tool permission request; deny anything unexpected.
-   Planning an album doesn't authorize creating, binding, following or syncing.
+   Studio rejects opaque Code Mode scripts whose nested actions cannot be
+   shown individually. Direct commands and file-query tools can request
+   permission. Planning an album doesn't authorize creating, binding,
+   following or syncing.
 
 Studio uses a dedicated `agent` folder under the effective app home. It
 creates the same private `AGENTS.md` used by the CLI below. Existing custom

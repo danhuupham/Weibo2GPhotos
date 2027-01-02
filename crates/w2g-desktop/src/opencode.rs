@@ -192,18 +192,24 @@ pub struct AgentSession {
 
 impl AgentSession {
     pub fn prompt(&self, text: String) -> Result<(), AgentError> {
-        if text.trim().is_empty() || text.len() > PROMPT_LIMIT {
+        // OpenCode strips JavaScript whitespace, including a BOM, before
+        // routing slash commands. Recognize that superset while preserving the
+        // original text; a chat request must never become a companion command.
+        let head = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+        if head.is_empty() {
+            return Err(AgentError::Limit);
+        }
+        let text = if head.starts_with('/') {
+            format!("Message: {text}")
+        } else {
+            text
+        };
+        if text.len() > PROMPT_LIMIT {
             return Err(AgentError::Limit);
         }
         if !self.ready.swap(false, Ordering::AcqRel) {
             return Err(AgentError::Busy);
         }
-        // Do not let ACP interpret user text as a configured OpenCode slash command.
-        let text = if text.trim_start().starts_with('/') {
-            format!("Message: {text}")
-        } else {
-            text
-        };
         let sent = self.send(Input::Prompt(text));
         if sent.is_err() {
             self.ready.store(true, Ordering::Release);

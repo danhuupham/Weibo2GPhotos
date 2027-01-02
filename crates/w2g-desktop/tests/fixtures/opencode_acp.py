@@ -119,6 +119,10 @@ assert "experimental.tool.auto" in {
 assert config["agents"]["title"] == {"disabled": True}
 assert config["agents"]["summary"] == {"disabled": True}
 assert config["compaction"] == {"auto": False, "background": False}
+assert config["experimental"] == {"full_codemode": False, "codemode_agents": False}
+assert "execute" not in {
+    p["action"] for p in config["agents"][mode]["permissions"] if p["effect"] != "deny"
+}
 
 
 def option(name, value):
@@ -206,6 +210,47 @@ elif case == "cancel":
     )
     result(turn, stopReason="cancelled")
     result(read(), stopReason="end_turn")
+elif case == "nested_permission":
+    # OpenCode attaches nested Code Mode permission requests to the outer
+    # tool call. That visible code does not identify the runtime arguments of
+    # the specific operation being authorized.
+    write(
+        id="nested",
+        method="session/request_permission",
+        params=dict(
+            sessionId="s",
+            toolCall=dict(
+                toolCallId="call_outer",
+                name="execute",
+                kind="execute",
+                status="pending",
+                title="Code Mode script",
+                rawInput=dict(
+                    code="const target = result.path; await tools.shell({command: target});"
+                ),
+            ),
+            options=[
+                dict(optionId="once", kind="allow_once", name="Allow once"),
+                dict(optionId="reject", kind="reject_once", name="Reject"),
+            ],
+        ),
+    )
+    denied("nested")
+    update(
+        dict(
+            sessionUpdate="agent_message_chunk",
+            content=dict(type="text", text="nested refused"),
+        )
+    )
+    result(turn, stopReason="end_turn")
+elif case == "slash":
+    for index, expected in enumerate(
+        ["first", "Message: \ufeff /review", "Message: \t\ufeff\u00a0/compact"]
+    ):
+        if index:
+            turn = read()
+        assert turn["params"]["prompt"] == [dict(type="text", text=expected)]
+        result(turn, stopReason="end_turn")
 elif case == "chat":
     for n, expected in enumerate(["no", "yes"]):
         if n:
