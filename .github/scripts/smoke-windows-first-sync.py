@@ -156,8 +156,16 @@ class Windows:
         require(self.in_foreground(self.hwnd), "lost exact foreground fixture before UIA read")
         timeout = min(12, self.deadline - time.monotonic())
         require(timeout > 0, "native first-sync input deadline passed")
-        result = studio.uia.uia_client(self.home, self.env, READ_UIA, timeout)
-        require(result.returncode == 0, f"fixture UIA query failed: {studio.uia.uia_failure(result.stdout)}")
+        marker = Path(self.env["W2G_UIA_STAGE_PATH"])
+        marker.write_text("startup", encoding="utf-8")
+        try:
+            result = studio.uia.uia_client(self.home, self.env, READ_UIA, timeout)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"fixture UIA query timed out at {studio.uia.uia_timeout_stage(marker)}") from None
+        if result.returncode != 0:
+            failure = studio.uia.uia_failure(result.stdout)
+            raise RuntimeError(f"fixture UIA query failed: {failure} "
+                               f"(exit {result.returncode}, last stage {studio.uia.uia_timeout_stage(marker)})")
         require(self.in_foreground(self.hwnd), "lost exact foreground fixture after UIA read")
         return studio.parse_uia_rows(result.stdout, NAMES)
 
