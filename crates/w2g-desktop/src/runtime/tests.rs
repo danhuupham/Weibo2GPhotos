@@ -25,7 +25,7 @@ pub(super) fn schedule_fixture() -> (
 ) {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config.toml");
-    std::fs::write(&config, "[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n[search_trash.keywords]\nposter = \"all\"\n").unwrap();
+    std::fs::write(&config, "[desktop]\ncleanup_enabled = true\nauto_trash_interval_hours = 1\n[search_trash.keywords]\nposter = \"all\"\n").unwrap();
     let runtime = DesktopRuntime::new(
         home.path().to_path_buf(),
         config.clone(),
@@ -43,6 +43,7 @@ pub(super) fn schedule_fixture() -> (
         auto_trash_interval_hours: 1,
         auto_trash_interval_start: None,
         cleanup_change: Some(CleanupScheduleChange {
+            enable_scope: None,
             expected: CleanupScheduleSnapshot {
                 enabled: true,
                 interval_hours: 1,

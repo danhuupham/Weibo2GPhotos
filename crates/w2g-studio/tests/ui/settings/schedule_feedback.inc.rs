@@ -19,7 +19,6 @@ fn check_unedited_cleanup_refresh(cx: &mut TestAppContext) -> Option<()> {
         let mut app = fixture();
         app.schedule.cleanup_scope = Some(CleanupScopeDto {
             configured_mode: ScheduledCleanup::Both,
-            archive_allowed: true,
             ..CleanupScopeDto::default()
         });
         pane.flags
@@ -27,14 +26,13 @@ fn check_unedited_cleanup_refresh(cx: &mut TestAppContext) -> Option<()> {
         pane.bind_schedule_for_test(&app.schedule, window, cx);
         pane.app = Some(app.clone());
         pane.timers[TimerField::WatchMinutes as usize].update(cx, |input, cx| {
-            input.set_value("61", window, cx);
+            input.set_value("51", window, cx);
         });
         pane.refresh_dirty_for_test(cx);
         assert!(pane.schedule_dirty);
         let scope = app.schedule.cleanup_scope.as_mut();
         if let Some(scope) = scope {
             scope.configured_mode = ScheduledCleanup::SearchAndTrash;
-            scope.archive_allowed = false;
         }
         app.schedule.auto_sync_enabled = true;
         app.schedule.auto_sync_times = vec!["06:25".to_owned()];
@@ -46,7 +44,7 @@ fn check_unedited_cleanup_refresh(cx: &mut TestAppContext) -> Option<()> {
         pane.reconcile_schedule_for_test(&app.schedule, true, window, cx);
         pane.app = Some(app);
         pane.refresh_dirty_for_test(cx);
-        assert_eq!(pane.cleanup_mode_choice, ScheduledCleanup::SearchAndTrash);
+        assert!(!pane.flags.include_archive);
         assert!(pane.schedule_dirty);
         let request = pane.schedule_request_for_test(cx).ok()?;
         assert_eq!(request.cleanup_change, None);
@@ -63,7 +61,7 @@ fn check_unedited_cleanup_refresh(cx: &mut TestAppContext) -> Option<()> {
         assert!(request.auto_sync_enabled);
         assert_eq!(request.auto_sync_times, ["06:25"]);
         assert_eq!(request.auto_sync_interval_hours, 8);
-        assert_eq!(request.live_watch_interval_minutes, 61);
+        assert_eq!(request.live_watch_interval_minutes, 51);
         assert_eq!(request.auto_trash_interval_hours, 24);
         assert_eq!(request.auto_trash_times, ["05:00"]);
         Some(())
@@ -71,150 +69,65 @@ fn check_unedited_cleanup_refresh(cx: &mut TestAppContext) -> Option<()> {
 }
 
 #[gpui::test]
-fn blocked_archive_needs_an_explicit_picker_confirmation(cx: &mut TestAppContext) {
-    assert!(check_same_mode_archive_consent(cx).is_some());
+fn archive_checkbox_reverts_saves_and_relocalizes(cx: &mut TestAppContext) {
+    assert!(check_archive_checkbox(cx).is_some());
 }
 
-fn check_same_mode_archive_consent(cx: &mut TestAppContext) -> Option<()> {
+fn check_archive_checkbox(cx: &mut TestAppContext) -> Option<()> {
     let (studio, cx, temp) = compact_settings(cx, Language::En)?;
     let config = temp.path().join("config.toml");
+    // A pre-upgrade enabled Archive-only clock must not run newly broadened Search automatically.
     std::fs::write(
         &config,
-        "[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n[search_trash]\nscheduled_cleanup = \"archive_to_trash\"\n",
+        "[desktop]\nauto_trash_enabled = true\nauto_trash_times = ['04:00']\n[search_trash]\nscheduled_cleanup = 'archive_to_trash'\n[search_trash.keywords]\nposter = 'all'\n",
     ).ok()?;
     w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3")).ok()?;
     select_page(cx, Section::Schedule);
     let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
     pane.update_in(cx, SettingsPane::refresh);
     redraw(cx);
-    assert!(tree(cx)?.contains("Archive to Trash is blocked."));
-    assert!(!tree(cx)?.contains("Sweeps tracked uploads"));
-
-    let choose = |cx: &mut VisualTestContext| {
+    let checkbox = "settings-include-archive";
+    let reveal = |cx: &mut VisualTestContext| -> Option<()> {
         let form = cx.debug_bounds("settings-form-viewport")?;
-        scroll_at(cx, form.center(), -1_500.);
-        click(cx, "settings-cleanup-mode")?;
-        click(cx, "cleanup-mode-option-archive_to_trash")
+        scroll_at(cx, form.center(), -2_000.);
+        let control = cx.debug_bounds(checkbox)?;
+        if control.intersect(&form) != control {
+            scroll_at(
+                cx,
+                form.center(),
+                f32::from(form.center().y - control.center().y),
+            );
+        }
+        Some(())
     };
-    choose(cx)?;
-    let pending = pane
-        .read_with(cx, SettingsPane::schedule_request_for_test)
-        .ok()?;
-    assert_eq!(
-        pending.cleanup_change.and_then(|change| change.mode),
-        Some(ScheduledCleanup::ArchiveToTrash)
-    );
-    assert!(tree(cx)?.contains("Sweeps tracked uploads"));
-    let form = cx.debug_bounds("settings-form-viewport")?;
-    scroll_at(cx, form.center(), -1_500.);
-    click(cx, "settings-revert-schedule")?;
-    assert!(tree(cx)?.contains("Archive to Trash is blocked."));
-
-    cx.update(|window, app| {
-        studio.update(app, |studio, cx| {
-            let mut style = Style::current(cx);
-            style.language = Language::Vi;
-            studio.change_style(style, window, cx);
-        });
-    });
-    redraw(cx);
-    assert!(tree(cx)?.contains("Chưa cho phép chuyển ảnh lưu trữ vào thùng rác."));
-    let reverted = pane
-        .read_with(cx, SettingsPane::schedule_request_for_test)
-        .ok()?;
-    assert!(reverted.cleanup_change.is_none());
+    reveal(cx)?;
+    let original = pane.read_with(cx, |pane, _| pane.flags);
+    assert!(original.include_archive && !original.cleanup);
+    assert!(tree(cx)?.contains("Also move archived uploads to Trash"));
     assert!(
-        !w2g_core::config::load_config_doc(&config)
-            .ok()?
-            .search_trash
-            .scheduled_archive_allow_all_albums
+        cx.debug_bounds("settings-cleanup-archive-warning")
+            .is_some()
     );
-
-    choose(cx)?;
-    let form = cx.debug_bounds("settings-form-viewport")?;
-    scroll_at(cx, form.center(), -1_500.);
-    click(cx, "settings-save-schedule")?;
-    redraw(cx);
-    let saved = w2g_core::config::load_config_doc(&config)
-        .ok()?
-        .search_trash;
-    assert_eq!(saved.scheduled_cleanup, ScheduledCleanup::ArchiveToTrash);
-    assert!(saved.scheduled_archive_allow_all_albums);
-    assert!(!saved.scheduled_search_allow_all_albums);
-    Some(())
-}
-
-#[gpui::test]
-fn cleanup_mode_select_updates_draft_warning_request_and_revert(cx: &mut TestAppContext) {
-    assert!(
-        check_cleanup_mode_select_and_revert(cx).is_some(),
-        "select a cleanup mode in Studio, preview the warning, verify the typed save request, and revert"
-    );
-}
-
-fn check_cleanup_mode_select_and_revert(cx: &mut TestAppContext) -> Option<()> {
-    let (studio, cx, temp) = compact_settings(cx, Language::En)?;
-    let cfg_path = temp.path().join("config.toml");
-    std::fs::write(
-        &cfg_path,
-        "[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n\n[search_trash]\nscheduled_search_allow_all_albums = true\n[search_trash.keywords]\nposter = \"all\"\n",
-    )
-    .ok()?;
-    w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3")).ok()?;
-
-    select_page(cx, Section::Schedule);
-    let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-    pane.update_in(cx, SettingsPane::refresh);
-    redraw(cx);
-    assert!(
-        tree(cx)?.contains("1 search source active across all tracked albums."),
-        "initial scope summary should report the active source"
-    );
+    click(cx, checkbox)?;
     assert!(
         cx.debug_bounds("settings-cleanup-archive-warning")
             .is_none()
     );
-
-    let form = cx.debug_bounds("settings-form-viewport")?;
-    scroll_at(cx, form.center(), -1_500.);
-    click(cx, "settings-cleanup-mode")?;
-    click(cx, "cleanup-mode-option-both")?;
-
-    assert!(pane.read_with(cx, |pane, _| pane.schedule_dirty));
-    assert_eq!(
-        pane.read_with(cx, |pane, _| pane.cleanup_mode_choice),
-        ScheduledCleanup::Both
-    );
-    assert!(
-        cx.debug_bounds("settings-cleanup-archive-warning")
-            .is_some(),
-        "selecting Both must show the Archive warning before saving"
-    );
-    let req = pane
+    let change = pane
         .read_with(cx, SettingsPane::schedule_request_for_test)
-        .ok()?;
-    assert_eq!(
-        req.cleanup_change.and_then(|change| change.mode),
-        Some(ScheduledCleanup::Both)
-    );
-
-    scroll_at(cx, form.center(), -1_500.);
+        .ok()?
+        .cleanup_change?;
+    assert_eq!(change.mode, Some(ScheduledCleanup::SearchAndTrash));
+    assert_eq!(change.enabled, None);
     click(cx, "settings-revert-schedule")?;
-    assert!(
-        !pane.read_with(cx, |pane, _| pane.schedule_dirty),
-        "Revert Draft must clear dirty state"
-    );
-    assert_eq!(
-        pane.read_with(cx, |pane, _| pane.cleanup_mode_choice),
-        ScheduledCleanup::SearchAndTrash
-    );
+    assert!(pane.read_with(cx, |pane, _| !pane.schedule_dirty
+        && pane.flags.include_archive));
+    reveal(cx)?;
     assert!(
         cx.debug_bounds("settings-cleanup-archive-warning")
-            .is_none(),
-        "reverting to Search & Trash must hide the Archive warning"
+            .is_some()
     );
 
-    // Switching Studio language refreshes Cleanup mode option labels live.
     cx.update(|window, app| {
         studio.update(app, |studio, cx| {
             let mut style = Style::current(cx);
@@ -223,18 +136,48 @@ fn check_cleanup_mode_select_and_revert(cx: &mut TestAppContext) -> Option<()> {
         });
     });
     redraw(cx);
-    assert!(
-        tree(cx)?.contains("1 nguồn tìm kiếm đang hoạt động trên mọi album đang theo dõi."),
-        "Vietnamese scope summary should update after language switch"
+    reveal(cx)?;
+    assert!(tree(cx)?.contains("Chuyển cả ảnh đã tải lên trong kho lưu trữ vào thùng rác"));
+    click(cx, checkbox)?;
+    click(cx, "settings-save-schedule")?;
+    let saved = w2g_core::config::load_config_doc(&config).ok()?;
+    assert_eq!(
+        saved.search_trash.scheduled_cleanup,
+        ScheduledCleanup::SearchAndTrash
     );
-    assert!(
-        pane.read_with(cx, |pane, app| {
-            pane.cleanup_mode_select.read(app).selected_value()
-                == Some(&ScheduledCleanup::SearchAndTrash)
-                && pane.cleanup_mode_language == Language::Vi
-        }),
-        "cleanup mode picker must preserve selection and update language"
+    assert!(!saved.desktop.auto_trash_enabled);
+    assert_eq!(saved.desktop.auto_trash_times, ["04:00"]);
+    assert!(saved.search_trash.keywords.contains_key("poster"));
+    // Enable, then deliver a same-count scope refresh before Save. The actual checkbox
+    // gesture pinned the original rules; a background poll must not bless the new ones.
+    let form = cx.debug_bounds("settings-form-viewport")?;
+    let switch = cx.debug_bounds("cleanup-toggle-switch")?;
+    scroll_at(
+        cx,
+        form.center(),
+        f32::from(form.center().y - switch.center().y),
     );
+    let switch = cx.debug_bounds("cleanup-toggle-switch")?;
+    cx.simulate_click(
+        point(switch.left() + px(8.), switch.center().y),
+        Modifiers::default(),
+    );
+    redraw(cx);
+    let external = std::fs::read_to_string(&config)
+        .ok()?
+        .replace("poster", "portrait");
+    std::fs::write(&config, &external).ok()?;
+    pane.update_in(cx, SettingsPane::refresh);
+    redraw(cx);
+    let change = pane
+        .read_with(cx, SettingsPane::schedule_request_for_test)
+        .ok()?
+        .cleanup_change?;
+    assert_eq!(change.enabled, Some(true));
+    assert!(change.enable_scope?.keywords.contains_key("poster"));
+    click(cx, "settings-save-schedule")?;
+    assert!(pane.read_with(cx, |pane, _| pane.schedule_dirty));
+    assert_eq!(std::fs::read_to_string(&config).ok()?, external);
     Some(())
 }
 
@@ -251,9 +194,8 @@ fn check_schedule_feedback_layout(cx: &mut TestAppContext) -> Option<()> {
     pane.update_in(cx, |pane, window, cx| {
         let mut app = fixture();
         app.schedule.cleanup_scope = Some(CleanupScopeDto {
-            configured_mode: ScheduledCleanup::ArchiveToTrash,
+            configured_mode: ScheduledCleanup::Both,
             allowed_mode: Some(ScheduledCleanup::ArchiveToTrash),
-            archive_allowed: true,
             ..CleanupScopeDto::default()
         });
         app.schedule.auto_trash_enabled = true;
@@ -304,7 +246,7 @@ fn check_schedule_feedback_layout(cx: &mut TestAppContext) -> Option<()> {
         "letters cannot enter the interval input"
     );
     cx.update(|_, app| {
-        app.write_to_clipboard(gpui::ClipboardItem::new_string("721".into()));
+        app.write_to_clipboard(gpui::ClipboardItem::new_string("169".into()));
     });
     cx.simulate_keystrokes("ctrl-a ctrl-v");
     redraw(cx);
@@ -315,7 +257,7 @@ fn check_schedule_feedback_layout(cx: &mut TestAppContext) -> Option<()> {
                 .value()
         }),
         "1",
-        "interval cannot exceed 720 hours"
+        "interval cannot exceed 168 hours"
     );
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("2");
@@ -333,7 +275,7 @@ fn check_schedule_feedback_layout(cx: &mut TestAppContext) -> Option<()> {
         pane.read_with(cx, |pane, _| pane.app.as_ref().is_some_and(|app| {
             app.schedule
                 .cleanup_scope
-                .is_some_and(|scope| scope.configured_mode == ScheduledCleanup::ArchiveToTrash)
+                .is_some_and(|scope| scope.configured_mode == ScheduledCleanup::Both)
         }))
     );
     assert!(!temp.path().join("config.toml").exists());
@@ -550,7 +492,7 @@ fn schedule_anchors(cx: &mut VisualTestContext) -> Option<[gpui::Bounds<Pixels>;
         cx.debug_bounds("settings-form-viewport")?,
         cx.debug_bounds("watch-check")?,
         cx.debug_bounds("settings-watch-status")?,
-        cx.debug_bounds("settings-cleanup-mode")?,
+        cx.debug_bounds("settings-include-archive")?,
         cx.debug_bounds("settings-cleanup-effective-scope")?,
         cx.debug_bounds("settings-cleanup-archive-warning")?,
         cx.debug_bounds("settings-save-schedule")?,
@@ -570,7 +512,7 @@ fn check_manual_schedule_actions(cx: &mut TestAppContext) -> Option<()> {
     let (studio, cx, temp) = compact_settings(cx, Language::En)?;
     let config = temp.path().join("config.toml");
     let db_path = temp.path().join("state.sqlite3");
-    let saved_bytes = b"[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\n[search_trash]\nscheduled_cleanup = \"both\"\nscheduled_search_allow_all_albums = true\nscheduled_archive_allow_all_albums = true\n[search_trash.keywords]\nposter = \"all\"\n";
+    let saved_bytes = b"[desktop]\nauto_sync_enabled = false\ncleanup_enabled = false\n[search_trash]\nscheduled_cleanup = \"both\"\n[search_trash.keywords]\nposter = \"all\"\n";
     std::fs::write(&config, saved_bytes).ok()?;
     w2g_db::SyncDatabase::open(&db_path).ok()?;
     cx.simulate_resize(size(px(1602.), px(932.)));
@@ -589,7 +531,6 @@ fn check_manual_schedule_actions(cx: &mut TestAppContext) -> Option<()> {
         assert_eq!(scope.allowed_mode, Some(ScheduledCleanup::Both));
         assert_eq!(scope.active_search_sources, 1);
         assert_eq!(scope.unrestricted_search_sources, 1);
-        assert!(scope.archive_allowed);
     });
     let reveal_action = |cx: &mut VisualTestContext, selector: &'static str| -> Option<()> {
         let viewport = cx.debug_bounds("settings-form-viewport")?;
@@ -648,8 +589,9 @@ fn check_manual_schedule_actions(cx: &mut TestAppContext) -> Option<()> {
     })?;
     let description = alert["aria"]["description"].as_str()?;
     assert!(description.contains("may move photos to Trash"));
-    assert!(description.contains("Search sources: 1 active out of 1;"));
-    assert!(description.contains("1 across all tracked albums, 0 with album filters; 0 skipped."));
+    assert!(description.contains("Search sources: 1 of 1 active;"));
+    assert!(description.contains("1 unfiltered, 0 filtered, 0 skipped."));
+    assert!(description.contains("untracked or restored"));
     assert!(description.contains(ARCHIVE_WARNING));
     let focused = &dialog["nodes"][dialog["gpui_focus"].as_str()?]["aria"];
     assert_eq!(focused["role"], "Button");

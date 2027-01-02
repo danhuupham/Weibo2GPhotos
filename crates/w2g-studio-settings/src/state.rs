@@ -15,7 +15,10 @@ use gpui_component::setting::SettingsState;
 use gpui_component::time_field::TimeFieldState;
 use std::rc::Rc;
 use std::sync::Arc;
-use w2g_core::datetime::{local_now, local_time_zone};
+use w2g_core::config_profiles::{
+    DEFAULT_WATCH_INTERVAL_MINUTES, MAX_INTERVAL_HOURS, MAX_WATCH_INTERVAL_MINUTES,
+};
+
 use w2g_desktop::config_service::validate_schedule_req;
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_desktop::types::{
@@ -67,10 +70,22 @@ impl TimerField {
         }
     }
 
-    pub(super) const fn input_width(self) -> f32 {
+    // Studio offers practical interactive limits; a larger valid setting from
+    // an existing file remains visible and may be reduced without being reset.
+    pub(super) fn maximum(self, dto: Option<&ScheduleDto>) -> Option<u32> {
         match self {
-            Self::SyncTimes | Self::CleanupTimes => 14.,
-            Self::WatchMinutes | Self::SyncHours | Self::CleanupHours => 11.5,
+            Self::WatchMinutes => Some(
+                dto.map_or(0, |s| s.live_watch_interval_minutes)
+                    .clamp(DEFAULT_WATCH_INTERVAL_MINUTES, MAX_WATCH_INTERVAL_MINUTES),
+            ),
+            Self::SyncHours | Self::CleanupHours => Some(
+                dto.map_or(0, |s| match self {
+                    Self::SyncHours => s.auto_sync_interval_hours,
+                    _ => s.auto_trash_interval_hours,
+                })
+                .clamp(7 * 24, MAX_INTERVAL_HOURS),
+            ),
+            Self::SyncTimes | Self::CleanupTimes => None,
         }
     }
 }
@@ -155,6 +170,12 @@ impl SettingsFlags {
         };
         *value = checked;
     }
+}
+
+fn valid_digits(value: &str, maximum: u32) -> bool {
+    value.is_empty()
+        || (value.bytes().all(|b| b.is_ascii_digit())
+            && value.parse::<u32>().is_ok_and(|n| n <= maximum))
 }
 
 // Kit set_value resets the caret and undo state even when the text is equal.
@@ -336,14 +357,11 @@ impl SettingsPane {
         let timers = TimerField::ALL.map(|field| {
             cx.new(|cx| {
                 let mut input = InputState::new(window, cx).placeholder(tr(field.placeholder()));
-                if matches!(field, TimerField::SyncHours | TimerField::CleanupHours) {
-                    input = input.max(720.).step(1.).validate(|value, _| {
-                        value.is_empty()
-                            || (value.bytes().all(|b| b.is_ascii_digit())
-                                && value.parse::<u32>().is_ok_and(|n| {
-                                    n <= w2g_core::config_profiles::MAX_INTERVAL_HOURS
-                                }))
-                    });
+                if let Some(limit) = field.maximum(None) {
+                    input = input
+                        .max(f64::from(limit))
+                        .step(1.)
+                        .validate(move |v, _| valid_digits(v, limit));
                 }
                 input.set_disabled(true, cx);
                 input
@@ -465,6 +483,7 @@ impl SettingsPane {
             running_now: false,
             flags: SettingsFlags::default(),
             cleanup_saved: CleanupScheduleSnapshot::default(),
+            cleanup_enable_scope: None,
             schedule_dirty: false,
             saving_settings: None,
             general_error: None,
@@ -499,6 +518,14 @@ impl SettingsPane {
     /// Returning to a retained page does not fire the page selection observer.
     pub fn enter_workspace(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.refresh(window, cx);
+    }
+
+    /// Repaint relative schedule labels without reading or replacing the saved snapshot.
+    #[doc(hidden)]
+    pub fn refresh_schedule_labels(&mut self, cx: &mut Context<'_, Self>) {
+        if self.visible_page.get() == Some(Section::Schedule) {
+            cx.notify();
+        }
     }
 
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -556,6 +583,8 @@ impl SettingsPane {
             return;
         }
 
+        self.update_timer_limits(dto, window, cx);
+
         // Adopt external values only for fields the user has not changed.
         if let Some(previous) = self.app.as_ref().map(|app| &app.schedule) {
             let saved = SettingsFlags::from_dto(previous);
@@ -575,7 +604,7 @@ impl SettingsPane {
                 == previous_values[TimerField::SyncTimes as usize]
                 && self.timers[TimerField::SyncHours as usize].read(cx).value()
                     == previous_values[TimerField::SyncHours as usize]
-                && self.anchor_matches(0, previous.auto_sync_interval_start.as_deref(), cx)
+                && self.anchor_matches(0, previous.auto_sync_interval_start.as_deref())
             {
                 self.bind_anchor(0, dto.auto_sync_interval_start.as_deref(), window, cx);
                 for field in [TimerField::SyncTimes, TimerField::SyncHours] {
@@ -639,9 +668,29 @@ impl SettingsPane {
     }
 
     fn bind_cleanup(&mut self, dto: &ScheduleDto) {
+        self.cleanup_enable_scope = None;
         self.cleanup_saved = saved_cleanup(dto);
         self.flags.include_archive = self.cleanup_saved.mode.includes_archive();
         self.flags.cleanup = dto.auto_trash_enabled;
+    }
+
+    fn update_timer_limits(
+        &self,
+        dto: &ScheduleDto,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        for field in [
+            TimerField::WatchMinutes,
+            TimerField::SyncHours,
+            TimerField::CleanupHours,
+        ] {
+            let limit = field.maximum(Some(dto)).expect("numeric timer field");
+            self.timers[field as usize].update(cx, |input, cx| {
+                input.set_max(Some(f64::from(limit)), window, cx);
+                input.set_validator(move |value, _| valid_digits(value, limit), cx);
+            });
+        }
     }
 
     pub(super) fn bind_schedule(
@@ -650,6 +699,7 @@ impl SettingsPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.update_timer_limits(dto, window, cx);
         self.flags.watch = dto.live_watch_enabled;
         self.flags.sync = dto.auto_sync_enabled;
         self.bind_cleanup(dto);
@@ -666,7 +716,7 @@ impl SettingsPane {
         self.schedule_dirty = self.app.as_ref().is_some_and(|app| {
             self.flags
                 .schedule_changed(SettingsFlags::from_dto(&app.schedule))
-                || !self.anchor_matches(0, app.schedule.auto_sync_interval_start.as_deref(), cx)
+                || !self.anchor_matches(0, app.schedule.auto_sync_interval_start.as_deref())
                 || self.cleanup_schedule_dirty(cx)
                 || self
                     .timers
@@ -790,6 +840,25 @@ impl SettingsPane {
         cx: &mut Context<'_, Self>,
     ) {
         if self.flag_editable(toggle) && self.flags.selected(toggle) != checked {
+            if toggle == Toggle::Cleanup {
+                self.cleanup_enable_scope = if checked && !self.cleanup_saved.enabled {
+                    // Freeze the saved rules at the user's gesture, not on Save or a later poll.
+                    let Some(rules) = self.saved_search_config().filter(|_| {
+                        self.app
+                            .as_ref()
+                            .is_some_and(|app| app.config_error.is_none())
+                    }) else {
+                        self.schedule_error = Some(ScheduleProblem::Label(
+                            "Saved cleanup scope is unavailable.",
+                        ));
+                        cx.notify();
+                        return;
+                    };
+                    Some(rules.clone())
+                } else {
+                    None
+                };
+            }
             self.flags.set(toggle, checked);
             self.refresh_dirty(cx);
             if toggle.is_general() {
@@ -833,19 +902,15 @@ impl SettingsPane {
         self.anchors[index].bind(value, window, cx);
     }
 
-    pub(super) fn anchor_request(
-        &self,
-        index: usize,
-        cx: &App,
-    ) -> Result<Option<String>, ScheduleProblem> {
+    pub(super) fn anchor_request(&self, index: usize) -> Result<Option<String>, ScheduleProblem> {
         if !self.anchored_mode[index] {
             return Ok(None);
         }
-        self.anchors[index].request(cx).map(Some)
+        self.anchors[index].request().map(Some)
     }
 
-    fn anchor_matches(&self, index: usize, saved: Option<&str>, cx: &App) -> bool {
-        self.anchor_request(index, cx)
+    fn anchor_matches(&self, index: usize, saved: Option<&str>) -> bool {
+        self.anchor_request(index)
             .is_ok_and(|value| value.as_deref() == saved)
     }
 
@@ -880,23 +945,9 @@ impl SettingsPane {
                 self.timers[hours as usize]
                     .update(cx, |input, cx| input.set_value("1", window, cx));
             }
-            if self.anchors[index].input.read(cx).value().is_empty() {
-                let now = local_now().datetime();
-                let minute = now.date().at(now.hour(), now.minute(), 0, 0);
-                let zone = local_time_zone();
-                // Skip gaps and folds rather than initializing an invalid draft.
-                let start = (1..=48)
-                    .map(|hours| minute + jiff::SignedDuration::from_hours(hours))
-                    .find(|date_time| {
-                        zone.to_ambiguous_zoned_datetime(*date_time)
-                            .unambiguous()
-                            .is_ok()
-                    });
-                self.anchors[index].set(start, window, cx);
-            }
+            self.anchors[index].begin(window, cx);
         } else {
             self.timers[hours as usize].update(cx, |input, cx| input.set_value("0", window, cx));
-            self.anchors[index].set(None, window, cx);
         }
         self.schedule_error = None;
         self.refresh_dirty(cx);
@@ -949,7 +1000,7 @@ impl SettingsPane {
                 .read(cx)
                 .value()
                 != self.cleanup_saved.interval_hours.to_string()
-                || !self.anchor_matches(1, self.cleanup_saved.interval_start.as_deref(), cx),
+                || !self.anchor_matches(1, self.cleanup_saved.interval_start.as_deref()),
         )
     }
 

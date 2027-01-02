@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use crate::config_profiles::{
     AlbumConfig, AlbumEntry, ConfigDocument, ConfigError, DiscoveryConfig, FavoritesConfig,
-    KeywordScope, MetadataMode, PhashConfig, RuntimeConfig, ScreeningConfig, SearchTrashConfig,
-    parse_csv_values, parse_uid_list_str, validate_album_entry, validate_config_doc,
+    KeywordScope, PhashConfig, RuntimeConfig, ScreeningConfig, SearchTrashConfig, parse_csv_values,
+    parse_uid_list_str, validate_album_entry, validate_config_doc,
 };
 use crate::constants::{DEFAULT_PHOTOS_PER_BATCH, DEFAULT_PIPELINE_DEPTH};
 use crate::credentials::{
@@ -32,7 +32,6 @@ pub const CONFIG_TOML_HEADER: &str = "\
 #   [screening]    photo selection mode and face filters
 #   [phash]        perceptual deduplication thresholds and UID overrides
 #   [favorites]    aesthetic scoring thresholds
-#   [metadata]     preserve camera time or curate photo metadata
 #   [desktop]      tray behavior, built-in schedules, and Live Feed Watch
 #   [search_trash] Google Photos utility collections and keyword trash rules
 #
@@ -103,8 +102,9 @@ pub struct Settings {
     pub screening: ScreeningConfig,
     pub phash: PhashConfig,
     pub favorites: FavoritesConfig,
-    pub metadata_mode: MetadataMode,
     pub search_trash: SearchTrashConfig,
+    /// Explicit CLI scope applies to every Search & Trash source for this invocation only.
+    pub search_trash_cli_albums: Option<(Option<Vec<String>>, Vec<String>)>,
     pub album_configs: HashMap<String, AlbumConfig>,
 }
 
@@ -131,7 +131,6 @@ impl fmt::Debug for Settings {
             .field("screening", &self.screening)
             .field("phash", &self.phash)
             .field("favorites", &self.favorites)
-            .field("metadata_mode", &self.metadata_mode)
             .field("search_trash", &self.search_trash)
             .field("album_configs", &self.album_configs)
             .finish()
@@ -161,8 +160,8 @@ impl Settings {
             screening: doc.screening,
             phash: PhashConfig::default(),
             favorites: doc.favorites,
-            metadata_mode: doc.metadata.mode,
             search_trash: doc.search_trash,
+            search_trash_cli_albums: None,
             album_configs: HashMap::new(),
         }
     }
@@ -502,11 +501,11 @@ pub fn resolve_albums(
 
 /// Apply CLI `--album` (include) and `--exclude-album` (exclude) overrides onto `[search_trash]`.
 pub fn apply_search_trash_cli_albums(
-    search_trash: &mut SearchTrashConfig,
-    all_albums: &[(String, Vec<String>)],
+    settings: &mut Settings,
     include_raw: &[String],
     exclude_raw: &[String],
 ) -> Result<(), ConfigError> {
+    let all_albums = &settings.albums;
     let known: HashSet<&str> = all_albums.iter().map(|(n, _)| n.as_str()).collect();
     let validate_list = |items: &[String]| -> Result<(), ConfigError> {
         let unknown: Vec<String> = items
@@ -539,15 +538,25 @@ pub fn apply_search_trash_cli_albums(
                 "--album must specify at least one album name".to_owned(),
             ));
         }
-        search_trash.include_albums = Some(include);
+        settings.search_trash.include_albums = Some(include.clone());
     }
     if !exclude.is_empty() {
+        let search_trash = &mut settings.search_trash;
         let mut seen: HashSet<String> = search_trash.exclude_albums.iter().cloned().collect();
-        for album in exclude {
+        for album in exclude.iter().cloned() {
             if seen.insert(album.clone()) {
                 search_trash.exclude_albums.push(album);
             }
         }
+    }
+    if !include_raw.is_empty() || !exclude_raw.is_empty() {
+        if !exclude_raw.is_empty() && exclude.is_empty() {
+            return Err(ConfigError::Validation(
+                "--exclude-album must specify at least one album name".to_owned(),
+            ));
+        }
+        settings.search_trash_cli_albums =
+            Some(((!include.is_empty()).then_some(include), exclude));
     }
     Ok(())
 }
@@ -591,6 +600,21 @@ pub fn load_settings_with_albums_and_store(
     configured_albums: &[AlbumEntry],
     store: &dyn CredentialStore,
 ) -> Result<Settings, ConfigError> {
+    let doc = load_config_doc(&resolve_path_from_root(project_root, &args.config))?;
+    load_settings_from_config_doc(args, project_root, configured_albums, doc, store)
+}
+
+/// Build settings from an already-read configuration, without reopening config.toml.
+///
+/// Used by guarded jobs that have validated a particular configuration snapshot.
+pub fn load_settings_from_config_doc(
+    args: &LoadSettingsArgs,
+    project_root: &Path,
+    configured_albums: &[AlbumEntry],
+    doc: ConfigDocument,
+    store: &dyn CredentialStore,
+) -> Result<Settings, ConfigError> {
+    let mut settings = sync_policy_settings_from_doc(args, project_root, configured_albums, doc)?;
     let gp_auth_data = resolve_credential_with(CredentialKey::GpAuthData, store)
         .map_err(|e| ConfigError::Validation(e.to_string()))?
         .value
@@ -598,7 +622,6 @@ pub fn load_settings_with_albums_and_store(
     let weibo_cookie = resolve_credential_with(CredentialKey::WeiboCookie, store)
         .map_err(|e| ConfigError::Validation(e.to_string()))?;
 
-    let mut settings = load_sync_policy_settings(args, project_root, configured_albums)?;
     settings.gp_auth_data = gp_auth_data;
     settings.weibo_cookie = weibo_cookie;
     Ok(settings)
@@ -612,6 +635,15 @@ pub fn load_sync_policy_settings(
     configured_albums: &[AlbumEntry],
 ) -> Result<Settings, ConfigError> {
     let doc = load_config_doc(&resolve_path_from_root(project_root, &args.config))?;
+    sync_policy_settings_from_doc(args, project_root, configured_albums, doc)
+}
+
+fn sync_policy_settings_from_doc(
+    args: &LoadSettingsArgs,
+    project_root: &Path,
+    configured_albums: &[AlbumEntry],
+    doc: ConfigDocument,
+) -> Result<Settings, ConfigError> {
     let validated = validate_config_doc(&doc)?;
     let db_path = resolve_path_from_root(project_root, &args.db);
 
@@ -701,8 +733,8 @@ pub fn load_sync_policy_settings(
         screening,
         phash,
         favorites: doc.favorites,
-        metadata_mode: doc.metadata.mode,
         search_trash: validated.search_trash,
+        search_trash_cli_albums: None,
         album_configs,
     })
 }

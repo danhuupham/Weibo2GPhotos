@@ -6,6 +6,20 @@ copying the full commit log.
 
 ## [Unreleased]
 
+### Changed
+
+- In Studio, choose an interval’s local start time without entering a date.
+  Existing schedules keep their timing. Numeric and choice fields in Settings
+  now use widths suited to their values.
+- Photo uploads always use Weibo post time and eligible captions. Removed the
+  metadata picker and configuration key; older configurations still open.
+  Existing uploads are not rewritten, and qualifying favorites still follow
+  the screening and favorite rules.
+- Search & Trash now uses Google Photos matches, including untracked and restored
+  items. Existing cleanup schedules stay off after upgrade until you check the
+  sources and re-enable the clock. Its timing and optional Archive sweep are
+  preserved. See [cleanup rules](docs/user-guide.md#set-up-cleanup-rules).
+
 ## [0.8.0]
 
 ### Changed

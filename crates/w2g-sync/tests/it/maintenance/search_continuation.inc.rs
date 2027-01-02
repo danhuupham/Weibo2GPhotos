@@ -7,7 +7,7 @@ fn scheduled_search_shares_one_budget_and_rations_empty_collection_pages() {
     for available in [2, 4, 7, 8, 55] {
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
-        settings.search_trash.scheduled_search_allow_all_albums = true;
+
         settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         settings.search_trash.collections = vec![
             "Screenshots & recordings".to_owned(),
@@ -306,7 +306,7 @@ fn scheduled_cleanup_reports_search_changes_before_archive_login_failed() {
     let dir = TempDir::new().unwrap();
     let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
     settings.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
-    settings.search_trash.scheduled_search_allow_all_albums = true;
+
     settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
     record_budget_fixture(&db, "keyword", "dk1");
     let backend = Arc::new(MockFeMaintenanceBackend {
@@ -337,7 +337,7 @@ fn scheduled_both_runs_archive_when_search_is_quota_blocked() {
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
         settings.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
-        settings.search_trash.scheduled_search_allow_all_albums = true;
+
         settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         record_search_items(
             &db,

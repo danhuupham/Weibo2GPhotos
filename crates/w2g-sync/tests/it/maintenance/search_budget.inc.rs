@@ -245,7 +245,7 @@ fn search_budget_distinguishes_empty_deferred_and_partial_then_retries_safely() 
     let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
     settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
     settings.search_trash.collections = vec!["Screenshots & recordings".to_owned()];
-    settings.search_trash.include_albums = Some(vec!["FixtureAlbum".to_owned()]);
+    settings.search_trash_cli_albums = Some((Some(vec!["FixtureAlbum".to_owned()]), vec![]));
     record_budget_fixture(&db, "unrelated", "fixture-key-outside-results");
     let (backend, client) = budget_fixture_backend();
     let run = |dry_run| {
@@ -439,7 +439,8 @@ fn repeated_keyword_cursor_blocks_required_scan_but_not_optional_deepening() {
     assert_eq!(optional.matched, 4);
     assert_eq!(backend.search_calls.swap(0, Ordering::SeqCst), 3);
 
-    settings.search_trash.include_albums = Some(vec!["FixtureAlbum".to_owned()]);
+    // An explicit one-run CLI scope makes deeper keyword pages required, not merely optional.
+    settings.search_trash_cli_albums = Some((Some(vec!["FixtureAlbum".into()]), vec![]));
     let stalled = run(&settings, false);
     assert_scan(&stalled, Stalled, (1, 1, 0));
     assert_eq!(stalled.required_pages_read, 2);
@@ -472,8 +473,8 @@ fn required_search_continues_past_duplicate_or_empty_pages_with_a_new_cursor() {
     ] {
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
-        settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
-        settings.search_trash.include_albums = Some(vec!["FixtureAlbum".to_owned()]);
+        settings.search_trash.keywords =
+            [("poster".into(), keyword_scope(Some(&["FixtureAlbum"]), &[]))].into();
         record_search_items(&db, [("first", "dk-a"), ("later", "dk-b")]);
         let (backend, client) = search_fixture_backend(mode);
         let run = || {

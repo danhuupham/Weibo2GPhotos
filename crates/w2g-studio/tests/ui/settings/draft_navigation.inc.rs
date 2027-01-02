@@ -19,7 +19,7 @@ fn check_readonly_routes(cx: &mut TestAppContext) -> Option<()> {
         pane.app = Some(app);
         pane.flags.close_to_tray = true;
         pane.timers[TimerField::WatchMinutes as usize]
-            .update(cx, |input, cx| input.set_value("73", window, cx));
+            .update(cx, |input, cx| input.set_value("37", window, cx));
         pane.refresh_dirty_for_test(cx);
         let mut style = Style::current(cx);
         style.color_scheme = if style.color_scheme == Preference::Light {
@@ -88,7 +88,7 @@ fn check_readonly_routes(cx: &mut TestAppContext) -> Option<()> {
                 && pane.timers[TimerField::WatchMinutes as usize]
                     .read(app)
                     .value()
-                    == "73"
+                    == "37"
         }));
         assert_eq!(cx.update(|_, app| Style::current(app)), preview);
     }
@@ -148,7 +148,7 @@ fn check_section_switch_focus(cx: &mut TestAppContext) -> Option<()> {
         pane.bind_schedule_for_test(&app.schedule, window, cx);
         pane.app = Some(app);
         pane.timers[TimerField::WatchMinutes as usize]
-            .update(cx, |input, cx| input.set_value("73", window, cx));
+            .update(cx, |input, cx| input.set_value("37", window, cx));
         pane.refresh_dirty_for_test(cx);
         cx.notify();
     });
@@ -177,7 +177,7 @@ fn check_section_switch_focus(cx: &mut TestAppContext) -> Option<()> {
     });
     redraw(cx);
     let saved = w2g_core::config::load_config_doc(&config).ok()?.desktop;
-    assert_eq!(saved.live_watch_interval_minutes, 73);
+    assert_eq!(saved.live_watch_interval_minutes, 37);
     assert!(!saved.live_watch_enabled);
     Some(())
 }
@@ -279,7 +279,7 @@ fn discarding_settings_reverts_the_unsent_group_during_another_save(cx: &mut Tes
             pane.app = Some(app);
             pane.flags.close_to_tray = true;
             pane.timers[TimerField::WatchMinutes as usize]
-                .update(cx, |input, cx| input.set_value("73", window, cx));
+                .update(cx, |input, cx| input.set_value("37", window, cx));
             pane.refresh_dirty_for_test(cx);
             assert!(pane.general_dirty_for_test() && pane.schedule_dirty);
             pane.begin_settings_save_for_test(saving, cx);
@@ -391,7 +391,7 @@ fn check_general_settings(cx: &mut TestAppContext) -> Option<()> {
         pane.bind_schedule_for_test(&app.schedule, window, cx);
         pane.app = Some(app);
         pane.timers[TimerField::WatchMinutes as usize]
-            .update(cx, |input, cx| input.set_value("73", window, cx));
+            .update(cx, |input, cx| input.set_value("37", window, cx));
         pane.refresh_dirty_for_test(cx);
         cx.notify();
     });
@@ -415,7 +415,7 @@ fn check_general_settings(cx: &mut TestAppContext) -> Option<()> {
             && pane.timers[TimerField::WatchMinutes as usize]
                 .read(app)
                 .value()
-                == "73"
+                == "37"
     }));
     // Dirty General and Schedule must each survive saving the other.
     // Only Windows exposes the real startup/window form; never alter
@@ -435,7 +435,7 @@ fn check_general_settings(cx: &mut TestAppContext) -> Option<()> {
         redraw(cx);
         let saved = w2g_core::config::load_config_doc(&config).ok()?.desktop;
         assert!(saved.close_to_tray);
-        assert_eq!(saved.live_watch_interval_minutes, 73);
+        assert_eq!(saved.live_watch_interval_minutes, 37);
     }
 
     // Search in unaccented Vietnamese opens the General group.
@@ -474,7 +474,7 @@ fn check_windows_general_draft(
                 && pane.schedule_dirty
                 && pane
                     .schedule_request_for_test(app)
-                    .is_ok_and(|req| req.live_watch_interval_minutes == 73)
+                    .is_ok_and(|req| req.live_watch_interval_minutes == 37)
         }),
         "the visible Schedule draft must still be ready"
     );
@@ -487,7 +487,7 @@ fn check_windows_general_draft(
         "the actual Schedule save must complete"
     );
     let saved = w2g_core::config::load_config_doc(config).ok()?.desktop;
-    assert_eq!(saved.live_watch_interval_minutes, 73);
+    assert_eq!(saved.live_watch_interval_minutes, 37);
     assert!(!saved.close_to_tray);
     assert!(pane.read_with(cx, |pane, _| pane.general_dirty_for_test()));
 
@@ -503,7 +503,7 @@ fn check_windows_general_draft(
     redraw(cx);
     let saved = w2g_core::config::load_config_doc(config).ok()?.desktop;
     assert!(saved.close_to_tray);
-    assert_eq!(saved.live_watch_interval_minutes, 73);
+    assert_eq!(saved.live_watch_interval_minutes, 37);
     assert!(pane.read_with(cx, |pane, app| {
         !pane.general_dirty_for_test()
             && pane.schedule_dirty
@@ -563,7 +563,7 @@ fn check_save_visible_settings(cx: &mut TestAppContext) -> Option<()> {
         pane.bind_schedule_for_test(&app.schedule, window, cx);
         pane.app = Some(app);
         pane.timers[TimerField::WatchMinutes as usize]
-            .update(cx, |input, cx| input.set_value("73", window, cx));
+            .update(cx, |input, cx| input.set_value("37", window, cx));
         pane.refresh_dirty_for_test(cx);
         cx.notify();
     });
@@ -586,7 +586,7 @@ fn check_save_visible_settings(cx: &mut TestAppContext) -> Option<()> {
             && pane.timers[TimerField::WatchMinutes as usize]
                 .read(app)
                 .value()
-                == "73"
+                == "37"
     }));
 
     // A unique visible result, not the underlying Appearance tab,
@@ -599,7 +599,7 @@ fn check_save_visible_settings(cx: &mut TestAppContext) -> Option<()> {
     cx.simulate_keystrokes(save);
     redraw(cx);
     let saved = w2g_core::config::load_config_doc(&path).ok()?.desktop;
-    assert_eq!(saved.live_watch_interval_minutes, 73);
+    assert_eq!(saved.live_watch_interval_minutes, 37);
     assert!(!saved.live_watch_enabled);
     assert!(!pane.read_with(cx, |pane, _| pane.schedule_dirty));
     Some(())

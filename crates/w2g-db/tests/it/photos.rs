@@ -1015,3 +1015,72 @@ fn mark_trashed_by_dedup_keys_settles_sibling_attach_pending_and_post_status() {
     assert_eq!(d_c.item.status, "pending");
     assert_eq!(d_c.item.last_error.as_deref(), Some("temporary timeout"));
 }
+
+#[test]
+fn search_trash_only_reconciles_unambiguous_uploads_and_committed_attaches() {
+    let dir = TempDir::new().unwrap();
+    let db = SyncDatabase::open(dir.path().join("state.sqlite3")).unwrap();
+    use PhotoStatus::{Failed, Pending, Uploaded};
+    use w2g_db::PendingUpload;
+    for (pid, key, media, status) in [
+        ("one", Some("key-1"), "two-keys", Uploaded),
+        ("two", Some("key-2"), "two-keys", Uploaded),
+        ("conflicting-key", None, "two-keys", Uploaded),
+        ("three", Some("key-3"), "media-3a", Uploaded),
+        ("four", Some("key-3"), "media-3b", Uploaded),
+        ("conflicting-media", None, "media-3a", Uploaded),
+        ("five", Some("key-5"), "media-5", Uploaded),
+        ("committed", None, "media-5", Pending),
+        ("ambiguous-attach", None, "two-keys", Pending),
+        ("historical", None, "media-5", Failed),
+        ("intent", Some("key-5"), "", Pending),
+        ("keyless", None, "", Pending),
+    ] {
+        let mut photo = PhotoRecord::new(pid, pid, status);
+        photo.dedup_key = key.map(str::to_owned);
+        photo.media_key = Some(media.to_owned());
+        db.photos
+            .record_batch_sync("u", 1, &[pid], &[photo], None, &[PostRecord::new(pid)])
+            .unwrap();
+    }
+    let notes = ["key-1", "key-3", "key-5", "remote-only"]
+        .map(|k| (k.into(), "search:poster".into()))
+        .into();
+    let pending = |pid| db.photos.pending_upload("u", pid).unwrap();
+    assert!(matches!(
+        pending("committed"),
+        Some(PendingUpload::Attach {
+            dedup_key: None,
+            ..
+        })
+    ));
+    assert_eq!(db.photos.mark_search_matches_trashed(&notes).unwrap(), 5);
+    assert_eq!(pending("committed"), None);
+    let committed = db.query_photo_detail("u", "committed").unwrap().unwrap();
+    assert_eq!(committed.item.status, "trashed");
+    assert_eq!(committed.dedup_key.as_deref(), Some("key-5"));
+    assert_eq!(committed.item.last_error.as_deref(), Some("search:poster"));
+    assert_eq!(committed.post_status.as_deref(), Some("done"));
+    assert!(
+        matches!(pending("intent"), Some(PendingUpload::Reconcile { dedup_key }) if dedup_key == "key-5")
+    );
+    assert!(matches!(
+        pending("ambiguous-attach"),
+        Some(PendingUpload::Attach {
+            dedup_key: None,
+            ..
+        })
+    ));
+    for (pid, status) in [
+        ("conflicting-key", "uploaded"),
+        ("conflicting-media", "uploaded"),
+        ("ambiguous-attach", "pending"),
+        ("historical", "failed"),
+        ("keyless", "pending"),
+    ] {
+        let row = db.query_photo_detail("u", pid).unwrap().unwrap();
+        assert_eq!(row.dedup_key, None);
+        assert_eq!(row.item.status, status);
+        assert_eq!(row.item.last_error, None);
+    }
+}

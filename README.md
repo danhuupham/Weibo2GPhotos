@@ -40,8 +40,8 @@
 - **Organize by artist.** Group multiple Weibo accounts into one Google Photos
   album, choose covers and [split large albums by year](docs/design/uploading-and-albums.md#year-sharded-overflow-albums).
 - **Keep the best photos.** Import all supported photos or screen for faces,
-  prefer better copies of visual duplicates, preserve Live Photos as motion
-  photos and choose between Original metadata and Weibo metadata.
+  prefer better copies of visual duplicates and preserve Live Photos as motion
+  photos. Uploads use the Weibo post time.
 - **Sync automatically.** Keep Studio running for schedules and Live Feed Watch.
   The durable local queue resumes interrupted work; review failures in Issues.
 - **Use Studio, the CLI or an AI assistant.** English and Vietnamese interface,
@@ -53,10 +53,9 @@
 | --- | --- |
 | Album and filename | In the confirmed **Aster Vale** album: `u1000000001-p1234567890-i02.jpg` (account UID, post ID, image number). |
 | Quality and motion | The app requests Original quality. A compatible still and video clip become one JPEG Motion Photo with the clip embedded. |
-| **Original metadata** | Keeps the JPEG camera date if present; sends post time as a fallback. No automatic caption or favorite. |
 | **Weibo metadata** | Clears the JPEG camera date and sends Weibo post time as the upload timestamp. Eligible items get the post text and, when available, device, post time and source link. With **Faces only**, high-scoring photos can be starred. |
 
-Neither metadata mode is a byte-for-byte backup. Google Photos decides which
+An upload is not a byte-for-byte backup. Google Photos decides which
 date to display.
 
 ### Measuring peak upload rates
@@ -106,8 +105,7 @@ Studio launcher. For Linux, follow the [Linux setup guide](docs/linux.md).
 On Linux, [mount credentials before starting](docs/linux.md#set-up-linux-sync).
 
 1. Check **Settings → System · Files & diagnostics** for the app home. For a new
-   library, choose All photos and Original metadata in **Photo rules ·
-   Defaults** if desired, then save.
+   library, choose **All photos** in **Photo rules · Defaults** if desired, then save.
 2. Open **Settings → Accounts**. On Windows, connect the correct Google Photos
    account; Weibo sign-in is optional for public posts. On Linux, check your
    mounted credentials there.
@@ -140,7 +138,7 @@ $w2g = '.\weibo2gphotos.exe'
 Replace Aster Vale with a saved album. The plan reads local data only.
 `sync --dry-run` can contact Weibo and queue photos without changing Google
 Photos. A live sync moves eligible replaced duplicates to Trash after the
-winner uploads successfully; scheduled cleanup has separate permissions. See the
+winner uploads successfully, independently of the [cleanup schedule](docs/design/operations.md#scheduled-jobs). See the
 [CLI and automation guide](docs/cli-and-automation.md).
 
 ### AI assistants

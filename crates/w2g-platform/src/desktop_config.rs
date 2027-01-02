@@ -32,7 +32,11 @@ pub fn edit_schedule_settings(
         ScheduledCleanup,
     ) -> Result<(DesktopSettings, ScheduledCleanup), ConfigError>,
 ) -> Result<(DesktopSettings, SearchTrashConfig, bool), ConfigError> {
-    edit_schedule_before_commit(path, edit, || Ok(()))
+    edit_schedule_before_commit(
+        path,
+        |old, rules| edit(old, rules.scheduled_cleanup),
+        || Ok(()),
+    )
 }
 
 /// Run a separately validated startup change immediately before committing the schedule.
@@ -40,7 +44,7 @@ pub fn edit_schedule_before_commit(
     path: &Path,
     edit: impl FnOnce(
         &DesktopSettings,
-        ScheduledCleanup,
+        &SearchTrashConfig,
     ) -> Result<(DesktopSettings, ScheduledCleanup), ConfigError>,
     before_commit: impl FnOnce() -> Result<(), ConfigError>,
 ) -> Result<(DesktopSettings, SearchTrashConfig, bool), ConfigError> {
@@ -56,7 +60,7 @@ pub fn edit_schedule_before_commit(
     let mut doc = parse_config_doc_str(&raw)?;
     let old_desktop = doc.desktop;
     let old_cleanup = doc.search_trash.scheduled_cleanup;
-    let (next_desktop, next_cleanup) = edit(&old_desktop, old_cleanup)?;
+    let (next_desktop, next_cleanup) = edit(&old_desktop, &doc.search_trash)?;
     doc.desktop = next_desktop;
     doc.search_trash.scheduled_cleanup = next_cleanup;
     validate_config_doc(&doc)?;
@@ -116,7 +120,14 @@ fn render_schedule_edit(
         patch!(close_to_tray);
         patch!(auto_sync_enabled);
         patch!(auto_sync_interval_hours, i64::from);
-        patch!(auto_trash_enabled);
+        if old.auto_trash_enabled != next.auto_trash_enabled {
+            replace_value(
+                table,
+                "cleanup_enabled",
+                Value::from(next.auto_trash_enabled),
+            );
+            table.remove("auto_trash_enabled");
+        }
         patch!(auto_trash_interval_hours, i64::from);
         for (name, before, after) in [
             (
@@ -308,6 +319,46 @@ fn attach_inline_comment(comment: &str, whitespace: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_cleanup_stays_off_until_its_ordinary_switch_is_reenabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let legacy = "[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 2\nauto_trash_interval_start = '2026-10-31T09:00:00+07:00'\n[search_trash]\nscheduled_cleanup = 'archive_to_trash'\n";
+        fs::write(&path, legacy).unwrap();
+        let (desk, _, changed) = edit_schedule_settings(&path, |d, mode| {
+            assert!(!d.auto_trash_enabled);
+            assert_eq!(mode, ScheduledCleanup::Both);
+            Ok((d.clone(), mode))
+        })
+        .unwrap();
+        assert!(!changed);
+        assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+        let (enabled, _, _) = edit_schedule_settings(&path, |d, mode| {
+            Ok((
+                DesktopSettings {
+                    auto_trash_enabled: true,
+                    ..d.clone()
+                },
+                mode,
+            ))
+        })
+        .unwrap();
+        assert_eq!(
+            enabled.auto_trash_interval_start,
+            desk.auto_trash_interval_start
+        );
+        let output = fs::read_to_string(path).unwrap();
+        assert!(
+            output.contains("cleanup_enabled = true") && !output.contains("auto_trash_enabled")
+        );
+        assert!(
+            parse_config_doc_str(&output)
+                .unwrap()
+                .desktop
+                .auto_trash_enabled
+        );
+    }
 
     #[test]
     fn edit_schedule_settings_preserves_toml_layouts_bom_and_crlf() {

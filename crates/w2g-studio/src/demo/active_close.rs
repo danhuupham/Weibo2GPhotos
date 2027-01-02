@@ -18,7 +18,7 @@ use w2g_desktop::{
 use w2g_platform::lock::ProcessLock;
 
 const TITLE: &str = "Weibo2GPhotos Studio - Offline active VACUUM fixture";
-const CONFIG: &str = "[desktop]\nclose_to_tray = false\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = false\n";
+const CONFIG: &str = "[desktop]\nclose_to_tray = false\nauto_sync_enabled = false\ncleanup_enabled = false\nlive_watch_enabled = false\n";
 
 fn wait_for<T>(
     description: &str,

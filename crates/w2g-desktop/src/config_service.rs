@@ -14,8 +14,8 @@ use crate::types::{
     ScheduleUpdateReq,
 };
 use w2g_core::config::{
-    LoadSettingsArgs, Settings, load_config_doc, load_settings_with_albums_and_store,
-    resolve_lock_path_with_root,
+    LoadSettingsArgs, Settings, load_config_doc, load_settings_from_config_doc,
+    load_settings_with_albums_and_store, resolve_lock_path_with_root,
 };
 use w2g_core::config_profiles::{AlbumEntry, ConfigDocument, ConfigError, validate_config_doc};
 use w2g_core::credentials::CredentialStore;
@@ -296,6 +296,43 @@ impl ConfigService {
         .map_err(|e| BackendError::bad_request(e.to_string()))
     }
 
+    /// Read and validate the current on-disk configuration, ignoring file-stamp caching.
+    pub(super) fn load_fresh_config(&self) -> Result<ConfigDocument, BackendError> {
+        self.require_live()?;
+        let mut doc = load_config_doc(&self.config_path)
+            .map_err(|e| BackendError::bad_request(e.to_string()))?;
+        doc.search_trash = validate_config_doc(&doc)
+            .map_err(|e| BackendError::bad_request(e.to_string()))?
+            .search_trash;
+        Ok(doc)
+    }
+
+    /// Load credentials only after the caller has verified the exact cleanup snapshot.
+    pub(super) fn load_cleanup_settings(
+        &self,
+        doc: ConfigDocument,
+    ) -> Result<Settings, BackendError> {
+        self.require_live()?;
+        let (albums, error) = self.read_albums();
+        if let Some(error) = error {
+            return Err(BackendError::internal(error));
+        }
+        let args = LoadSettingsArgs {
+            config: self.config_path.clone(),
+            db: self.db_path.clone(),
+            maintenance: true,
+            ..Default::default()
+        };
+        load_settings_from_config_doc(
+            &args,
+            &self.app_home,
+            &albums,
+            doc,
+            self.credentials.as_ref(),
+        )
+        .map_err(|e| BackendError::bad_request(e.to_string()))
+    }
+
     pub(crate) fn should_close_to_tray(&self) -> bool {
         self.close_to_tray.load(Ordering::Relaxed)
     }
@@ -400,7 +437,8 @@ impl ConfigService {
         let mut cleanup_conflict = false;
         let (saved, _, _) = edit_schedule_before_commit(
             &self.config_path,
-            |old, old_cleanup| {
+            |old, rules| {
+                let old_cleanup = rules.scheduled_cleanup;
                 let (desktop, cleanup, close_to_tray) = match edit {
                     SettingsEdit::General { close_to_tray } => {
                         let mut next = old.clone();
@@ -423,7 +461,13 @@ impl ConfigService {
                 next.auto_trash_interval_start
                     .clone_from(&old.auto_trash_interval_start);
                 if let Some(change) = cleanup {
-                    if change.expected.mode != old_cleanup
+                    let stale_enable_scope = change.enabled == Some(true)
+                        && !old.auto_trash_enabled
+                        && !change.enable_scope.as_ref().is_some_and(|seen| {
+                            crate::jobs::JobRunner::same_cleanup_scope(seen, rules)
+                        });
+                    if stale_enable_scope
+                        || change.expected.mode != old_cleanup
                         || change.expected.enabled != old.auto_trash_enabled
                         || change.expected.times != old.auto_trash_times
                         || change.expected.interval_hours != old.auto_trash_interval_hours
@@ -579,6 +623,7 @@ pub fn validate_schedule_req(
     )
     .map_err(|e| e.to_string())?;
     let desktop = DesktopSettings {
+        legacy_auto_trash_enabled: (),
         // The locked config edit supplies the current value when omitted.
         close_to_tray: req.close_to_tray.unwrap_or_default(),
         auto_sync_enabled: req.auto_sync_enabled,
@@ -673,7 +718,7 @@ mod tests {
         let db_path = dir.path().join("state.sqlite3");
         std::fs::write(
             &cfg_path,
-            "# user comment\n[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n\n[search_trash.keywords]\nposter = \"all\"\n",
+            "# user comment\n[desktop]\ncleanup_enabled = true\nauto_trash_interval_hours = 1\n\n[search_trash.keywords]\nposter = \"all\"\n",
         )
         .unwrap();
         let svc = ConfigService::new(dir.path().to_path_buf(), cfg_path.clone(), db_path);
@@ -689,6 +734,7 @@ mod tests {
                 desktop: &doc.desktop,
                 close_to_tray: None,
                 cleanup: Some(&CleanupScheduleChange {
+                    enable_scope: None,
                     expected: crate::types::CleanupScheduleSnapshot {
                         mode: doc.search_trash.scheduled_cleanup,
                         enabled: true,

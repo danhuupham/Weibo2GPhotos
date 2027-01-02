@@ -19,7 +19,7 @@ from pathlib import Path
 TITLE = "Weibo2GPhotos Studio"
 APP_ID = "weibo2gphotos-studio"
 ALBUM = "Synthetic Studio smoke"
-DRAFT = b"61"
+DRAFT = b"51"
 FRACTIONAL_MODES = {"125": (1.25, 1280, 800), "150": (1.5, 1536, 960)}
 TYPOGRAPHY_REPORT_LIMIT = 128
 LABELS = {
@@ -603,7 +603,7 @@ def exercise(binary, keyboard=False, dirty_language=None, fractional_percent=Non
     fixture = home / "app"
     fixture.mkdir(mode=0o700)
     config = fixture / "config.toml"
-    config.write_text("[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\n"
+    config.write_text("[desktop]\nauto_sync_enabled = false\ncleanup_enabled = false\n"
                       "live_watch_enabled = false\n"
                       + ('live_watch_interval_minutes = 60\n' if keyboard else ""), encoding="utf-8")
     preferences = fixture / "studio-preferences.json"

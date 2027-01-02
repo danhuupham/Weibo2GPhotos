@@ -240,15 +240,14 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
     let anchor: jiff::Timestamp = "2027-01-01T20:45:00Z".parse().unwrap();
     let local = anchor.to_zoned_datetime(w2g_core::datetime::local_time_zone());
     let with_offset = local.strftime("%Y-%m-%d %H:%M %:z").to_string();
-    let local_minute = local.strftime("%Y-%m-%d %H:%M").to_string();
+    let now = w2g_core::datetime::local_now();
+    let relative = |raw| crate::view::schedule::time_label::relative_stamp(raw, &now, Language::En);
+    let next_check = "2027-01-01 09:07:38";
+    let upcoming = ["2027-01-01 09:15", "2027-01-01 15:15", with_offset.as_str()];
     app.live_watch.enabled = true;
-    app.live_watch.next_check_at = Some("2027-01-01 09:07:38".into());
+    app.live_watch.next_check_at = Some(next_check.into());
     app.live_watch.last_check_at = Some("schedule status not yet available".into());
-    app.schedule.upcoming_sync_at = vec![
-        "2027-01-01 09:15".into(),
-        "2027-01-01 15:15".into(),
-        with_offset.clone(),
-    ];
+    app.schedule.upcoming_sync_at = upcoming.map(str::to_owned).to_vec();
     app.schedule.upcoming_trash_at = vec!["2027-01-01 09:15".into()];
     pane.update_in(cx, |pane, window, cx| {
         pane.bind_schedule_for_test(&app.schedule, window, cx);
@@ -262,15 +261,14 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
         .unwrap();
     assert!(rendered.contains("Existing schedule"));
     assert!(rendered.contains("Saved upcoming runs"));
-    assert!(rendered.contains(&format!(
-        "2027-01-01 09:15 · 2027-01-01 15:15 · {local_minute}"
-    )));
+    assert!(rendered.contains(&upcoming.map(relative).join(" · ")));
+    assert!(!rendered.contains("2027-01-01 09:15"));
     assert!(!rendered.contains(&with_offset));
-    assert!(
-        rendered
-            .contains("Local time: Last schedule status not yet available · Next 2027-01-01 09:07")
-    );
-    assert!(!rendered.contains("2027-01-01 09:07:38"));
+    assert!(rendered.contains(&format!(
+        "Local time: Last schedule status not yet available · Next {}",
+        relative(next_check)
+    )));
+    assert!(!rendered.contains("2027-01-01 09:07"));
     assert!(rendered.contains("sync-toggle-upcoming"));
     assert!(rendered.contains("cleanup-toggle-upcoming"));
     assert!(!pane.read_with(cx, |pane, _| pane.schedule_dirty));
@@ -399,25 +397,25 @@ fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppC
             "1"
         );
     });
-    // The pinned date picker can clear its value with Delete even when
-    // its clear button is hidden. A missing date must never change modes.
-    let picker_focus = pane.read_with(cx, |pane, app| pane.anchors[0].picker.focus_handle(app));
+    // Editing a segment cannot clear the anchor or change clock modes.
+    let picker_focus = pane.read_with(cx, |pane, app| pane.anchors[0].clock.focus_handle(app));
     cx.update(|window, app| picker_focus.focus(window, app));
-    assert_eq!(press(cx, "delete"), Some(()));
+    cx.simulate_keystrokes("1 2 3 4");
+    cx.run_until_parked();
     pane.read_with(cx, |pane, app| {
         assert!(pane.schedule_dirty);
-        assert!(matches!(
-            pane.schedule_request_for_test(app),
-            Err(ScheduleProblem::Label(
-                "Enter a valid local date and time as YYYY-MM-DD HH:mm (24-hour)."
-            ))
-        ));
+        assert!(
+            pane.schedule_request_for_test(app)
+                .unwrap()
+                .auto_sync_interval_start
+                .is_some()
+        );
     });
     redraw(cx);
     let rendered = cx
         .update(|window, _| window.debug_a11y_tree_json())
         .unwrap();
-    assert!(rendered.contains("YYYY-MM-DD HH:mm"));
+    assert!(rendered.contains("HH:mm") && !rendered.contains("YYYY-MM-DD"));
     assert!(!rendered.contains("Existing schedule"));
     pane.update_in(cx, |pane, window, cx| pane.revert_schedule(window, cx));
     pane.read_with(cx, |pane, app| {

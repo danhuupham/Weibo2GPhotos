@@ -329,6 +329,16 @@ impl Draft {
 }
 
 impl SettingsPane {
+    /// Saved rules, regardless of edits that have not been applied in Cleanup.
+    pub(super) fn saved_search_config(
+        &self,
+    ) -> Option<&w2g_core::config_profiles::SearchTrashConfig> {
+        self.library
+            .iter()
+            .find(|draft| draft.group == ConfigGroup::Search)
+            .map(|draft| &draft.saved.search_trash)
+    }
+
     pub(super) fn saved_cleanup_rules(
         &self,
     ) -> Option<&w2g_core::config_profiles::SearchTrashConfig> {

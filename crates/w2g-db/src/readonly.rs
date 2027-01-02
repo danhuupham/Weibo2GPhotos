@@ -601,6 +601,17 @@ impl ReadOnlyDb {
         self.photos.dedup_keys_for_albums(album_names)
     }
 
+    /// Apply a saved keyword's remote Search & Trash filter (including local media-key aliases).
+    pub fn search_trash_keys_for_keyword(
+        &self,
+        keys: &HashSet<&str>,
+        only: Option<&[String]>,
+        except: &[String],
+    ) -> Result<HashSet<String>, DbError> {
+        self.photos
+            .search_trash_keys_for_keyword(keys, only, except)
+    }
+
     /// Return candidate keys whose tracked album owners stay inside the supplied scope.
     pub fn dedup_keys_owned_by_albums(
         &self,

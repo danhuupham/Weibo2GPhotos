@@ -56,7 +56,7 @@ pub mod test_support {
 }
 
 const READ_ONLY: &str = "Credentials are read-only on Linux. Mount owner-only credential files in a private directory, set W2G_CREDENTIALS_DIR or CREDENTIALS_DIRECTORY, and restart Studio.";
-const ARCHIVE_WARNING: &str = "Archive to Trash covers all tracked uploads in Archive, including photos you archived manually. Search album exclusions don't limit it.";
+const ARCHIVE_WARNING: &str = "Archive to Trash covers all tracked uploads in Archive, including photos you archived manually. Keyword album filters don't limit it.";
 
 const WATCH_CHECK_LABEL: &str = "Check Now";
 const INCLUDE_ARCHIVE_LABEL: &str = "Also move archived uploads to Trash";
@@ -107,6 +107,7 @@ pub struct SettingsPane {
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     flags: SettingsFlags,
     cleanup_saved: CleanupScheduleSnapshot,
+    cleanup_enable_scope: Option<w2g_core::config_profiles::SearchTrashConfig>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub schedule_dirty: bool,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]

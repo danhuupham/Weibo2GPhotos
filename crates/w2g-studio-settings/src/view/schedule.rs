@@ -1,4 +1,5 @@
 mod anchor;
+pub(crate) mod time_label;
 
 use crate::pickers::ScheduleClock;
 use crate::state::{SettingsFlags, TimerField, Toggle};
@@ -15,13 +16,13 @@ use gpui_component::select::Select;
 use gpui_component::switch::Switch;
 use gpui_component::time_field::TimeField;
 use gpui_component::{ActiveTheme, Disableable, h_flex, v_flex};
-use w2g_core::config_profiles::{
-    MAX_INTERVAL_HOURS, MAX_WATCH_INTERVAL_MINUTES, MIN_WATCH_INTERVAL_MINUTES,
-};
-use w2g_core::datetime::format_local_schedule_stamp;
+use w2g_core::config_profiles::MIN_WATCH_INTERVAL_MINUTES;
+use w2g_core::datetime::local_now;
 use w2g_desktop::config_service::ConfigGroup;
 use w2g_desktop::types::{AppStateDto, CleanupScopeDto, LiveWatchState, LiveWatchStatusDto};
-use w2g_studio_core::input::{StudioInput, inert_input_mirror, modal_open};
+use w2g_studio_core::input::{
+    SHORT_CHOICE, SHORT_FIELD, StudioInput, inert_input_mirror, modal_open,
+};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion;
 use w2g_studio_core::route::SettingsSection as Section;
@@ -82,84 +83,32 @@ pub(crate) fn cleanup_search_state(
     scope: &CleanupScopeDto,
     includes_archive: bool,
 ) -> (String, bool) {
-    if scope.configured_search_sources == 0 {
+    if scope.active_search_sources == 0 {
         let text = if includes_archive {
-            tr(
-                "Effective scope: Archive to Trash only. No search keywords or collections configured in config.toml.",
-            )
+            tr("No eligible search sources. Only archived uploads will move to Trash.")
         } else {
-            tr("To enable cleanup, add keywords or collections in Cleanup.")
+            tr("Add a collection or a keyword with an eligible album scope in Cleanup.")
         };
-        (text.to_owned(), true)
-    } else if scope.active_search_sources == 0 {
-        let text = if includes_archive {
-            tr(
-                "Effective scope: Archive to Trash only. No search source is allowed by the scheduled search rules in config.toml.",
-            )
-        } else {
-            tr("Cleanup blocked: scheduled search rules in config.toml do not allow any source.")
-        };
-        (text.to_owned(), true)
-    } else if scope.restricted_albums && scope.unrestricted_search_sources > 0 {
-        let text = if scope.unrestricted_search_sources == 1 {
-            message(
-                "{} of {} search sources active; 1 spans all tracked albums and the other active sources are filtered.",
-                &[
-                    &scope.active_search_sources,
-                    &scope.configured_search_sources,
-                ],
-            )
-        } else {
-            message(
-                "{} of {} search sources active; {} span all tracked albums and the other active sources are filtered.",
-                &[
-                    &scope.active_search_sources,
-                    &scope.configured_search_sources,
-                    &scope.unrestricted_search_sources,
-                ],
-            )
-        };
-        (text, true)
-    } else if scope.skipped_search_sources > 0 {
-        (
-            message(
-                "{} of {} search sources active ({} skipped by scheduled search rules in config.toml).",
-                &[
-                    &scope.active_search_sources,
-                    &scope.configured_search_sources,
-                    &scope.skipped_search_sources,
-                ],
-            ),
-            true,
-        )
-    } else {
-        let text = match (scope.active_search_sources, scope.restricted_albums) {
-            (1, true) => {
-                tr("1 search source active (filtered by album rules in config.toml).").to_owned()
-            }
-            (1, false) => tr("1 search source active across all tracked albums.").to_owned(),
-            (count, true) => message(
-                "{} search sources active (filtered by album rules in config.toml).",
-                &[&count],
-            ),
-            (count, false) => message(
-                "{} search sources active across all tracked albums.",
-                &[&count],
-            ),
-        };
-        (text, false)
+        return (text.to_owned(), true);
     }
+    (
+        crate::actions::cleanup_search_description(*scope, w2g_studio_core::theme::language()),
+        scope.skipped_search_sources > 0,
+    )
 }
 
 pub(crate) fn watch_check_summary(status: &LiveWatchStatusDto) -> String {
+    let now = local_now();
+    let language = w2g_studio_core::theme::language();
+    let relative = |raw| time_label::relative_stamp(raw, &now, language);
     let last = status
         .last_check_at
         .as_deref()
-        .map_or_else(|| tr("Pending").to_owned(), format_local_schedule_stamp);
+        .map_or_else(|| tr("Pending").to_owned(), relative);
     let next = status
         .next_check_at
         .as_deref()
-        .map_or_else(|| "—".to_owned(), format_local_schedule_stamp);
+        .map_or_else(|| "—".to_owned(), relative);
     if status.total_new_posts == 1 {
         message(
             "Local time: Last {} · Next {} · 1 new post this session",
@@ -272,10 +221,12 @@ impl SettingsPane {
             .placeholder(field.placeholder())
             .disabled(!self.schedule_flags_editable())
             .render(window, cx);
-        div().w(gpui::rems(field.input_width())).max_w_full().child(
+        div().max_w_full().child(
             Form::new().child(
                 Field::new().label(label.into()).child(
                     div()
+                        .w(SHORT_FIELD)
+                        .max_w_full()
                         .debug_selector(move || format!("timer-{}", field as usize))
                         .child(input),
                 ),
@@ -386,19 +337,22 @@ impl SettingsPane {
                     ),
             )
             .child(
-                h_flex()
-                    .gap_3()
-                    .flex_wrap()
-                    .items_end()
-                    .child(self.timer_input(
+                h_flex().gap_3().flex_wrap().items_end().child(
+                    self.timer_input(
                         message(
                             "Poll minutes ({}–{})",
-                            &[&MIN_WATCH_INTERVAL_MINUTES, &MAX_WATCH_INTERVAL_MINUTES],
+                            &[
+                                &MIN_WATCH_INTERVAL_MINUTES,
+                                &TimerField::WatchMinutes
+                                    .maximum(self.app.as_ref().map(|app| &app.schedule))
+                                    .unwrap(),
+                            ],
                         ),
                         TimerField::WatchMinutes,
                         window,
                         cx,
-                    )),
+                    ),
+                ),
             )
             .child(
                 h_flex()
@@ -486,7 +440,7 @@ impl SettingsPane {
             tr("Cleanup frequency")
         };
         let mut clocks = v_flex().gap_2().child(
-            div().w_64().max_w_full().child(
+            div().w(SHORT_CHOICE).max_w_full().child(
                 Form::new().child(
                     Field::new().label(frequency).child(
                         div()
@@ -523,34 +477,36 @@ impl SettingsPane {
                     cx,
                 ));
         } else if anchored {
-            let number = div()
-                .w(gpui::rems(interval.input_width()))
-                .max_w_full()
-                .child(
-                    Form::new().child(
-                        Field::new()
-                            .label(message("Interval hours (1–{})", &[&MAX_INTERVAL_HOURS]))
-                            .child(
-                                div()
-                                    .debug_selector(move || format!("timer-{}", interval as usize))
-                                    .child(if inert {
-                                        inert_input_mirror(
-                                            &self.timers[interval as usize],
-                                            interval.placeholder(),
-                                            true,
-                                            gpui_component::Size::Medium,
-                                            cx,
-                                        )
+            let number = div().max_w_full().child(
+                Form::new().child(
+                    Field::new()
+                        .label(message(
+                            "Interval hours (1–{})",
+                            &[&interval.maximum(saved).unwrap()],
+                        ))
+                        .child(
+                            div()
+                                .w(SHORT_FIELD)
+                                .max_w_full()
+                                .debug_selector(move || format!("timer-{}", interval as usize))
+                                .child(if inert {
+                                    inert_input_mirror(
+                                        &self.timers[interval as usize],
+                                        interval.placeholder(),
+                                        true,
+                                        gpui_component::Size::Medium,
+                                        cx,
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    NumberInput::new(&self.timers[interval as usize])
+                                        .accessibility_label(tr(interval.name()))
+                                        .disabled(!editable)
                                         .into_any_element()
-                                    } else {
-                                        NumberInput::new(&self.timers[interval as usize])
-                                            .accessibility_label(tr(interval.name()))
-                                            .disabled(!editable)
-                                            .into_any_element()
-                                    }),
-                            ),
-                    ),
-                );
+                                }),
+                        ),
+                ),
+            );
             let start = self.anchor_editor(index, id, window, cx);
             clocks = clocks
                 .child(
@@ -564,7 +520,7 @@ impl SettingsPane {
                 .child(note(
                     gpui::text!(
                         id = gpui::SharedString::from(format!("{id}-interval-note")),
-                        tr("Repeats from the saved start time, even after an app restart.")
+                        tr("A new start uses the next occurrence of this local time, then repeats by elapsed hours.")
                     ),
                     cx,
                 ));
@@ -572,9 +528,11 @@ impl SettingsPane {
             clocks = clocks.child(self.daily_times_editor(index, times, id, window, cx));
         }
         let saved_preview = upcoming.filter(|slots| !slots.is_empty()).map(|slots| {
+            let now = local_now();
+            let language = w2g_studio_core::theme::language();
             let slots = slots
                 .iter()
-                .map(|slot| format_local_schedule_stamp(slot))
+                .map(|slot| time_label::relative_stamp(slot, &now, language))
                 .collect::<Vec<_>>();
             note(
                 gpui::text!(
@@ -592,10 +550,14 @@ impl SettingsPane {
                     .gap_2()
                     .flex_wrap()
                     .child(
-                        div().flex_1().min_w_0().child(
-                            self.toggle_control(id, label, toggle, window, cx)
-                                .font_weight(gpui::FontWeight::SEMIBOLD),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(move || format!("{id}-switch"))
+                            .child(
+                                self.toggle_control(id, label, toggle, window, cx)
+                                    .font_weight(gpui::FontWeight::SEMIBOLD),
+                            ),
                     )
                     .child(
                         button(
@@ -710,7 +672,7 @@ impl SettingsPane {
             .placeholder(field.placeholder())
             .disabled(!editable)
             .render(window, cx);
-        let entry = div().w_64().max_w_full().child(
+        let entry = div().w(SHORT_CHOICE).max_w_full().child(
             Form::new().child(
                 Field::new()
                     .label(tr("Local times · HH:mm (24-hour)"))

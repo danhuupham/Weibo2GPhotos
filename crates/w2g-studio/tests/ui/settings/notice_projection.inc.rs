@@ -203,7 +203,7 @@ fn check_rejected_schedule(cx: &mut TestAppContext) -> Option<()> {
     pane.update_in(cx, |pane, window, cx| {
         // Set a snapshot directly to isolate the Save path from InputEvent::Change.
         pane.timers[TimerField::WatchMinutes as usize].update(cx, |input, cx| {
-            input.set_value("invalid fixture", window, cx);
+            input.set_value("", window, cx);
         });
         pane.refresh_dirty_for_test(cx);
     });
@@ -229,7 +229,7 @@ fn check_overflow(cx: &mut TestAppContext) -> Option<()> {
         pane.bind_schedule_for_test(&app.schedule, window, cx);
         pane.app = Some(app);
         pane.timers[TimerField::WatchMinutes as usize]
-            .update(cx, |input, cx| input.set_value("73", window, cx));
+            .update(cx, |input, cx| input.set_value("37", window, cx));
         pane.refresh_dirty_for_test(cx);
         assert!(pane.schedule_dirty);
         cx.notify();

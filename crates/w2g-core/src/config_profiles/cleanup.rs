@@ -104,7 +104,7 @@ pub struct SearchTrashConfig {
     pub keywords: IndexMap<String, KeywordScope>,
 }
 
-fn ignore_legacy_permission<'de, D: serde::Deserializer<'de>>(
+pub(super) fn ignore_legacy_permission<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<(), D::Error> {
     bool::deserialize(deserializer).map(|_| ())

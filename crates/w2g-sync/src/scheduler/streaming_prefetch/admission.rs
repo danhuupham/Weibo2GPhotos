@@ -25,7 +25,6 @@ pub(super) fn screening_ctx_for<'a>(
         media: ctx.media.as_ref(),
         face_filter: ctx.face_filter.as_deref(),
         face_policy: album.face_policy,
-        metadata_mode: ctx.default_filters.metadata_mode,
         aspect_ratio_filter: &album.aspect_ratio_filter,
         gif_filter: &album.gif_filter,
         hash_index: album.hash_index.as_ref(),

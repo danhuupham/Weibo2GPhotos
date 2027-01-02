@@ -338,7 +338,7 @@ pub fn build_schedule_dto(
 fn cleanup_now_refuses_blocked_and_stale_confirmation_without_dispatch() {
     use crate::types::BackendErrorKind;
     use std::sync::Arc;
-    use w2g_core::config_profiles::{ScheduledCleanup, SearchTrashConfig};
+    use w2g_core::config_profiles::{KeywordScope, ScheduledCleanup, SearchTrashConfig};
     use w2g_core::credentials::MemoryCredentialStore;
 
     let dir = tempfile::tempdir().unwrap();
@@ -373,9 +373,18 @@ fn cleanup_now_refuses_blocked_and_stale_confirmation_without_dispatch() {
             .kind,
         BackendErrorKind::Conflict,
     );
-    // Even when both modes resolve to Archive only, a stale choice must not dispatch.
+    // A legacy Archive mode normalizes to Both. Different saved rules must
+    // still conflict, even when an empty include list adds no effective target.
     let wrong = SearchTrashConfig {
         scheduled_cleanup: ScheduledCleanup::Both,
+        keywords: [(
+            "poster".into(),
+            KeywordScope::Filtered {
+                only: Some(Vec::new()),
+                except: Vec::new(),
+            },
+        )]
+        .into(),
         ..Default::default()
     };
     assert_eq!(

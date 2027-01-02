@@ -174,7 +174,7 @@ fn check_search_scroll(cx: &mut TestAppContext, scale: f32) -> Option<()> {
     select_page(cx, Section::Schedule);
     click(cx, "timer-0").expect("click watch interval");
     cx.simulate_keystrokes("ctrl-a");
-    cx.simulate_input("73");
+    cx.simulate_input("37");
     redraw(cx);
     let top = cx.debug_bounds("timer-0").expect("first timer");
     let form = cx.debug_bounds("settings-form-viewport")?;
@@ -200,7 +200,7 @@ fn check_search_scroll(cx: &mut TestAppContext, scale: f32) -> Option<()> {
     redraw(cx);
     assert_eq!(cx.debug_bounds("timer-0"), Some(top));
     assert!(pane.read_with(cx, |pane, app| pane.schedule_dirty
-        && pane.timers[0].read(app).value() == "73"));
+        && pane.timers[0].read(app).value() == "37"));
     Some(())
 }
 

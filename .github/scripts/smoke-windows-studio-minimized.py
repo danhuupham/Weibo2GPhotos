@@ -672,7 +672,7 @@ def run(binary, presets, launcher=None):
                 "hosted Credential Manager was not proven empty; refusing live Studio launch")
 
         (home / "config.toml").write_text("[desktop]\nclose_to_tray = true\nauto_sync_enabled = false\n"
-                                          "auto_trash_enabled = false\nlive_watch_enabled = false\n", encoding="utf-8")
+                                          "cleanup_enabled = false\nlive_watch_enabled = false\n", encoding="utf-8")
         (home / "studio-preferences.json").write_text(json.dumps(dict(
             version=7, color_scheme="dark", light_theme="default", dark_theme="default",
             language="en", font="sans", size=18, reduce_motion=True, window_size="standard")), encoding="utf-8")

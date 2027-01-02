@@ -580,6 +580,26 @@ fn quit_flushes_the_last_apply_even_if_the_first_save_is_delayed(cx: &mut TestAp
     assert_eq!(Style::parse(&std::fs::read(path).unwrap()), Some(latest));
 }
 
+// Assert the exact editable accessibility node rather than a two-digit
+// substring that could appear in a coordinate, node ID, or another field.
+#[cfg(debug_assertions)]
+fn contains_watch_timer_value(tree: &str, expected: &str) -> bool {
+    let Ok(tree) = serde_json::from_str::<serde_json::Value>(tree) else {
+        return false;
+    };
+    let Some(nodes) = tree["nodes"].as_object() else {
+        return false;
+    };
+    let label = w2g_studio_settings::TimerField::WatchMinutes.name();
+    nodes.values().any(|node| {
+        let aria = &node["aria"];
+        [preferences::Language::En, preferences::Language::Vi]
+            .iter()
+            .any(|language| aria["label"].as_str() == Some(language.translate(label)))
+            && aria["value"].as_str() == Some(expected)
+    })
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn settings_search_and_discard_return_to_the_named_timer(cx: &mut TestAppContext) {
@@ -598,9 +618,9 @@ fn settings_search_and_discard_return_to_the_named_timer(cx: &mut TestAppContext
     super::settings::select_page(cx, Section::Schedule);
     click(cx, "timer-0");
     cx.simulate_keystrokes("ctrl-a");
-    cx.simulate_input("123");
+    cx.simulate_input("5");
     let tree = screen(cx).unwrap();
-    assert!(tree.contains("123") && tree.contains("Unsaved changes"));
+    assert!(contains_watch_timer_value(&tree, "5") && tree.contains("Unsaved changes"));
     let timer = cx.update(|window, cx| window.focused(cx).unwrap());
     cx.simulate_keystrokes("alt-1");
     let tree = screen(cx).unwrap();
@@ -609,7 +629,7 @@ fn settings_search_and_discard_return_to_the_named_timer(cx: &mut TestAppContext
     cx.update(|window, _| assert!(timer.is_focused(window)));
     cx.simulate_input("4");
     assert!(screen(cx).is_some_and(
-        |tree| tree.contains("1234") && tree.contains("Live Feed Watch interval in minutes")
+        |tree| contains_watch_timer_value(&tree, "54")
     ));
     assert!(!temp.path().join("config.toml").exists());
 }

@@ -1,38 +1,22 @@
-//! A schedule start is a local civil draft until Save resolves it to an instant.
+//! A single time-only control edits the local clock, not the calendar.
 
 use gpui::{App, Context, Entity, Subscription, Window, prelude::*};
-use gpui_component::{
-    date_picker::{DatePickerEvent, DatePickerState, DateTime as PickerDateTime},
-    input::{InputEvent, InputState},
-    time_field::TimePrecision,
+use gpui_component::time_field::{TimeFieldEvent, TimeFieldState};
+use jiff::{
+    SignedDuration, Timestamp,
+    civil::{DateTime, Time},
+    tz::TimeZone,
 };
-use jiff::{Timestamp, civil::DateTime};
 use w2g_core::datetime::local_time_zone;
 use w2g_studio_core::notices::NoticeSource;
 
 use crate::{ScheduleProblem, SettingsPane, clear_notice};
 
-const FORMAT: &str = "%Y-%m-%d %H:%M";
-
-fn display(dt: Option<DateTime>) -> String {
-    dt.map(|dt| dt.strftime(FORMAT).to_string())
-        .unwrap_or_default()
-}
-
-fn parse(text: &str) -> Option<DateTime> {
-    if text.len() != "YYYY-MM-DD HH:mm".len() {
-        return None;
-    }
-    let dt = DateTime::strptime(FORMAT, text).ok()?;
-    (display(Some(dt)) == text).then_some(dt)
-}
-
 pub(super) struct AnchorDraft {
-    pub(super) input: Entity<InputState>,
-    pub(super) picker: Entity<DatePickerState>,
-    // Keep the exact original instant (including seconds and offset) for an
-    // unchanged civil minute, even if that minute lies in a local DST fold.
-    original: Option<(String, String)>,
+    pub(super) clock: Entity<TimeFieldState>,
+    // An unedited displayed minute must retain seconds, offset and interval phase.
+    original: Option<(Time, String)>,
+    start: Option<String>,
 }
 
 impl AnchorDraft {
@@ -42,99 +26,86 @@ impl AnchorDraft {
         cx: &mut Context<'_, SettingsPane>,
         subscriptions: &mut Vec<Subscription>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx));
-        let picker = cx.new(|cx| {
-            DatePickerState::new(window, cx)
-                .time_precision(TimePrecision::Minute)
-                .date_formatter(|_| "")
-                .time_zone(local_time_zone())
-        });
-        subscriptions.push(cx.subscribe_in(
-            &input,
-            window,
-            move |pane, input, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) && pane.schedule_flags_editable() {
-                    // The text owns the draft, including invalid or partial input.
-                    let local = parse(&input.read(cx).value());
-                    pane.anchors[index].sync_picker(local, window, cx);
+        let clock = cx.new(|cx| TimeFieldState::new(window, cx));
+        subscriptions.push(
+            cx.subscribe(&clock, move |pane, _, event: &TimeFieldEvent, cx| {
+                if pane.schedule_flags_editable() {
+                    let TimeFieldEvent::Change(time) = event;
+                    pane.anchors[index].edit(*time, Timestamp::now(), &local_time_zone());
                     pane.refresh_dirty(cx);
                     pane.schedule_error = None;
                     clear_notice(NoticeSource::Schedule, cx);
                     cx.notify();
                 }
-            },
-        ));
-        subscriptions.push(cx.subscribe_in(
-            &picker,
-            window,
-            move |pane, _, DatePickerEvent::Change(value), window, cx| {
-                if pane.schedule_flags_editable() {
-                    let input = &pane.anchors[index].input;
-                    let next = display(value.start());
-                    if input.read(cx).value() != next {
-                        // A user selection is an ordinary undoable edit; unlike
-                        // set_value, replace_all emits the shared Change event.
-                        input.update(cx, |input, cx| input.replace_all(next, window, cx));
-                    }
-                }
-            },
-        ));
+            }),
+        );
         Self {
-            input,
-            picker,
+            clock,
             original: None,
+            start: None,
         }
-    }
-
-    fn sync_picker(&self, local: Option<DateTime>, window: &mut Window, cx: &mut App) {
-        if self.picker.read(cx).date_time().start() != local {
-            self.picker.update(cx, |picker, cx| {
-                picker.set_date_time(PickerDateTime::Single(local), window, cx)
-            });
-        }
-    }
-
-    pub(super) fn set(&self, local: Option<DateTime>, window: &mut Window, cx: &mut App) {
-        let value = display(local);
-        if self.input.read(cx).value() != value {
-            self.input
-                .update(cx, |input, cx| input.set_value(value, window, cx));
-        }
-        self.sync_picker(local, window, cx);
     }
 
     pub(super) fn bind(&mut self, raw: Option<&str>, window: &mut Window, cx: &mut App) {
-        let local = raw
-            .and_then(|s| s.parse::<Timestamp>().ok())
-            .map(|ts| local_time_zone().to_datetime(ts))
-            .map(|dt| dt.date().at(dt.hour(), dt.minute(), 0, 0));
-        self.original = raw
-            .zip(local)
-            .map(|(s, dt)| (s.to_owned(), display(Some(dt))));
-        self.set(local, window, cx);
+        self.original = raw.and_then(|raw| {
+            let local = local_time_zone().to_datetime(raw.parse().ok()?);
+            Some((
+                local.date().at(local.hour(), local.minute(), 0, 0).time(),
+                raw.to_owned(),
+            ))
+        });
+        self.start = raw.map(str::to_owned);
+        if let Some((time, _)) = &self.original {
+            self.clock
+                .update(cx, |clock, cx| clock.set_time(*time, window, cx));
+        }
     }
 
-    pub(super) fn request(&self, cx: &App) -> Result<String, ScheduleProblem> {
-        let raw = self.input.read(cx).value();
-        if let Some((original, shown)) = &self.original
-            && raw == *shown
+    pub(super) fn begin(&mut self, window: &mut Window, cx: &mut App) {
+        let now = Timestamp::now();
+        let zone = local_time_zone();
+        let next = zone.to_datetime(now + SignedDuration::from_hours(1));
+        let time = next.date().at(next.hour(), next.minute(), 0, 0).time();
+        self.edit(time, now, &zone);
+        self.clock
+            .update(cx, |clock, cx| clock.set_time(time, window, cx));
+    }
+
+    fn edit(&mut self, time: Time, now: Timestamp, zone: &TimeZone) {
+        self.start = if let Some((shown, raw)) = &self.original
+            && *shown == time
         {
-            return Ok(original.clone());
-        }
-        resolve_local(&raw, &local_time_zone())
+            Some(raw.clone())
+        } else {
+            next_start(time, now, zone).map(|ts| ts.to_string())
+        };
+    }
+
+    pub(super) fn request(&self) -> Result<String, ScheduleProblem> {
+        self.start.clone().ok_or(ScheduleProblem::Label(
+            "Could not find the next local start time.",
+        ))
     }
 }
 
-fn resolve_local(raw: &str, zone: &jiff::tz::TimeZone) -> Result<String, ScheduleProblem> {
-    let local = parse(raw).ok_or(ScheduleProblem::Label(
-        "Enter a valid local date and time as YYYY-MM-DD HH:mm (24-hour).",
-    ))?;
-    zone.to_ambiguous_zoned_datetime(local)
-        .unambiguous()
-        .map(|z| z.timestamp().to_string())
-        .map_err(|_| {
-            ScheduleProblem::Label("Choose a local start time that exists and is not ambiguous.")
-        })
+// Resolve only when editing, not every render/save. A gap may erase the chosen
+// minute (or a whole calendar day); a fold can provide two eligible instants.
+fn next_start(time: Time, now: Timestamp, zone: &TimeZone) -> Option<Timestamp> {
+    let mut date = zone.to_datetime(now).date();
+    for _ in 0..3 {
+        let civil = DateTime::from_parts(date, time);
+        let ambiguous = zone.to_ambiguous_timestamp(civil);
+        if let Some(first) = [ambiguous.earlier(), ambiguous.later()]
+            .into_iter()
+            .flatten()
+            .filter(|stamp| *stamp >= now && zone.to_datetime(*stamp) == civil)
+            .min()
+        {
+            return Some(first);
+        }
+        date = date.tomorrow().ok()?;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -142,22 +113,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_anchor_requires_an_exact_format_and_a_unique_wall_minute() {
-        let zone = jiff::tz::TimeZone::get("America/New_York").unwrap();
-        for rejected in [
-            "2027-3-04 01:23",
-            "-0001-03-04 01:23",
-            "2027-02-29 01:23",
-            "2027-01-30 24:00",
-            "2027-01-30 01:23:00",
-            "2027-03-14 02:15", // spring gap
-            "2027-11-07 01:15", // autumn fold
+    fn next_local_minute_respects_midnight_and_both_dst_transitions() {
+        let zone = TimeZone::get("America/New_York").unwrap();
+        for (at, time, expected) in [
+            ("2027-01-01T19:00:00Z", "12:30", "2027-01-02T17:30:00Z"),
+            ("2027-03-14T05:10:00Z", "02:30", "2027-03-15T06:30:00Z"),
+            ("2027-11-07T05:00:00Z", "01:30", "2027-11-07T05:30:00Z"),
+            ("2027-11-07T05:45:00Z", "01:30", "2027-11-07T06:30:00Z"),
         ] {
-            assert!(resolve_local(rejected, &zone).is_err(), "{rejected}");
+            assert_eq!(
+                next_start(
+                    Time::strptime("%H:%M", time).unwrap(),
+                    at.parse().unwrap(),
+                    &zone
+                ),
+                Some(expected.parse().unwrap())
+            );
         }
-        assert_eq!(
-            resolve_local("2027-03-14 03:15", &zone).unwrap(),
-            "2027-03-14T07:15:00Z"
-        );
     }
 }

@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use w2g_core::config_profiles::{DEFAULT_WATCH_INTERVAL_MINUTES, ScheduledCleanup};
+use w2g_core::config_profiles::{
+    DEFAULT_WATCH_INTERVAL_MINUTES, ScheduledCleanup, SearchTrashConfig,
+};
 use w2g_core::credentials::CredentialSource;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -269,6 +271,9 @@ pub struct CleanupScheduleSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CleanupScheduleChange {
     pub expected: CleanupScheduleSnapshot,
+    /// Saved rules at the moment Studio enabled this clock. An enable without a scope is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_scope: Option<SearchTrashConfig>,
     pub mode: Option<ScheduledCleanup>,
     pub enabled: Option<bool>,
     pub update_times: bool,

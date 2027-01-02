@@ -368,7 +368,7 @@ impl TrashPassSpec for ArchiveTrashPass {
         let mut summary = prepared.summary;
         let (trashed, failed) = execute_key_batches(
             client_ref,
-            rw_db,
+            |notes| rw_db.photos.mark_trashed_by_dedup_keys(notes),
             &prepared.targets,
             SearchAction::Trash,
             stop_event,

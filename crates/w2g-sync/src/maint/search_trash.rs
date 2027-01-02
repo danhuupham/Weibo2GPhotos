@@ -14,7 +14,7 @@ use w2g_core::logging::{
 };
 use w2g_core::pacing::{RETRY_MUTATION, RetryErrorInfo, retry_with_sleeper, sleep_with_stop};
 use w2g_core::shutdown::StopEvent;
-use w2g_db::{DbAccess, DbError, ReadOnlyDb, SyncDatabase};
+use w2g_db::{DbAccess, DbError, ReadOnlyDb};
 use w2g_gphotos::archive::{ARCHIVE_BATCH_SIZE, set_archive_batch};
 use w2g_gphotos::error::{RpcError, compact_error, is_fatal_google_error};
 use w2g_gphotos::rpc::client::GPhotosClient;
@@ -371,7 +371,7 @@ fn collect_configured_search_matches(
     client_ref: &GPhotosClient,
     sleep_enabled: bool,
     stop_event: Option<&StopEvent>,
-    scheduled: bool,
+    action: SearchAction,
     progress: &mut dyn FnMut(SearchTrashProgress),
 ) -> Result<
     (
@@ -383,14 +383,38 @@ fn collect_configured_search_matches(
 > {
     let mut budget = RpcBudget::default_at(Some(budget_path_for(&settings.app_home)));
     let config = &settings.search_trash;
-    let eligible = |included: Option<&[String]>, excluded: &[String]| {
-        if scheduled {
-            config.permits_scheduled_scope(included, excluded)
-        } else {
-            SearchTrashConfig::scope_has_eligible_albums(included, excluded)
+    let keyword_scope = |keyword: &str| match action {
+        SearchAction::Trash => {
+            let (only, except) = config.trash_keyword_albums(keyword);
+            (only.map(<[String]>::to_vec), except.to_vec())
         }
+        SearchAction::Archive => config.effective_keyword_albums(keyword),
     };
-    let (col_inc, col_exc) = config.effective_collection_albums();
+    let (col_inc, col_exc) = match action {
+        SearchAction::Trash => (None, Vec::new()),
+        SearchAction::Archive => config.effective_collection_albums(),
+    };
+    let cli_scope = settings
+        .search_trash_cli_albums
+        .as_ref()
+        .filter(|_| action == SearchAction::Trash);
+    let eligible = |included: Option<&[String]>, excluded: &[String]| {
+        let Some((cli_only, cli_except)) = cli_scope else {
+            return SearchTrashConfig::scope_has_eligible_albums(included, excluded);
+        };
+        // The strict one-run gate requires all owners to satisfy its filters; disjoint
+        // explicit include lists cannot overlap even on a shared photo.
+        let possible = |name: &String| {
+            !excluded.contains(name)
+                && !cli_except.contains(name)
+                && cli_only
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.contains(name))
+        };
+        included
+            .or(cli_only.as_deref())
+            .is_none_or(|albums| albums.iter().any(possible))
+    };
     let mut skipped_sources = Vec::new();
     let mut reports = Vec::new();
     let collections_allowed = eligible(col_inc.as_deref(), &col_exc);
@@ -404,7 +428,7 @@ fn collect_configured_search_matches(
     let mut active_keywords = Vec::new();
     let mut keyword_depths = HashMap::new();
     for kw in config.keywords.keys() {
-        let (inc, exc) = config.effective_keyword_albums(kw);
+        let (inc, exc) = keyword_scope(kw);
         let allowed = eligible(inc.as_deref(), &exc);
         reports.push(SearchSourceSummary::new(
             SearchSourceKind::Keyword,
@@ -419,7 +443,7 @@ fn collect_configured_search_matches(
             skipped_sources.push(format!("keyword:{kw}"));
             continue;
         }
-        if inc.is_some() || !exc.is_empty() {
+        if cli_scope.is_some() || inc.is_some() || !exc.is_empty() {
             keyword_depths.insert(kw.clone(), SCOPED_KEYWORD_MAX_PAGES);
         }
         active_keywords.push(kw.clone());
@@ -470,7 +494,7 @@ fn collect_configured_search_matches(
         &mut || progress(SearchTrashProgress::PageRead),
         |kind, label, keys| {
             let (included_albums, excluded_albums) = match kind {
-                SearchSourceKind::Keyword => config.effective_keyword_albums(&label),
+                SearchSourceKind::Keyword => keyword_scope(&label),
                 SearchSourceKind::Collection => (col_inc.clone(), col_exc.clone()),
             };
             // Utility collections can return the canonical casing/title.
@@ -525,9 +549,19 @@ fn build_search_targets(
     db: &ReadOnlyDb,
     matched_by_source: Vec<SearchSourceMatches>,
     action: SearchAction,
+    cli_scope: Option<&(Option<Vec<String>>, Vec<String>)>,
     reports: &mut [SearchSourceSummary],
 ) -> Result<BuiltSearchTargets, DbError> {
     let keys: Vec<_> = matched_by_source.iter().flat_map(|s| &s.keys).collect();
+    let cli_allowed = cli_scope
+        .map(|(only, except)| {
+            db.dedup_keys_owned_by_albums(
+                &keys.iter().map(|s| s.as_str()).collect(),
+                only.as_deref(),
+                except,
+            )
+        })
+        .transpose()?;
     let local = db.cleanup_key_matches(&keys)?;
     let uploaded_notes = &local.uploaded_notes;
     let untracked = local.untracked;
@@ -575,11 +609,18 @@ fn build_search_targets(
                 .filter(|key| action == SearchAction::Trash || uploaded_notes.contains_key(*key))
                 .map(String::as_str)
                 .collect();
-            Some(db.dedup_keys_owned_by_albums(
-                &candidates,
-                source.included_albums.as_deref(),
-                &source.excluded_albums,
-            )?)
+            Some(match action {
+                SearchAction::Trash => db.search_trash_keys_for_keyword(
+                    &candidates,
+                    source.included_albums.as_deref(),
+                    &source.excluded_albums,
+                ),
+                SearchAction::Archive => db.dedup_keys_owned_by_albums(
+                    &candidates,
+                    source.included_albums.as_deref(),
+                    &source.excluded_albums,
+                ),
+            }?)
         } else {
             None
         };
@@ -609,8 +650,12 @@ fn build_search_targets(
                 }
                 continue;
             }
-            if let Some(ref allowed) = allowed_keys
-                && !allowed.contains(&key)
+            if allowed_keys
+                .as_ref()
+                .is_some_and(|allowed| !allowed.contains(&key))
+                || cli_allowed
+                    .as_ref()
+                    .is_some_and(|allowed| !allowed.contains(&key))
             {
                 if existing_note.is_none()
                     && !local.local_trashed.contains(&key)
@@ -673,7 +718,7 @@ pub(super) enum BatchOutcome {
 
 pub(super) fn execute_key_batches(
     gp_client: &GPhotosClient,
-    db: &SyncDatabase,
+    persist: impl Fn(&HashMap<String, String>) -> Result<usize, DbError>,
     targets: &[(String, String)],
     action: SearchAction,
     stop_event: Option<&StopEvent>,
@@ -721,12 +766,7 @@ pub(super) fn execute_key_batches(
         };
         let outcome = match rpc_res {
             Ok(()) => {
-                let note_map = chunk_note_map(chunk);
-                let persist_res = match action {
-                    SearchAction::Trash => db.photos.mark_trashed_by_dedup_keys(&note_map),
-                    SearchAction::Archive => db.photos.mark_archived_notes_by_dedup_keys(&note_map),
-                };
-                if let Err(db_err) = persist_res {
+                if let Err(db_err) = persist(&chunk_note_map(chunk)) {
                     log_error(
                         "maintenance.search_trash",
                         Some("search_action_db_persist_failed"),
@@ -885,7 +925,7 @@ fn run_search_action_pass(
         client,
         sleep_enabled,
         stop_event,
-        scheduled,
+        action,
         progress,
     )?;
     let BuiltSearchTargets {
@@ -893,7 +933,17 @@ fn run_search_action_pass(
         skipped_excluded,
         source_targets,
         unique_skipped,
-    } = build_search_targets(db.reader(), collected, action, &mut source_results)?;
+    } = build_search_targets(
+        db.reader(),
+        collected,
+        action,
+        if action == SearchAction::Trash {
+            settings.search_trash_cli_albums.as_ref()
+        } else {
+            None
+        },
+        &mut source_results,
+    )?;
     let sources_checked = scan.sources_checked;
     let mut result = SearchPassCounts {
         sources_checked,
@@ -982,7 +1032,10 @@ fn run_search_action_pass(
     });
     let applied_result = execute_key_batches(
         client,
-        rw_db,
+        |notes| match action {
+            SearchAction::Trash => rw_db.photos.mark_search_matches_trashed(notes),
+            SearchAction::Archive => rw_db.photos.mark_archived_notes_by_dedup_keys(notes),
+        },
         &targets,
         action,
         stop_event,

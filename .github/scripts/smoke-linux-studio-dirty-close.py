@@ -15,7 +15,7 @@ Atspi = importlib.import_module("gi.repository.Atspi")
 GLib = importlib.import_module("gi.repository.GLib")
 
 
-DRAFT = b"61"
+DRAFT = b"51"
 SEED = b"60"
 ALBUM = "Synthetic Studio smoke"
 PROFILE_LABELS = {

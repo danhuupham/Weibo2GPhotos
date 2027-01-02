@@ -4,11 +4,13 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use gpui::{App, AppContext, Entity, QuitMode, TitlebarOptions, Window, WindowOptions};
 use gpui_component::Root;
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use rand::Rng;
+use w2g_core::datetime::local_time_zone;
 use w2g_core::logging::{log_error, log_info};
 
 use crate::root::StudioRoot;
@@ -62,23 +64,62 @@ fn claim_app_lock(db_path: &Path, minimized: bool) -> Result<Option<ProcessLock>
     }
 }
 
+const RUNTIME_CHANGED: u8 = 1;
+const SCHEDULE_DAY_CHANGED: u8 = 2;
+
 #[derive(Clone)]
 struct ShellSignals {
     wake: async_channel::Sender<()>,
+    pending: Arc<AtomicU8>,
     show: Arc<AtomicBool>,
     #[cfg(windows)]
     work_area_changed: Arc<AtomicBool>,
 }
 
 impl ShellSignals {
-    fn notify(&self) {
-        // One pending wake is enough: the runtime owns the state and quit flag.
+    fn notify_kind(&self, kind: u8) {
+        // Coalesce wakeups without discarding either kind of notification.
+        self.pending.fetch_or(kind, Ordering::Release);
         let _ = self.wake.try_send(());
+    }
+
+    fn notify(&self) {
+        self.notify_kind(RUNTIME_CHANGED);
     }
 
     fn request_show(&self) {
         self.show.store(true, Ordering::Release);
         self.notify();
+    }
+
+    fn take_pending(&self) -> u8 {
+        self.pending.swap(0, Ordering::AcqRel)
+    }
+}
+
+// The existing shell heartbeat runs four times a second. Resolve the system
+// time zone at most once per UTC minute; a daily boundary needs only a repaint.
+struct LocalDay {
+    minute: i64,
+    date: Date,
+}
+
+impl LocalDay {
+    fn new(now: Timestamp, zone: &TimeZone) -> Self {
+        Self {
+            minute: now.as_second().div_euclid(60),
+            date: zone.to_datetime(now).date(),
+        }
+    }
+
+    fn changed(&mut self, now: Timestamp, zone: impl FnOnce() -> TimeZone) -> bool {
+        let minute = now.as_second().div_euclid(60);
+        if self.minute == minute {
+            return false;
+        }
+        self.minute = minute;
+        let date = zone().to_datetime(now).date();
+        std::mem::replace(&mut self.date, date) != date
     }
 }
 
@@ -343,12 +384,16 @@ impl NativeLaunch {
         let signals = self.signals.clone();
         exec.spawn(async move {
             let mut current = (runtime.state_revision(), runtime.sync_start_blocked());
+            let mut day = LocalDay::new(Timestamp::now(), &local_time_zone());
             while !signals.wake.is_closed() {
                 timer.timer(std::time::Duration::from_millis(250)).await;
                 let next = (runtime.state_revision(), runtime.sync_start_blocked());
                 if next != current {
                     current = next;
                     signals.notify();
+                }
+                if day.changed(Timestamp::now(), local_time_zone) {
+                    signals.notify_kind(SCHEDULE_DAY_CHANGED);
                 }
             }
         })
@@ -398,12 +443,15 @@ impl NativeLaunch {
         };
 
         while self.wake.recv().await.is_ok() {
+            let pending = self.signals.take_pending();
             if self.runtime.quit_requested() {
                 cx.update(|app| app.quit());
                 return;
             }
             #[cfg(windows)]
-            if let Some(ref mut tray) = tray {
+            if pending & RUNTIME_CHANGED != 0
+                && let Some(ref mut tray) = tray
+            {
                 for menu_id in menu_rx.try_iter() {
                     if let Some(action) = tray.action_for_id(&menu_id) {
                         handle_tray_action(action, cx, &self.runtime, &self.signals);
@@ -424,8 +472,11 @@ impl NativeLaunch {
                     if show {
                         show_window(window);
                         studio.update(cx, |studio, cx| studio.on_window_shown(window, cx));
-                    } else {
+                    } else if pending & RUNTIME_CHANGED != 0 {
                         studio.update(cx, |studio, cx| studio.on_runtime_changed(window, cx));
+                    }
+                    if pending & SCHEDULE_DAY_CHANGED != 0 {
+                        studio.update(cx, |studio, cx| studio.on_local_day_changed(cx));
                     }
                 })
                 .is_err()
@@ -456,6 +507,7 @@ pub fn run_desktop_app(
     let (wake_tx, wake) = async_channel::bounded(1);
     let signals = ShellSignals {
         wake: wake_tx,
+        pending: Arc::new(AtomicU8::new(0)),
         show: Arc::new(AtomicBool::new(false)),
         #[cfg(windows)]
         work_area_changed: Arc::new(AtomicBool::new(false)),
@@ -535,4 +587,52 @@ pub fn run_desktop_app(
     server.shutdown();
     lock.borrow_mut().release();
     i32::from(!opened)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_day_wakes_once_at_local_midnight_not_on_other_minute_ticks() {
+        let zone = TimeZone::get("Asia/Ho_Chi_Minh").unwrap();
+        let stamp = |raw: &str| raw.parse::<Timestamp>().unwrap();
+        let mut day = LocalDay::new(stamp("2027-01-01T16:58:00Z"), &zone);
+        assert!(!day.changed(stamp("2027-01-01T16:58:30Z"), || panic!(
+            "timezone lookup within same minute"
+        )));
+        assert!(!day.changed(stamp("2027-01-01T16:59:00Z"), || zone.clone()));
+        assert!(day.changed(stamp("2027-01-01T17:00:00Z"), || zone.clone()));
+        assert!(!day.changed(stamp("2027-01-01T17:01:00Z"), || zone.clone()));
+        // A system clock rollback across the same local midnight is a change too.
+        assert!(day.changed(stamp("2027-01-01T16:59:00Z"), || zone.clone()));
+        // A UTC date change is not a local date change.
+        day = LocalDay::new(stamp("2027-01-01T23:59:00Z"), &zone);
+        assert!(!day.changed(stamp("2027-01-02T00:00:00Z"), || zone));
+    }
+
+    #[test]
+    fn calendar_only_wake_does_not_request_runtime_refresh_and_coalesces() {
+        let (wake, receiver) = async_channel::bounded(1);
+        let signals = ShellSignals {
+            wake,
+            pending: Arc::new(AtomicU8::new(0)),
+            show: Arc::new(AtomicBool::new(false)),
+            #[cfg(windows)]
+            work_area_changed: Arc::new(AtomicBool::new(false)),
+        };
+        signals.notify_kind(SCHEDULE_DAY_CHANGED);
+        receiver.try_recv().unwrap();
+        assert_eq!(signals.take_pending(), SCHEDULE_DAY_CHANGED);
+
+        signals.notify_kind(SCHEDULE_DAY_CHANGED);
+        signals.notify();
+        receiver.try_recv().unwrap();
+        assert_eq!(
+            signals.take_pending(),
+            SCHEDULE_DAY_CHANGED | RUNTIME_CHANGED
+        );
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(signals.take_pending(), 0);
+    }
 }

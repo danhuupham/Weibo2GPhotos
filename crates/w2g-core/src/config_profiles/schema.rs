@@ -243,40 +243,25 @@ impl Default for FavoritesConfig {
     }
 }
 
-/// How sync handles source photo dates and optional Google Photos metadata.
-///
-/// Keep the established wire values for saved config, CLI, and machine-readable reports.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MetadataMode {
-    /// Use Weibo post time and apply captions and qualifying favorites.
-    #[default]
-    #[serde(rename = "curate")]
-    Weibo,
-    /// Leave source camera time intact and skip automatic captions and favorites.
-    #[serde(rename = "preserve")]
-    Original,
-}
-
-impl MetadataMode {
-    /// Whether to apply Weibo-derived photo metadata and repair older tracked items.
-    #[must_use]
-    pub const fn uses_weibo(self) -> bool {
-        matches!(self, Self::Weibo)
+// Read pre-policy configurations without carrying their preference into a run or a save.
+pub(super) fn deserialize_legacy_metadata<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(), D::Error> {
+    #[derive(Deserialize, Default)]
+    #[serde(rename_all = "lowercase")]
+    enum LegacyMode {
+        #[default]
+        Curate,
+        Preserve,
     }
 
-    /// Whether automatic favorites are permitted, independent of the global
-    /// favorite preference or album-level opt-in.
-    #[must_use]
-    pub const fn allows_automatic_favorites(self, screening: &ScreeningConfig) -> bool {
-        self.uses_weibo() && screening.uses_face_screening()
+    #[derive(Deserialize, Default)]
+    #[serde(default, deny_unknown_fields)]
+    struct LegacyMetadata {
+        #[serde(rename = "mode")]
+        _mode: LegacyMode,
     }
-}
-
-/// `[metadata]` defaults preserve legacy behavior when omitted.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct MetadataConfig {
-    pub mode: MetadataMode,
+    LegacyMetadata::deserialize(deserializer).map(|_| ())
 }
 
 // Earlier releases stored these booleans. Validate the old input without
@@ -305,7 +290,15 @@ pub struct DesktopSettings {
     pub auto_sync_interval_hours: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_sync_interval_start: Option<String>,
+    /// The old switch authorized a narrower set of writes; preserve timing but require re-enabling.
+    #[serde(rename = "cleanup_enabled")]
     pub auto_trash_enabled: bool,
+    #[serde(
+        rename = "auto_trash_enabled",
+        skip_serializing,
+        deserialize_with = "super::cleanup::ignore_legacy_permission"
+    )]
+    pub legacy_auto_trash_enabled: (),
     pub auto_trash_times: Vec<String>,
     pub auto_trash_interval_hours: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -323,6 +316,7 @@ impl Default for DesktopSettings {
             auto_sync_interval_hours: 0,
             auto_sync_interval_start: None,
             auto_trash_enabled: false,
+            legacy_auto_trash_enabled: (),
             auto_trash_times: Vec::new(),
             auto_trash_interval_hours: 0,
             auto_trash_interval_start: None,

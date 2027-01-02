@@ -27,11 +27,9 @@ or `W2G_HOME` takes precedence; otherwise an existing `config.toml` or
 can select a different home.
 
 To use the settings recommended in the [example](../config.example.toml), open
-**Settings** → **Photo rules · Defaults**, choose **All photos** and **Original
-metadata**, then press **Ctrl+S**. In v0.1.0, that metadata choice is called
-**Preserve original metadata**. Studio saves the choices to `config.toml` in
-your app home. Without explicit settings, the app uses **Faces only**
-(`portrait`) and **Weibo metadata** (`curate`).
+**Settings** → **Photo rules · Defaults**, choose **All photos**, then press **Ctrl+S**. Without
+an explicit setting, screening uses **Faces only** (`portrait`). New uploads
+always use Weibo metadata.
 
 ### Connect and sync one album
 
@@ -239,10 +237,10 @@ Use the save button on the current page or **Ctrl+S** to apply its changes.
 | **General** on Windows | Close to tray | `close_to_tray` under `[desktop]` in `config.toml` |
 | **General** on Windows | Launch at sign-in | Windows startup entry |
 | **Sync & schedules** | Live Feed Watch, sync and cleanup timers | `[desktop]` in `config.toml` |
-| **Sync & schedules** → **Scheduled Cleanup** | Selecting an Archive mode and saving allows moving tracked photos from Archive to Trash across all albums | `scheduled_cleanup` and `scheduled_archive_allow_all_albums` under `[search_trash]` in `config.toml` |
-| **Photo rules · Defaults** | Face filters, aspect ratios, favorites and metadata | `[screening]`, `[favorites]` and `[metadata]` |
+| **Sync & schedules** → **Scheduled Cleanup** | Whether to also move archived uploads to Trash after Search | `[search_trash].scheduled_cleanup` |
+| **Photo rules · Defaults** | Face filters, aspect ratios, favorites | `[screening]` and `[favorites]` |
 | **Photo rules · Duplicates** | Distance limits and UID overrides; eligible replacements retire automatically | `[phash]` |
-| **Cleanup** | Collections, keyword rules, album filters and permissions for scheduled cleanup | `[search_trash]` |
+| **Cleanup** | Collections and keyword rules, including filters for individual keywords | `[search_trash]` |
 | **System · Performance** | Workers, memory, page delay, feed discovery and (newer builds) inference device | `[runtime]` and `[discovery]` |
 | **Albums** → **Profile** → **Screening and favorites** | Face filters and favorite rules for the selected album | Album overrides in `state.sqlite3` |
 
@@ -256,37 +254,32 @@ preference alone.
 
 ### Set up cleanup rules
 
-1. Choose collections from the list or add keywords. Remove unsupported
-   entries from an older configuration before saving.
-2. Limit the search to specific albums. Enter one album per line. An empty
-   include list matches no albums. Switching off **Limit to included albums**
-   removes that limit. Exclusions win and keyword filters can narrow the scope.
-3. Check the counts for manual and scheduled searches. These count eligible
-   sources, not photos. Allow unrestricted scheduled searches only if intended.
-   Save the rules, then use **Edit schedule** to set the mode and timing.
+1. In **Settings → Cleanup**, choose collections and add keywords. A collection
+   or an unfiltered keyword matches items returned by Google Photos, including
+   photos the app never uploaded and photos restored from Trash.
+2. To narrow a keyword, include or exclude named albums. An include list
+   requires a known owner in the list and takes precedence over exclusions.
+   With exclusions alone, items with no known owner are still eligible.
+   Trashing a shared photo moves the library item, not just one album entry.
+3. Preview the saved rules with `search-and-trash --dry-run`. Set the clock
+   separately in **Sync & schedules**. Leave **Also move archived uploads to
+   Trash** unchecked for Search only. If checked, the additional pass covers
+   tracked uploads in Google Photos Archive across **all** albums. To preview
+   just that pass, use `archive-to-trash --dry-run`.
 
-While Search & Trash runs, its activity row shows the search phase and
-settled trash batches. **History** and the log report each keyword or
-collection: found and uploaded keys, eligible targets, skipped reasons,
-completed mutations, failures and unfinished sources/batches. A photo can
-appear under multiple sources, but the total plan counts it once. A preview
-does not trash anything.
+After upgrading an older schedule, check the sources before turning
+**Scheduled Cleanup** back on. Timing and the Archive choice are retained.
+Old shared album filters do **not** protect photos from Search & Trash,
+including **Cleanup now**. Move any limits you still need to the individual
+keywords; collections are not album-filtered.
 
-**Matched uploads** means the local library still marks the exact Google Photos
-key as uploaded. Older logs called all other results `not_uploaded`, even for
-photos previously moved to Trash. New runs distinguish a missing key, a local
-Trash mark and other local states. These are not upload failures. Check
-`event=search_key_skips` for distinct counts across keywords and collections.
-If a photo still appears in Google Photos, verify its state before taking any
-action; search results alone do not prove that it should be trashed again.
-
-**Archive to Trash** covers all tracked uploaded photos returned by the
-Archive listing, including manually archived items. Search filters do not
-apply. Items without a matching local deduplication key, without an uploaded
-row, or already marked trashed locally are reported separately and left
-unchanged. The last case can indicate that local and remote state disagree;
-it does not establish that the item can safely be deleted. Selecting an
-Archive mode and saving the schedule grants this permission.
+**History** reports each source's matches, eligible targets, accepted changes
+and unfinished work. One item can match several sources but is counted once
+in the plan. **Matched uploads** is the tracked subset, not the total Trash
+can move. An accepted batch is not independent confirmation for each photo.
+If you restore an item, first remove or narrow every rule that matches it;
+otherwise a later search can trash it again. Restore untracked items in
+Google Photos; Studio has no local record for them.
 
 For debugging, search `logs/weibo2gphotos.log` for
 `event=search_source_outcome` (per-source details) or
@@ -426,13 +419,16 @@ In Studio **Settings** → **Sync & schedules**, enable **Scheduled Sync** or
 
 - **Daily times:** type local 24-hour times separated by commas, such as
   `08:30, 21:00`, or use the clock and **Add time**. Edit the list to remove a time.
-- **Repeating interval:** choose 1–720 hours. Type the local start as
-  `YYYY-MM-DD HH:mm` (24-hour), or use the calendar. For example,
+- **Repeating interval:** choose 1–168 hours in Studio. Type the local start time
+  (`HH:mm`, 24-hour) or adjust its hour and minute with the arrow keys. A new
+  start uses the next occurrence of that time. For example,
   a start at 03:00 and a six-hour interval runs at 03:00, 09:00, 15:00 and
   21:00 on a day without a clock change. Timing is based on elapsed hours
   from the saved start, not the time Studio opens or the previous job ends.
 
-Dashboard next checks and scheduled slots use local `YYYY-MM-DD HH:mm`.
+Dashboard next checks use local `YYYY-MM-DD HH:mm`. In Settings, Watch
+and upcoming slots show a relative day (Today, Tomorrow, or day count)
+with the local clock time.
 An anchored slot shows its UTC offset only during a repeated local minute.
 The next three upcoming scheduled slots describe the **saved** rule, not
 unsaved edits or a guaranteed start time. A due job can still be waiting for
@@ -448,7 +444,7 @@ time. A job of the same kind already running at a scheduled time is not
 started again.
 
 Choose **Sync now** to start an ordinary sync without changing the schedule.
-**Cleanup now** asks for confirmation before running the saved, authorized
+**Cleanup now** asks for confirmation before running the saved
 cleanup rules. Save or discard pending cleanup changes first. Neither button
 changes the recurring schedule's start or interval.
 

@@ -4,7 +4,7 @@ use crate::search::SectionExt as _;
 use crate::{Section, SettingsPane};
 use gpui::{App, Context, Div, Entity, SharedString, Subscription, Window, div, prelude::*};
 use gpui_component::select::{Select, SelectEvent, SelectItem, SelectState};
-use w2g_core::config_profiles::{InferenceDevice, MetadataMode, ScreeningMode};
+use w2g_core::config_profiles::{InferenceDevice, ScreeningMode};
 use w2g_desktop::config_service::ConfigGroup;
 use w2g_studio_core::input::modal_open;
 use w2g_studio_core::locale::tr;
@@ -79,7 +79,11 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
     }
     fn render(&self, id: &'static str, label: &'static str, disabled: bool) -> Div {
         div()
-            .w_80()
+            .w(if id == "inference-device" {
+                gpui::rems(20.)
+            } else {
+                w2g_studio_core::input::SHORT_CHOICE
+            })
             .max_w_full()
             .min_w_0()
             .debug_selector(move || id.into())
@@ -95,7 +99,6 @@ impl<T: Clone + PartialEq + 'static> Picker<T> {
 
 pub(crate) struct LibraryPickers {
     screening: Picker<ScreeningMode>,
-    metadata: Picker<MetadataMode>,
     device: Picker<InferenceDevice>,
     photo_language: Option<Language>,
     device_language: Option<Language>,
@@ -125,13 +128,6 @@ impl LibraryPickers {
             screening: Picker::new(
                 Photos,
                 |pane, next, cx| pane.edit_library(Photos, |d| d.values.screening.mode = *next, cx),
-                window,
-                cx,
-                subscriptions,
-            ),
-            metadata: Picker::new(
-                Photos,
-                |pane, next, cx| pane.edit_library(Photos, |d| d.values.metadata.mode = *next, cx),
                 window,
                 cx,
                 subscriptions,
@@ -181,20 +177,6 @@ impl LibraryPickers {
                 window,
                 cx,
             );
-            self.metadata.sync(
-                localize.then(|| {
-                    choices(
-                        [
-                            (MetadataMode::Original, "Original metadata"),
-                            (MetadataMode::Weibo, "Weibo metadata"),
-                        ],
-                        language,
-                    )
-                }),
-                &d.values.metadata.mode,
-                window,
-                cx,
-            );
         }
         if let Some(d) = drafts.iter().find(|d| d.group == ConfigGroup::Performance) {
             let selected = &d.values.runtime.inference_device;
@@ -235,9 +217,6 @@ impl LibraryPickers {
     pub(super) fn screening(&self, disabled: bool) -> Div {
         self.screening
             .render("screening-mode", "Screening", disabled)
-    }
-    pub(super) fn metadata(&self, disabled: bool) -> Div {
-        self.metadata.render("metadata-mode", "Metadata", disabled)
     }
 }
 

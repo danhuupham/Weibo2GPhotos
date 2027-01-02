@@ -1,6 +1,7 @@
 use super::super::outcome::DesktopJobError;
 use super::super::slots::{JobSlotTarget, MaintLane};
 use super::*;
+use crate::scheduler::CleanupScheduleSnapshot;
 
 #[test]
 fn scheduled_archive_keeps_its_kind_counts_and_localized_summary() {
@@ -983,9 +984,14 @@ fn scheduled_gphotos_mutations_hold_both_locks_until_worker_exits() {
         GPHOTOS_MAINT_RESOURCE,
     );
     let db = ProcessLock::new(runner.config.lock_path_default());
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, SCHEDULED_CLEANUP_FIXTURE).unwrap();
+    let expected =
+        CleanupScheduleSnapshot::from_doc(&w2g_core::config::load_config_doc(&config).unwrap())
+            .unwrap();
     let sync = runner.config.acquire_run_lock().unwrap();
     for error in [
-        runner.start_auto_trash().unwrap_err(),
+        runner.start_auto_trash(expected.clone()).unwrap_err(),
         runner.start_repair_job().unwrap_err(),
     ] {
         assert_eq!(error.kind, BackendErrorKind::Conflict);
@@ -995,7 +1001,7 @@ fn scheduled_gphotos_mutations_hold_both_locks_until_worker_exits() {
 
     maint.acquire().unwrap();
     for error in [
-        runner.start_auto_trash().unwrap_err(),
+        runner.start_auto_trash(expected.clone()).unwrap_err(),
         runner.start_repair_job().unwrap_err(),
     ] {
         assert_eq!(error.kind, BackendErrorKind::Conflict);
@@ -1051,7 +1057,7 @@ fn confirmed_cleanup_rejects_changed_scope_before_worker_remote_operations() {
     // confirmation, it would proceed into the provider path rather than reject it.
     std::fs::write(
         dir.path().join("config.toml"),
-        "[search_trash]\nscheduled_cleanup = \"archive_to_trash\"\n",
+        "[search_trash]\nscheduled_cleanup = \"search_and_trash\"\ncollections = [\"Receipts\"]\n",
     )
     .unwrap();
     let confirmed = SearchTrashConfig {
@@ -1081,4 +1087,210 @@ fn confirmed_cleanup_compares_keyword_priority_order() {
     assert_eq!(expected, reordered);
     assert!(!JobRunner::same_cleanup_scope(&expected, &reordered));
     assert!(JobRunner::same_cleanup_scope(&expected, &expected));
+}
+
+const SCHEDULED_CLEANUP_FIXTURE: &str = r#"[desktop]
+cleanup_enabled = true
+auto_trash_times = ["16:35"]
+[search_trash.keywords]
+poster = "all"
+gala = "all"
+"#;
+
+#[derive(Debug, Default)]
+struct RefuseCleanupCredentials(std::sync::atomic::AtomicUsize);
+
+impl w2g_core::credentials::CredentialStore for RefuseCleanupCredentials {
+    fn get(
+        &self,
+        _: w2g_core::credentials::CredentialKey,
+    ) -> Result<Option<String>, w2g_core::credentials::CredentialError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(w2g_core::credentials::CredentialError::StoreUnavailable(
+            "fixture credential access refused".into(),
+        ))
+    }
+
+    fn set(
+        &self,
+        _: w2g_core::credentials::CredentialKey,
+        _: &str,
+    ) -> Result<(), w2g_core::credentials::CredentialError> {
+        panic!("unexpected credential mutation");
+    }
+
+    fn delete(
+        &self,
+        _: w2g_core::credentials::CredentialKey,
+    ) -> Result<(), w2g_core::credentials::CredentialError> {
+        panic!("unexpected credential mutation");
+    }
+
+    fn backend_label(&self) -> &'static str {
+        "Refuse fixture credentials"
+    }
+}
+
+#[test]
+fn scheduled_cleanup_refuses_changed_due_snapshot_before_dispatch_and_worker_credentials() {
+    use std::sync::atomic::Ordering;
+    use w2g_core::config::load_config_doc;
+    for edited in [
+        SCHEDULED_CLEANUP_FIXTURE.replace("cleanup_enabled = true", "cleanup_enabled = false"),
+        SCHEDULED_CLEANUP_FIXTURE.replace("16:35", "16:36"),
+        SCHEDULED_CLEANUP_FIXTURE.replace("poster = ", "different = "),
+        SCHEDULED_CLEANUP_FIXTURE.replace(
+            "poster = \"all\"\ngala = \"all\"",
+            "gala = \"all\"\nposter = \"all\"",
+        ),
+    ] {
+        for edit_during_dispatch in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let cfg_path = dir.path().join("config.toml");
+            let db_path = dir.path().join("state.sqlite3");
+            std::fs::write(&cfg_path, SCHEDULED_CLEANUP_FIXTURE).unwrap();
+            let expected =
+                CleanupScheduleSnapshot::from_doc(&load_config_doc(&cfg_path).unwrap()).unwrap();
+
+            let mut photo = w2g_db::PhotoRecord::new(
+                "picture",
+                "post",
+                w2g_core::models::PhotoStatus::Uploaded,
+            );
+            photo.dedup_key = Some("fixture-key".into());
+            let db = SyncDatabase::open(&db_path).unwrap();
+            db.photos
+                .record_batch_sync(
+                    "101",
+                    1,
+                    &["post"],
+                    &[photo],
+                    Some("Fixture"),
+                    &[w2g_db::PostRecord::new("post")],
+                )
+                .unwrap();
+
+            let credentials = Arc::new(RefuseCleanupCredentials::default());
+            let config = Arc::new(ConfigService::with_credential_store(
+                dir.path().to_path_buf(),
+                cfg_path.clone(),
+                db_path.clone(),
+                credentials.clone(),
+            ));
+            // The first UI notification occurs synchronously after reserving the guarded
+            // job and before spawning its worker; editing here needs no sleeps/hooks.
+            let pending_edit = Mutex::new(edit_during_dispatch.then(|| edited.clone()));
+            let notify_path = cfg_path.clone();
+            let runner = JobRunner::new(
+                dir.path().to_path_buf(),
+                db_path.clone(),
+                config,
+                Arc::new(AuthProbe::new(dir.path().to_path_buf())),
+                Arc::new(move || {
+                    if let Some(next) = pending_edit.lock().unwrap().take() {
+                        std::fs::write(&notify_path, next).unwrap();
+                    }
+                }),
+                Arc::new(|| {}),
+            );
+            if edit_during_dispatch {
+                runner.start_auto_trash(expected).unwrap();
+                runner.drain_worker_blocking();
+                let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+                assert!(!outcome.ok);
+                assert!(outcome.error.unwrap().contains("Skipped this occurrence"));
+            } else {
+                std::fs::write(&cfg_path, &edited).unwrap();
+                let error = runner.start_auto_trash(expected).unwrap_err();
+                assert_ne!(
+                    error.kind,
+                    BackendErrorKind::Conflict,
+                    "stale occurrence must not be requeued"
+                );
+                assert!(error.message.contains("Skipped this occurrence"));
+                assert!(runner.snapshot_for_app_state().last_outcome.is_none());
+            }
+            assert_eq!(credentials.0.load(Ordering::SeqCst), 0);
+            assert!(runner.config.acquire_run_lock().is_ok());
+            assert!(
+                !ProcessLock::for_resource(
+                    resolve_gphotos_maint_lock_path(dir.path()),
+                    GPHOTOS_MAINT_RESOURCE
+                )
+                .probe()
+            );
+            assert!(
+                db.read_view()
+                    .has_uploaded_dedup_key("fixture-key")
+                    .unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn manual_confirmed_cleanup_allows_disabled_clock_and_still_uses_confirmed_scope() {
+    use std::sync::atomic::Ordering;
+    use w2g_core::config::load_config_doc;
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let db_path = dir.path().join("state.sqlite3");
+    std::fs::write(
+        &config_path,
+        SCHEDULED_CLEANUP_FIXTURE.replace("cleanup_enabled = true", "cleanup_enabled = false"),
+    )
+    .unwrap();
+    let db = SyncDatabase::open(&db_path).unwrap();
+    let expected = load_config_doc(&config_path).unwrap().search_trash;
+    let credentials = Arc::new(RefuseCleanupCredentials::default());
+    let config = Arc::new(ConfigService::with_credential_store(
+        dir.path().to_path_buf(),
+        config_path,
+        db_path.clone(),
+        credentials.clone(),
+    ));
+    let runner = JobRunner::new(
+        dir.path().to_path_buf(),
+        db_path,
+        config,
+        Arc::new(AuthProbe::new(dir.path().to_path_buf())),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+
+    runner.start_confirmed_cleanup(expected).unwrap();
+    runner.drain_worker_blocking();
+    let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+    assert!(!outcome.ok);
+    assert!(
+        outcome
+            .error
+            .unwrap()
+            .contains("fixture credential access refused")
+    );
+    assert_eq!(credentials.0.load(Ordering::SeqCst), 1);
+    drop(db);
+}
+
+#[test]
+fn cleanup_settings_are_built_from_the_checked_document_not_reopened_on_disk() {
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let db_path = dir.path().join("state.sqlite3");
+    std::fs::write(&config_path, SCHEDULED_CLEANUP_FIXTURE).unwrap();
+    let config = ConfigService::new(dir.path().to_path_buf(), config_path.clone(), db_path);
+    let doc = config.load_fresh_config().unwrap();
+    let expected = CleanupScheduleSnapshot::from_doc(&doc).unwrap();
+    expected.verify(&doc).unwrap();
+
+    // An edit after the guarded worker's final read cannot substitute other search
+    // rules during credential resolution or Settings construction.
+    std::fs::write(
+        &config_path,
+        SCHEDULED_CLEANUP_FIXTURE.replace("poster =", "different ="),
+    )
+    .unwrap();
+    let settings = config.load_cleanup_settings(doc).unwrap();
+    assert!(settings.search_trash.keywords.contains_key("poster"));
+    assert!(!settings.search_trash.keywords.contains_key("different"));
 }

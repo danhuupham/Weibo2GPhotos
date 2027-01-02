@@ -194,6 +194,7 @@ fn apply_schedule_edits(
         None => old.clone(),
     };
     let mut next = DesktopSettings {
+        legacy_auto_trash_enabled: (),
         auto_sync_enabled: args.sync.map_or(old.auto_sync_enabled, Toggle::enabled),
         auto_sync_times: times(args.sync_at.as_deref(), &old.auto_sync_times)?,
         auto_sync_interval_hours: args
@@ -337,6 +338,12 @@ fn show_schedule(
                 io.out,
                 "Scheduled Search: {} sources can trash any Google Photos match, including untracked items.",
                 scope.unrestricted_search_sources
+            )?;
+        }
+        if scope.configured_mode.includes_search() && scope.restricted_albums {
+            writeln!(
+                io.out,
+                "Keyword filters: an inclusion needs a known owner; exclusions alone do not protect untracked items."
             )?;
         }
         writeln!(

@@ -13,10 +13,20 @@ use gpui_component::{
 use w2g_studio_core::input::{StudioInput, inert_text_mirror, modal_open};
 use w2g_studio_core::motion::HoverIconExt as _;
 
-const NUMERIC_WIDTH: gpui::Rems = gpui::rems(15.);
+const FIELD_COLUMN: gpui::Rems = gpui::rems(15.);
 
 impl Text {
     pub(super) fn render(&self, disabled: bool, window: &mut Window, cx: &mut App) -> Div {
+        self.render_field(disabled, None, window, cx)
+    }
+
+    fn render_field(
+        &self,
+        disabled: bool,
+        short_id: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
         let label = tr(self.label);
         let input = match &self.input {
             AnyInputState::Input(input) => StudioInput::new(input, label)
@@ -38,7 +48,15 @@ impl Text {
             .w_full()
             .text_sm()
             .child(label)
-            .child(input)
+            .child(match short_id {
+                Some(id) => div()
+                    .w(w2g_studio_core::input::SHORT_FIELD)
+                    .max_w_full()
+                    .debug_selector(move || format!("{id}-input"))
+                    .child(input)
+                    .into_any_element(),
+                None => input,
+            })
     }
 }
 
@@ -77,9 +95,9 @@ impl Scope {
             ))
             .when(!self.limited, |panel| panel.child(self.exclude.render(disabled, window, cx)))
             .child(note(gpui::text!(if self.limited {
-                tr("One album per line. An empty list matches nothing. Shared photos are trashed everywhere.")
+                tr("Enter one album per line. Any known owner in this list qualifies, even for a shared photo. An empty list matches nothing.")
             } else {
-                tr("Only known matches in excluded albums are kept. Use one album per line.")
+                tr("Enter one album per line. A known owner in this list protects the match; a photo with no known owner is still eligible.")
             }), cx))
     }
 }
@@ -126,7 +144,7 @@ impl SettingsPane {
             ConfigGroup::Search => (
                 IconName::Search,
                 tr(
-                    "Search & Trash moves all Google Photos matches to Trash, including untracked photos.",
+                    "Collections and unfiltered keywords match across Google Photos, including untracked and restored photos.",
                 ),
             ),
         };
@@ -250,8 +268,7 @@ impl Draft {
     ) -> Div {
         let group = self.group;
         let doc = &self.values;
-        let favorites_available =
-            |doc: &ConfigDocument| doc.metadata.mode.allows_automatic_favorites(&doc.screening);
+        let favorites_available = |doc: &ConfigDocument| doc.screening.uses_face_screening();
         let panel = v_flex().gap_3().w_full();
         macro_rules! toggle {
             ($section:ident.$key:ident, $label:expr) => {
@@ -287,12 +304,17 @@ impl Draft {
                         field
                             .text
                             // An edit made before changing modes must remain correctable.
-                            .render(disabled || (!active && !field.text.changed(cx)), window, cx)
+                            .render_field(
+                                disabled || (!active && !field.text.changed(cx)),
+                                (!matches!(id, "aspect_ratios" | "feed_group_id")).then_some(id),
+                                window,
+                                cx,
+                            )
                             .flex_1()
-                            .flex_basis(NUMERIC_WIDTH)
+                            .flex_basis(FIELD_COLUMN)
                             .min_w_0()
                             .when(!matches!(id, "aspect_ratios" | "feed_group_id"), |field| {
-                                field.max_w(NUMERIC_WIDTH)
+                                field.max_w(FIELD_COLUMN)
                             })
                             .debug_selector(move || id.into())
                     }))
@@ -331,11 +353,10 @@ impl Draft {
                 ))
                 .child(fields(3..4, doc.screening.uses_aspect_ratio_filter(), window, cx)),
             (ConfigGroup::Photos, Part::More) => panel
-                .child(title(tr("Metadata")))
-                .child(pickers.metadata(disabled))
+                .child(title(tr("Weibo metadata")))
                 .child(note(
                     gpui::text!(tr(
-                        "Original keeps existing camera metadata and skips automatic captions and favorites. Weibo uses post time and adds captions, plus qualifying favorites when enabled."
+                        "Uploads use the Weibo post time and add the post caption when available."
                     )),
                     cx,
                 ))
@@ -349,7 +370,7 @@ impl Draft {
                     panel.child(note(gpui::text!(tr("Albums that enable favorites can still use this minimum score.")), cx))
                 })
                 .when(!favorites_available(doc), |panel| {
-                    panel.child(note(gpui::text!(tr("Automatic favorites require Faces only and Weibo metadata. Your preferences are kept.")), cx))
+                    panel.child(note(gpui::text!(tr("Automatic favorites require Faces only. Your preferences are kept.")), cx))
                 }),
             (ConfigGroup::Duplicates, Part::Main) => panel
                 .child(title(tr("Duplicate detection")))
@@ -373,7 +394,7 @@ impl Draft {
             (_, Part::Override(i)) => {
                 let row = &self.overrides[i];
                 panel
-                    .child(row.threshold.render(disabled, window, cx).max_w(NUMERIC_WIDTH))
+                    .child(row.threshold.render_field(disabled, Some("override-threshold"), window, cx).max_w(FIELD_COLUMN))
                     .child(row.uids.render(disabled, window, cx))
                     .child(button(
                         "remove-override",

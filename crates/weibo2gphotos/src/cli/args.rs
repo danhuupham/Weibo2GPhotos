@@ -225,13 +225,13 @@ pub struct SearchTrashArgs {
     #[arg(
         long,
         action = clap::ArgAction::Append,
-        help = "Require known owners in these albums (repeatable or CSV)"
+        help = "For this run, require every owner (including aliases) to belong to these albums (repeatable or CSV)"
     )]
     pub album: Vec<String>,
     #[arg(
         long,
         action = clap::ArgAction::Append,
-        help = "Skip matches from these albums and matches without known owners (repeatable or CSV)"
+        help = "For this run, skip matches with excluded or unknown owners (repeatable or CSV)"
     )]
     pub exclude_album: Vec<String>,
     #[arg(long)]

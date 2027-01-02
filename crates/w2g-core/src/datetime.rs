@@ -770,29 +770,41 @@ pub fn format_local_schedule_stamp(raw: &str) -> String {
 }
 
 fn format_schedule_stamp(raw: &str, local_zone: impl FnOnce() -> TimeZone) -> String {
-    const LOCAL_MINUTE: &str = "%Y-%m-%d %H:%M";
-    for format in [LOCAL_MINUTE, "%Y-%m-%d %H:%M:%S"] {
+    match schedule_stamp_parts(raw, local_zone) {
+        Some((date, clock)) => format!("{} {clock}", date.strftime("%Y-%m-%d")),
+        None => raw.to_owned(),
+    }
+}
+
+/// Project a known schedule timestamp into its local civil date and a minute
+/// label, retaining the offset only for an ambiguous local clock. An unknown
+/// string is not a timestamp. Callers can choose how to present the date.
+#[must_use]
+pub fn schedule_stamp_parts(
+    raw: &str,
+    local_zone: impl FnOnce() -> TimeZone,
+) -> Option<(jiff::civil::Date, String)> {
+    for format in ["%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"] {
         if let Ok(civil) = DateTime::strptime(format, raw) {
-            return civil.strftime(LOCAL_MINUTE).to_string();
+            return Some((civil.date(), civil.strftime("%H:%M").to_string()));
         }
     }
     let stamp = strtime::parse("%Y-%m-%d %H:%M %:z", raw)
         .and_then(|parsed| parsed.to_timestamp())
-        .or_else(|_| raw.parse::<Timestamp>());
-    let Ok(stamp) = stamp else {
-        return raw.to_owned();
-    };
+        .or_else(|_| raw.parse::<Timestamp>())
+        .ok()?;
     let zone = local_zone();
     let local = stamp.to_zoned_datetime(zone.clone());
-    if zone
+    let format = if zone
         .to_ambiguous_zoned_datetime(local.datetime())
         .unambiguous()
         .is_err()
     {
-        local.strftime("%Y-%m-%d %H:%M %:z").to_string()
+        "%H:%M %:z"
     } else {
-        local.strftime(LOCAL_MINUTE).to_string()
-    }
+        "%H:%M"
+    };
+    Some((local.date(), local.strftime(format).to_string()))
 }
 
 /// Display a stored UTC/offset-aware bookkeeping timestamp in local minutes.

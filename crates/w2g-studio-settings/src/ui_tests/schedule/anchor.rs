@@ -3,13 +3,13 @@
 use super::*;
 
 #[gpui::test]
-fn typed_local_anchor_validates_persists_and_keeps_picker_in_step(cx: &mut gpui::TestAppContext) {
+fn time_only_anchor_types_and_preserves_the_exact_unedited_instant(cx: &mut gpui::TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("config.toml");
     let database = tmp.path().join("state.sqlite3");
     let original = "2027-01-11T04:31:00Z";
     let seed = format!(
-        "[desktop]\nauto_sync_interval_hours = 2\nauto_sync_interval_start = \"{original}\"\n"
+        "[desktop]\nlive_watch_interval_minutes = 120\nauto_sync_interval_hours = 480\nauto_sync_interval_start = \"{original}\"\n"
     );
     std::fs::write(&config, &seed).unwrap();
     let runtime = DesktopRuntime::with_credential_store(
@@ -44,73 +44,33 @@ fn typed_local_anchor_validates_persists_and_keeps_picker_in_step(cx: &mut gpui:
     let tree = cx
         .update(|window, _| window.debug_a11y_tree_json())
         .unwrap();
-    assert!(
-        tree.contains("YYYY-MM-DD HH:mm (24 giờ)")
-            && tree.contains("Chọn ngày giờ bắt đầu đồng bộ")
-    );
-    let input = pane.read_with(cx, |pane, app| {
+    assert!(tree.contains("Giờ bắt đầu đồng bộ (HH:mm)") && !tree.contains("YYYY-MM-DD"));
+    let clock = pane.read_with(cx, |pane, app| {
+        assert_eq!(pane.anchor_request(0).unwrap().as_deref(), Some(original));
+        let saved = pane.schedule_request_for_test(app).unwrap();
         assert_eq!(
-            pane.anchor_request(0, app).unwrap().as_deref(),
-            Some(original)
+            (
+                saved.live_watch_interval_minutes,
+                saved.auto_sync_interval_hours
+            ),
+            (120, 480)
         );
         assert!(!pane.schedule_dirty);
-        pane.anchors[0].input.clone()
+        pane.anchors[0].clock.clone()
     });
-    let focus = cx.update(|_, app| input.focus_handle(app));
+    let focus = cx.update(|_, app| clock.focus_handle(app));
     cx.update(|window, app| focus.focus(window, app));
-    let replace = |cx: &mut VisualTestContext, text: &str| {
-        cx.update(|_, app| {
-            app.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()))
-        });
-        cx.simulate_keystrokes("ctrl-a ctrl-v");
-        cx.run_until_parked();
-    };
-    // The user's invalid text survives rendering and Save; the previously
-    // selected instant cannot be silently applied.
-    replace(cx, "2027-02-30 12:34");
-    pane.update_in(cx, |pane, window, cx| pane.save_schedule(window, cx));
-    pane.read_with(cx, |pane, app| {
-        assert!(pane.schedule_dirty && pane.schedule_error.is_some());
-        assert_eq!(input.read(app).value(), "2027-02-30 12:34");
-        assert!(
-            pane.anchors[0]
-                .picker
-                .read(app)
-                .date_time()
-                .start()
-                .is_none()
-        );
-    });
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), seed);
-    cx.simulate_keystrokes("ctrl-z");
+    cx.simulate_keystrokes("1 2 3 4");
     cx.run_until_parked();
-    pane.read_with(cx, |pane, app| {
-        assert_eq!(
-            pane.anchor_request(0, app).unwrap().as_deref(),
-            Some(original)
-        )
-    });
-
-    let valid = "2028-02-29 12:34";
-    replace(cx, valid);
     let expected = pane.read_with(cx, |pane, app| {
-        let civil = pane.anchors[0]
-            .picker
-            .read(app)
-            .date_time()
-            .start()
-            .unwrap();
-        assert_eq!(civil.strftime("%Y-%m-%d %H:%M").to_string(), valid);
-        let stamp = w2g_core::datetime::local_time_zone()
-            .to_ambiguous_zoned_datetime(civil)
-            .unambiguous()
-            .unwrap()
-            .timestamp()
-            .to_string();
         assert_eq!(
-            pane.anchor_request(0, app).unwrap().as_deref(),
-            Some(stamp.as_str())
+            clock.read(app).time().strftime("%H:%M").to_string(),
+            "12:34"
         );
+        let stamp = pane.anchor_request(0).unwrap().unwrap();
+        let civil = w2g_core::datetime::local_time_zone().to_datetime(stamp.parse().unwrap());
+        assert_eq!(civil.strftime("%H:%M").to_string(), "12:34");
+        assert!(pane.schedule_dirty);
         stamp
     });
     // Flush the user-facing Save path and independently read persisted TOML.

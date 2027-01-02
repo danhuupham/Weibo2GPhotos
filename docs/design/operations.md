@@ -703,47 +703,39 @@ needs at least one local `HH:MM` time or a nonzero whole-hour interval. An
 empty list clears fixed times; zero clears the hour interval. In Studio, choose
 a frequency per rule. For **Daily times**, type local 24-hour times separated by
 commas (for example, `08:30, 21:00`), or use the time picker and **Add time**.
-For **Repeating interval**, type the local start as `YYYY-MM-DD HH:mm` or
-choose it from the calendar. A new start cannot be an ambiguous or nonexistent
-local time. Studio saves its absolute timestamp; reopening the app does not
+For **Repeating interval**, type the 24-hour local start (`HH:mm`) or adjust
+the hour and minute with the arrow keys. A new or changed time takes its
+next actual local occurrence: skip a missing minute at spring-forward and
+use the first still-upcoming occurrence during a clock repeat. Studio saves
+the exact instant; reopening the app does not
 reset the interval and missed minutes are not replayed. Existing unanchored
 or combined schedules keep their behavior until you explicitly choose a new
 frequency. Saving these settings preserves unrelated TOML and comments. See
 [`config.example.toml`](../../config.example.toml) and
 [`config_profiles.rs`](../../crates/w2g-core/src/config_profiles.rs) for keys
 and bounds, including the Watch interval (60 minutes when omitted; explicit
-values stay unchanged).
+values stay unchanged). Studio normally offers 2–60 minutes for Watch and
+1–168 hours for repeating intervals. A previously saved larger value stays
+available as the upper bound for that field; CLI/config limits are unchanged.
 
 ### Scheduled jobs
 
-The existing cleanup clock uses `[desktop].auto_trash_enabled` and its times or
-interval. Choose what that clock runs via **Settings** → **Sync & schedules** →
-**Cleanup mode**, `weibo2gphotos schedule set --cleanup-mode`, or
-`[search_trash].scheduled_cleanup`:
+The cleanup clock is off by default. Enable it in **Settings → Sync &
+schedules** or with `schedule set --cleanup on` after configuring a trigger.
+It runs Search & Trash for the saved collections and keywords. The same
+[rules and library-wide scope](configuration-and-profiles.md#trash-targets-and-scoping)
+apply to scheduled and manual cleanup. Preview with `search-and-trash --dry-run`.
 
-| Mode | What runs |
-| :--- | :--- |
-| `search_and_trash` (default) | Search & Trash only. It does not sweep Archive. |
-| `archive_to_trash` | Archive cleanup only. |
-| `both` | Search & Trash, then Archive cleanup. |
+**Also move archived uploads to Trash** adds a second pass for tracked uploads
+in Google Photos Archive across all albums, even when Search has no sources.
+Preview with `archive-to-trash --dry-run`. The standalone `archive-to-trash`
+command still runs just that pass. The equivalent `schedule set --cleanup-mode`
+values are `search-and-trash` (default) and `both`.
 
-The Search & Trash pass of scheduled cleanup uses the same sources and album filters as manual
-Search, with a separate authorization for sources without an effective include
-list. Those sources are skipped unless
-`[search_trash].scheduled_search_allow_all_albums = true`. Changing the cleanup
-mode does not widen Search. An explicit `include_albums = []` always matches
-nothing, even after opting in. Studio **Settings** and `schedule show`
-distinguish missing scopes from active sources, including any that search across
-all tracked albums without filters.
-
-`archive_to_trash` reads the existing Google Photos Archive without querying
-keywords or Collections, so it can process a deliberately designated personal
-Archive queue. Archive runs only with mode `archive_to_trash` or `both` and
-`[search_trash].scheduled_archive_allow_all_albums = true`. It can move tracked
-uploads in Archive to Trash across all albums, independently of Search album
-filters. Preview with `archive-to-trash --dry-run`. The
-[manual command](configuration-and-profiles.md#archive-staging-and-manual-archive-cleanup)
-remains separate.
+**Upgrade:** old `[desktop].auto_trash_enabled` does not enable the broader
+remote search. Existing timing and the Archive choice are preserved (the old
+Archive-only mode becomes Search plus Archive). Review the sources and enable
+the normal schedule switch to write `[desktop].cleanup_enabled = true`.
 
 The foreground scheduler's `--allow-maintenance` allows scheduled cleanup and
 album repair. Automatic retirement of eligible displaced copies is part of
@@ -763,8 +755,9 @@ remain durable until an eligible, verified sync can settle them.
   The three upcoming saved slots are nominal future schedule times, not a
   guarantee of job start. A due current-minute slot can still run, a busy
   other lane may defer it, and same-kind work skips it. Anchored interval
-  previews use local `YYYY-MM-DD HH:mm`; a known anchored instant includes the
-  UTC offset only when needed to distinguish a repeated local minute.
+  previews use local `YYYY-MM-DD HH:mm` on Dashboard and relative day +
+  `HH:mm` in Settings. A known anchored instant includes the UTC offset
+  only when needed to distinguish a repeated local minute.
 - [Live Watch](discovery-and-queue.md#two-phase-live-feed-watch) checks for new
   posts and retries pending photos. Studio can request an immediate poll only
   while Watch is enabled.

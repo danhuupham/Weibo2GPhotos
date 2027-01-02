@@ -25,6 +25,7 @@ fn stale_cleanup_edit_cannot_restore_archive_or_touch_startup() {
     .unwrap();
     let before = std::fs::read(&config).unwrap();
     req.cleanup_change = Some(CleanupScheduleChange {
+        enable_scope: None,
         expected: CleanupScheduleSnapshot {
             mode: ScheduledCleanup::Both,
             enabled: true,
@@ -57,6 +58,64 @@ fn stale_cleanup_edit_cannot_restore_archive_or_touch_startup() {
         saved.search_trash.scheduled_cleanup,
         ScheduledCleanup::SearchAndTrash
     );
+}
+
+#[test]
+fn enabling_cleanup_rejects_changed_or_reordered_rules_before_startup_or_write() {
+    let (_home, config, runtime, mut req) = schedule_fixture();
+    let document = |keywords: &str| {
+        format!(
+            "[desktop]\ncleanup_enabled = false\nauto_trash_interval_hours = 1\n[search_trash.keywords]\n{keywords}\n"
+        )
+    };
+    let original = document("poster = 'all'\nportrait = 'all'");
+    std::fs::write(&config, &original).unwrap();
+    let rules = load_config_doc(&config).unwrap().search_trash;
+    let change = req.cleanup_change.as_mut().unwrap();
+    change.expected.enabled = false;
+    change.enabled = Some(true);
+    change.mode = None;
+    change.enable_scope = Some(rules.clone());
+    req.run_at_login = Some(true);
+
+    for actual in [
+        document("poster = 'all'\nconcert = 'all'"), // same counts, different matches
+        document("portrait = 'all'\nposter = 'all'"), // same matches, different budget priority
+    ] {
+        std::fs::write(&config, &actual).unwrap();
+        let error = runtime
+            .update_schedule_with_startup(&req, false, |_| panic!("startup before scope check"))
+            .unwrap_err();
+        assert_eq!(error.kind, BackendErrorKind::Conflict);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), actual);
+    }
+
+    std::fs::write(&config, &original).unwrap();
+    req.cleanup_change.as_mut().unwrap().enable_scope = None;
+    assert_eq!(
+        runtime
+            .update_schedule_with_startup(&req, false, |_| panic!("missing scope"))
+            .unwrap_err()
+            .kind,
+        BackendErrorKind::Conflict
+    );
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+    req.cleanup_change.as_mut().unwrap().enable_scope = Some(rules);
+    let saved = runtime
+        .update_schedule_with_startup(&req, false, |_| Ok(()))
+        .unwrap();
+    assert!(saved.auto_trash_enabled);
+    // Stopping the clock must not require a snapshot of the rules.
+    let change = req.cleanup_change.as_mut().unwrap();
+    change.expected.enabled = true;
+    change.enabled = Some(false);
+    change.enable_scope = None;
+    req.auto_trash_enabled = false;
+    req.run_at_login = None;
+    let stopped = runtime
+        .update_schedule_with_startup(&req, true, |_| Ok(()))
+        .unwrap();
+    assert!(!stopped.auto_trash_enabled);
 }
 
 #[test]
@@ -296,10 +355,12 @@ fn cleanup_snapshot_shows_only_the_effective_passes_and_hides_blocked_clock() {
     };
     let mut config = SearchTrashConfig {
         scheduled_cleanup: ScheduledCleanup::Both,
-        scheduled_search_allow_all_albums: true,
         keywords: [(
             "fixture".to_owned(),
-            w2g_core::config_profiles::KeywordScope::All,
+            w2g_core::config_profiles::KeywordScope::Filtered {
+                only: Some(vec![]),
+                except: vec![],
+            },
         )]
         .into(),
         include_albums: Some(Vec::new()),
@@ -320,7 +381,7 @@ fn cleanup_snapshot_shows_only_the_effective_passes_and_hides_blocked_clock() {
         })
     );
 
-    config.include_albums = None;
+    config.keywords["fixture"] = w2g_core::config_profiles::KeywordScope::All;
     let both = with_cleanup_scope(schedule.clone(), Some(&config), true);
     assert_eq!(
         both.cleanup_scope,
@@ -344,7 +405,10 @@ fn cleanup_snapshot_shows_only_the_effective_passes_and_hides_blocked_clock() {
     assert!(invalid.next_trash_at.is_none());
 
     config.scheduled_cleanup = ScheduledCleanup::SearchAndTrash;
-    config.include_albums = Some(Vec::new());
+    config.keywords["fixture"] = w2g_core::config_profiles::KeywordScope::Filtered {
+        only: Some(vec![]),
+        except: vec![],
+    };
     let no_scope = with_cleanup_scope(schedule, Some(&config), true);
     assert!(no_scope.auto_trash_enabled);
     assert_eq!(no_scope.cleanup_scope.unwrap().allowed_mode, None);

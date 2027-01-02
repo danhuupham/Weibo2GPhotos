@@ -20,7 +20,6 @@ impl ConfigGroup {
             Self::Photos => {
                 to.screening.clone_from(&from.screening);
                 to.favorites.clone_from(&from.favorites);
-                to.metadata.clone_from(&from.metadata);
             }
             Self::Duplicates => to.phash.clone_from(&from.phash),
             Self::Search => to.search_trash.clone_from(&from.search_trash),
@@ -35,9 +34,7 @@ impl ConfigGroup {
                 saved.runtime == actual.runtime && saved.discovery == actual.discovery
             }
             Self::Photos => {
-                saved.screening == actual.screening
-                    && saved.favorites == actual.favorites
-                    && saved.metadata == actual.metadata
+                saved.screening == actual.screening && saved.favorites == actual.favorites
             }
             Self::Duplicates => saved.phash == actual.phash,
             Self::Search => {

@@ -146,17 +146,20 @@ impl Draft {
         let controls = h_flex()
             .flex_wrap()
             .gap_2()
-            .child(button(
-                "toggle-scope",
-                filter,
-                !disabled,
-                cx.listener(move |pane, _, _, cx| {
-                    if let Some(d) = pane.library.iter_mut().find(|d| d.group == SEARCH) {
-                        d.keywords[i].expanded = !d.keywords[i].expanded;
-                        cx.notify();
-                    }
-                }),
-            ))
+            .child(
+                button(
+                    "toggle-scope",
+                    filter,
+                    !disabled,
+                    cx.listener(move |pane, _, _, cx| {
+                        if let Some(d) = pane.library.iter_mut().find(|d| d.group == SEARCH) {
+                            d.keywords[i].expanded = !d.keywords[i].expanded;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .debug_selector(move || format!("keyword-filters-{i}")),
+            )
             .child(button(
                 "remove-keyword",
                 tr("Remove keyword"),

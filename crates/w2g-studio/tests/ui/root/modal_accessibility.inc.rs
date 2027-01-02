@@ -242,21 +242,29 @@ fn settings_schedule_draft_preserves_undo_and_suppresses_a11y_behind_discard(
     let timer_bounds = cx.debug_bounds("timer-0").expect("timer-0 bounds");
     click(cx, "timer-0");
     cx.simulate_keystrokes(SELECT_ALL_KEY);
+    let paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+    cx.update(|_, app| {
+        app.write_to_clipboard(gpui::ClipboardItem::new_string("61".into()));
+    });
+    cx.simulate_keystrokes(paste);
+    cx.run_until_parked();
+    assert_eq!(
+        watch_minutes.read_with(cx, |input, _| input.value().to_string()),
+        original,
+        "the practical Watch maximum rejects an out-of-range paste atomically"
+    );
+    cx.simulate_keystrokes(SELECT_ALL_KEY);
     // Replacing a selection and then typing the remaining digits creates two
     // GPUI undo transactions. A real paste is one logical edit.
     cx.update(|_, app| {
-        app.write_to_clipboard(gpui::ClipboardItem::new_string("1234".into()));
+        app.write_to_clipboard(gpui::ClipboardItem::new_string("47".into()));
     });
-    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-v"
-    } else {
-        "ctrl-v"
-    });
+    cx.simulate_keystrokes(paste);
     cx.run_until_parked();
-    assert_ne!(original, "1234");
+    assert_ne!(original, "47");
     assert_eq!(
         watch_minutes.read_with(cx, |input, _| input.value()),
-        "1234"
+        "47"
     );
     assert_eq!(
         supports_a11y_action(cx, "Live Feed Watch interval in minutes", "SetValue"),
@@ -312,7 +320,7 @@ fn settings_schedule_draft_preserves_undo_and_suppresses_a11y_behind_discard(
     );
     assert_eq!(
         watch_minutes.read_with(cx, |input, _| input.value()),
-        "1234"
+        "47"
     );
     cx.simulate_keystrokes(UNDO_KEY);
     cx.run_until_parked();

@@ -289,36 +289,39 @@ fn trash_rule_disclosure_settles_and_respects_reduced_motion(cx: &mut TestAppCon
         )
     });
     redraw(cx);
-    reduced(cx, false);
+    click(cx, "library-add").unwrap();
+    cx.simulate_input("poster");
+    click(cx, "keyword-filters-0").unwrap();
     let toggle = |cx: &mut VisualTestContext| {
-        let bounds = cx.debug_bounds("shared-limit-albums").unwrap();
+        let bounds = cx.debug_bounds("keyword-limit-0").unwrap();
         cx.simulate_click(
             gpui::point(bounds.left() + px(10.), bounds.center().y),
             Modifiers::default(),
         );
         redraw(cx);
     };
+    let included = |cx: &mut VisualTestContext, expected: bool| {
+        let text = tree(cx).unwrap();
+        assert_eq!(text.contains("Included albums"), expected);
+        assert_eq!(text.contains("Excluded albums"), !expected);
+    };
+    reduced(cx, false);
     tick(cx, 600);
-    let closed = top(cx, "trash-scope");
+    included(cx, false);
     toggle(cx);
-    let open = top(cx, "trash-scope");
-    assert!(open > closed);
+    included(cx, true);
     assert!(tick(cx, 40) > 0);
-    assert_eq!(top(cx, "trash-scope"), open);
-    assert!(tick(cx, 600) > 0);
-    assert!(tree(cx).unwrap().contains("Included albums"));
+    tick(cx, 600);
     assert_eq!(tick(cx, 0), 0);
     toggle(cx);
-    assert_eq!(top(cx, "trash-scope"), closed);
-    assert!(!tree(cx).unwrap().contains("Included albums"));
-    // Kit still animates the checkbox mark independently of the input.
+    included(cx, false);
     tick(cx, 600);
     assert_eq!(tick(cx, 0), 0);
     reduced(cx, true);
     toggle(cx);
-    assert_eq!(top(cx, "trash-scope"), open);
+    included(cx, true);
     toggle(cx);
-    assert_eq!(top(cx, "trash-scope"), closed);
+    included(cx, false);
     assert_eq!(tick(cx, 0), 0);
 }
 

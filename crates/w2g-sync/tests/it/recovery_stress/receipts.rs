@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use rusqlite::Connection;
 use tempfile::TempDir;
 use w2g_core::config::Settings;
-use w2g_core::config_profiles::{AlbumEntry, MetadataMode, ScreeningMode};
+use w2g_core::config_profiles::{AlbumEntry, ScreeningMode};
 use w2g_core::shutdown::GracefulShutdown;
 use w2g_db::SyncDatabase;
 use w2g_gphotos::rpc::client::GPhotosClient;
@@ -31,7 +31,6 @@ fn scoped_settings(root: &Path) -> (Settings, Arc<SyncDatabase>) {
     );
     settings.scoped = true;
     settings.screening.mode = ScreeningMode::AllPhotos;
-    settings.metadata_mode = MetadataMode::Original;
     (settings, db)
 }
 

@@ -75,7 +75,7 @@ fn test_config_search_trash_sync_and_atomic_save() {
     sync_search_trash_album_remove(&cfg_path, "Album B").unwrap();
     let no_albums = load_config_doc(&cfg_path).unwrap();
     assert_eq!(no_albums.search_trash.include_albums, Some(Vec::new()));
-    assert!(!no_albums.search_trash.has_scheduled_targets());
+    assert!(no_albums.search_trash.has_scheduled_targets(), "unfiltered keyword remains active");
 
     // Atomic save leaves no sibling temp files behind.
     save_config_doc(&cfg_path, &ConfigDocument::default()).unwrap();
@@ -88,150 +88,52 @@ fn test_config_search_trash_sync_and_atomic_save() {
 }
 
 #[test]
-fn scheduled_cleanup_requires_explicit_search_scope() {
-    use w2g_core::config_profiles::{ScheduledCleanup, SearchScopeSummary, validate_config_doc};
-
-    for flags in [
-        "",
-        "scheduled_search_allow_all_albums = false\nscheduled_archive_allow_all_albums = false\n",
-    ] {
-        let config = format!(
-            "[desktop]\nauto_trash_enabled = true\n[search_trash]\n{flags}\
-             [search_trash.keywords]\nposter = {{ only = [\"Album A\"] }}\nmenu = \"all\""
-        );
-        let doc = parse_config_doc_str(&config).unwrap();
-        assert!(validate_config_doc(&doc).is_ok());
-        assert!(doc.desktop.auto_trash_enabled);
-        assert_eq!(
-            doc.search_trash.effective_scheduled_cleanup(),
-            Some(ScheduledCleanup::SearchAndTrash)
-        );
-        assert_eq!(
-            doc.search_trash.search_scope_summary(),
-            SearchScopeSummary {
-                configured_sources: 2,
-                active_sources: 1,
-                skipped_sources: 1,
-                unrestricted_search_sources: 0,
-                restricted_albums: true,
-            }
-        );
-    }
-
-    let mut doc = parse_config_doc_str(
-        "[search_trash]\nscheduled_search_allow_all_albums = true\n\
-         scheduled_cleanup = \"both\"\nscheduled_archive_allow_all_albums = true\n\
-         [search_trash.keywords]\nposter = { only = [\"Album A\"] }\nmenu = \"all\"",
-    )
-    .unwrap();
-    assert!(validate_config_doc(&doc).is_ok());
-    assert_eq!(
-        doc.search_trash.effective_scheduled_cleanup(),
-        Some(ScheduledCleanup::Both)
-    );
-    assert_eq!(
-        doc.search_trash.search_scope_summary(),
-        SearchScopeSummary {
-            configured_sources: 2,
-            active_sources: 2,
-            skipped_sources: 0,
-            unrestricted_search_sources: 1,
-            restricted_albums: true,
-        }
-    );
-
-    // Explicit [] disables Search, not Archive.
-    doc.search_trash.include_albums = Some(Vec::new());
-    assert!(validate_config_doc(&doc).is_ok());
-    assert_eq!(
-        doc.search_trash.effective_scheduled_cleanup(),
-        Some(ScheduledCleanup::ArchiveToTrash)
-    );
-    assert_eq!(
-        doc.search_trash.search_scope_summary(),
-        SearchScopeSummary {
-            configured_sources: 2,
-            active_sources: 0,
-            skipped_sources: 2,
-            unrestricted_search_sources: 0,
-            restricted_albums: false,
-        }
-    );
-
-    doc.search_trash.scheduled_cleanup = ScheduledCleanup::SearchAndTrash;
-    assert_eq!(doc.search_trash.effective_scheduled_cleanup(), None);
-}
-
-#[test]
-fn scheduled_cleanup_ignores_legacy_archive_permission() {
+fn existing_schedule_requires_reenabling_without_losing_timing_or_archive_selection() {
     use w2g_core::config_profiles::ScheduledCleanup;
-
-    for mode in [
-        ScheduledCleanup::SearchAndTrash,
-        ScheduledCleanup::ArchiveToTrash,
-        ScheduledCleanup::Both,
+    for (mode, normalized) in [
+        ("archive_to_trash", ScheduledCleanup::Both),
+        ("both", ScheduledCleanup::Both),
+        ("search_and_trash", ScheduledCleanup::SearchAndTrash),
     ] {
-        let raw = format!(
-            "[search_trash]\nscheduled_cleanup = \"{}\"\ninclude_albums = [\"Album A\"]\nkeywords = {{ poster = \"all\" }}\n",
-            mode.as_str()
-        );
-        let doc = parse_config_doc_str(&raw).unwrap();
-        assert_eq!(doc.search_trash.effective_scheduled_cleanup(), Some(mode));
-        for value in [true, false] {
-            let legacy = parse_config_doc_str(&format!(
-                "{raw}scheduled_archive_allow_all_albums = {value}"
-            ))
-            .unwrap();
-            assert_eq!(legacy, doc);
-            assert!(
-                !toml::to_string(&legacy)
-                    .unwrap()
-                    .contains("scheduled_archive_allow_all_albums")
-            );
-        }
-    }
-}
-
-#[test]
-fn scheduled_cleanup_respects_selected_pass_and_excluded_album() {
-    use w2g_core::config_profiles::ScheduledCleanup;
-
-    let dir = TempDir::new().unwrap();
-    for (mode, excluded, expected) in [
-        ("search_and_trash", "Album A", None),
-        (
-            "search_and_trash",
-            "Album B",
-            Some(ScheduledCleanup::SearchAndTrash),
-        ),
-        (
-            "archive_to_trash",
-            "Album B",
-            Some(ScheduledCleanup::ArchiveToTrash),
-        ),
-    ] {
-        let config = format!(
-            r#"[search_trash]
+        for old_permission in [false, true] {
+            let config = format!(r#"[desktop]
+auto_trash_enabled = true
+auto_trash_interval_hours = 11
+auto_trash_interval_start = "2026-12-27T09:00:00+07:00"
+[search_trash]
 scheduled_cleanup = "{mode}"
-scheduled_search_allow_all_albums = true
-exclude_albums = ["{excluded}"]
+scheduled_search_allow_all_albums = {old_permission}
+scheduled_archive_allow_all_albums = {old_permission}
+include_albums = []
 [search_trash.keywords]
-poster = {{ only = ["Album A"] }}
-"#
-        );
-        let settings = load_with_overrides(dir.path(), &config).unwrap();
-        let search = &settings.search_trash;
-        assert_eq!(
-            search.effective_scheduled_cleanup(),
-            expected,
-            "{mode}/{excluded}"
-        );
-        assert_eq!(
-            search.has_scheduled_targets(),
-            expected.is_some(),
-            "{mode}/{excluded}"
-        );
+poster = {{ only = ["Album A"], except = ["Album A"] }}
+menu = "all"
+"#);
+            let mut doc = parse_config_doc_str(&config).unwrap();
+            assert!(!doc.desktop.auto_trash_enabled);
+            assert_eq!(doc.desktop.auto_trash_interval_hours, 11);
+            assert_eq!(doc.desktop.auto_trash_interval_start.as_deref(), Some("2026-12-27T09:00:00+07:00"));
+            assert_eq!(doc.search_trash.effective_scheduled_cleanup(), Some(normalized));
+            let scope = doc.search_trash.search_scope_summary();
+            assert_eq!((scope.active_sources, scope.unrestricted_search_sources), (2, 1));
+            doc.desktop.auto_trash_enabled = true;
+            let saved = toml::to_string(&doc).unwrap();
+            assert!(!saved.contains("auto_trash_enabled") && !saved.contains("_allow_all_albums"));
+            assert_eq!(doc, parse_config_doc_str(&saved).unwrap());
+        }
     }
+}
+
+#[test]
+fn cleanup_runs_archive_only_when_checked_and_no_search_source_can_run() {
+    use w2g_core::config_profiles::ScheduledCleanup;
+    let mut rules = ConfigDocument::default().search_trash;
+    rules.keywords.insert("disabled".into(), KeywordScope::Filtered { only: Some(vec![]), except: vec![] });
+    assert_eq!(rules.effective_scheduled_cleanup(), None);
+    rules.scheduled_cleanup = ScheduledCleanup::Both;
+    assert_eq!(rules.effective_scheduled_cleanup(), Some(ScheduledCleanup::ArchiveToTrash));
+    rules.collections.push("Receipts".into());
+    assert_eq!(rules.effective_scheduled_cleanup(), Some(ScheduledCleanup::Both));
 }
 
 #[test]
@@ -243,7 +145,6 @@ fn scheduled_search_summary_normalizes_source_identity_and_counts_actual_filters
         doc.search_trash.search_scope_summary(),
         SearchScopeSummary::default()
     );
-    doc.search_trash.scheduled_search_allow_all_albums = true;
     doc.search_trash.collections = vec![
         "Receipts".to_owned(),
         "receipts".to_owned(),
@@ -280,21 +181,21 @@ fn scheduled_search_summary_normalizes_source_identity_and_counts_actual_filters
 }
 
 #[test]
-fn manual_and_scheduled_previews_respect_empty_includes_and_scheduled_permissions() {
+fn keyword_inclusions_take_precedence_and_only_an_empty_inclusion_skips_a_source() {
     let mut search = ConfigDocument::default().search_trash;
     search.collections.push("Receipts".to_owned());
-    search.keywords.insert(
-        "poster".to_owned(),
-        KeywordScope::Filtered {
-            only: Some(vec!["Example".to_owned()]),
-            except: vec![],
-        },
-    );
-    assert_eq!(search.manual_search_scope_summary().active_sources, 2);
-    assert_eq!(search.search_scope_summary().active_sources, 1);
-    search.scheduled_search_allow_all_albums = true;
-    assert_eq!(search.search_scope_summary().active_sources, 2);
     search.include_albums = Some(vec![]);
-    assert_eq!(search.manual_search_scope_summary().active_sources, 0);
-    assert_eq!(search.search_scope_summary().active_sources, 0);
+    search.exclude_albums = vec!["A".to_owned()];
+    search.keywords.insert("poster".into(), KeywordScope::Filtered {
+        only: Some(vec!["A".into()]), except: vec!["A".into()],
+    });
+    let (only, except) = search.trash_keyword_albums("poster");
+    assert_eq!(only.unwrap(), ["A"]);
+    assert!(except.is_empty());
+    assert_eq!(search.search_scope_summary().active_sources, 2);
+    search.keywords.insert("poster".into(), KeywordScope::Filtered {
+        only: Some(vec![]), except: vec!["A".into()],
+    });
+    assert_eq!(search.search_scope_summary().active_sources, 1);
+    assert_eq!(search.search_scope_summary().skipped_sources, 1);
 }

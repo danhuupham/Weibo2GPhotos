@@ -8,9 +8,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use w2g_core::config::Settings;
-use w2g_core::config_profiles::{
-    FavoritesConfig, MetadataMode, PhashConfig, RuntimeConfig, ScreeningConfig,
-};
+use w2g_core::config_profiles::{FavoritesConfig, PhashConfig, RuntimeConfig, ScreeningConfig};
 use w2g_core::constants::{
     PHOTO_DUPLICATE, PHOTO_FAILED, PHOTO_GIF, PHOTO_INVALID_RATIO, PHOTO_MULTI_FACE, PHOTO_NO_FACE,
     PHOTO_TRASHED,
@@ -310,7 +308,6 @@ impl CandidateResult {
 pub struct AlbumFilters {
     pub screening: ScreeningConfig,
     pub favorites: FavoritesConfig,
-    pub metadata_mode: MetadataMode,
     pub phash: Arc<PhashConfig>,
     pub photos_per_batch: usize,
     pub pipeline_depth: usize,
@@ -328,10 +325,7 @@ impl AlbumFilters {
         if let Some(cfg) = album_name.and_then(|name| settings.album_configs.get(name)) {
             cfg.overrides.apply_to(&mut screening, &mut favorites);
         }
-        if !settings
-            .metadata_mode
-            .allows_automatic_favorites(&screening)
-        {
+        if !screening.uses_face_screening() {
             favorites.best_photos = false;
         }
         (screening, favorites)
@@ -352,7 +346,6 @@ impl AlbumFilters {
         Self {
             screening,
             favorites,
-            metadata_mode: settings.metadata_mode,
             phash,
             photos_per_batch: settings.photos_per_batch,
             pipeline_depth: settings.pipeline_depth,
@@ -531,51 +524,48 @@ mod tests {
     use crate::sync_run::build_run_filters;
 
     #[test]
-    fn automatic_favorites_require_faces_and_weibo_after_album_overrides() {
+    fn automatic_favorites_require_faces_after_album_overrides() {
         for mode in [ScreeningMode::Faces, ScreeningMode::AllPhotos] {
-            for metadata in [MetadataMode::Weibo, MetadataMode::Original] {
-                let eligible = mode == ScreeningMode::Faces && metadata == MetadataMode::Weibo;
-                for default in [true, false] {
-                    let mut settings = Settings::default();
-                    settings.screening.mode = mode;
-                    settings.metadata_mode = metadata;
-                    settings.favorites.best_photos = default;
-                    settings.favorites.min_score = 72.0;
-                    for (name, favorite) in [("opt in", true), ("opt out", false)] {
-                        settings.album_configs.insert(
-                            name.to_owned(),
-                            AlbumConfig {
-                                overrides: AlbumOverrides {
-                                    favorite_best_photos: Some(favorite),
-                                    ..Default::default()
-                                },
+            let eligible = mode == ScreeningMode::Faces;
+            for default in [true, false] {
+                let mut settings = Settings::default();
+                settings.screening.mode = mode;
+                settings.favorites.best_photos = default;
+                settings.favorites.min_score = 72.0;
+                for (name, favorite) in [("opt in", true), ("opt out", false)] {
+                    settings.album_configs.insert(
+                        name.to_owned(),
+                        AlbumConfig {
+                            overrides: AlbumOverrides {
+                                favorite_best_photos: Some(favorite),
+                                ..Default::default()
                             },
-                        );
-                    }
-
-                    let resolved = AlbumFilters::from_settings(&settings);
-                    assert_eq!(resolved.favorites.best_photos, eligible && default);
-                    assert_eq!(resolved.favorites.min_score, 72.0);
-                    let phash = Arc::clone(&resolved.phash);
-                    for (name, preference) in [
-                        ("no override", default),
-                        ("opt in", true),
-                        ("opt out", false),
-                    ] {
-                        // The actual per-album runtime resolver and startup
-                        // metadata resolver both gate after applying overrides.
-                        let favorites =
-                            AlbumFilters::for_album(&settings, name, Arc::clone(&phash)).favorites;
-                        assert_eq!(favorites.best_photos, eligible && preference);
-                        assert_eq!(favorites.min_score, 72.0);
-                        assert_eq!(
-                            AlbumFilters::favorites_for_album(&settings, name),
-                            favorites
-                        );
-                    }
-                    assert_eq!(settings.favorites.best_photos, default);
-                    assert_eq!(settings.favorites.min_score, 72.0);
+                        },
+                    );
                 }
+
+                let resolved = AlbumFilters::from_settings(&settings);
+                assert_eq!(resolved.favorites.best_photos, eligible && default);
+                assert_eq!(resolved.favorites.min_score, 72.0);
+                let phash = Arc::clone(&resolved.phash);
+                for (name, preference) in [
+                    ("no override", default),
+                    ("opt in", true),
+                    ("opt out", false),
+                ] {
+                    // The actual per-album runtime resolver and startup
+                    // metadata resolver both gate after applying overrides.
+                    let favorites =
+                        AlbumFilters::for_album(&settings, name, Arc::clone(&phash)).favorites;
+                    assert_eq!(favorites.best_photos, eligible && preference);
+                    assert_eq!(favorites.min_score, 72.0);
+                    assert_eq!(
+                        AlbumFilters::favorites_for_album(&settings, name),
+                        favorites
+                    );
+                }
+                assert_eq!(settings.favorites.best_photos, default);
+                assert_eq!(settings.favorites.min_score, 72.0);
             }
         }
     }

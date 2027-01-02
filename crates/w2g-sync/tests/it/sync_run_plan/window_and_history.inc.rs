@@ -280,11 +280,7 @@ fn empty_watch_window_rejects_real_worker_without_touching_unrelated_backlog() {
 #[test]
 fn full_configured_roster_is_not_authority_for_historical_album_owners() {
     let (dir, db) = fixture();
-    fs::write(
-        dir.path().join("config.toml"),
-        POLICY.replace("preserve", "curate"),
-    )
-    .unwrap();
+
     // Keep one active-only, one retired-only, and one cross-owner key in
     // the very same still-accessible destination. Binding checks alone
     // cannot distinguish these cases.

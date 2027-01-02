@@ -7,7 +7,6 @@
 #   [screening]    photo selection mode and face filters
 #   [phash]        perceptual deduplication thresholds and UID overrides
 #   [favorites]    aesthetic scoring thresholds
-#   [metadata]     Original metadata or Weibo metadata
 #   [desktop]      tray behavior, built-in schedules, and Live Feed Watch
 #   [search_trash] Google Photos utility collections and keyword trash rules
 #
@@ -52,19 +51,14 @@ cross_uid_threshold = 6
 best_photos = true # Used with Faces only
 min_score = 75.0
 
-[metadata]
-# Original metadata ("preserve"): keep camera time; skip automatic captions and favorites.
-# Weibo metadata ("curate"): use post time; add eligible captions and favorites.
-mode = "preserve"
-
 [desktop]
 close_to_tray = true
 auto_sync_enabled = false
 auto_sync_times = []
 auto_sync_interval_hours = 0
 # Optional RFC3339 anchor (with offset), e.g. auto_sync_interval_start = "2027-01-01T03:00:00+07:00"; requires an interval and no daily times.
-# The cleanup clock defaults to Search & Trash only. Choose scope below.
-auto_trash_enabled = false
+# Search & Trash uses remote results. Re-enable this switch after upgrading an old schedule.
+cleanup_enabled = false
 auto_trash_times = []
 auto_trash_interval_hours = 0
 # Optional RFC3339 anchor: auto_trash_interval_start; same constraints as sync.
@@ -72,20 +66,14 @@ live_watch_enabled = false
 live_watch_interval_minutes = 60
 
 [search_trash]
-# The auto_trash_* clock in [desktop] runs "search_and_trash", "archive_to_trash" or "both".
+# Search runs for every configured source. "both" then moves tracked archived uploads to Trash.
 scheduled_cleanup = "search_and_trash"
-# Search & Trash acts on every match, including restored items. Without album filters
-# this includes photos not tracked locally. Filtered sources require known owners.
-scheduled_search_allow_all_albums = false # Allow scheduled searches without an include list.
-
-# These filters apply to collections and keywords. In "archive_to_trash" and "both",
-# Archive-to-Trash always covers all tracked uploads in Archive, ignoring these filters.
-# include_albums = ["Aster Vale"] # Omit for no limit. An empty list matches nothing.
-exclude_albums = []
-collections = [] # Select in Studio > Settings > Cleanup or use config set --collection.
+collections = [] # Studio > Settings > Cleanup, or config set --collection.
 
 [search_trash.keywords]
-# Write one query per line, in search order. Each rule respects the shared filters above.
+# Collections and unrestricted keywords cover all matching Google Photos items, even untracked ones.
+# An exclusion protects any known matching owner; an inclusion requires at least one matching owner.
+# Inclusion overrides exclusion for a keyword. only = [] disables that keyword.
 # "poster"  = "all"
 # "cartoon" = { except = ["Aster Vale", "Bảo Lam"] }
-# '"TOUR POSTER"'  = { only = ["Aster Vale"] } # Keep the inner quotes for an exact phrase.
+# '"TOUR POSTER"' = { only = ["Aster Vale"] } # Keep the inner quotes for an exact phrase.

@@ -53,7 +53,7 @@ pub(super) fn commit_inputs<'a>(
         split_threshold: ctx.split_threshold,
         // A batch may attach a library item shared with an out-of-scope account.
         // Leave automatic metadata to the next run's ownership-filtered startup.
-        curate_metadata: !ctx.scoped_run && ctx.default_filters.metadata_mode.uses_weibo(),
+        curate_metadata: !ctx.scoped_run,
         selected_album_uids: Some(&batch.uids),
     };
     let input = CommitAlbumBatchInput {

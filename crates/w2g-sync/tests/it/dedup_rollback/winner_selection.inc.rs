@@ -74,7 +74,6 @@ fn scoped_replacement_and_late_watch_follow_the_same_rules() {
         let (mut settings, db) =
             temp_settings_and_db(dir.path(), vec![(album.to_owned(), selected)]);
         settings.scoped = scoped;
-        settings.metadata_mode = w2g_core::config_profiles::MetadataMode::Original;
         db.albums
             .upsert_album_preserving_metadata(
                 None,

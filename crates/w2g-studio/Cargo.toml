@@ -112,6 +112,7 @@ tray-icon.workspace = true
 rusqlite.workspace = true
 w2g-db = { path = "../w2g-db", features = ["demo"] }
 w2g-gphotos = { path = "../w2g-gphotos" }
+w2g-media = { path = "../w2g-media" }
 w2g-sync = { path = "../w2g-sync" }
 w2g-weibo = { path = "../w2g-weibo" }
 

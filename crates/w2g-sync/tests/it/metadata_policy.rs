@@ -1,4 +1,4 @@
-//! Offline coverage for EXIF preservation and optional Google Photos metadata.
+//! Offline coverage for Weibo upload metadata, scoping and ownership.
 
 #[cfg(test)]
 mod tests {
@@ -6,7 +6,6 @@ mod tests {
 
     use tempfile::TempDir;
     use w2g_core::config::Settings;
-    use w2g_core::config_profiles::MetadataMode;
     use w2g_core::models::{CaptionStatus, PhotoStatus};
     use w2g_core::shutdown::GracefulShutdown;
     use w2g_db::{PendingPhoto, PostRecord, SyncDatabase, UploadCheckpoint, records::PhotoRecord};
@@ -102,84 +101,44 @@ mod tests {
     }
 
     #[test]
-    fn preserve_keeps_camera_bytes_and_does_not_edit_shared_or_new_remote_metadata() {
+    fn legacy_preserve_file_uses_weibo_bytes_and_captions_on_new_uploads() {
+        use w2g_core::config::{LoadSettingsArgs, load_sync_policy_settings};
+        use w2g_core::config_profiles::AlbumEntry;
         let dir = TempDir::new().unwrap();
-        let (mut settings, db) = temp_settings_and_db(
-            dir.path(),
-            [("Older", "100"), ("Reuse", "200"), ("Fresh", "300")]
-                .into_iter()
-                .map(|(album, uid)| (album.to_owned(), vec![uid.to_owned()]))
-                .collect(),
-        );
-        settings.metadata_mode = MetadataMode::Original;
-        settings.favorites.min_score = 0.0;
-        for (album, uids) in &settings.albums {
-            db.albums
-                .ensure_runtime_album_for_uids(album, uids)
-                .unwrap();
-        }
-
+        let db = Arc::new(SyncDatabase::open(dir.path().join("state.sqlite3")).unwrap());
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[screening]\nmode = 'all_photos'\n[metadata]\nmode = 'preserve'\n",
+        )
+        .unwrap();
+        let entry = AlbumEntry::new("Fresh", vec!["300".to_owned()]);
+        db.albums.create_album_entry(&entry).unwrap();
+        let settings =
+            load_sync_policy_settings(&LoadSettingsArgs::default(), dir.path(), &[entry]).unwrap();
         bind_test_destinations(&settings, &db);
-
-        let backend = Arc::new(MockRpcBackend::default());
         let media = Arc::new(MockMedia::default());
-        let reused = camera_jpeg(9);
-        let reused_hash = calculate_sha1_hash(&reused).0;
-        let reused_key = sha1_bytes_to_dedup_key(&reused_hash);
-        let old = make_uploaded_record("old", "old_post", "fixture-key", &reused_key, None, None);
-        let mut old_post = PostRecord::new("old_post");
-        old_post.content = Some("Unsent older caption".to_owned());
-        db.photos
-            .record_batch_sync(
-                "100",
-                1,
-                &["old_post".to_owned()],
-                &[old],
-                Some("Older"),
-                &[old_post],
-            )
-            .unwrap();
-        backend
-            .existing_by_hash
-            .lock()
-            .unwrap()
-            .insert(reused_hash, "fixture-key".to_owned());
-        queue_fixture(&db, &media, "200", "reuse", reused);
-        checkpoint_intent(&db, "Reuse", "200", "reuse", "reuse", &reused_key);
-
-        let fresh = camera_jpeg(17);
-        assert_ne!(pin_jpeg_exif_time(&fresh), fresh);
-        let fresh_key = sha1_bytes_to_dedup_key(&calculate_sha1_hash(&fresh).0);
-        queue_fixture(&db, &media, "300", "fresh", fresh);
-
-        run(&settings, &db, &media, &backend).unwrap();
-
-        for (uid, pid, key) in [
-            ("100", "old", reused_key.as_str()),
-            ("200", "reuse", reused_key.as_str()),
-            ("300", "fresh", fresh_key.as_str()),
-        ] {
-            let item = db.query_photo_detail(uid, pid).unwrap().unwrap();
-            assert_eq!(item.item.status, "uploaded");
-            assert_eq!(item.item.caption_status, CaptionStatus::Pending.as_str());
-            assert_eq!(item.item.is_favorite, 0);
-            assert_eq!(item.dedup_key.as_deref(), Some(key));
-            assert!(item.post_content.is_some());
-        }
-
-        let commits = backend.committed_items.lock().unwrap();
-        assert_eq!(
-            commits.len(),
-            1,
-            "reused item should not be committed again"
+        let backend = Arc::new(MockRpcBackend::default());
+        let jpeg = camera_jpeg(17);
+        let normalized = pin_jpeg_exif_time(&jpeg);
+        assert_ne!(jpeg, normalized);
+        let key = sha1_bytes_to_dedup_key(&calculate_sha1_hash(&normalized).0);
+        queue_fixture(&db, &media, "300", "fresh", jpeg);
+        assert_eq!(run(&settings, &db, &media, &backend).unwrap().uploaded, 1);
+        let item = db.query_photo_detail("300", "fresh").unwrap().unwrap();
+        assert_eq!(item.dedup_key.as_deref(), Some(key.as_str()));
+        assert_eq!(item.item.caption_status, CaptionStatus::Applied.as_str());
+        assert!(
+            backend
+                .captioned_items
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(k, caption)| k == &key && caption.contains("Fixture source caption"))
         );
         assert!(
-            commits[0].1.is_none(),
-            "no inline caption on the fresh upload"
+            backend.favorited_keys.lock().unwrap().is_empty(),
+            "All photos must not mark favorites"
         );
-        assert!(backend.captioned_items.lock().unwrap().is_empty());
-        assert!(backend.favorited_keys.lock().unwrap().is_empty());
-        assert!(backend.trashed_keys.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -190,7 +149,6 @@ mod tests {
             let album = "Watch album";
             let (mut settings, db) =
                 temp_settings_and_db(dir.path(), vec![(album.to_owned(), vec![uid.to_owned()])]);
-            settings.metadata_mode = MetadataMode::Weibo;
             settings.favorites.best_photos = true;
             settings.favorites.min_score = 0.0;
             db.albums
@@ -389,7 +347,6 @@ mod tests {
                 .map(|(album, uid)| (album.to_owned(), vec![uid.to_owned()]))
                 .collect(),
         );
-        full.metadata_mode = MetadataMode::Weibo;
         full.favorites.min_score = 0.0;
         for (album, uids) in &full.albums {
             db.albums
@@ -533,7 +490,6 @@ mod tests {
                 ("Selected".to_owned(), vec!["200".to_owned()]),
             ],
         );
-        settings.metadata_mode = MetadataMode::Weibo;
         settings.favorites.min_score = 0.0;
         for (name, uids) in &settings.albums {
             db.albums.ensure_runtime_album_for_uids(name, uids).unwrap();

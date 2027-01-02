@@ -355,11 +355,7 @@ photos stay at the top.
 
 ## Captions and favorites
 
-**Policy.** Original metadata (`[metadata].mode = "preserve"`) skips inline
-captions, later caption/favorite writes, and their startup repair, including
-when the upload reuses an existing Google Photos item. Local source metadata
-and pending repair state remain. Weibo metadata (`"curate"`, the default when
-omitted) applies the behavior below. Scoped Weibo metadata runs normalize JPEG
+**Policy.** All new uploads use Weibo metadata. Scoped runs normalize JPEG
 time but defer new metadata until an eligible ownership-filtered startup. On a
 full live run, a new attachment's Google media key is authoritative only after
 upload. Captions therefore do not travel in the upload request. After

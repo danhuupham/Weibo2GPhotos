@@ -7,6 +7,7 @@ use w2g_core::text::vietnamese_fold;
 use w2g_desktop::types::CleanupScopeDto;
 use w2g_desktop::types::{AuthStatusDto, CredentialsUpdateReq, LiveWatchStatusDto, ScheduleDto};
 use w2g_studio_core::appearance::all_variant_names;
+use w2g_studio_core::preferences::Language;
 use w2g_studio_core::route::SettingsSection as Section;
 
 #[test]
@@ -113,12 +114,7 @@ fn search_finds_group_titles_and_controls_in_either_language() {
         ),
         (
             Section::Library(w2g_desktop::config_service::ConfigGroup::Photos),
-            &[
-                "Original metadata",
-                "Weibo metadata",
-                "Siêu dữ liệu gốc",
-                "Siêu dữ liệu Weibo",
-            ],
+            &["Weibo metadata", "Siêu dữ liệu Weibo"],
         ),
         (
             Section::Storage,
@@ -276,11 +272,8 @@ fn search_continues_to_match_partial_words_within_the_same_section() {
     ] {
         assert!(search_sections(query).eq([expected]), "{query}");
     }
-    // Both the scheduler and its cross-scope Cleanup permissions mention scheduled cleanup.
-    assert!(search_sections("sched clean").eq([
-        Section::Schedule,
-        Section::Library(w2g_desktop::config_service::ConfigGroup::Search),
-    ]));
+    // The removed schedule-permissions editor must not appear as a second match.
+    assert!(search_sections("sched clean").eq([Section::Schedule]));
     assert!(search_sections("syn goo").next().is_none());
     for (query, other) in [("s", Section::Appearance), ("ti", Section::Appearance)] {
         let short = search_sections(query).collect::<Vec<_>>();
@@ -318,8 +311,7 @@ fn cleanup_now_requires_status_summary_to_match_confirmed_saved_rules() {
     use w2g_desktop::runtime::with_cleanup_scope;
 
     let mut rules = SearchTrashConfig {
-        scheduled_cleanup: ScheduledCleanup::ArchiveToTrash,
-        scheduled_archive_allow_all_albums: true,
+        scheduled_cleanup: ScheduledCleanup::Both,
         ..Default::default()
     };
     let scope = with_cleanup_scope(ScheduleDto::default(), Some(&rules), true).cleanup_scope;
@@ -329,8 +321,6 @@ fn cleanup_now_requires_status_summary_to_match_confirmed_saved_rules() {
     );
     assert_eq!(cleanup_confirmation_mode(None, &rules), None);
 
-    rules.scheduled_cleanup = ScheduledCleanup::Both;
-    rules.scheduled_search_allow_all_albums = true;
     rules
         .keywords
         .insert("Aster Vale".to_owned(), KeywordScope::All);
@@ -356,7 +346,6 @@ fn cleanup_confirmation_discloses_effective_scope_even_with_skipped_sources() {
     use w2g_desktop::runtime::with_cleanup_scope;
     let mut rules = SearchTrashConfig {
         scheduled_cleanup: ScheduledCleanup::SearchAndTrash,
-        scheduled_search_allow_all_albums: true,
         ..Default::default()
     };
     rules
@@ -375,10 +364,10 @@ fn cleanup_confirmation_discloses_effective_scope_even_with_skipped_sources() {
     let mode = scope.allowed_mode.unwrap();
     assert_eq!(mode, ScheduledCleanup::SearchAndTrash);
     let en = cleanup_confirmation_description(mode, scope, Language::En);
-    assert!(en.contains("Search sources: 1 active out of 2; 1 across all tracked albums, 0 with album filters; 1 skipped."));
+    assert!(en.contains("Search sources: 1 of 2 active; 1 unfiltered, 0 filtered, 1 skipped."));
     assert!(!en.contains(ARCHIVE_WARNING));
     let vi = cleanup_confirmation_description(mode, scope, Language::Vi);
-    assert!(vi.contains("Nguồn tìm kiếm: dùng 1/2 nguồn; 1 trên mọi album đang theo dõi, 0 có bộ lọc album; bỏ qua 1."));
+    assert!(vi.contains("Nguồn tìm kiếm: dùng 1/2 nguồn; 1 không lọc, 0 có lọc, bỏ qua 1."));
 
     rules.keywords.insert(
         "Mira Song".into(),
@@ -387,7 +376,6 @@ fn cleanup_confirmation_discloses_effective_scope_even_with_skipped_sources() {
             except: vec![],
         },
     );
-    rules.scheduled_archive_allow_all_albums = true;
     rules.scheduled_cleanup = ScheduledCleanup::Both;
     let scope = with_cleanup_scope(ScheduleDto::default(), Some(&rules), true)
         .cleanup_scope
@@ -395,13 +383,13 @@ fn cleanup_confirmation_discloses_effective_scope_even_with_skipped_sources() {
     let mode = scope.allowed_mode.unwrap();
     assert_eq!(mode, ScheduledCleanup::Both);
     let en = cleanup_confirmation_description(mode, scope, Language::En);
-    assert!(en.contains("Search sources: 2 active out of 3; 1 across all tracked albums, 1 with album filters; 1 skipped."));
+    assert!(en.contains("Search sources: 2 of 3 active; 1 unfiltered, 1 filtered, 1 skipped."));
     assert!(en.contains(ARCHIVE_WARNING));
     let vi = cleanup_confirmation_description(mode, scope, Language::Vi);
-    assert!(vi.contains("Nguồn tìm kiếm: dùng 2/3 nguồn; 1 trên mọi album đang theo dõi, 1 có bộ lọc album; bỏ qua 1."));
+    assert!(vi.contains("Nguồn tìm kiếm: dùng 2/3 nguồn; 1 không lọc, 1 có lọc, bỏ qua 1."));
     assert!(vi.contains(Language::Vi.translate(ARCHIVE_WARNING)));
 
-    rules.scheduled_cleanup = ScheduledCleanup::ArchiveToTrash;
+    rules.keywords.clear();
     let scope = with_cleanup_scope(ScheduleDto::default(), Some(&rules), true)
         .cleanup_scope
         .unwrap();
@@ -412,14 +400,11 @@ fn cleanup_confirmation_discloses_effective_scope_even_with_skipped_sources() {
     assert!(en.contains(ARCHIVE_WARNING));
 
     rules.scheduled_cleanup = ScheduledCleanup::SearchAndTrash;
-    rules.scheduled_search_allow_all_albums = false;
-    let scope = with_cleanup_scope(ScheduleDto::default(), Some(&rules), true)
-        .cleanup_scope
-        .unwrap();
-    let mode = scope.allowed_mode.unwrap();
-    assert_eq!(mode, ScheduledCleanup::SearchAndTrash);
-    let en = cleanup_confirmation_description(mode, scope, Language::En);
-    assert!(en.contains("Search sources: 1 active out of 3; 0 across all tracked albums, 1 with album filters; 2 skipped."));
+    let scope = with_cleanup_scope(ScheduleDto::default(), Some(&rules), true).cleanup_scope;
+    assert_eq!(
+        crate::actions::cleanup_confirmation_mode(scope, &rules),
+        None
+    );
 }
 
 #[test]
@@ -429,82 +414,39 @@ fn cleanup_view_reports_mode_sources_and_blockers() {
         configured_mode: ScheduledCleanup::Both,
         allowed_mode: Some(ScheduledCleanup::ArchiveToTrash),
         configured_search_sources: 2,
-        active_search_sources: 0,
         skipped_search_sources: 2,
-        unrestricted_search_sources: 0,
-        restricted_albums: false,
-        archive_allowed: true,
+        ..CleanupScopeDto::default()
     });
-    let off = cleanup_view(Some(&app), ScheduledCleanup::Both, false, false);
+    let off = cleanup_view(Some(&app), true, false);
     assert_eq!(off.state, "Saved schedule: Off");
     assert!(!off.state_warning && off.archive_warning);
 
     app.schedule.auto_trash_enabled = true;
-    let all_excluded = cleanup_view(Some(&app), ScheduledCleanup::Both, true, false);
-    assert!(all_excluded.state.contains("Archive to Trash only"));
-    assert!(all_excluded.state_warning && all_excluded.archive_warning);
+    let all_skipped = cleanup_view(Some(&app), true, true);
+    assert!(all_skipped.state.contains("Only archived uploads"));
+    assert!(all_skipped.state_warning && all_skipped.archive_warning);
+    let no_archive = cleanup_view(Some(&app), false, true);
+    assert!(no_archive.state.contains("Add a collection or a keyword"));
+    assert!(no_archive.state_warning && !no_archive.archive_warning);
 
-    app.schedule.cleanup_scope = Some(CleanupScopeDto {
-        configured_mode: ScheduledCleanup::SearchAndTrash,
-        allowed_mode: Some(ScheduledCleanup::SearchAndTrash),
-        configured_search_sources: 17,
-        active_search_sources: 16,
-        skipped_search_sources: 1,
-        unrestricted_search_sources: 0,
-        restricted_albums: true,
-        archive_allowed: false,
-    });
-    let partial = cleanup_view(Some(&app), ScheduledCleanup::SearchAndTrash, true, false);
-    assert!(partial.state.contains("16 of 17 search sources active"));
-    assert!(partial.state_warning && !partial.archive_warning);
-
-    app.schedule.cleanup_scope = Some(CleanupScopeDto {
-        configured_mode: ScheduledCleanup::SearchAndTrash,
-        allowed_mode: Some(ScheduledCleanup::SearchAndTrash),
-        configured_search_sources: 17,
-        active_search_sources: 17,
-        skipped_search_sources: 0,
-        unrestricted_search_sources: 17,
-        restricted_albums: false,
-        archive_allowed: false,
-    });
-    let all_active = cleanup_view(Some(&app), ScheduledCleanup::SearchAndTrash, true, false);
-    assert_eq!(
-        all_active.state,
-        "17 search sources active across all tracked albums."
-    );
-    assert!(!all_active.state_warning && !all_active.archive_warning);
-
-    if let Some(scope) = &mut app.schedule.cleanup_scope {
-        scope.restricted_albums = true;
-        scope.unrestricted_search_sources = 5;
-    }
-    let mixed = cleanup_view(Some(&app), ScheduledCleanup::SearchAndTrash, true, false);
-    assert!(mixed.state.contains("5 span all tracked albums"));
-    assert!(mixed.state_warning);
     let scope = app.schedule.cleanup_scope.as_mut().unwrap();
+    scope.active_search_sources = 1;
+    scope.skipped_search_sources = 1;
     scope.unrestricted_search_sources = 1;
-    let (one, warning) = cleanup_search_state(scope, false);
-    assert!(one.contains("1 spans all tracked albums") && warning);
-
-    if let Some(scope) = &mut app.schedule.cleanup_scope {
-        scope.configured_mode = ScheduledCleanup::ArchiveToTrash;
-        scope.archive_allowed = false;
-        scope.allowed_mode = None;
-    }
-    let blocked = cleanup_view(Some(&app), ScheduledCleanup::ArchiveToTrash, true, false);
-    assert!(blocked.state.contains("Archive to Trash is blocked."));
-    assert!(!blocked.state.contains("Sweeps"));
-    assert!(blocked.state_warning);
-    let preview = cleanup_view(Some(&app), ScheduledCleanup::ArchiveToTrash, true, true);
-    assert!(preview.state.contains("Sweeps"));
-    assert!(!preview.state.contains("blocked"));
+    let (partial, warning) = cleanup_search_state(scope, false);
+    assert!(partial.contains("1 of 2 active; 1 unfiltered, 0 filtered, 1 skipped."));
+    assert!(partial.contains("untracked or restored") && warning);
+    scope.active_search_sources = 2;
+    scope.skipped_search_sources = 0;
+    let (mixed, warning) = cleanup_search_state(scope, false);
+    assert!(mixed.contains("2 of 2 active; 1 unfiltered, 1 filtered, 0 skipped."));
+    assert!(!warning);
 
     app.db_exists = false;
-    let missing_db = cleanup_view(Some(&app), ScheduledCleanup::Both, true, false);
+    let missing_db = cleanup_view(Some(&app), true, true);
     assert_eq!(
         missing_db.state,
-        "Cleanup blocked: no library database found. Archive to Trash is blocked. Select an Archive mode and save to allow it."
+        "Cleanup blocked: no library database found."
     );
     assert!(missing_db.state_warning);
 }
