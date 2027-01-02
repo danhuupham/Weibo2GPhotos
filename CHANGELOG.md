@@ -6,6 +6,8 @@ copying the full commit log.
 
 ## [Unreleased]
 
+## [0.9.1]
+
 ### Changed
 
 - Settings keeps schedules beside cleanup rules and uses shorter page names.
