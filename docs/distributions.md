@@ -14,27 +14,28 @@ The stable release page lists the changes for that version.
 | Desktop Linux x86_64 | `weibo2gphotos-studio-linux-x86_64.tar.gz` | `./weibo2gphotos app` for Studio; same binary for CLI. |
 | Headless Linux x86_64 | `weibo2gphotos-linux-x86_64.tar.gz` | `./weibo2gphotos --help`; no desktop dependencies. |
 
-The modern Windows **release** is one EXE. It needs no extraction or adjacent DLL.
-Run `weibo2gphotos.exe --licenses` to read its notices offline. **v0.1.0**
-uses system DirectML. In builds with the newer device picker, the single EXE
-contains the pinned Dawn WebGPU runtime and shader compiler; selecting CPU does
-not extract them. GPU discovery or automatic face inference stages their
-verified bytes under `%LOCALAPPDATA%/Weibo2GPhotos-WebGPU`. No GPU runtime
-download, admin access or Developer Mode is needed. A missing adapter, an invalid
-cache or an unsupported driver falls back to CPU. If the cache has been altered,
-quit all copies and remove only this GPU cache directory to regenerate it from
-the EXE. It contains no library data. The older-Windows compatibility ZIP keeps
-its DirectML runtime. Faces only still obtains the verified YuNet model
-separately on first use; the model, library and settings are not bundled.
+Both Windows downloads contain the **same program**. On Windows 11 24H2+
+or Server 2025+, its [console allocation policy](https://learn.microsoft.com/windows/console/console-allocation-policy)
+lets Explorer open Studio without a console while terminal commands keep
+their output and exit codes. Older Windows ignores that policy. The
+compatibility ZIP adds just `weibo2gphotos-studio.exe`, a console-free launcher
+for the same host. Keep the two EXEs together for existing shortcuts and
+login entries. Neither distribution needs adjacent runtime DLLs. Run
+`weibo2gphotos.exe --licenses` for the full offline notices. If you're using
+the v0.9.1 compatibility ZIP or an earlier release, keep its supplied runtime
+files with that version; upgrade rather than removing its DLLs.
 
-The modern EXE uses Microsoft's
-[console allocation policy](https://learn.microsoft.com/windows/console/console-allocation-policy):
-Explorer can open Studio without a console window, while terminal commands retain
-their output and exit codes. The packaged host is finalized after linking; a
-plain `cargo build` retains GPUI's original manifest. Older Windows does not
-implement that policy.
-Use the compatibility ZIP if you depend on a shortcut or login entry pointing
-to `weibo2gphotos-studio.exe`; it contains both the program and its small launcher.
+**Face screening:** Both packages offer CPU and native WebGPU. The host embeds
+Dawn and its shader compiler. GPU discovery or inference stages verified
+copies in `%LOCALAPPDATA%/Weibo2GPhotos-WebGPU`; selecting CPU for inference
+does not require them. The 24H2 cutoff concerns console behavior, not
+GPU support. [Pinned Dawn’s D3D12 requirements](https://github.com/google/dawn/blob/202b044ac73a82216bf1e8e706138bb7aedd3a15/docs/support.md#microsofts-d3d12)
+include feature level 11.1 (or 11.0 with resource binding tier 2) and shader
+model 5.1+. The adapter and driver must also run the ONNX workload; otherwise
+screening uses CPU. The hosted checks do not certify every older Windows
+build or driver. If the GPU cache is damaged, quit the app and
+remove only that directory; it contains no library data. Faces only still
+obtains the verified YuNet model separately on first use.
 
 Linux packages are built on **Ubuntu 24.04** for x86-64-v2 processors. A Linux
 Studio session needs X11 or Wayland, Fontconfig, xkbcommon/XCB, a Vulkan loader and
@@ -114,9 +115,11 @@ Expand-Archive -LiteralPath $archive -DestinationPath .\snapshot
 For legacy Windows or Linux, choose the artifact named after the package in
 the table (without `.zip` or `.tar.gz`). Extract the outer Actions download,
 then verify the inner archive against its accompanying checksum as above.
-Snapshots expire after 14 days. The inner archive includes `BUILD-INFO.txt`
-with the exact source commit and a copy of `CHANGELOG.md`; snapshots between
-releases can report the same version.
+Snapshots expire after 14 days. The modern Windows and Linux inner archives
+include `BUILD-INFO.txt` and `CHANGELOG.md`. The two-EXE Windows compatibility
+ZIP carries its build identity in the ZIP comment; use the source commit of
+the accepted snapshot to read its changelog. Snapshots between releases can
+report the same version.
 
 ## Update an existing installation
 
@@ -185,6 +188,8 @@ Then:
    directory. Retain the existing program path if shortcuts, services or login
    entries use it. **Never replace** `config.toml`, `state.sqlite3` and its sidecars,
    credentials, models or your photo library with files from an archive.
+   Old Windows ZIPs may also contain `DirectML.dll` and example files: the new
+   host doesn't use them. Don't remove shared or system files. Where provided,
    `config.example.toml` is a template, not an update.
 4. Reopen Studio with the same home, confirm its version and storage path, then
    resume jobs. Keeping an old binary is not a database downgrade strategy:
@@ -195,7 +200,12 @@ Then:
 The full distribution snapshot opens the finalized modern Windows single EXE
 from its actual package in an isolated synthetic home, checks the owned native
 window and authenticated IPC, quits cleanly and verifies that the executable
-and fixture are unchanged. This is not an Internet-marked update acceptance.
+and fixture are unchanged. It also exercises the compatibility launcher's
+handoff to that same host. These hosted checks prove neither pre-24H2 console
+behavior nor an Internet-marked update. To validate an older Windows build,
+use its own clean session: open the extracted launcher in Explorer, confirm
+Studio opens without a console flash, then run the sibling host's `--version`
+from PowerShell and confirm output and exit status.
 
 The [native Windows preflight](../.github/workflows/windows-desktop-preflight.yml)
 runs the eight native updater safety cases and the independent, fresh local
@@ -255,10 +265,11 @@ manual snapshot for the **same main commit** only if all four release artifact
 carriers are present and unexpired. Each carrier is pinned by immutable ID
 and SHA-256 digest, checked before and after downloading. A successful docs-only wrapper, ordinary CI/PR run,
 unfinished, cancelled, failed or expired snapshot is not release evidence;
-the tag automatically runs the complete matrix instead. All four distributions'
-embedded versions, commit, changelog and checksums are verified. For modern Windows it
-publishes only the verified archive's EXE and that EXE's SHA-256 checksum,
-not the carrier ZIP. The matching changelog section becomes the release notes;
+the tag automatically runs the complete matrix instead. Promotion verifies the
+build identity, tagged changelog (its digest in the compatibility ZIP) and
+checksum of each distribution. The standalone Windows release is the verified
+modern carrier’s host EXE and its SHA-256, not that carrier ZIP. The
+compatibility ZIP must contain that byte-identical host and only its launcher. The matching changelog section becomes the release notes;
 there is no rebuild or publication of PR artifacts. A rerun never overwrites a release or draft with different notes or
 assets.
 No manual preflight is required. Repository owners should restrict creation

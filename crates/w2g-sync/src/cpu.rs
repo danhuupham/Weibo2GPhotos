@@ -25,8 +25,7 @@ pub fn lower_current_thread_priority() {
 
 /// Default CPU-heavy concurrency cap (`available_parallelism / 8`, clamped to `2..=3`).
 ///
-/// With `YuNet` inference offloaded to Windows `DirectML` GPU, CPU workers handle lightweight
-/// JPEG decoding, resizing, and pHash computation; keeping 2–3 workers bounds background CPU.
+/// Keep background decoding, resizing, pHash and CPU inference bounded even without a GPU.
 #[must_use]
 pub fn default_cpu_permits() -> usize {
     let cores = std::thread::available_parallelism().map_or(4, usize::from);

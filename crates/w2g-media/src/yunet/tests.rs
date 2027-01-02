@@ -13,44 +13,8 @@ fn has_part_file(dir: &Path) -> bool {
 
 #[test]
 fn yunet_backend_labels_are_stable() {
-    assert_eq!(YunetBackend::DirectMl.as_str(), "directml");
     assert_eq!(YunetBackend::WebGpu.as_str(), "webgpu");
     assert_eq!(YunetBackend::Cpu.as_str(), "cpu");
-}
-
-#[test]
-fn fixed_sessions_reuse_frequent_shapes_and_only_replace_stale_ones() {
-    let mut cache = ShapeCache::new();
-    for i in 0..MAX_FIXED_SESSIONS {
-        let shape = (320 + 32 * i, 512);
-        for _ in 1..MIN_SHAPE_USES {
-            assert!(cache.get_or_build(shape, || Ok(i)).unwrap().is_none());
-        }
-        assert_eq!(
-            cache.get_or_build(shape, || Ok(i)).unwrap().copied(),
-            Some(i)
-        );
-    }
-    let other = (1024, 768);
-    for _ in 0..MIN_SHAPE_USES {
-        assert!(cache.get_or_build(other, || Ok(99)).unwrap().is_none());
-    }
-    for _ in 0..SHAPE_HISTORY {
-        let hit = cache.get_or_build((320, 512), || Ok(88)).unwrap();
-        assert_eq!(hit.copied(), Some(0));
-    }
-    for _ in 0..MIN_SHAPE_USES {
-        cache.get_or_build(other, || Ok(99)).unwrap();
-    }
-    assert_eq!(cache.entries.len(), MAX_FIXED_SESSIONS);
-    assert_eq!(
-        cache.get_or_build(other, || Ok(88)).unwrap().copied(),
-        Some(99)
-    );
-    assert_eq!(
-        cache.get_or_build((320, 512), || Ok(88)).unwrap().copied(),
-        Some(0)
-    );
 }
 
 fn synthetic_outputs() -> Vec<Vec<f32>> {

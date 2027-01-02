@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""On a hosted Windows runner, exercise the extracted single EXE, never a library or account."""
+"""On a hosted Windows runner, verify the extracted Windows executables, never a library or account."""
 
 import ctypes
 from ctypes import wintypes
@@ -21,26 +21,23 @@ def require(condition, error):
         raise RuntimeError(error)
 
 
-def verify_directml_imports(report, *, legacy):
-    # DUMPBIN /IMPORTS lists both normal and delay-loaded dependencies. The
-    # modern host must reach its own System32 loader, including on old drivers.
+def verify_host_imports(report, *, launcher=False):
+    # DUMPBIN /IMPORTS reports both ordinary and delay-loaded dependencies.
+    # The shared host's only GPU DLL import must be the guarded Dawn delay
+    # import. The GUI-subsystem forwarding launcher needs no GPU DLL at all.
     names = {line.strip().lower() for line in report.splitlines()}
     require("kernel32.dll" in names, "dumpbin returned no recognized kernel32 import")
-    require(("directml.dll" in names) == legacy, "unexpected DirectML import for this distribution")
-
-
-def verify_webgpu_imports(report, *, legacy):
-    delayed = False
-    found_delay = False
+    require("directml.dll" not in names, "unexpected DirectML import")
+    require("dxcompiler.dll" not in names, "must not import DXC by name")
+    delayed = found = False
     for raw in report.splitlines():
         line = raw.strip().lower()
         if "section contains the following" in line:
             delayed = "delay load imports" in line
         if line == "webgpu_dawn.dll":
-            require(not legacy and delayed, "unexpected eager/legacy Dawn import")
-            found_delay = True
-        require(line != "dxcompiler.dll", "host must not import DXC by name")
-    require(found_delay != legacy, "missing portable Dawn delay import or unexpected legacy import")
+            require(not launcher and delayed, "unexpected eager or launcher Dawn import")
+            found = True
+    require(found or launcher, "missing guarded Dawn delay import")
 
 
 def msvc_dumpbin():
@@ -59,11 +56,9 @@ def msvc_dumpbin():
     return tool
 
 
-def check_directml_imports(exe, *, legacy):
+def check_imports(exe, *, launcher=False):
     report = subprocess.check_output([msvc_dumpbin(), "/NOLOGO", "/IMPORTS", exe], timeout=30)
-    text = report.decode("ascii", errors="replace")
-    verify_directml_imports(text, legacy=legacy)
-    verify_webgpu_imports(text, legacy=legacy)
+    verify_host_imports(report.decode("ascii", errors="replace"), launcher=launcher)
 
 
 def console_subsystem(exe):
@@ -272,16 +267,22 @@ def main(args):
     require(len(args) in (1, 2), "expected extracted host path")
     exe = Path(args[-1]).resolve(strict=True)
     require(exe.name == "weibo2gphotos.exe" and console_subsystem(exe) == 3, "expected console-subsystem host")
-    if args[:-1] == ["--legacy-imports"]:
-        check_directml_imports(exe, legacy=True)
-        return
     if args[:-1] == ["--detached-probe"]:
         detached_probe(exe)
         return
+    require(not any(p.suffix.lower() == ".dll" for p in exe.parent.iterdir()),
+            "Windows package must not ship adjacent DLLs")
+    launcher = exe.with_name("weibo2gphotos-studio.exe")
+    if args[:-1] == ["--legacy"]:
+        # Packaging separately proves host byte identity with the verified
+        # modern ZIP. Inspect the only additional executable, not that host again.
+        require(launcher.is_file() and not launcher.is_symlink() and console_subsystem(launcher) == 2,
+                "expected GUI-subsystem compatibility launcher")
+        check_imports(launcher, launcher=True)
+        return
     require(len(args) == 1, "unexpected probe arguments")
-    check_directml_imports(exe, legacy=False)
-    require(not (exe.parent / "DirectML.dll").exists(), "modern staged host still ships DirectML.dll")
-    require(not (exe.parent / "weibo2gphotos-studio.exe").exists(), "modern package includes legacy launcher")
+    check_imports(exe)
+    require(not launcher.exists(), "modern package includes compatibility launcher")
     with tempfile.TemporaryDirectory() as temp:
         verify_manifest(resource_bytes(exe))
         env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "RUNNER_OS")}
