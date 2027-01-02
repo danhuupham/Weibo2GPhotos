@@ -20,7 +20,8 @@ Atspi = keyboard.Atspi
 def review_detail_ready(labels, title, detail):
     # The scope must be the one visible Kit dialog with exactly one actual
     # Label carrying its complete reviewed detail, not a lookalike control.
-    return (labels.count((title, Atspi.Role.DIALOG, title)) == 1
+    return ([entry for entry in labels if entry[1] == Atspi.Role.DIALOG]
+            == [(title, Atspi.Role.DIALOG, title)]
             and [role for scope, role, name in labels if scope == title and name == detail]
             == [Atspi.Role.LABEL])
 
@@ -167,15 +168,45 @@ class Inputs:
                      and controls.count(cancel) == 1 and controls.count(confirm) == 1
                      and focus and focus[:3] == cancel)
 
+    def recheck_review(self, target, review, identity):
+        def exact():
+            try:
+                tree = self.tree()
+            except (keyboard.GLib.Error, subprocess.SubprocessError):
+                raise RuntimeError("exact scoped review unavailable before keyboard input: tree-read-failed") from None
+            if not tree:
+                raise RuntimeError("exact scoped review unavailable before keyboard input: tree-unavailable")
+            if not tree[2] or tree[2][:3] != target:
+                raise RuntimeError("exact scoped review changed before keyboard input: focus-changed")
+            if not target_ready(target, review, *tree):
+                raise RuntimeError("exact scoped review changed before keyboard input: scope-or-target-changed")
+            return tree[2]
+
+        previous = exact()
+        if previous == identity:
+            return  # the third consecutive exact observation of the original index path
+
+        # A child-index path can move when another part of the owned tree
+        # changes. Re-authorize only this still-exact review from three
+        # consecutive observations of one path. Never move focus or retry a
+        # key, and any missing/ambiguous/wrong semantic snapshot is terminal.
+        count = 1
+        def settled():
+            nonlocal previous, count
+            current = exact()
+            count = count + 1 if current == previous else 1
+            previous = current
+            return count == 3
+
+        keyboard.wait("stable exact scoped review after path change", settled, self.children, 12)
+        print("Confirmed scoped review after: path-changed", flush=True)
+
     def press_button(self, label, dialog=None):
         title = sync.REVIEW_TITLES.get(dialog, dialog)
         review = dialog if dialog in sync.REVIEW_TITLES else None
         identity = self.focus(label, Atspi.Role.PUSH_BUTTON, title, review)
         if review is not None:
-            tree = self.tree()
-            target = (title, Atspi.Role.PUSH_BUTTON, label)
-            if not tree or tree[2] != identity or not target_ready(target, review, *tree):
-                raise RuntimeError("exact scoped review changed before keyboard input")
+            self.recheck_review((title, Atspi.Role.PUSH_BUTTON, label), review, identity)
         self.owner()
         keyboard.command("xdotool", "key", "--clearmodifiers", "Return")
 

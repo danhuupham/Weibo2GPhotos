@@ -17,6 +17,7 @@ use w2g_core::shutdown::StopEvent;
 use w2g_db::SyncDatabase;
 use w2g_db::records::{PendingPhoto, PostRecord};
 use w2g_gphotos::dedup::{calculate_sha1_hash, sha1_bytes_to_dedup_key};
+use w2g_gphotos::error::RpcError;
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_sync::commit::batch::{CommitBatchInput, commit_batch};
 use w2g_sync::models::{CandidateResult, SyncStats};
@@ -283,18 +284,43 @@ fn invisible_accepted_commit_remains_pending_until_hash_lookup_observes_it() {
     settled(root, &items);
 }
 
+// Each rejection is an independent durable fixture with the same commit
+// path and invariants. Separate test names give each scenario its own verdict
+// and identify the exact rejection if the Windows runner is under I/O pressure.
+fn assert_transient_stage_error_retries_without_duplicate_commit(err: RpcError) {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let items = [candidate(FIRST)];
+    fixture(root, &items);
+    let provider = remote(root, Mode::StageError(err.clone()));
+    run(root, &items, Arc::clone(&provider), None).unwrap();
+    assert_eq!(provider.counts(), (1, 1, 2), "stage rejection: {err}");
+    settled(root, &items);
+}
+
 #[test]
-fn transient_stage_errors_retry_without_duplicate_commit() {
-    for err in [offline(), http(429), http(500), http(502), http(503)] {
-        let dir = TempDir::new().unwrap();
-        let root = dir.path();
-        let items = [candidate(FIRST)];
-        fixture(root, &items);
-        let provider = remote(root, Mode::StageError(err.clone()));
-        run(root, &items, Arc::clone(&provider), None).unwrap();
-        assert_eq!(provider.counts(), (1, 1, 2), "stage rejection: {err}");
-        settled(root, &items);
-    }
+fn transient_stage_errors_retry_without_duplicate_commit_timeout() {
+    assert_transient_stage_error_retries_without_duplicate_commit(offline());
+}
+
+#[test]
+fn transient_stage_errors_retry_without_duplicate_commit_429() {
+    assert_transient_stage_error_retries_without_duplicate_commit(http(429));
+}
+
+#[test]
+fn transient_stage_errors_retry_without_duplicate_commit_500() {
+    assert_transient_stage_error_retries_without_duplicate_commit(http(500));
+}
+
+#[test]
+fn transient_stage_errors_retry_without_duplicate_commit_502() {
+    assert_transient_stage_error_retries_without_duplicate_commit(http(502));
+}
+
+#[test]
+fn transient_stage_errors_retry_without_duplicate_commit_503() {
+    assert_transient_stage_error_retries_without_duplicate_commit(http(503));
 }
 
 #[test]
