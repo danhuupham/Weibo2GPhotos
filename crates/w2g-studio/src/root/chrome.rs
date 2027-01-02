@@ -410,7 +410,9 @@ impl StudioRoot {
                                         cx,
                                     ))
                                     .when(!self.runtime.is_demo(), |group| {
-                                        group.content(self.render_agent_button(compact_actions, cx))
+                                        // Preserve launcher space even when the compact toolbar
+                                        // is idle: Agent keeps its icon, name and tooltip.
+                                        group.content(self.render_agent_button(compact, cx))
                                     })
                                     .content(
                                         DashboardPane::controls(

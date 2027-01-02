@@ -336,3 +336,81 @@ fn quick_launcher_and_activity_keep_shell_geometry_and_dismiss_on_backdrop(
     }));
     assert_eq!(shell_bounds(cx), settings_baseline);
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn compact_toolbar_preserves_search_and_accessible_agent_in_both_languages(
+    cx: &mut TestAppContext,
+) {
+    use preferences::{Language, Style};
+
+    let _locale = locale::lock_component_locale_for_test();
+    for (language, label) in [(Language::En, "Agent"), (Language::Vi, "Trợ lý")] {
+        cx.update(|app| app.set_global(Style::default().with_language(language)));
+        let temp = tempfile::tempdir().expect("isolated Studio home");
+        let runtime = fixture_runtime(temp.path());
+        let (_, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_accessibility_activation();
+        // Windows uses two 44px caption buttons and 8px less toolbar right
+        // padding at 16px text. Match its 960px content budget on other hosts.
+        let compact_width = if cfg!(windows) { 960. } else { 880. };
+        let mut compact_agent_width = None;
+        for (width, height) in [(compact_width, 560.), (1600., 900.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let search = cx.debug_bounds("studio-search").unwrap();
+            assert!(
+                search.size.width >= px(200.),
+                "{label}, {width}: {search:?}"
+            );
+            let selectors = [
+                "workspace-heading",
+                "studio-search",
+                "studio-theme",
+                "refresh-studio",
+                "open-activity",
+                "open-studio-agent",
+                "Sync all albums",
+            ];
+            let bounds = selectors.map(|selector| cx.debug_bounds(selector).expect(selector));
+            for pair in bounds.windows(2) {
+                assert!(
+                    pair[0].right() <= pair[1].left(),
+                    "{label}, {width}: {pair:?}"
+                );
+                assert_eq!(pair[0].center().y, pair[1].center().y);
+            }
+            #[cfg(windows)]
+            assert!(
+                bounds[6].right() <= cx.debug_bounds("studio-window-minimize").unwrap().left(),
+                "{label}, {width}: native caption controls must stay separate"
+            );
+            let agent = bounds[5];
+            if let Some(compact) = compact_agent_width {
+                assert!(
+                    agent.size.width > compact,
+                    "wide layout should restore the Agent label"
+                );
+            } else {
+                compact_agent_width = Some(agent.size.width);
+            }
+            let tree: serde_json::Value = serde_json::from_str(&screen(cx).unwrap()).unwrap();
+            assert!(
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|node| node["aria"]["label"] == label),
+                "{label}, {width}: Agent must retain its accessible name"
+            );
+            click(cx, "open-studio-agent");
+            assert!(cx.debug_bounds("studio-agent-panel").is_some());
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("studio-agent-panel").is_none());
+            assert_eq!(cx.debug_bounds("studio-search"), Some(search));
+            assert_eq!(cx.debug_bounds("open-studio-agent"), Some(agent));
+        }
+    }
+}
