@@ -212,9 +212,8 @@ fn displaced_trash_failure_persists_pending_note_and_retries_on_startup() {
 #[test]
 fn displaced_photo_keeps_a_pending_record_without_plan_permission() {
     let dir = TempDir::new().unwrap();
-    let (mut settings, db) =
+    let (settings, db) =
         temp_settings_and_db(dir.path(), vec![("Alb".to_owned(), vec!["100".to_owned()])]);
-    settings.metadata_mode = w2g_core::config_profiles::MetadataMode::Original;
     db.photos
         .record_batch_sync(
             "100",

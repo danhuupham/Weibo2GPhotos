@@ -115,13 +115,17 @@ impl OverridePickers {
                             .text_sm()
                             .child(tr(label))
                             .child(
-                                div().w_full().debug_selector(move || id.into()).child(
-                                    Select::new(state)
-                                        .id(id)
-                                        .w_full()
-                                        .disabled(writing)
-                                        .accessibility_label(tr(label)),
-                                ),
+                                div()
+                                    .w(w2g_studio_core::input::SHORT_CHOICE)
+                                    .max_w_full()
+                                    .debug_selector(move || id.into())
+                                    .child(
+                                        Select::new(state)
+                                            .id(id)
+                                            .w_full()
+                                            .disabled(writing)
+                                            .accessibility_label(tr(label)),
+                                    ),
                             )
                     }),
             )

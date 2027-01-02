@@ -7,7 +7,7 @@ fn scheduled_search_shares_one_budget_and_rations_empty_collection_pages() {
     for available in [2, 4, 7, 8, 55] {
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
-        settings.search_trash.scheduled_search_allow_all_albums = true;
+
         settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         settings.search_trash.collections = vec![
             "Screenshots & recordings".to_owned(),
@@ -30,15 +30,18 @@ fn scheduled_search_shares_one_budget_and_rations_empty_collection_pages() {
             assert_eq!(result.capped_collections, Vec::<String>::new());
         }
         if available >= 8 {
-            assert_scan(&result, Complete, (3, 2, 2));
+            assert_scan(&result, Complete, (3, 3, 3));
             assert_eq!(
                 backend.trashed.lock().unwrap().as_slice(),
-                &["dk-a", "dk-b"]
+                &["dk-a", "dk-overlap", "dk-b"]
             );
         } else {
             assert_eq!(result.status, Partial);
             assert!(!result.is_successful());
-            assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk-a"]);
+            assert_eq!(
+                backend.trashed.lock().unwrap().as_slice(),
+                &["dk-a", "dk-overlap"]
+            );
         }
         assert!(!db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
         assert_eq!(
@@ -75,12 +78,15 @@ fn collection_auth_failure_cancels_changes_and_throttling_stops_further_reads() 
             assert!(backend.trashed.lock().unwrap().is_empty());
         } else {
             let result = result.unwrap();
-            assert_scan(&result, Partial, (2, 1, 1));
+            assert_scan(&result, Partial, (2, 2, 2));
             assert_eq!(result.required_pages_read, 3);
             assert_eq!(result.unavailable_collections, Vec::<String>::new());
             // Two keyword reads, one empty collection page and three throttled attempts.
             assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
-            assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk-a"]);
+            assert_eq!(
+                backend.trashed.lock().unwrap().as_slice(),
+                &["dk-a", "dk-overlap"]
+            );
         }
     }
 }
@@ -243,13 +249,16 @@ fn catalog_throttle_stops_further_reads_and_keeps_the_completed_keyword() {
     let result =
         search_and_trash_pass_with_sleep(&settings, &db.db_path, Some(&client), false, None, false)
             .unwrap();
-    assert_scan(&result, Partial, (1, 1, 1));
+    assert_scan(&result, Partial, (1, 2, 2));
     assert_eq!(result.completed_sources, 1);
     assert_eq!(result.required_pages_read, 2);
     // Two keyword classes, then exactly one exhausted catalog request; no second
     // lookup, recognized-collection page, or optional keyword continuation.
     assert_eq!(backend.search_calls.load(Ordering::SeqCst), 3);
-    assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk-a"]);
+    assert_eq!(
+        backend.trashed.lock().unwrap().as_slice(),
+        &["dk-a", "dk-overlap"]
+    );
     assert_eq!(
         restore_test_source(&settings, &client, "search:poster", true).unwrap(),
         1
@@ -297,8 +306,7 @@ fn scheduled_cleanup_reports_search_changes_before_archive_login_failed() {
     let dir = TempDir::new().unwrap();
     let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
     settings.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
-    settings.search_trash.scheduled_archive_allow_all_albums = true;
-    settings.search_trash.scheduled_search_allow_all_albums = true;
+
     settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
     record_budget_fixture(&db, "keyword", "dk1");
     let backend = Arc::new(MockFeMaintenanceBackend {
@@ -320,7 +328,7 @@ fn scheduled_cleanup_reports_search_changes_before_archive_login_failed() {
 }
 
 #[test]
-fn scheduled_both_applies_only_authorized_archive_when_search_is_quota_blocked() {
+fn scheduled_both_runs_archive_when_search_is_quota_blocked() {
     use w2g_core::config_profiles::ScheduledCleanup;
     use w2g_gphotos::search::SEARCH_RPC_LIMIT;
     use w2g_sync::maint::search_trash::SearchScanStatus::{Deferred, Partial};
@@ -329,8 +337,7 @@ fn scheduled_both_applies_only_authorized_archive_when_search_is_quota_blocked()
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
         settings.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
-        settings.search_trash.scheduled_archive_allow_all_albums = true;
-        settings.search_trash.scheduled_search_allow_all_albums = true;
+
         settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         record_search_items(
             &db,

@@ -265,7 +265,6 @@ pub fn with_cleanup_scope(
             skipped_search_sources: summary.skipped_sources,
             unrestricted_search_sources: summary.unrestricted_search_sources,
             restricted_albums: summary.restricted_albums,
-            archive_allowed: config.scheduled_archive_allow_all_albums,
         }
     });
     if schedule
@@ -339,7 +338,7 @@ pub fn build_schedule_dto(
 fn cleanup_now_refuses_blocked_and_stale_confirmation_without_dispatch() {
     use crate::types::BackendErrorKind;
     use std::sync::Arc;
-    use w2g_core::config_profiles::{ScheduledCleanup, SearchTrashConfig};
+    use w2g_core::config_profiles::{KeywordScope, ScheduledCleanup, SearchTrashConfig};
     use w2g_core::credentials::MemoryCredentialStore;
 
     let dir = tempfile::tempdir().unwrap();
@@ -364,8 +363,9 @@ fn cleanup_now_refuses_blocked_and_stale_confirmation_without_dispatch() {
     );
     std::fs::write(
         config,
-        "[search_trash]\nscheduled_cleanup = \"archive_to_trash\"\nscheduled_archive_allow_all_albums = true\n",
-    ).unwrap();
+        "[search_trash]\nscheduled_cleanup = \"archive_to_trash\"\n",
+    )
+    .unwrap();
     assert_eq!(
         runtime
             .start_scheduled_cleanup_sync(blocked)
@@ -373,10 +373,18 @@ fn cleanup_now_refuses_blocked_and_stale_confirmation_without_dispatch() {
             .kind,
         BackendErrorKind::Conflict,
     );
-    // No schedule clock must be enabled for a manual click, but an unauthorized
-    // scope is rejected even if the clock is disabled.
+    // A legacy Archive mode normalizes to Both. Different saved rules must
+    // still conflict, even when an empty include list adds no effective target.
     let wrong = SearchTrashConfig {
-        scheduled_cleanup: ScheduledCleanup::ArchiveToTrash,
+        scheduled_cleanup: ScheduledCleanup::Both,
+        keywords: [(
+            "poster".into(),
+            KeywordScope::Filtered {
+                only: Some(Vec::new()),
+                except: Vec::new(),
+            },
+        )]
+        .into(),
         ..Default::default()
     };
     assert_eq!(

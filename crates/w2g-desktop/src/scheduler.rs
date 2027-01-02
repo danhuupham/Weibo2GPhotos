@@ -11,6 +11,9 @@ use jiff::{
     SignedDuration, Timestamp,
     civil::{DateTime, Time},
 };
+use w2g_core::config_profiles::{
+    ConfigDocument, ConfigError, SearchTrashConfig, validate_config_doc, validate_interval_start,
+};
 use w2g_core::datetime::local_time_zone;
 use w2g_core::logging::log_warn;
 use w2g_core::shutdown::StopEvent;
@@ -21,6 +24,8 @@ use crate::jobs::JobRunner;
 use w2g_platform::desktop_config::{DesktopSettings, MAX_INTERVAL_HOURS, validate_hhmm};
 
 const SCHEDULER_POLL_INTERVAL: Duration = Duration::from_secs(15);
+const CLEANUP_CLOCK_CHANGED: &str =
+    "Saved cleanup schedule or scope changed. Skipped this occurrence.";
 
 fn scheduler_local_time(stamp: Timestamp) -> DateTime {
     // A civil slot may be only one minute long. Refresh Jiff's cached Unix
@@ -327,13 +332,79 @@ impl ScheduleTrack {
     }
 }
 
+/// Binds a clock occurrence to the exact authorized cleanup rules and timing.
+/// Daily times are a set, while keyword order controls shared search quota priority.
+#[derive(Clone, Debug)]
+pub(crate) struct CleanupScheduleSnapshot {
+    enabled: bool,
+    times: Vec<String>,
+    hours: u32,
+    start: Option<String>,
+    rules: SearchTrashConfig,
+}
+
+impl CleanupScheduleSnapshot {
+    pub(crate) fn from_doc(doc: &ConfigDocument) -> Result<Self, ConfigError> {
+        let desktop = &doc.desktop;
+        let rules = validate_config_doc(doc)?.search_trash;
+        let mut times = desktop
+            .auto_trash_times
+            .iter()
+            .map(|time| validate_hhmm(time))
+            .collect::<Result<Vec<_>, _>>()?;
+        times.sort_unstable();
+        times.dedup();
+        let start = validate_interval_start(
+            &times,
+            desktop.auto_trash_interval_hours,
+            desktop.auto_trash_interval_start.as_deref(),
+        )?;
+        Ok(Self {
+            enabled: desktop.auto_trash_enabled,
+            times,
+            hours: desktop.auto_trash_interval_hours,
+            start,
+            rules,
+        })
+    }
+
+    fn matches(&self, current: &Self) -> bool {
+        self.enabled == current.enabled
+            && self.times == current.times
+            && self.hours == current.hours
+            && self.start == current.start
+            && JobRunner::same_cleanup_scope(&self.rules, &current.rules)
+    }
+
+    pub(crate) fn verify(&self, doc: &ConfigDocument) -> Result<(), BackendError> {
+        let current = Self::from_doc(doc).map_err(|e| BackendError::bad_request(e.to_string()))?;
+        if !current.enabled || !self.matches(&current) {
+            // Not a transient lane-lock conflict: never requeue on these changed settings.
+            return Err(BackendError::bad_request(CLEANUP_CLOCK_CHANGED));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct SchedulerTracker {
     sync: ScheduleTrack,
     trash: ScheduleTrack,
+    cleanup_snapshot: Option<CleanupScheduleSnapshot>,
 }
 
 impl SchedulerTracker {
+    fn bind_cleanup_snapshot(&mut self, snapshot: &CleanupScheduleSnapshot) {
+        if self
+            .cleanup_snapshot
+            .as_ref()
+            .is_some_and(|old| !old.matches(snapshot))
+        {
+            self.trash.pending = false;
+        }
+        self.cleanup_snapshot = Some(snapshot.clone());
+    }
+
     /// Synchronize interval anchors with updated schedule settings without firing jobs.
     pub(crate) fn sync_anchors(&mut self, desktop: &DesktopSettings, now: DateTime) {
         self.sync.sync_anchor(
@@ -577,31 +648,43 @@ impl ScheduleLoop {
             }
             let (doc, config_error) = config.load_cached();
             if config_error.is_some() {
+                w2g_core::lock_mutex(&self.tracker).trash.pending = false;
                 continue;
             }
+            let Ok(cleanup) = CleanupScheduleSnapshot::from_doc(&doc) else {
+                w2g_core::lock_mutex(&self.tracker).trash.pending = false;
+                continue;
+            };
             let has_trash_targets = allow_maintenance && config.has_trash_targets(&doc);
             let stamp = Timestamp::now();
             let now = scheduler_local_time(stamp);
             let slots = jobs.scheduler_slots();
-            let due = w2g_core::lock_mutex(&self.tracker).poll_with_claims(
-                &doc.desktop,
-                has_trash_targets,
-                now,
-                stamp,
-                slots,
-                |kind, start, hours, slot| match claims::claim(&claim_path, kind, start, hours, slot) {
-                    Ok(claimed) => claimed,
-                    Err(error) => {
-                        log_warn(
-                            "desktop.scheduler",
-                            Some("scheduler_claim_failed"),
-                            &[],
-                            &format!("Scheduled {kind:?} occurrence skipped: could not persist claim: {error}"),
-                        );
-                        false
-                    }
-                },
-            );
+            let mut desktop = doc.desktop;
+            desktop.auto_trash_times.clone_from(&cleanup.times);
+            desktop.auto_trash_interval_start.clone_from(&cleanup.start);
+            let due = {
+                let mut tracker = w2g_core::lock_mutex(&self.tracker);
+                tracker.bind_cleanup_snapshot(&cleanup);
+                tracker.poll_with_claims(
+                    &desktop,
+                    has_trash_targets,
+                    now,
+                    stamp,
+                    slots,
+                    |kind, start, hours, slot| match claims::claim(&claim_path, kind, start, hours, slot) {
+                        Ok(claimed) => claimed,
+                        Err(error) => {
+                            log_warn(
+                                "desktop.scheduler",
+                                Some("scheduler_claim_failed"),
+                                &[],
+                                &format!("Scheduled {kind:?} occurrence skipped: could not persist claim: {error}"),
+                            );
+                            false
+                        }
+                    },
+                )
+            };
 
             self.dispatch_due(
                 due,
@@ -612,7 +695,9 @@ impl ScheduleLoop {
                     ScheduledJob::Sync => jobs
                         .start_sync_from(&SyncStartReq::default(), None, PlanOrigin::Schedule)
                         .map(drop),
-                    ScheduledJob::SearchAndTrash => jobs.start_auto_trash().map(drop),
+                    ScheduledJob::SearchAndTrash => {
+                        jobs.start_auto_trash(cleanup.clone()).map(drop)
+                    }
                     ScheduledJob::Repair if jobs.has_due_repairs() => {
                         jobs.start_repair_job().map(drop)
                     }

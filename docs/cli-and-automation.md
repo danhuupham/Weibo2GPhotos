@@ -197,7 +197,7 @@ takes a TOML value. Arrays and tables replace the entire field. Use
 `--unset section.key` to restore its default.
 
 ```powershell
-& $w2g config set runtime.cpu_threads=4 "metadata.mode='preserve'"
+& $w2g config set runtime.cpu_threads=4
 ```
 
 In builds with the new device picker (not v0.1.0), you can choose CPU explicitly:
@@ -257,22 +257,15 @@ preserve original bytes. Old screening results stay in the database. To review
 old exclusions, use `photo requeue --dry-run` with a specific status and album
 before requeuing.
 
-## Choose a photo metadata mode
+## Weibo photo metadata
 
-**Original metadata** (`[metadata].mode = "preserve"` in the example) leaves
-camera timestamps in the source JPEG, does not automatically add Google Photos
-captions or favorites, and keeps post information in the local state. The
-upload still carries Weibo post time as a fallback when Google Photos has no
-camera time to display.
+New uploads clear the JPEG camera date and use the Weibo post time. Eligible
+items receive captions; qualifying favorites also require face screening and
+the favorite preference. Previously saved `[metadata].mode` values are
+accepted on read but no longer change this policy. Already uploaded files
+are not reuploaded; pending edits on tracked items can be retried.
 
-**Weibo metadata** (`"curate"`, also the default when omitted) clears the JPEG
-camera date and sends the Weibo post time as the upload timestamp. It adds
-eligible captions and favorites and retries pending metadata edits on tracked
-items. Switching modes does not revisit old
-uploads or consume pending caption/favorite work with Original metadata. It
-does not disable Motion Photo muxing, deduplication or other library policies
-and is not a byte-for-byte archival guarantee. An explicitly scoped Weibo
-metadata run leaves new caption and favorite edits pending, as does a partial
+An explicitly scoped run leaves new caption and favorite edits pending, as does a partial
 run identified from missing or conflicting local bindings. If a saved
 destination instead fails a live access check during a full run, other verified
 destinations can still curate their fresh, exclusively owned items. Shared
@@ -283,8 +276,7 @@ is in scope.
 
 Keep your `config.toml` and [state database](../README.md#keep-your-library-safe).
 Existing titles, source order and valid Google Photos IDs are retained. Leave
-the mode keys unset, or choose Faces only (`portrait`) screening and Weibo
-metadata (`curate`) explicitly, to keep the existing curation behavior. Nothing
+screening unset, or select Faces only (`portrait`), for face-based curation. Nothing
 requires changing how you name albums.
 
 Live sync retires eligible replaced duplicates automatically after the winning
@@ -358,11 +350,12 @@ Sync or scheduled cleanup requires at least one fixed time or a nonzero hourly
 interval. If a saved schedule has neither, add a time or turn
 it off with `schedule set --sync off` or `schedule set --cleanup off`. Use an
 empty `--sync-at` or `--cleanup-at` to clear fixed times, use `0` to turn off an
-hourly interval and clear its saved anchor, and use `--cleanup-mode`
-(`search-and-trash`, `archive-to-trash`, or `both`) to choose which passes the
-cleanup clock may run.
-The [scope rules](design/operations.md#scheduled-jobs) still apply. Times use
-the host's local time zone. A Linux service can set `TZ` to override it;
+hourly interval and clear its saved anchor. Cleanup always searches configured
+sources. Set `--cleanup-mode both` to also trash archived uploads, or
+`--cleanup-mode search-and-trash` for Search alone. To run only the Archive
+pass manually, use `archive-to-trash`. See
+[scope and upgrade behavior](design/operations.md#scheduled-jobs).
+Times use the host's local time zone. A Linux service can set `TZ` to override it;
 Windows uses the OS time zone, not a process `TZ` override. The next-run
 values from `schedule show` are estimates for a fresh scheduler, not the
 state of an already-running one.

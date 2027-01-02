@@ -207,12 +207,7 @@ pub(super) fn dispatch_search_archive_command(
         let load_args = build_load_args(cli, config_path, db_path, true);
         let configured_albums = load_configured_albums_for_settings(db_path)?;
         let mut settings = load_settings_with_albums(&load_args, app_home, &configured_albums)?;
-        apply_search_trash_cli_albums(
-            &mut settings.search_trash,
-            &settings.albums,
-            &args.album,
-            &args.exclude_album,
-        )?;
+        apply_search_trash_cli_albums(&mut settings, &args.album, &args.exclude_album)?;
         with_job_logging_and_signals(app_home, job_name, |shutdown| {
             let failed = match op {
                 SearchArchiveOp::Trash => {

@@ -13,10 +13,20 @@ use gpui_component::{
 use w2g_studio_core::input::{StudioInput, inert_text_mirror, modal_open};
 use w2g_studio_core::motion::HoverIconExt as _;
 
-const NUMERIC_WIDTH: gpui::Rems = gpui::rems(15.);
+const FIELD_COLUMN: gpui::Rems = gpui::rems(15.);
 
 impl Text {
     pub(super) fn render(&self, disabled: bool, window: &mut Window, cx: &mut App) -> Div {
+        self.render_field(disabled, None, window, cx)
+    }
+
+    fn render_field(
+        &self,
+        disabled: bool,
+        short_id: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
         let label = tr(self.label);
         let input = match &self.input {
             AnyInputState::Input(input) => StudioInput::new(input, label)
@@ -38,14 +48,22 @@ impl Text {
             .w_full()
             .text_sm()
             .child(label)
-            .child(input)
+            .child(match short_id {
+                Some(id) => div()
+                    .w(w2g_studio_core::input::SHORT_FIELD)
+                    .max_w_full()
+                    .debug_selector(move || format!("{id}-input"))
+                    .child(input)
+                    .into_any_element(),
+                None => input,
+            })
     }
 }
 
 impl Scope {
     pub(super) fn render(
         &self,
-        index: Option<usize>,
+        index: usize,
         disabled: bool,
         window: &mut Window,
         cx: &mut Context<'_, SettingsPane>,
@@ -56,20 +74,13 @@ impl Scope {
                 Checkbox::new("limit-albums")
                     .label(tr("Limit to included albums"))
                     .checked(self.limited)
-                    .debug_selector(move || match index {
-                        None => "shared-limit-albums".into(),
-                        Some(i) => format!("keyword-limit-{i}"),
-                    })
+                    .debug_selector(move || format!("keyword-limit-{index}"))
                     .disabled(disabled)
                     .on_change(cx.listener(move |pane, value, _, cx| {
                         pane.edit_library(
                             ConfigGroup::Search,
                             |d| {
-                                let scope = match index {
-                                    Some(i) => &mut d.keywords[i].scope,
-                                    None => d.scope.as_mut().expect("search scope"),
-                                };
-                                scope.limited = *value;
+                                d.keywords[index].scope.limited = *value;
                             },
                             cx,
                         );
@@ -82,7 +93,12 @@ impl Scope {
                 window,
                 cx,
             ))
-            .child(self.exclude.render(disabled, window, cx))
+            .when(!self.limited, |panel| panel.child(self.exclude.render(disabled, window, cx)))
+            .child(note(gpui::text!(if self.limited {
+                tr("Enter one album per line. Any known owner in this list qualifies, even for a shared photo. An empty list matches nothing.")
+            } else {
+                tr("Enter one album per line. A known owner in this list protects the match; a photo with no known owner is still eligible.")
+            }), cx))
     }
 }
 
@@ -94,7 +110,6 @@ enum Part {
     Keyword(usize),
     Override(usize),
     Add,
-    Permissions,
     Actions,
 }
 
@@ -128,7 +143,9 @@ impl SettingsPane {
             ),
             ConfigGroup::Search => (
                 IconName::Search,
-                tr("Choose which tracked photos to find and what cleanup may move to Trash."),
+                tr(
+                    "Collections and unfiltered keywords match across Google Photos, including untracked and restored photos.",
+                ),
             ),
         };
         let mut items = SettingGroup::new().max_w(FORM_WIDTH);
@@ -138,7 +155,7 @@ impl SettingsPane {
                 if d.keywords_open {
                     parts.extend((0..d.keywords.len()).map(Part::Keyword));
                 }
-                parts.extend([Part::Add, Part::More, Part::Permissions]);
+                parts.push(Part::Add);
             } else {
                 if group == ConfigGroup::Performance {
                     parts.push(Part::Inference);
@@ -173,13 +190,9 @@ impl SettingsPane {
                 match part {
                     Part::Actions => pane.library_feedback(draft, window, cx),
                     Part::Inference => pane.inference_settings(draft, disabled, cx),
-                    Part::Permissions => pane.trash_schedule(draft, disabled, window, cx),
                     _ => draft.render_part(part, disabled, &pane.library_pickers, window, cx),
                 }
-                .when(
-                    matches!(part, Part::More | Part::Inference | Part::Permissions),
-                    Styled::pt_2,
-                )
+                .when(matches!(part, Part::More | Part::Inference), Styled::pt_2)
             };
             items = items.item(self.custom_item(Section::Library(group), id, render, cx));
         }
@@ -255,8 +268,7 @@ impl Draft {
     ) -> Div {
         let group = self.group;
         let doc = &self.values;
-        let favorites_available =
-            |doc: &ConfigDocument| doc.metadata.mode.allows_automatic_favorites(&doc.screening);
+        let favorites_available = |doc: &ConfigDocument| doc.screening.uses_face_screening();
         let panel = v_flex().gap_3().w_full();
         macro_rules! toggle {
             ($section:ident.$key:ident, $label:expr) => {
@@ -292,12 +304,17 @@ impl Draft {
                         field
                             .text
                             // An edit made before changing modes must remain correctable.
-                            .render(disabled || (!active && !field.text.changed(cx)), window, cx)
+                            .render_field(
+                                disabled || (!active && !field.text.changed(cx)),
+                                (!matches!(id, "aspect_ratios" | "feed_group_id")).then_some(id),
+                                window,
+                                cx,
+                            )
                             .flex_1()
-                            .flex_basis(NUMERIC_WIDTH)
+                            .flex_basis(FIELD_COLUMN)
                             .min_w_0()
                             .when(!matches!(id, "aspect_ratios" | "feed_group_id"), |field| {
-                                field.max_w(NUMERIC_WIDTH)
+                                field.max_w(FIELD_COLUMN)
                             })
                             .debug_selector(move || id.into())
                     }))
@@ -336,11 +353,10 @@ impl Draft {
                 ))
                 .child(fields(3..4, doc.screening.uses_aspect_ratio_filter(), window, cx)),
             (ConfigGroup::Photos, Part::More) => panel
-                .child(title(tr("Metadata")))
-                .child(pickers.metadata(disabled))
+                .child(title(tr("Weibo metadata")))
                 .child(note(
                     gpui::text!(tr(
-                        "Original keeps existing camera metadata and skips automatic captions and favorites. Weibo uses post time and adds captions, plus qualifying favorites when enabled."
+                        "Uploads use the Weibo post time and add the post caption when available."
                     )),
                     cx,
                 ))
@@ -354,7 +370,7 @@ impl Draft {
                     panel.child(note(gpui::text!(tr("Albums that enable favorites can still use this minimum score.")), cx))
                 })
                 .when(!favorites_available(doc), |panel| {
-                    panel.child(note(gpui::text!(tr("Automatic favorites require Faces only and Weibo metadata. Your preferences are kept.")), cx))
+                    panel.child(note(gpui::text!(tr("Automatic favorites require Faces only. Your preferences are kept.")), cx))
                 }),
             (ConfigGroup::Duplicates, Part::Main) => panel
                 .child(title(tr("Duplicate detection")))
@@ -378,7 +394,7 @@ impl Draft {
             (_, Part::Override(i)) => {
                 let row = &self.overrides[i];
                 panel
-                    .child(row.threshold.render(disabled, window, cx).max_w(NUMERIC_WIDTH))
+                    .child(row.threshold.render_field(disabled, Some("override-threshold"), window, cx).max_w(FIELD_COLUMN))
                     .child(row.uids.render(disabled, window, cx))
                     .child(button(
                         "remove-override",
@@ -396,7 +412,6 @@ impl Draft {
                     ).self_start())
             }
             (ConfigGroup::Search, Part::Main) => self.collections(disabled, window, cx),
-            (ConfigGroup::Search, Part::More) => self.album_limits(disabled, window, cx),
             (_, Part::Keyword(i)) => self.keyword_row(i, disabled, window, cx),
             (_, Part::Add) => panel.child(
                 button(

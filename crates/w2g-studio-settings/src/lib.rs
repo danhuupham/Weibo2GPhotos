@@ -32,11 +32,10 @@ use std::sync::Arc;
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_desktop::types::{AppStateDto, CleanupScheduleSnapshot, ScheduledCleanup};
 use w2g_studio_core::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText};
-use w2g_studio_core::preferences::{Edit, Language, Style};
+use w2g_studio_core::preferences::{Edit, Style};
 pub use w2g_studio_core::route::SettingsSection as Section;
 
 pub use credentials::{CredentialEdit, CredentialsForm, Service};
-pub use pickers::{CleanupModeItem, CleanupModeList};
 pub use search::search_sections;
 pub use state::{ScheduleProblem, SettingsFlags, TimerField};
 
@@ -57,10 +56,10 @@ pub mod test_support {
 }
 
 const READ_ONLY: &str = "Credentials are read-only on Linux. Mount owner-only credential files in a private directory, set W2G_CREDENTIALS_DIR or CREDENTIALS_DIRECTORY, and restart Studio.";
-const ARCHIVE_WARNING: &str = "Archive to Trash covers all tracked uploads in Archive, including photos you archived manually. Search album exclusions don't limit it.";
+const ARCHIVE_WARNING: &str = "Archive to Trash covers all tracked uploads in Archive, including photos you archived manually. Keyword album filters don't limit it.";
 
 const WATCH_CHECK_LABEL: &str = "Check Now";
-const CLEANUP_MODE_LABEL: &str = "Cleanup mode";
+const INCLUDE_ARCHIVE_LABEL: &str = "Also move archived uploads to Trash";
 const RESET_STYLE_LABEL: &str = "Reset to defaults";
 const DEFAULT_FONT_LABEL: &str = "Default font";
 
@@ -107,20 +106,8 @@ pub struct SettingsPane {
     pub flags: SettingsFlags,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     flags: SettingsFlags,
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub cleanup_mode_choice: ScheduledCleanup,
-    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    cleanup_mode_choice: ScheduledCleanup,
-    confirm_archive_mode: bool,
     cleanup_saved: CleanupScheduleSnapshot,
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub cleanup_mode_select: Entity<SelectState<CleanupModeList>>,
-    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    cleanup_mode_select: Entity<SelectState<CleanupModeList>>,
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub cleanup_mode_language: Language,
-    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    cleanup_mode_language: Language,
+    cleanup_enable_scope: Option<w2g_core::config_profiles::SearchTrashConfig>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub schedule_dirty: bool,
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]

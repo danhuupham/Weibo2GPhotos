@@ -928,3 +928,65 @@ fn cleanup_without_permission_cannot_consume_another_schedulers_claim() {
     assert_eq!(poll(&mut unprivileged, true), NONE_DUE);
     assert_eq!(poll(&mut SchedulerTracker::default(), true), TRASH_DUE);
 }
+
+#[test]
+fn pending_cleanup_keeps_its_scope_and_never_adopts_reordered_keywords() {
+    use w2g_core::config_profiles::KeywordScope;
+
+    let mut doc = ConfigDocument {
+        desktop: settings(false, &[], 0, true, &["16:35"], 0),
+        ..Default::default()
+    };
+    doc.search_trash
+        .keywords
+        .insert("poster".into(), KeywordScope::All);
+    doc.search_trash
+        .keywords
+        .insert("gala".into(), KeywordScope::All);
+
+    let initial = CleanupScheduleSnapshot::from_doc(&doc).unwrap();
+    let mut tracker = SchedulerTracker::default();
+    tracker.bind_cleanup_snapshot(&initial);
+    assert_eq!(
+        tracker.poll(&doc.desktop, true, dt(2026, 5, 1, 16, 35, 0), SYNC_RUNNING),
+        NONE_DUE,
+    );
+    assert!(tracker.trash.pending);
+
+    doc.search_trash.keywords.swap_indices(0, 1);
+    let changed = CleanupScheduleSnapshot::from_doc(&doc).unwrap();
+    tracker.bind_cleanup_snapshot(&changed);
+    assert_eq!(
+        tracker.poll(&doc.desktop, true, dt(2026, 5, 1, 16, 35, 30), IDLE),
+        NONE_DUE,
+        "an earlier occurrence must not run with changed source priorities",
+    );
+    assert!(!tracker.trash.pending);
+
+    // The next genuinely due occurrence uses the newly configured scope.
+    assert_eq!(
+        tracker.poll(&doc.desktop, true, dt(2026, 5, 2, 16, 35, 0), IDLE),
+        TRASH_DUE,
+    );
+}
+
+#[test]
+fn due_cleanup_snapshot_normalizes_clock_without_ignoring_retiming() {
+    let mut doc = ConfigDocument {
+        desktop: settings(false, &[], 0, true, &[" 16:35 ", "09:30", "16:35"], 0),
+        ..Default::default()
+    };
+    let daily = CleanupScheduleSnapshot::from_doc(&doc).unwrap();
+    doc.desktop.auto_trash_times = vec!["09:30".into(), "16:35".into()];
+    daily.verify(&doc).unwrap();
+    doc.desktop.auto_trash_times.clear();
+    doc.desktop.auto_trash_interval_hours = 4;
+    doc.desktop.auto_trash_interval_start = Some("2026-05-01T16:35:00+07:00".into());
+    assert!(daily.verify(&doc).is_err());
+
+    let anchored = CleanupScheduleSnapshot::from_doc(&doc).unwrap();
+    doc.desktop.auto_trash_interval_start = Some("2026-05-01T09:35:00Z".into());
+    anchored.verify(&doc).unwrap();
+    doc.desktop.auto_trash_interval_start = Some("2026-05-01T09:36:00Z".into());
+    assert!(anchored.verify(&doc).is_err());
+}

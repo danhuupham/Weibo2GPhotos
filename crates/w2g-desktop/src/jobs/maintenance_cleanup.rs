@@ -1,4 +1,5 @@
 use crate::jobs::{DesktopJobError, JobCompletion, JobRunner};
+use crate::scheduler::CleanupScheduleSnapshot;
 use crate::types::{
     ActionRespDto, BackendError, JobKind, JobOutcomeCounts, JobOutcomeKind, JobPhase,
     JobProgressDto, JobText,
@@ -222,7 +223,7 @@ fn with_source_details(
             return JobText::compose("{}: {}", [title, state]);
         }
         let counts = JobText::new(
-            "Found {} · Uploaded {} · Eligible {} · Skipped {}",
+            "Found {} · Matched uploads {} · Eligible {} · Skipped {}",
             [
                 source.found,
                 source.uploaded,
@@ -231,18 +232,20 @@ fn with_source_details(
             ]
             .map(|count| count.to_string()),
         );
-        let reasons = JobText::new(
-            "({} not uploaded, {} album-filtered, {} already archived)",
-            [
-                source.found - source.uploaded,
-                source.excluded,
-                source.already_archived,
-            ]
-            .map(|count| count.to_string()),
-        );
         let counts = if source.found == source.eligible {
             counts
         } else {
+            let reasons = JobText::new(
+                "({} without a matching local key, {} marked trashed locally, {} with another local status, {} album-filtered, {} already archived)",
+                [
+                    source.skipped_untracked,
+                    source.skipped_local_trashed,
+                    source.skipped_other_status,
+                    source.excluded,
+                    source.already_archived,
+                ]
+                .map(|count| count.to_string()),
+            );
             JobText::compose("{} {}", [counts, reasons])
         };
         let outcome = if source.status == SearchSourceStatus::ObservedOnly {
@@ -416,10 +419,24 @@ fn archive_trash_summary(sum: &ArchiveTrashSummary, dry_run: bool) -> JobText {
 }
 
 impl JobRunner {
-    pub(crate) fn start_auto_trash(self: &Arc<Self>) -> Result<ActionRespDto, BackendError> {
-        self.start_guarded_gphotos_job(JobKind::SearchAndTrash, |runner, shutdown, progress| {
-            runner.run_auto_trash_job(shutdown, progress, None)
-        })
+    pub(crate) fn start_auto_trash(
+        self: &Arc<Self>,
+        expected: CleanupScheduleSnapshot,
+    ) -> Result<ActionRespDto, BackendError> {
+        expected.verify(&self.config.load_fresh_config()?)?;
+        self.start_guarded_gphotos_job(
+            JobKind::SearchAndTrash,
+            move |runner, shutdown, progress| {
+                let doc = runner
+                    .config
+                    .load_fresh_config()
+                    .map_err(|e| DesktopJobError::Settings(e.message))?;
+                expected
+                    .verify(&doc)
+                    .map_err(|e| DesktopJobError::Settings(e.message))?;
+                runner.run_auto_trash_job(shutdown, progress, doc)
+            },
+        )
     }
 
     pub(crate) fn start_confirmed_cleanup(
@@ -429,7 +446,16 @@ impl JobRunner {
         self.start_guarded_gphotos_job(
             JobKind::SearchAndTrash,
             move |runner, shutdown, progress| {
-                runner.run_auto_trash_job(shutdown, progress, Some(&expected))
+                let doc = runner
+                    .config
+                    .load_fresh_config()
+                    .map_err(|e| DesktopJobError::Settings(e.message))?;
+                if !Self::same_cleanup_scope(&expected, &doc.search_trash) {
+                    return Err(DesktopJobError::Settings(
+                        crate::runtime::CLEANUP_SCOPE_CHANGED.into(),
+                    ));
+                }
+                runner.run_auto_trash_job(shutdown, progress, doc)
             },
         )
     }
@@ -477,26 +503,19 @@ impl JobRunner {
         &self,
         shutdown: &Arc<GracefulShutdown>,
         progress: &Arc<Mutex<JobProgressDto>>,
-        expected: Option<&SearchTrashConfig>,
+        doc: w2g_core::config_profiles::ConfigDocument,
     ) -> Result<JobCompletion, DesktopJobError> {
-        let settings = self
-            .config
-            .load_runtime_settings(None, None, None, false, true)
-            .map_err(|e| DesktopJobError::Settings(e.message))?;
-        if let Some(expected) = expected
-            && !Self::same_cleanup_scope(expected, &settings.search_trash)
-        {
-            return Err(DesktopJobError::Settings(
-                crate::runtime::CLEANUP_SCOPE_CHANGED.into(),
-            ));
-        }
-        let Some(mode) = settings.search_trash.effective_scheduled_cleanup() else {
+        let Some(mode) = doc.search_trash.effective_scheduled_cleanup() else {
             return Ok(JobCompletion::with_text(
                 "Scheduled cleanup skipped: no authorized scope.".into(),
                 JobOutcomeKind::NoEligibleSource,
                 JobOutcomeCounts::default(),
             ));
         };
+        let settings = self
+            .config
+            .load_cleanup_settings(doc)
+            .map_err(|e| DesktopJobError::Settings(e.message))?;
         let phase = if mode.includes_search() {
             JobPhase::SearchAndTrash
         } else {

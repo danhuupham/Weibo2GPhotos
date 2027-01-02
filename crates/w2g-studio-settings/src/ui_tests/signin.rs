@@ -8,6 +8,7 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext, Window, size};
 use gpui::{div, prelude::*, px};
 use w2g_core::credentials::MemoryCredentialStore;
 use w2g_desktop::types::ConnectionStatus;
+use w2g_studio_core::preferences::Language;
 use w2g_studio_core::theme::{init_kit, paint_scope};
 use w2g_studio_core::{notices::Notices, route::Workspace, theme};
 

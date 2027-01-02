@@ -48,7 +48,7 @@ policy_enum!(PlanReason {
     SelectedSources => "selected_sources", VerifyExactDestination => "verify_exact_destination",
     NoBinding => "no_binding", ConflictingBinding => "conflicting_binding", DryRun => "dry_run",
     WatchAttempts => "watch_attempts", DiscoveryDisabled => "discovery_disabled",
-    ScopedOwnership => "scoped_ownership", PreserveMetadata => "preserve_metadata",
+    ScopedOwnership => "scoped_ownership",
     ExclusiveOwnership => "exclusive_ownership",
     FullRunOnly => "full_run_only", SeparateMaintenance => "separate_maintenance", StartupDisabled => "startup_disabled",
 });
@@ -136,8 +136,8 @@ impl Policy<'_> {
         };
         use PlanReason::{
             ConflictingBinding, DiscoveryDisabled, DryRun, ExclusiveOwnership, FullRunOnly,
-            NoBinding, PreserveMetadata, ScopedOwnership, SelectedSources, SeparateMaintenance,
-            StartupDisabled, VerifyExactDestination, WatchAttempts,
+            NoBinding, ScopedOwnership, SelectedSources, SeparateMaintenance, StartupDisabled,
+            VerifyExactDestination, WatchAttempts,
         };
         let dest_reason = match dest {
             BindingStatus::BoundNeedsLiveCheck => None,
@@ -178,9 +178,6 @@ impl Policy<'_> {
                 RepairMetadata | RecoverDedupKeys if self.options.skip_startup_metadata => {
                     (Blocked, StartupDisabled)
                 }
-                NewItemMetadata | RepairMetadata if !self.settings.metadata_mode.uses_weibo() => {
-                    (Blocked, PreserveMetadata)
-                }
                 NewItemMetadata if self.scoped => (Deferred, ScopedOwnership),
                 NewItemMetadata => (Conditional, VerifyExactDestination),
                 RepairMetadata | ReconcileShardMembership | TrashDisplaced => {
@@ -199,16 +196,14 @@ impl Policy<'_> {
                 ScreenPending => true,
                 RemoteMaintenance => false,
                 _ if self.settings.dry_run => false,
-                RepairMetadata => {
-                    self.settings.metadata_mode.uses_weibo() && !self.options.skip_startup_metadata
-                }
-                NewItemMetadata => self.settings.metadata_mode.uses_weibo(),
+                RepairMetadata => !self.options.skip_startup_metadata,
                 RecoverDedupKeys => !self.options.skip_startup_metadata && !self.scoped,
                 ScanShardDrift => !self.options.skip_discovery && !self.scoped,
                 DrainBacklog
                 | Upload
                 | Attach
                 | ReconcileShardMembership
+                | NewItemMetadata
                 | QueueShardRepair
                 | TrashDisplaced => true,
             };

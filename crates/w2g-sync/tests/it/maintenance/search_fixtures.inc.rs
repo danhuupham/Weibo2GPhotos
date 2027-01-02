@@ -388,6 +388,13 @@ const OVERLAPPING_SEARCH_ITEMS: [(&str, &str); 4] = [
     ("second-col-item", "dk-b"),
 ];
 
+fn keyword_scope(only: Option<&[&str]>, except: &[&str]) -> KeywordScope {
+    KeywordScope::Filtered {
+        only: only.map(|names| names.iter().map(|&name| name.to_owned()).collect()),
+        except: except.iter().map(|&name| name.to_owned()).collect(),
+    }
+}
+
 fn record_budget_fixture(db: &SyncDatabase, pid: &str, key: &str) {
     record_search_items(db, [(pid, key)]);
 }

@@ -4,7 +4,6 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use w2g_core::config_profiles::MetadataMode;
 use w2g_core::constants::SCREEN_VERSION;
 use w2g_core::logging::{log_debug, log_warn};
 use w2g_core::models::PhotoStatus;
@@ -120,7 +119,6 @@ pub struct ScreeningContext<'a> {
     pub face_filter: Option<&'a dyn FaceAnalyzer>,
     /// Resolved per-album face thresholds for the one shared detector.
     pub face_policy: FacePolicy,
-    pub metadata_mode: MetadataMode,
     pub aspect_ratio_filter: &'a AspectRatioFilter,
     pub gif_filter: &'a GifFilter,
     pub hash_index: Option<&'a AlbumHashIndex>,
@@ -843,12 +841,9 @@ pub(crate) fn finalize_screened_original(
 ) -> ProcessedCandidate {
     let stop_flag: Option<&AtomicBool> = ctx.stop_event.map(StopEvent::flag);
 
-    let mut image = std::mem::take(&mut original.large_bytes);
-    if ctx.metadata_mode.uses_weibo() {
-        // Pin the Weibo offset before Live Photo muxing so the clip layout stays valid.
-        image = pin_jpeg_exif_time(&image);
-    }
-    if ctx.scoped_run || !ctx.metadata_mode.uses_weibo() {
+    // Pin the Weibo offset before Live Photo muxing so the clip layout stays valid.
+    let image = pin_jpeg_exif_time(&std::mem::take(&mut original.large_bytes));
+    if ctx.scoped_run {
         // Scoped curation waits until tracked ownership can be checked after attachment.
         cand.caption = None;
     }

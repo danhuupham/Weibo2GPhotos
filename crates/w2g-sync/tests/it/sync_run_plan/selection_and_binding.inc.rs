@@ -101,16 +101,16 @@ fn selected_uid_plan_matches_only_the_actual_upload_and_attachment() {
     assert_action(
         album,
         PlanOperation::NewItemMetadata,
-        false,
-        PlanDecision::Blocked,
-        PlanReason::PreserveMetadata,
+        true,
+        PlanDecision::Deferred,
+        PlanReason::ScopedOwnership,
     );
     assert_action(
         album,
         PlanOperation::RepairMetadata,
-        false,
-        PlanDecision::Blocked,
-        PlanReason::PreserveMetadata,
+        true,
+        PlanDecision::Conditional,
+        PlanReason::ExclusiveOwnership,
     );
     assert_action(
         album,
@@ -164,7 +164,14 @@ fn shard_repost_attach_retains_excluded_owners_and_moves_only_when_all_are_selec
                     .insert(id.into(), HashSet::new());
             }
             let image = make_patterned_jpeg(160, 160, 37);
-            let key = UploadItem::new("same", image, None, None, None).dedup_key();
+            let key = UploadItem::new(
+                "same",
+                w2g_media::exif_mutate::pin_jpeg_exif_time(&image),
+                None,
+                None,
+                None,
+            )
+            .dedup_key();
             let mut historical = PhotoRecord::new("historic", "historic", PhotoStatus::Uploaded);
             historical.media_key = Some(key.clone());
             historical.dedup_key = (!alias_only).then(|| key.clone());
@@ -697,11 +704,7 @@ fn startup_retirement_defers_pending_library_references_until_resolved() {
 fn retirement_waits_until_competing_commit_and_attach_are_quiescent() {
     for (fail_attach, force_stop) in [(false, false), (true, false), (false, true)] {
         let (dir, db) = fixture();
-        fs::write(
-            dir.path().join("config.toml"),
-            POLICY.replace("'preserve'", "'curate'"),
-        )
-        .unwrap();
+
         let media = Arc::new(MockMedia::default());
         let backend = Arc::new(MockRpcBackend::default());
         let shutdown = Arc::new(GracefulShutdown::new());

@@ -12,7 +12,13 @@ fn settings_draft_commands_stay_visible_and_follow_the_filtered_page(cx: &mut Te
     settings.update_in(cx, SettingsPane::refresh);
     redraw(cx);
     select_page(cx, Section::Library(ConfigGroup::Search));
-    assert!(tree(cx).unwrap().contains("1 source needs included albums"));
+    assert!(
+        tree(cx)
+            .unwrap()
+            .contains("including untracked and restored photos")
+    );
+    assert!(cx.debug_bounds("shared-limit-albums").is_none());
+    assert!(!tree(cx).unwrap().contains("Review scheduled cleanup"));
     let form = cx.debug_bounds("settings-form-viewport").unwrap();
     let workspace = cx.debug_bounds("settings-workspace").unwrap();
     let commands = ["library-save", "library-revert"].map(|id| cx.debug_bounds(id).unwrap());
@@ -29,23 +35,26 @@ fn settings_draft_commands_stay_visible_and_follow_the_filtered_page(cx: &mut Te
         );
         cx.debug_bounds(id).unwrap()
     };
-    let limit = center_control(cx, "shared-limit-albums");
-    cx.simulate_click(
-        point(limit.left() + px(8.), limit.center().y),
-        Modifiers::default(),
-    );
-    assert!(
-        tree(cx)
-            .unwrap()
-            .contains("1 source has no eligible albums")
-    );
+    center_control(cx, "collection-Receipts");
+    click(cx, "collection-Receipts").unwrap();
+    assert!(settings.read_with(cx, |pane, _| pane.is_dirty()));
     click(cx, "library-revert").unwrap();
+    assert!(!settings.read_with(cx, |pane, _| pane.is_dirty()));
     let add = center_control(cx, "library-add");
     assert!(add.size.width < form.size.width / 2.);
     click(cx, "library-add").unwrap();
     assert!(settings.read_with(cx, |pane, _| pane.is_dirty()));
     cx.simulate_input("poster");
-    assert!(tree(cx).unwrap().contains("2 sources need included albums"));
+    center_control(cx, "keyword-filters-0");
+    click(cx, "keyword-filters-0").unwrap();
+    center_control(cx, "keyword-limit-0");
+    assert!(
+        tree(cx)
+            .unwrap()
+            .contains("a photo with no known owner is still eligible")
+    );
+    click(cx, "keyword-limit-0").unwrap();
+    assert!(tree(cx).unwrap().contains("An empty list matches nothing"));
     scroll_at(cx, form.center(), -1_500.);
     assert_eq!(cx.debug_bounds("library-save"), Some(commands[0]));
     assert_eq!(cx.debug_bounds("library-revert"), Some(commands[1]));
@@ -53,7 +62,15 @@ fn settings_draft_commands_stay_visible_and_follow_the_filtered_page(cx: &mut Te
     click(cx, "library-save").unwrap();
     assert!(!settings.read_with(cx, |pane, _| pane.is_dirty()));
     let saved = w2g_core::config::load_config_doc(&config).unwrap();
-    assert!(saved.search_trash.keywords.contains_key("poster"));
+    assert_eq!(
+        saved.search_trash.keywords["poster"],
+        w2g_core::config_profiles::KeywordScope::Filtered {
+            only: Some(vec![]),
+            except: vec![]
+        },
+    );
+    assert_eq!(saved.search_trash.collections, ["Receipts"]);
+    assert_eq!(saved.search_trash.search_scope_summary().active_sources, 1);
     assert_eq!(saved.search_trash.include_albums, None);
 
     focus_search(cx);
@@ -120,14 +137,28 @@ fn settings_forms_and_numeric_fields_stop_growing_on_wide_windows(cx: &mut TestA
     cx.simulate_resize(size(px(1600.), px(900.)));
     redraw(cx);
     let rem = cx.update(|window, _| window.rem_size());
-    for (page, id) in [
-        (ConfigGroup::Photos, "min_score"),
-        (ConfigGroup::Performance, "wall_page_delay"),
-        (ConfigGroup::Duplicates, "same_uid_threshold"),
-        (ConfigGroup::Duplicates, "cross_uid_threshold"),
+    for (page, id, entry_id) in [
+        (ConfigGroup::Photos, "min_score", "min_score-input"),
+        (
+            ConfigGroup::Performance,
+            "wall_page_delay",
+            "wall_page_delay-input",
+        ),
+        (
+            ConfigGroup::Duplicates,
+            "same_uid_threshold",
+            "same_uid_threshold-input",
+        ),
+        (
+            ConfigGroup::Duplicates,
+            "cross_uid_threshold",
+            "cross_uid_threshold-input",
+        ),
     ] {
         select_page(cx, Section::Library(page));
         let field = cx.debug_bounds(id).unwrap();
+        let entry = cx.debug_bounds(entry_id).unwrap();
+        assert!(entry.size.width <= rem * 6. + px(1.));
         assert!(
             field.size.width >= rem * 12. && field.size.width <= rem * 16.,
             "{id}: {field:?}"

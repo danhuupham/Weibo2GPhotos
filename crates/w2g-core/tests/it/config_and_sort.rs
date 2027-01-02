@@ -9,8 +9,8 @@ use w2g_core::config::{
     sync_search_trash_album_rename,
 };
 use w2g_core::config_profiles::{
-    AlbumEntry, AlbumOverrides, ConfigDocument, KeywordScope, MAX_INTERVAL_HOURS, MetadataMode,
-    ScreeningMode, parse_csv_values, parse_uid_list_str, validate_album_entry, validate_hhmm,
+    AlbumEntry, AlbumOverrides, ConfigDocument, KeywordScope, MAX_INTERVAL_HOURS, ScreeningMode,
+    parse_csv_values, parse_uid_list_str, validate_album_entry, validate_hhmm,
 };
 use w2g_core::credentials::{CredentialKey, MemoryCredentialStore, save_credential_to};
 use w2g_core::paths::resolve_path_from_root;
@@ -46,48 +46,6 @@ fn load_with_configured_albums(
         ..Default::default()
     };
     load_settings_with_albums(&args, dir, albums).map_err(|e| e.to_string())
-}
-
-#[test]
-fn missing_metadata_settings_keep_legacy_weibo_behavior() {
-    let dir = TempDir::new().unwrap();
-    for raw in ["[favorites]\nbest_photos = true", "[metadata]\n"] {
-        let legacy = parse_config_doc_str(raw).unwrap();
-        assert_eq!(legacy.metadata.mode, MetadataMode::Weibo);
-        assert!(legacy.metadata.mode.uses_weibo());
-        assert_eq!(
-            load_with_overrides(dir.path(), raw).unwrap().metadata_mode,
-            MetadataMode::Weibo
-        );
-    }
-}
-
-#[test]
-fn metadata_modes_keep_existing_toml_json_and_sync_contract() {
-    let dir = TempDir::new().unwrap();
-    for (wire, expected, uses_weibo) in [
-        ("curate", MetadataMode::Weibo, true),
-        ("preserve", MetadataMode::Original, false),
-    ] {
-        let raw = format!("[metadata]\nmode = '{wire}'\n");
-        let doc = parse_config_doc_str(&raw).unwrap();
-        assert_eq!(doc.metadata.mode, expected);
-        assert_eq!(doc.metadata.mode.uses_weibo(), uses_weibo);
-        let rendered = render_config_toml(&doc).unwrap();
-        let table: toml::Table = rendered.parse().unwrap();
-        assert_eq!(table["metadata"]["mode"].as_str(), Some(wire));
-        assert_eq!(parse_config_doc_str(&rendered).unwrap(), doc);
-        let json = serde_json::to_value(&doc).unwrap();
-        assert_eq!(json["metadata"]["mode"], wire);
-        assert_eq!(serde_json::from_value::<ConfigDocument>(json).unwrap(), doc);
-        let settings = load_with_overrides(dir.path(), &raw).unwrap();
-        assert_eq!(settings.metadata_mode, expected);
-    }
-    // New UI/Rust labels are not new wire values, and typos cannot widen metadata actions.
-    for unknown in ["weibo", "original", "Curate", "Preserve", "invalid"] {
-        assert!(parse_config_doc_str(&format!("[metadata]\nmode = '{unknown}'")).is_err());
-        assert!(serde_json::from_value::<MetadataMode>(serde_json::json!(unknown)).is_err());
-    }
 }
 
 #[test]
@@ -151,10 +109,9 @@ fn test_shipped_config_toml_loading() {
     let mut expected = ConfigDocument::default();
     assert_eq!(expected.screening.mode, ScreeningMode::Faces);
     expected.screening.mode = ScreeningMode::AllPhotos;
-    expected.metadata.mode = MetadataMode::Original;
     assert_eq!(
         doc, expected,
-        "config.example.toml should select all_photos and preserve metadata, keeping all other defaults"
+        "config.example.toml should select all_photos, keeping all other defaults"
     );
     let example_table: toml::Table = raw_example
         .parse()

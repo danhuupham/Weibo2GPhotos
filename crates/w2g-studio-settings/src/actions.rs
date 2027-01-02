@@ -47,24 +47,33 @@ pub(super) fn cleanup_confirmation_description(
         [language.translate(label)],
     );
     if mode.includes_search() {
-        let filtered = scope.active_search_sources - scope.unrestricted_search_sources;
         description.push_str("\n\n");
-        description.push_str(&interpolate_message(
-            language.translate("Search sources: {} active out of {}; {} across all tracked albums, {} with album filters; {} skipped."),
-            [
-                scope.active_search_sources,
-                scope.configured_search_sources,
-                scope.unrestricted_search_sources,
-                filtered,
-                scope.skipped_search_sources,
-            ],
-        ));
+        description.push_str(&cleanup_search_description(scope, language));
     }
     if mode.includes_archive() {
         description.push_str("\n\n");
         description.push_str(language.translate(ARCHIVE_WARNING));
     }
     description
+}
+
+/// Shared by the saved rules preview and the actual confirmation.
+pub(super) fn cleanup_search_description(scope: CleanupScopeDto, language: Language) -> String {
+    let summary = interpolate_message(
+        language
+            .translate("Search sources: {} of {} active; {} unfiltered, {} filtered, {} skipped."),
+        [
+            scope.active_search_sources,
+            scope.configured_search_sources,
+            scope.unrestricted_search_sources,
+            scope.active_search_sources - scope.unrestricted_search_sources,
+            scope.skipped_search_sources,
+        ],
+    );
+    format!(
+        "{summary} {}",
+        language.translate("Search can move untracked or restored Google Photos matches to Trash.")
+    )
 }
 
 impl SettingsPane {
@@ -215,13 +224,9 @@ impl SettingsPane {
         }
     }
 
-    pub(super) fn cleanup_mode_edit(&self) -> Option<ScheduledCleanup> {
-        (self.cleanup_mode_choice != self.cleanup_saved.mode.mode || self.confirm_archive_mode)
-            .then_some(self.cleanup_mode_choice)
-    }
-
     pub(super) fn schedule_request(&self, cx: &App) -> Result<ScheduleUpdateReq, ScheduleProblem> {
-        let mode = self.cleanup_mode_edit();
+        let mode = (self.flags.include_archive != self.cleanup_saved.mode.includes_archive())
+            .then_some(ScheduledCleanup::with_archive(self.flags.include_archive));
         let enabled =
             (self.flags.cleanup != self.cleanup_saved.enabled).then_some(self.flags.cleanup);
         let (update_times, update_interval) = self.cleanup_timing_edits(cx);
@@ -229,6 +234,7 @@ impl SettingsPane {
             (mode.is_some() || enabled.is_some() || update_times || update_interval).then(|| {
                 CleanupScheduleChange {
                     expected: self.cleanup_saved.clone(),
+                    enable_scope: self.cleanup_enable_scope.clone(),
                     mode,
                     enabled,
                     update_times,
@@ -239,7 +245,7 @@ impl SettingsPane {
             self.flags,
             cleanup_change,
             self.timers.each_ref().map(|input| input.read(cx).value()),
-            [self.anchor_request(0, cx)?, self.anchor_request(1, cx)?],
+            [self.anchor_request(0)?, self.anchor_request(1)?],
         )
     }
 
@@ -299,22 +305,14 @@ impl SettingsPane {
     pub(super) fn begin_settings_save(&mut self, section: Section, cx: &mut Context<'_, Self>) {
         self.saving_settings = Some(section);
         self.save_generation = self.save_generation.wrapping_add(1);
-        for input in self
-            .timers
-            .iter()
-            .chain(self.anchors.iter().map(|anchor| &anchor.input))
-        {
+        for input in &self.timers {
             input.update(cx, |input, cx| input.set_disabled(true, cx));
         }
     }
 
     pub(super) fn finish_settings_save(&mut self, cx: &mut Context<'_, Self>) {
         self.saving_settings = None;
-        for input in self
-            .timers
-            .iter()
-            .chain(self.anchors.iter().map(|anchor| &anchor.input))
-        {
+        for input in &self.timers {
             input.update(cx, |input, cx| input.set_disabled(false, cx));
         }
     }

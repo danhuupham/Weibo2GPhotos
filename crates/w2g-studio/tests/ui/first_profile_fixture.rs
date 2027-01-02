@@ -16,6 +16,7 @@ use w2g_gphotos::rpc::client::RpcBackend;
 use w2g_gphotos::rpc::protocol::{
     CommitItem, DocumentCluster, LibraryPage, ScottyTicket, UploadQuality,
 };
+use w2g_media::exif_mutate::pin_jpeg_exif_time;
 use w2g_sync::maint::photo_actions::PhotoActionKind;
 use w2g_sync::ports::{MediaDownloader, WeiboClientOps};
 use w2g_weibo::{
@@ -47,6 +48,7 @@ pub(super) const RESTORE_FAILURE: &str = "Synthetic restore batch failure";
 
 struct KeyboardSyncFixture {
     jpeg: Vec<u8>,
+    upload_jpeg: Vec<u8>,
     wall_gate: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     calls: Mutex<Vec<&'static str>>,
 }
@@ -129,8 +131,12 @@ impl FirstProfileFixture {
             (DESTINATION, Ok(serde_json::json!([null, []]))),
         ]));
         fixture.mutation_replies = Mutex::new(VecDeque::new());
+        // Keep the downloaded image separate from its Weibo-normalized upload.
+        let upload_jpeg = pin_jpeg_exif_time(&jpeg);
+        assert_ne!(upload_jpeg, jpeg);
         fixture.sync = Some(KeyboardSyncFixture {
             jpeg,
+            upload_jpeg,
             wall_gate: Mutex::new(Some((arrived, gate))),
             calls: Mutex::new(Vec::new()),
         });
@@ -148,7 +154,7 @@ impl FirstProfileFixture {
     pub(super) fn sync_dedup_key(&self) -> Result<String, &'static str> {
         let sync = self.sync.as_ref().ok_or("keyboard sync fixture")?;
         Ok(w2g_gphotos::dedup::sha1_bytes_to_dedup_key(
-            &calculate_sha1_hash(&sync.jpeg).0,
+            &calculate_sha1_hash(&sync.upload_jpeg).0,
         ))
     }
 
@@ -275,9 +281,9 @@ impl RpcBackend for FirstProfileFixture {
         file_size: usize,
     ) -> Result<ScottyTicket, RpcError> {
         if let Some(sync) = &self.sync
-            && data == sync.jpeg
-            && sha_hash_b64 == calculate_sha1_hash(&sync.jpeg).1
-            && file_size == sync.jpeg.len()
+            && data == sync.upload_jpeg
+            && sha_hash_b64 == calculate_sha1_hash(&sync.upload_jpeg).1
+            && file_size == sync.upload_jpeg.len()
             && sync.count("upload") == 1
         {
             return Ok(KeyboardSyncFixture::ticket());
@@ -299,7 +305,8 @@ impl RpcBackend for FirstProfileFixture {
             && quality == UploadQuality::Original
             && item.ticket == KeyboardSyncFixture::ticket()
             && item.file_name == format!("u{SOURCE}-p{SYNC_POST}-i01.jpg")
-            && item.sha1_hash == calculate_sha1_hash(&sync.jpeg).0
+            && item.sha1_hash == calculate_sha1_hash(&sync.upload_jpeg).0
+            && item.upload_timestamp == Some(1_775_008_800) // 2026-04-01 10:00 +08:00
             && item.caption.is_none()
             && sync.count("commit") == 1
         {

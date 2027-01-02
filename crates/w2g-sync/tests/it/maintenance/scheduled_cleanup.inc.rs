@@ -108,8 +108,7 @@ fn scheduled_cleanup_reports_stop_only_when_a_scope_can_run() {
     let db_path = dir.path().join("state.sqlite3");
     let mut settings = Settings::with_defaults(Vec::new(), db_path.clone());
     settings.app_home = dir.path().to_path_buf();
-    settings.search_trash.keywords = [(r#""MENU""#.to_owned(), KeywordScope::All)].into();
-    settings.search_trash.include_albums = Some(Vec::new());
+    settings.search_trash.keywords = [(r#""MENU""#.into(), keyword_scope(Some(&[]), &[]))].into();
     let backend = Arc::new(PaginatedAutoTrashBackend::default());
     let rpc: Arc<dyn RpcBackend> = Arc::<PaginatedAutoTrashBackend>::clone(&backend);
     let gp = GPhotosClient::with_backend("auth=mock", rpc);
@@ -121,7 +120,7 @@ fn scheduled_cleanup_reports_stop_only_when_a_scope_can_run() {
     assert!(!empty.has_failures());
     assert_eq!(empty.search.trashed, 0);
 
-    settings.search_trash.include_albums = Some(vec!["AlbTarget".to_owned()]);
+    settings.search_trash.keywords[r#""MENU""#] = keyword_scope(Some(&["AlbTarget"]), &[]);
     let stopped = auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), Some(&stop), false);
     assert!(matches!(
         stopped,
@@ -134,7 +133,7 @@ fn scheduled_cleanup_reports_stop_only_when_a_scope_can_run() {
 }
 
 #[test]
-fn scheduled_search_requires_scope_and_never_sweeps_archive() {
+fn scheduled_search_respects_keyword_scope_and_never_sweeps_archive() {
     let dir = TempDir::new().unwrap();
     let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
     settings.app_home = dir.path().to_path_buf();
@@ -182,17 +181,14 @@ fn scheduled_search_requires_scope_and_never_sweeps_archive() {
     assert_eq!(scoped_inc.skipped_excluded, 1);
     assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
 
-    // An explicit empty include list disables scheduled Search even with broad opt-in.
-    settings.search_trash.scheduled_search_allow_all_albums = true;
-    settings.search_trash.keywords["\"MENU\""] = KeywordScope::All;
-    settings.search_trash.include_albums = Some(Vec::new());
+    // An explicit empty include list disables the only configured keyword.
+    settings.search_trash.keywords[r#""MENU""#] = keyword_scope(Some(&[]), &[]);
     let empty = auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
     assert!(!empty.has_failures());
     assert_eq!(empty.search.trashed, 0);
     assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
 
-    // With explicit broad opt-in and no include list, Search still honors keyword exclusions.
-    settings.search_trash.include_albums = None;
+    // Search honors exclusions without an extra permission switch.
     settings.search_trash.keywords["\"MENU\""] = KeywordScope::Filtered {
         only: None,
         except: vec!["AlbProtected".to_owned()],
@@ -223,7 +219,7 @@ fn scheduled_search_requires_scope_and_never_sweeps_archive() {
 }
 
 #[test]
-fn scheduled_search_keeps_unscoped_keywords_off_until_explicit_opt_in() {
+fn scheduled_search_runs_configured_keywords_without_a_second_opt_in() {
     let dir = TempDir::new().unwrap();
     let (_, db) = temp_settings_and_db(dir.path(), vec![]);
     let config = dir.path().join("config.toml");
@@ -259,7 +255,7 @@ fn scheduled_search_keeps_unscoped_keywords_off_until_explicit_opt_in() {
         std::fs::write(
             &config,
             format!(
-                "[desktop]\nauto_trash_enabled = true\n[search_trash]\n{consent}\
+                "[desktop]\ncleanup_enabled = true\n[search_trash]\n{consent}\
                  [search_trash.keywords]\nposter = {{ only = [\"Album A\"] }}\nmenu = \"all\""
             ),
         )
@@ -269,7 +265,7 @@ fn scheduled_search_keeps_unscoped_keywords_off_until_explicit_opt_in() {
         let report =
             auto_trash_pass_with_sleep(&settings, &settings.db_path, Some(&gp), None, false)
                 .unwrap();
-        assert_eq!(report.search.trashed, 1);
+        assert_eq!(report.search.trashed, scope.active_sources);
         assert_eq!(report.archive.trashed, 0);
         (
             scope.active_sources,
@@ -278,21 +274,22 @@ fn scheduled_search_keeps_unscoped_keywords_off_until_explicit_opt_in() {
         )
     };
 
-    assert_eq!(run(""), (1, 0, 1));
-    assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk-target"]);
+    assert_eq!(run(""), (2, 1, 2));
+    assert_eq!(*backend.trashed.lock().unwrap(), ["dk-target", "dk-excl"]);
     assert!(
-        w2g_db::ReadOnlyDb::open(&args.db)
+        !w2g_db::ReadOnlyDb::open(&args.db)
             .unwrap()
             .has_uploaded_dedup_key("dk-excl")
             .unwrap()
     );
 
-    // A separately opted-in, reloaded configuration can include the unfiltered keyword.
-    assert_eq!(run("scheduled_search_allow_all_albums = true\n"), (2, 1, 2));
+    // The retired permission key has no effect, including after a local trash receipt.
+    backend.trashed.lock().unwrap().clear();
     assert_eq!(
-        backend.trashed.lock().unwrap().as_slice(),
-        &["dk-target", "dk-excl"]
+        run("scheduled_search_allow_all_albums = false\n"),
+        (2, 1, 2)
     );
+    assert_eq!(*backend.trashed.lock().unwrap(), ["dk-target", "dk-excl"]);
     assert_eq!(backend.archive_calls.load(Ordering::SeqCst), 0);
 }
 
@@ -324,10 +321,9 @@ fn scheduled_both_and_archive_only_report_totals_and_respect_shared_owners() {
     });
     let rpc: Arc<dyn RpcBackend> = Arc::<PaginatedAutoTrashBackend>::clone(&backend);
     let gp = GPhotosClient::with_backend("auth=mock", rpc);
-    settings.search_trash.keywords = [("\"MENU\"".to_owned(), KeywordScope::All)].into();
-    settings.search_trash.include_albums = Some(vec!["AlbTarget".to_owned()]);
+    settings.search_trash.keywords =
+        [(r#""MENU""#.into(), keyword_scope(Some(&["AlbTarget"]), &[]))].into();
     settings.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
-    settings.search_trash.scheduled_archive_allow_all_albums = true;
 
     let report = auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
     assert_eq!((report.search.trashed, report.archive.trashed), (1, 1));
@@ -337,7 +333,8 @@ fn scheduled_both_and_archive_only_report_totals_and_respect_shared_owners() {
     );
     let searches = backend.search_calls.load(Ordering::SeqCst);
 
-    settings.search_trash.scheduled_cleanup = ScheduledCleanup::ArchiveToTrash;
+    // The checked Archive step still runs when the only keyword is explicitly empty.
+    settings.search_trash.keywords[r#""MENU""#] = keyword_scope(Some(&[]), &[]);
     let report = auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
     assert_eq!(report.search.sources_checked, 0);
     assert_eq!(backend.search_calls.load(Ordering::SeqCst), searches);
@@ -359,12 +356,13 @@ fn scheduled_both_and_archive_only_report_totals_and_respect_shared_owners() {
         .unwrap();
     drop(db);
     settings.search_trash.scheduled_cleanup = ScheduledCleanup::SearchAndTrash;
+    settings.search_trash.keywords[r#""MENU""#] = keyword_scope(None, &["Outside scope"]);
     let protected =
         auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
-    assert_eq!(protected.search.trashed, 0);
+    assert_eq!(protected.search.trashed, 1);
     assert_eq!(
         backend.trashed.lock().unwrap().as_slice(),
-        &["dk-target", "dk-arch"]
+        &["dk-target", "dk-arch", "dk-excl"]
     );
 }
 
@@ -375,7 +373,6 @@ fn stopped_archive_listing_is_not_a_successful_empty_scan() {
     let dir = TempDir::new().unwrap();
     let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
     settings.search_trash.scheduled_cleanup = ScheduledCleanup::ArchiveToTrash;
-    settings.search_trash.scheduled_archive_allow_all_albums = true;
     record_budget_fixture(&db, "archive-tracked", "archive-page-two");
     let stop = Arc::new(StopEvent::new());
     let backend = Arc::new(MockFeMaintenanceBackend {
@@ -428,7 +425,6 @@ fn scheduled_archive_to_trash_reports_partial_apply_after_stop() {
     let dir = TempDir::new().unwrap();
     let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
     settings.search_trash.scheduled_cleanup = ScheduledCleanup::ArchiveToTrash;
-    settings.search_trash.scheduled_archive_allow_all_albums = true;
     let db_path = db.db_path.clone();
 
     let keys: Vec<_> = (0..51).map(|i| format!("archive-fixture-{i:02}")).collect();
@@ -525,8 +521,8 @@ fn search_trash_progress_tracks_decoded_pages_and_committed_batches() {
             &[PostRecord::new("p")],
         )
         .unwrap();
-    settings.search_trash.keywords = [("MENU".into(), KeywordScope::All)].into();
-    settings.search_trash.include_albums = Some(vec!["Allowed".into()]);
+    settings.search_trash.keywords =
+        [("MENU".into(), keyword_scope(Some(&["Allowed"]), &[]))].into();
     let backend = Arc::new(PaginatedAutoTrashBackend::default());
     let rpc: Arc<dyn RpcBackend> = Arc::<PaginatedAutoTrashBackend>::clone(&backend);
     let client = GPhotosClient::with_backend("auth=mock", rpc);

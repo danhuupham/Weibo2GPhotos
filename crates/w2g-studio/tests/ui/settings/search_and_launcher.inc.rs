@@ -21,8 +21,11 @@ fn check_localized_settings_search(cx: &mut TestAppContext) -> Option<()> {
         ("sch", Schedule),
         ("Check Now", Schedule),
         ("Kiểm tra ngay", Schedule),
-        ("Cleanup mode", Schedule),
-        ("Chế độ dọn dẹp", Schedule),
+        ("Also move archived uploads to Trash", Schedule),
+        (
+            "Chuyển cả ảnh đã tải lên trong kho lưu trữ vào thùng rác",
+            Schedule,
+        ),
         ("Ayu Dark", Appearance),
         ("color sch", Appearance),
         ("Chế độ màu", Appearance),

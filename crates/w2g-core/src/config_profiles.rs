@@ -19,8 +19,8 @@ pub use cleanup::{
     has_unquoted_minus_token, selected_collections,
 };
 pub use schema::{
-    DesktopSettings, DiscoveryConfig, FavoritesConfig, InferenceDevice, MetadataConfig,
-    MetadataMode, PhashConfig, PhashTomlConfig, RuntimeConfig, ScreeningConfig, ScreeningMode,
+    DesktopSettings, DiscoveryConfig, FavoritesConfig, InferenceDevice, PhashConfig,
+    PhashTomlConfig, RuntimeConfig, ScreeningConfig, ScreeningMode,
 };
 pub use validation::{
     normalize_aspect_ratio_list, normalize_uids, parse_aspect_ratio_item, parse_csv_values,
@@ -93,7 +93,14 @@ pub struct ConfigDocument {
     pub screening: ScreeningConfig,
     pub phash: PhashTomlConfig,
     pub favorites: FavoritesConfig,
-    pub metadata: MetadataConfig,
+    /// Input-only compatibility; new uploads always use Weibo metadata.
+    #[doc(hidden)]
+    #[serde(
+        rename = "metadata",
+        skip_serializing,
+        deserialize_with = "schema::deserialize_legacy_metadata"
+    )]
+    pub legacy_metadata: (),
     /// Input-only compatibility; no legacy preference survives deserialization.
     #[doc(hidden)]
     #[serde(
@@ -117,6 +124,30 @@ pub struct ValidatedConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_metadata_modes_are_read_only_and_resolve_to_the_same_policy() {
+        use crate::config::{parse_config_doc_str, render_config_toml};
+        for raw in [
+            "",
+            "[metadata]",
+            "[metadata]\nmode = 'preserve'",
+            "[metadata]\nmode = 'curate'",
+        ] {
+            let doc = parse_config_doc_str(raw).unwrap();
+            assert_eq!(doc, ConfigDocument::default());
+            assert!(!render_config_toml(&doc).unwrap().contains("[metadata]"));
+            assert!(
+                serde_json::to_value(&doc)
+                    .unwrap()
+                    .get("metadata")
+                    .is_none()
+            );
+        }
+        for field in ["mode = 'typo'", "mode = true", "mdoe = 'preserve'"] {
+            assert!(parse_config_doc_str(&format!("[metadata]\n{field}")).is_err());
+        }
+    }
 
     #[test]
     fn screening_mode_is_explicit_and_preserves_legacy_defaults() {

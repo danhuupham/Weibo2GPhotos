@@ -175,7 +175,6 @@ fn schedule_requires_an_execution_time_only_when_enabled() {
     for (flag, label, cleanup_mode) in [
         ("--sync", "Sync", None),
         ("--trash", "Scheduled Cleanup", Some("search-and-trash")),
-        ("--trash", "Scheduled Cleanup", Some("archive-to-trash")),
         ("--trash", "Scheduled Cleanup", Some("both")),
     ] {
         let mut args = vec!["schedule", "set", flag, "on", "--json"];
@@ -198,7 +197,7 @@ fn schedule_requires_an_execution_time_only_when_enabled() {
     // A legacy file may contain either or both dormant enabled schedules.
     fs::write(
         &config,
-        format!("{original}\n[desktop]\nauto_sync_enabled = true\nauto_trash_enabled = true\n"),
+        format!("{original}\n[desktop]\nauto_sync_enabled = true\ncleanup_enabled = true\n"),
     )
     .unwrap();
     for flag in ["--sync", "--trash"] {

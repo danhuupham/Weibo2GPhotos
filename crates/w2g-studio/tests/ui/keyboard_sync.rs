@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 use serde_json::Value;
 use w2g_core::config::save_config_doc;
-use w2g_core::config_profiles::{AlbumEntry, ConfigDocument, MetadataMode, ScreeningMode};
+use w2g_core::config_profiles::{AlbumEntry, ConfigDocument, ScreeningMode};
 use w2g_core::credentials::{CredentialKey, CredentialStore, MemoryCredentialStore};
 use w2g_core::models::RunStatus;
 use w2g_db::records::{AccountSummary, UserState};

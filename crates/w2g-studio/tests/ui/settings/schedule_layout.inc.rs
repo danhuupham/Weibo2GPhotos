@@ -39,7 +39,10 @@ fn compact_and_standard_schedule_use_aligned_reachable_controls_in_both_language
             redraw(cx);
             let clip = cx.debug_bounds("scrollbar-overlay").unwrap();
             let workspace = cx.debug_bounds("settings-workspace").unwrap();
-            scroll_at(cx, clip.center(), 2000.);
+            // A wheel event over a nested status area belongs to that area's
+            // scrollbar. Scroll from the form's padding to test its own clip.
+            let gutter = point(clip.left() + px(6.), clip.center().y);
+            scroll_at(cx, gutter, 2000.);
             let bounds = |cx: &mut VisualTestContext, id: &'static str| {
                 let bounds = cx
                     .debug_bounds(id)
@@ -60,14 +63,13 @@ fn compact_and_standard_schedule_use_aligned_reachable_controls_in_both_language
                 "sync-toggle-run-now",
                 "timer-2",
                 "sync-toggle-start-input",
-                "sync-toggle-start-picker",
                 "cleanup-toggle-frequency",
                 "cleanup-toggle-run-now",
                 "edit-trash-rules",
                 "cleanup-toggle-daily-list",
                 "timer-3",
                 "cleanup-toggle-add-time",
-                "settings-cleanup-mode",
+                "settings-include-archive",
             ]
             .map(|id| (id, bounds(cx, id)));
 
@@ -82,14 +84,16 @@ fn compact_and_standard_schedule_use_aligned_reachable_controls_in_both_language
                     "{width}x{height} {language:?}: mismatched neighbors {left:?}, {right:?}"
                 );
             };
-            consistent("sync-toggle-start-input", "sync-toggle-start-picker");
+            let rem = cx.update(|window, _| window.rem_size());
+            for id in ["timer-0", "timer-2", "sync-toggle-start-input"] {
+                assert!(find(id).size.width <= rem * 6. + px(1.), "oversized {id}");
+            }
             consistent("timer-3", "cleanup-toggle-add-time");
             // A narrow form may wrap whole fields, but may not overlap or
             // stagger the input baselines when they do share a row.
             for (left, right) in [
                 ("timer-2", "sync-toggle-start-input"),
                 ("cleanup-toggle-daily-list", "timer-3"),
-                ("settings-cleanup-mode", "edit-trash-rules"),
             ] {
                 let left = find(left);
                 let right = find(right);
@@ -101,6 +105,10 @@ fn compact_and_standard_schedule_use_aligned_reachable_controls_in_both_language
                     "{width}x{height} {language:?}: field order {left:?}, {right:?}"
                 );
             }
+            let search = bounds(cx, "settings-cleanup-search");
+            let edit = find("edit-trash-rules");
+            assert!(search.bottom() <= edit.top() || search.right() <= edit.left());
+            assert!(edit.bottom() <= find("settings-include-archive").top());
             let watch = bounds(cx, "watch-check");
             let sync_run = bounds(cx, "sync-toggle-run-now");
             let cleanup_run = bounds(cx, "cleanup-toggle-run-now");
@@ -122,11 +130,7 @@ fn compact_and_standard_schedule_use_aligned_reachable_controls_in_both_language
             for (id, _) in controls {
                 let control = bounds(cx, id);
                 if control.intersect(&clip) != control {
-                    scroll_at(
-                        cx,
-                        clip.center(),
-                        f32::from(clip.center().y - control.center().y),
-                    );
+                    scroll_at(cx, gutter, f32::from(clip.center().y - control.center().y));
                 }
                 let control = bounds(cx, id);
                 assert_eq!(
@@ -143,9 +147,9 @@ fn compact_and_standard_schedule_use_aligned_reachable_controls_in_both_language
             for label in [
                 "Sync frequency",
                 "Cleanup frequency",
-                "Sync start, local YYYY-MM-DD HH:mm (24-hour)",
+                "Also move archived uploads to Trash",
+                "Sync start time (HH:mm)",
                 "Daily cleanup times",
-                "Pick sync start date and time",
             ] {
                 assert!(
                     rendered.contains(language.translate(label)),

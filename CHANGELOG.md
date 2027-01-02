@@ -6,6 +6,23 @@ copying the full commit log.
 
 ## [Unreleased]
 
+### Changed
+
+- In Studio, choose an interval’s local start time without entering a date.
+  Existing schedules keep their timing. Numeric and choice fields in Settings
+  now use widths suited to their values.
+- Photo uploads always use Weibo post time and eligible captions. Removed the
+  metadata picker and configuration key; older configurations still open.
+  Existing uploads are not rewritten, and qualifying favorites still follow
+  the screening and favorite rules.
+- Search & Trash now uses Google Photos matches, including untracked and restored
+  items. After upgrading, review saved sources before running **Cleanup now** or
+  re-enabling the paused clock. Old shared album limits no longer apply to Search,
+  even during manual cleanup with the clock off. Timing and the Archive choice
+  are retained; old Archive-only schedules resume Search + Archive.
+  Use `archive-to-trash` for Archive only.
+  See [cleanup rules](https://github.com/danhuupham/Weibo2GPhotos/blob/main/docs/user-guide.md#set-up-cleanup-rules).
+
 ## [0.8.0]
 
 ### Changed

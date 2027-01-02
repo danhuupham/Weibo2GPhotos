@@ -29,7 +29,7 @@ use crate::core::{DbHandle, ReadPool, ResetAccountOutcome, ResetMode, SyncDataba
 use crate::discovery::DiscoveryStore;
 use crate::error::DbError;
 use crate::metadata::MetadataStore;
-use crate::photos::{ArchiveKeyMatches, PhotosStore};
+use crate::photos::{ArchiveKeyMatches, CleanupKeyMatches, PhotosStore};
 use crate::queries::{
     self, AlbumRow, CoverTargetRow, FailuresPayload, OverviewSummary, PhotoCursorHint, PhotoDetail,
     PhotoFilterParams, PhotosPage, PhotosPageWithBoundary, UploadSeries, UserRow,
@@ -601,6 +601,17 @@ impl ReadOnlyDb {
         self.photos.dedup_keys_for_albums(album_names)
     }
 
+    /// Apply a saved keyword's remote Search & Trash filter (including local media-key aliases).
+    pub fn search_trash_keys_for_keyword(
+        &self,
+        keys: &HashSet<&str>,
+        only: Option<&[String]>,
+        except: &[String],
+    ) -> Result<HashSet<String>, DbError> {
+        self.photos
+            .search_trash_keys_for_keyword(keys, only, except)
+    }
+
     /// Return candidate keys whose tracked album owners stay inside the supplied scope.
     pub fn dedup_keys_owned_by_albums(
         &self,
@@ -643,6 +654,14 @@ impl ReadOnlyDb {
         dedup_keys: &[impl AsRef<str>],
     ) -> Result<HashMap<String, Option<String>>, DbError> {
         self.photos.uploaded_notes_for_dedup_keys(dedup_keys)
+    }
+
+    /// Classify distinct Search keys before applying per-source filters or mutations.
+    pub fn cleanup_key_matches(
+        &self,
+        dedup_keys: &[impl AsRef<str>],
+    ) -> Result<CleanupKeyMatches, DbError> {
+        self.photos.cleanup_key_matches(dedup_keys)
     }
 
     /// Classify distinct Archive keys and preserve the uploaded-only eligibility rule.

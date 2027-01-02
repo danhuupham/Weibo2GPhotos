@@ -98,7 +98,7 @@ grep -q 'unused app lock' "$home/rejected.log"
 test "$(cat "$home/insecure/.weibo2gphotos.app.lock")" = 'synthetic unused lock'
 
 phase='seeding a local album'
-printf '[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = false\n' >"$home/config.toml"
+printf '[desktop]\nauto_sync_enabled = false\ncleanup_enabled = false\nlive_watch_enabled = false\n' >"$home/config.toml"
 if [[ $mode == dirty-window-close ]]; then
   # Exercise legacy Small preferences on a constrained display. Standard is
   # restored from the old spelling, and the shell chooses its internal fallback.

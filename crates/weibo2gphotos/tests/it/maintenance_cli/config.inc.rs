@@ -1,71 +1,31 @@
 #[test]
-fn metadata_config_cli_keeps_legacy_modes_in_json_toon_and_saved_toml() {
+fn legacy_metadata_is_accepted_on_disk_but_not_offered_or_editable() {
     let dir = TempDir::new().unwrap();
     let cfg = dir.path().join("config.toml");
     let db = dir.path().join("unused.sqlite3");
+    let legacy = "[metadata]\nmode = 'preserve'\n";
+    std::fs::write(&cfg, legacy).unwrap();
     let run = |args: &[&str]| run_json_cli_with_paths(dir.path(), &cfg, &db, args);
-    let (_, defaults) = run(&["config", "show", "--json"]);
-    assert_eq!(defaults["metadata"]["mode"], "curate");
-
+    let (code, shown) = run(&["config", "show", "--json"]);
+    assert_eq!(code, 0);
+    assert!(shown.get("metadata").is_none());
     for mode in ["preserve", "curate"] {
-        let assignment = format!("metadata.mode='{mode}'");
-        let (code, _) = run(&["config", "set", "--json", &assignment]);
-        assert_eq!(code, 0);
-        let saved: w2g_core::config_profiles::ConfigDocument =
-            w2g_core::config::load_config_doc(&cfg).unwrap();
-        assert_eq!(saved.metadata.mode.uses_weibo(), mode == "curate");
-        let (code, json) = run(&["config", "show", "--json"]);
-        assert_eq!(code, 0);
-        assert_eq!(json["metadata"]["mode"], mode);
-        let mut toon = Vec::new();
-        assert_eq!(
-            run_with_args_io(
-                [
-                    "w2g",
-                    "--home",
-                    dir.path().to_str().unwrap(),
-                    "config",
-                    "show",
-                    "--toon"
-                ],
-                &mut toon,
-                &mut Vec::new(),
-            ),
-            0,
-        );
-        let decoded: Value =
-            toon_format::decode_strict(std::str::from_utf8(&toon).unwrap()).unwrap();
-        assert_eq!(decoded["metadata"], json["metadata"]);
-        // TOON may render whole-valued f64 settings as integers. Compare the same
-        // full typed config, not the numeric token representation.
-        let toon_doc: w2g_core::config_profiles::ConfigDocument =
-            serde_json::from_value(decoded).unwrap();
-        let json_doc: w2g_core::config_profiles::ConfigDocument =
-            serde_json::from_value(json).unwrap();
-        assert_eq!(toon_doc, saved);
-        assert_eq!(json_doc, saved);
-    }
-
-    let before = std::fs::read(&cfg).unwrap();
-    for alias in ["weibo", "original"] {
         assert_ne!(
             run(&[
                 "config",
                 "set",
                 "--json",
-                &format!("metadata.mode='{alias}'")
+                &format!("metadata.mode='{mode}'")
             ])
             .0,
             0
         );
-        assert_eq!(std::fs::read(&cfg).unwrap(), before);
     }
-    let (code, _) = run(&["config", "set", "--json", "metadata.mode='preserve'"]);
-    assert_eq!(code, 0);
-    let (code, _) = run(&["config", "set", "--json", "--unset", "metadata.mode"]);
-    assert_eq!(code, 0);
-    let (_, reset) = run(&["config", "show", "--json"]);
-    assert_eq!(reset["metadata"]["mode"], "curate");
+    assert_ne!(
+        run(&["config", "set", "--json", "--unset", "metadata.mode"]).0,
+        0
+    );
+    assert_eq!(std::fs::read_to_string(&cfg).unwrap(), legacy);
     assert!(!db.exists());
 }
 
@@ -181,7 +141,6 @@ fn config_editor_round_trip() {
         "runtime.inference_device='cpu'",
         "discovery.feed_group_id=\"42\"",
         "screening.mode=\"all_photos\"",
-        "metadata.mode=\"preserve\"",
         "favorites.min_score=65.0",
         "desktop.live_watch_interval_minutes=10",
         "phash.same_uid_overrides={ 2 = [\"111\"] }",

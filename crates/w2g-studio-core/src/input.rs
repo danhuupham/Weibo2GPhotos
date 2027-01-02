@@ -8,6 +8,11 @@ use gpui_component::{
 
 use crate::locale::tr;
 
+/// Short numeric entry or local HH:mm; the label can use more space independently.
+pub const SHORT_FIELD: gpui::Rems = gpui::rems(6.);
+/// A small finite choice, including its dropdown arrow and translated value.
+pub const SHORT_CHOICE: gpui::Rems = gpui::rems(12.);
+
 /// Fixed width of the Studio navigation rail in wide viewports.
 pub const STUDIO_RAIL_WIDTH: f32 = 196.;
 

@@ -11,24 +11,23 @@ fn stale_cleanup_edit_cannot_restore_archive_or_touch_startup() {
     runtime
         .update_schedule_with_startup(&req, false, startup)
         .unwrap();
-    assert!(
+    assert_eq!(
         load_config_doc(&config)
             .unwrap()
             .search_trash
-            .scheduled_archive_allow_all_albums
+            .scheduled_cleanup,
+        ScheduledCleanup::Both
     );
     // Another process changes the saved mode using the same writer as the CLI.
     w2g_platform::desktop_config::edit_schedule_settings(&config, |desktop, _| {
-        Ok((
-            desktop.clone(),
-            CleanupModeSettings::selected(ScheduledCleanup::SearchAndTrash),
-        ))
+        Ok((desktop.clone(), ScheduledCleanup::SearchAndTrash))
     })
     .unwrap();
     let before = std::fs::read(&config).unwrap();
     req.cleanup_change = Some(CleanupScheduleChange {
+        enable_scope: None,
         expected: CleanupScheduleSnapshot {
-            mode: CleanupModeSettings::selected(ScheduledCleanup::Both),
+            mode: ScheduledCleanup::Both,
             enabled: true,
             interval_hours: 1,
             interval_start: None,
@@ -59,7 +58,64 @@ fn stale_cleanup_edit_cannot_restore_archive_or_touch_startup() {
         saved.search_trash.scheduled_cleanup,
         ScheduledCleanup::SearchAndTrash
     );
-    assert!(!saved.search_trash.scheduled_archive_allow_all_albums);
+}
+
+#[test]
+fn enabling_cleanup_rejects_changed_or_reordered_rules_before_startup_or_write() {
+    let (_home, config, runtime, mut req) = schedule_fixture();
+    let document = |keywords: &str| {
+        format!(
+            "[desktop]\ncleanup_enabled = false\nauto_trash_interval_hours = 1\n[search_trash.keywords]\n{keywords}\n"
+        )
+    };
+    let original = document("poster = 'all'\nportrait = 'all'");
+    std::fs::write(&config, &original).unwrap();
+    let rules = load_config_doc(&config).unwrap().search_trash;
+    let change = req.cleanup_change.as_mut().unwrap();
+    change.expected.enabled = false;
+    change.enabled = Some(true);
+    change.mode = None;
+    change.enable_scope = Some(rules.clone());
+    req.run_at_login = Some(true);
+
+    for actual in [
+        document("poster = 'all'\nconcert = 'all'"), // same counts, different matches
+        document("portrait = 'all'\nposter = 'all'"), // same matches, different budget priority
+    ] {
+        std::fs::write(&config, &actual).unwrap();
+        let error = runtime
+            .update_schedule_with_startup(&req, false, |_| panic!("startup before scope check"))
+            .unwrap_err();
+        assert_eq!(error.kind, BackendErrorKind::Conflict);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), actual);
+    }
+
+    std::fs::write(&config, &original).unwrap();
+    req.cleanup_change.as_mut().unwrap().enable_scope = None;
+    assert_eq!(
+        runtime
+            .update_schedule_with_startup(&req, false, |_| panic!("missing scope"))
+            .unwrap_err()
+            .kind,
+        BackendErrorKind::Conflict
+    );
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+    req.cleanup_change.as_mut().unwrap().enable_scope = Some(rules);
+    let saved = runtime
+        .update_schedule_with_startup(&req, false, |_| Ok(()))
+        .unwrap();
+    assert!(saved.auto_trash_enabled);
+    // Stopping the clock must not require a snapshot of the rules.
+    let change = req.cleanup_change.as_mut().unwrap();
+    change.expected.enabled = true;
+    change.enabled = Some(false);
+    change.enable_scope = None;
+    req.auto_trash_enabled = false;
+    req.run_at_login = None;
+    let stopped = runtime
+        .update_schedule_with_startup(&req, true, |_| Ok(()))
+        .unwrap();
+    assert!(!stopped.auto_trash_enabled);
 }
 
 #[test]
@@ -70,7 +126,7 @@ fn watch_only_save_preserves_cleanup_edits_from_another_process() {
         let mut next = old.clone();
         next.auto_trash_interval_hours = 24;
         next.auto_trash_times = vec!["05:00".to_owned()];
-        Ok((next, CleanupModeSettings::selected(ScheduledCleanup::Both)))
+        Ok((next, ScheduledCleanup::Both))
     })
     .unwrap();
     req.cleanup_change = None;
@@ -83,7 +139,6 @@ fn watch_only_save_preserves_cleanup_edits_from_another_process() {
     assert_eq!(saved.desktop.auto_trash_times, ["05:00"]);
     assert!(saved.desktop.auto_trash_enabled);
     assert_eq!(saved.search_trash.scheduled_cleanup, ScheduledCleanup::Both);
-    assert!(saved.search_trash.scheduled_archive_allow_all_albums);
     assert_eq!(schedule.auto_trash_interval_hours, 24);
 }
 
@@ -97,7 +152,7 @@ fn general_save_changes_only_requested_fields_and_schedule_preserves_current_tra
         next.auto_trash_times = vec!["05:00".to_owned()];
         next.live_watch_interval_minutes = 73;
         next.close_to_tray = false;
-        Ok((next, CleanupModeSettings::selected(ScheduledCleanup::Both)))
+        Ok((next, ScheduledCleanup::Both))
     })
     .unwrap();
     let before = std::fs::read_to_string(&config).unwrap();
@@ -285,7 +340,6 @@ fn startup_registration_failure_cannot_enable_archive_on_disk() {
     assert!(result.unwrap_err().message.contains("fixture denial"));
     assert_eq!(std::fs::read(&config).unwrap(), before);
     let doc = load_config_doc(&config).unwrap();
-    assert!(!doc.search_trash.scheduled_archive_allow_all_albums);
     assert_eq!(
         doc.search_trash.scheduled_cleanup,
         ScheduledCleanup::SearchAndTrash
@@ -301,11 +355,12 @@ fn cleanup_snapshot_shows_only_the_effective_passes_and_hides_blocked_clock() {
     };
     let mut config = SearchTrashConfig {
         scheduled_cleanup: ScheduledCleanup::Both,
-        scheduled_search_allow_all_albums: true,
-        scheduled_archive_allow_all_albums: true,
         keywords: [(
             "fixture".to_owned(),
-            w2g_core::config_profiles::KeywordScope::All,
+            w2g_core::config_profiles::KeywordScope::Filtered {
+                only: Some(vec![]),
+                except: vec![],
+            },
         )]
         .into(),
         include_albums: Some(Vec::new()),
@@ -323,11 +378,10 @@ fn cleanup_snapshot_shows_only_the_effective_passes_and_hides_blocked_clock() {
             skipped_search_sources: 1,
             unrestricted_search_sources: 0,
             restricted_albums: false,
-            archive_allowed: true,
         })
     );
 
-    config.include_albums = None;
+    config.keywords["fixture"] = w2g_core::config_profiles::KeywordScope::All;
     let both = with_cleanup_scope(schedule.clone(), Some(&config), true);
     assert_eq!(
         both.cleanup_scope,
@@ -339,7 +393,6 @@ fn cleanup_snapshot_shows_only_the_effective_passes_and_hides_blocked_clock() {
             skipped_search_sources: 0,
             unrestricted_search_sources: 1,
             restricted_albums: false,
-            archive_allowed: true,
         })
     );
 
@@ -352,7 +405,10 @@ fn cleanup_snapshot_shows_only_the_effective_passes_and_hides_blocked_clock() {
     assert!(invalid.next_trash_at.is_none());
 
     config.scheduled_cleanup = ScheduledCleanup::SearchAndTrash;
-    config.include_albums = Some(Vec::new());
+    config.keywords["fixture"] = w2g_core::config_profiles::KeywordScope::Filtered {
+        only: Some(vec![]),
+        except: vec![],
+    };
     let no_scope = with_cleanup_scope(schedule, Some(&config), true);
     assert!(no_scope.auto_trash_enabled);
     assert_eq!(no_scope.cleanup_scope.unwrap().allowed_mode, None);
@@ -363,7 +419,6 @@ fn cleanup_snapshot_shows_only_the_effective_passes_and_hides_blocked_clock() {
 fn disabled_cleanup_clock_does_not_hide_the_saved_scope() {
     let config = SearchTrashConfig {
         scheduled_cleanup: ScheduledCleanup::ArchiveToTrash,
-        scheduled_archive_allow_all_albums: true,
         ..SearchTrashConfig::default()
     };
     let schedule = with_cleanup_scope(ScheduleDto::default(), Some(&config), true);

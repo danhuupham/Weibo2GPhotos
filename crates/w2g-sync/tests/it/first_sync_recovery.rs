@@ -10,7 +10,7 @@ mod tests {
     };
     use tempfile::TempDir;
     use w2g_core::config::resolve_albums;
-    use w2g_core::config_profiles::{AlbumEntry, MetadataMode, ScreeningMode};
+    use w2g_core::config_profiles::{AlbumEntry, ScreeningMode};
     use w2g_core::datetime::parse_offset_datetime;
     use w2g_core::shutdown::GracefulShutdown;
     use w2g_db::{SyncDatabase, db_version_token};
@@ -190,7 +190,6 @@ mod tests {
         // Match the new-library example policy; do not enable scheduled cleanup.
         settings.scoped = true;
         settings.screening.mode = ScreeningMode::AllPhotos;
-        settings.metadata_mode = MetadataMode::Original;
         assert!(
             settings
                 .search_trash

@@ -1,5 +1,5 @@
 use crate::state::TimerField;
-use crate::{CLEANUP_MODE_LABEL, DEFAULT_FONT_LABEL, RESET_STYLE_LABEL, WATCH_CHECK_LABEL};
+use crate::{DEFAULT_FONT_LABEL, INCLUDE_ARCHIVE_LABEL, RESET_STYLE_LABEL, WATCH_CHECK_LABEL};
 use gpui_component::setting::SelectIndex;
 use w2g_core::text::vietnamese_fold;
 use w2g_desktop::config_service::ConfigGroup;
@@ -60,7 +60,7 @@ impl SectionExt for Section {
                  sáng tối hệ thống đặt lại mặc định ngôn ngữ tiếng Anh"
             }
             Self::Schedule => {
-                "Sync & schedules scheduled cleanup archive trash interval hours times live feed watch minutes \
+                "Sync & schedules scheduled cleanup mode archive trash interval hours times live feed watch minutes chế độ dọn dẹp \
                  save schedule Đồng bộ và lịch chạy dọn dẹp định kỳ hẹn giờ \
                  theo dõi bảng tin phút lưu lịch"
             }
@@ -68,13 +68,13 @@ impl SectionExt for Section {
                 "runtime inference_device WebGPU GPU CPU YuNet face screening portrait device thiết bị nhận diện khuôn mặt discovery download_ceiling upload_ceiling cpu_threads ready_pool_mb wall_page_delay feed_discovery feed_group_id tải lên tải xuống bộ nhớ bảng tin"
             }
             Self::Library(ConfigGroup::Photos) => {
-                "screening mode faces only có khuôn mặt portrait all_photos face_confidence_threshold min_face_ratio solo_only multi_face_confidence_threshold enable_aspect_ratio_filter aspect_ratios favorites best_photos min_score metadata preserve curate lọc ảnh chân dung tỷ lệ yêu thích chú thích"
+                "screening mode faces only có khuôn mặt portrait all_photos face_confidence_threshold min_face_ratio solo_only multi_face_confidence_threshold enable_aspect_ratio_filter aspect_ratios favorites best_photos min_score metadata Weibo lọc ảnh chân dung tỷ lệ yêu thích chú thích"
             }
             Self::Library(ConfigGroup::Duplicates) => {
                 "phash same_uid_threshold cross_uid_threshold same_uid_overrides replaced duplicates trash chống trùng ngưỡng ảnh trùng bị thay thế thùng rác"
             }
             Self::Library(ConfigGroup::Search) => {
-                "search_trash search rules Trash rules cleanup thùng rác collections keywords include_albums exclude_albums search_allow_all_albums archive_allow_all_albums từ khóa bộ sưu tập loại trừ"
+                "search_trash search rules Trash rules cleanup thùng rác collections keywords album filters từ khóa bộ sưu tập loại trừ"
             }
             Self::Storage => {
                 "Storage local files paths database SQLite diagnostics photo history \
@@ -110,12 +110,11 @@ impl SectionExt for Section {
                 "Scheduled Sync",
                 "Scheduled Cleanup",
                 WATCH_CHECK_LABEL,
-                CLEANUP_MODE_LABEL,
+                INCLUDE_ARCHIVE_LABEL,
                 "Search & Trash",
                 "Archive to Trash",
             ],
             Self::Library(ConfigGroup::Photos) => &[
-                "Original metadata",
                 "Weibo metadata",
                 "Faces only",
                 "All photos",
@@ -131,8 +130,6 @@ impl SectionExt for Section {
                 "Add keyword",
                 "Edit custom filters",
                 "Remove unsupported collections",
-                "Allow scheduled searches without an include list",
-                "Allow scheduled Archive to Trash across all albums",
             ],
             Self::Library(ConfigGroup::Duplicates) => &[
                 "Duplicate detection",

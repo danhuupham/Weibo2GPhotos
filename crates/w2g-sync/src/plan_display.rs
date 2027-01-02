@@ -63,7 +63,6 @@ labels!(PlanReason {
     WatchAttempts => "Selected Watch attempts only",
     DiscoveryDisabled => "No discovery in this run",
     ScopedOwnership => "Requires a later ownership check",
-    PreserveMetadata => "Metadata is preserved",
     ExclusiveOwnership => "All owners must be in scope",
     FullRunOnly => "Full runs only",
     SeparateMaintenance => "Separate maintenance action",

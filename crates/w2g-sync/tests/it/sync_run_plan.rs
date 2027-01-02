@@ -27,7 +27,7 @@ mod tests {
 
     use crate::support::{MockMedia, MockRpcBackend, MockWeibo, make_patterned_jpeg};
 
-    const POLICY: &str = "[screening]\nmode = 'all_photos'\n[metadata]\nmode = 'preserve'\n";
+    const POLICY: &str = "[screening]\nmode = 'all_photos'\n";
     const SHARED: &str = "Shared";
     const SHARED_ID: &str = "remote-primary-01";
     const PEER: &str = "Peer";

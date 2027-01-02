@@ -1,12 +1,14 @@
 mod anchor;
+pub(crate) mod time_label;
 
 use crate::pickers::ScheduleClock;
 use crate::state::{SettingsFlags, TimerField, Toggle};
-use crate::view::{button, feedback, note, pending_line, warning};
-use crate::{ARCHIVE_WARNING, CLEANUP_MODE_LABEL, SettingsPane, WATCH_CHECK_LABEL};
+use crate::view::{button, feedback, note, pending_line, title, warning};
+use crate::{ARCHIVE_WARNING, INCLUDE_ARCHIVE_LABEL, SettingsPane, WATCH_CHECK_LABEL};
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Window, div, px};
 use gpui_component::button::ButtonVariants;
+use gpui_component::checkbox::Checkbox;
 use gpui_component::form::{Field, Form};
 use gpui_component::input::NumberInput;
 use gpui_component::scroll::{ScrollableElement as _, ScrollableMask};
@@ -14,15 +16,13 @@ use gpui_component::select::Select;
 use gpui_component::switch::Switch;
 use gpui_component::time_field::TimeField;
 use gpui_component::{ActiveTheme, Disableable, h_flex, v_flex};
-use w2g_core::config_profiles::{
-    MAX_INTERVAL_HOURS, MAX_WATCH_INTERVAL_MINUTES, MIN_WATCH_INTERVAL_MINUTES,
-};
-use w2g_core::datetime::format_local_schedule_stamp;
+use w2g_core::config_profiles::MIN_WATCH_INTERVAL_MINUTES;
+use w2g_core::datetime::local_now;
 use w2g_desktop::config_service::ConfigGroup;
-use w2g_desktop::types::{
-    AppStateDto, CleanupScopeDto, LiveWatchState, LiveWatchStatusDto, ScheduledCleanup,
+use w2g_desktop::types::{AppStateDto, CleanupScopeDto, LiveWatchState, LiveWatchStatusDto};
+use w2g_studio_core::input::{
+    SHORT_CHOICE, SHORT_FIELD, StudioInput, inert_input_mirror, modal_open,
 };
-use w2g_studio_core::input::{StudioInput, inert_input_mirror, modal_open};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion;
 use w2g_studio_core::route::SettingsSection as Section;
@@ -36,9 +36,8 @@ pub(crate) struct CleanupView {
 
 pub(crate) fn cleanup_view(
     app: Option<&AppStateDto>,
-    selected_mode: ScheduledCleanup,
+    include_archive: bool,
     draft_enabled: bool,
-    draft_authorizes_archive: bool,
 ) -> CleanupView {
     let Some(app) = app else {
         return CleanupView {
@@ -60,126 +59,56 @@ pub(crate) fn cleanup_view(
             }
             .to_owned(),
             state_warning: true,
-            archive_warning: selected_mode.includes_archive(),
+            archive_warning: include_archive,
         };
     };
-    let archive_warning = selected_mode.includes_archive();
-    let archive_allowed = archive_warning && (scope.archive_allowed || draft_authorizes_archive);
-    let archive_blocked = archive_warning && !archive_allowed;
-    let (mut state, state_warning) = if !app.schedule.auto_trash_enabled && !draft_enabled {
+    let (state, state_warning) = if !app.schedule.auto_trash_enabled && !draft_enabled {
         (tr("Saved schedule: Off").to_owned(), false)
     } else if !app.db_exists {
         (
             tr("Cleanup blocked: no library database found.").to_owned(),
             true,
         )
-    } else if selected_mode.includes_search() {
-        cleanup_search_state(&scope, archive_allowed)
-    } else if archive_allowed {
-        (
-            tr("Sweeps tracked uploads currently in Google Photos Archive.").to_owned(),
-            false,
-        )
     } else {
-        (String::new(), false)
+        cleanup_search_state(&scope, include_archive)
     };
-    if archive_blocked {
-        if !state.is_empty() {
-            state.push(' ');
-        }
-        state.push_str(tr(
-            "Archive to Trash is blocked. Select an Archive mode and save to allow it.",
-        ));
-    }
     CleanupView {
         state,
-        state_warning: state_warning || archive_blocked,
-        archive_warning,
+        state_warning,
+        archive_warning: include_archive,
     }
 }
 
 pub(crate) fn cleanup_search_state(
     scope: &CleanupScopeDto,
-    archive_allowed: bool,
+    includes_archive: bool,
 ) -> (String, bool) {
-    if scope.configured_search_sources == 0 {
-        let text = if archive_allowed {
-            tr(
-                "Effective scope: Archive to Trash only. No search keywords or collections configured in config.toml.",
-            )
+    if scope.active_search_sources == 0 {
+        let text = if includes_archive {
+            tr("No eligible search sources. Only archived uploads will move to Trash.")
         } else {
-            tr("To enable cleanup, add keywords or collections in Cleanup.")
+            tr("Add a collection or a keyword with an eligible album scope in Cleanup.")
         };
-        (text.to_owned(), true)
-    } else if scope.active_search_sources == 0 {
-        let text = if archive_allowed {
-            tr(
-                "Effective scope: Archive to Trash only. No search source is allowed by the scheduled search rules in config.toml.",
-            )
-        } else {
-            tr("Cleanup blocked: scheduled search rules in config.toml do not allow any source.")
-        };
-        (text.to_owned(), true)
-    } else if scope.restricted_albums && scope.unrestricted_search_sources > 0 {
-        let text = if scope.unrestricted_search_sources == 1 {
-            message(
-                "{} of {} search sources active; 1 spans all tracked albums and the other active sources are filtered.",
-                &[
-                    &scope.active_search_sources,
-                    &scope.configured_search_sources,
-                ],
-            )
-        } else {
-            message(
-                "{} of {} search sources active; {} span all tracked albums and the other active sources are filtered.",
-                &[
-                    &scope.active_search_sources,
-                    &scope.configured_search_sources,
-                    &scope.unrestricted_search_sources,
-                ],
-            )
-        };
-        (text, true)
-    } else if scope.skipped_search_sources > 0 {
-        (
-            message(
-                "{} of {} search sources active ({} skipped by scheduled search rules in config.toml).",
-                &[
-                    &scope.active_search_sources,
-                    &scope.configured_search_sources,
-                    &scope.skipped_search_sources,
-                ],
-            ),
-            true,
-        )
-    } else {
-        let text = match (scope.active_search_sources, scope.restricted_albums) {
-            (1, true) => {
-                tr("1 search source active (filtered by album rules in config.toml).").to_owned()
-            }
-            (1, false) => tr("1 search source active across all tracked albums.").to_owned(),
-            (count, true) => message(
-                "{} search sources active (filtered by album rules in config.toml).",
-                &[&count],
-            ),
-            (count, false) => message(
-                "{} search sources active across all tracked albums.",
-                &[&count],
-            ),
-        };
-        (text, false)
+        return (text.to_owned(), true);
     }
+    (
+        crate::actions::cleanup_search_description(*scope, w2g_studio_core::theme::language()),
+        scope.skipped_search_sources > 0,
+    )
 }
 
 pub(crate) fn watch_check_summary(status: &LiveWatchStatusDto) -> String {
+    let now = local_now();
+    let language = w2g_studio_core::theme::language();
+    let relative = |raw| time_label::relative_stamp(raw, &now, language);
     let last = status
         .last_check_at
         .as_deref()
-        .map_or_else(|| tr("Pending").to_owned(), format_local_schedule_stamp);
+        .map_or_else(|| tr("Pending").to_owned(), relative);
     let next = status
         .next_check_at
         .as_deref()
-        .map_or_else(|| "—".to_owned(), format_local_schedule_stamp);
+        .map_or_else(|| "—".to_owned(), relative);
     if status.total_new_posts == 1 {
         message(
             "Local time: Last {} · Next {} · 1 new post this session",
@@ -292,10 +221,12 @@ impl SettingsPane {
             .placeholder(field.placeholder())
             .disabled(!self.schedule_flags_editable())
             .render(window, cx);
-        div().w(gpui::rems(field.input_width())).max_w_full().child(
+        div().max_w_full().child(
             Form::new().child(
                 Field::new().label(label.into()).child(
                     div()
+                        .w(SHORT_FIELD)
+                        .max_w_full()
                         .debug_selector(move || format!("timer-{}", field as usize))
                         .child(input),
                 ),
@@ -406,19 +337,22 @@ impl SettingsPane {
                     ),
             )
             .child(
-                h_flex()
-                    .gap_3()
-                    .flex_wrap()
-                    .items_end()
-                    .child(self.timer_input(
+                h_flex().gap_3().flex_wrap().items_end().child(
+                    self.timer_input(
                         message(
                             "Poll minutes ({}–{})",
-                            &[&MIN_WATCH_INTERVAL_MINUTES, &MAX_WATCH_INTERVAL_MINUTES],
+                            &[
+                                &MIN_WATCH_INTERVAL_MINUTES,
+                                &TimerField::WatchMinutes
+                                    .maximum(self.app.as_ref().map(|app| &app.schedule))
+                                    .unwrap(),
+                            ],
                         ),
                         TimerField::WatchMinutes,
                         window,
                         cx,
-                    )),
+                    ),
+                ),
             )
             .child(
                 h_flex()
@@ -506,7 +440,7 @@ impl SettingsPane {
             tr("Cleanup frequency")
         };
         let mut clocks = v_flex().gap_2().child(
-            div().w_64().max_w_full().child(
+            div().w(SHORT_CHOICE).max_w_full().child(
                 Form::new().child(
                     Field::new().label(frequency).child(
                         div()
@@ -543,34 +477,36 @@ impl SettingsPane {
                     cx,
                 ));
         } else if anchored {
-            let number = div()
-                .w(gpui::rems(interval.input_width()))
-                .max_w_full()
-                .child(
-                    Form::new().child(
-                        Field::new()
-                            .label(message("Interval hours (1–{})", &[&MAX_INTERVAL_HOURS]))
-                            .child(
-                                div()
-                                    .debug_selector(move || format!("timer-{}", interval as usize))
-                                    .child(if inert {
-                                        inert_input_mirror(
-                                            &self.timers[interval as usize],
-                                            interval.placeholder(),
-                                            true,
-                                            gpui_component::Size::Medium,
-                                            cx,
-                                        )
+            let number = div().max_w_full().child(
+                Form::new().child(
+                    Field::new()
+                        .label(message(
+                            "Interval hours (1–{})",
+                            &[&interval.maximum(saved).unwrap()],
+                        ))
+                        .child(
+                            div()
+                                .w(SHORT_FIELD)
+                                .max_w_full()
+                                .debug_selector(move || format!("timer-{}", interval as usize))
+                                .child(if inert {
+                                    inert_input_mirror(
+                                        &self.timers[interval as usize],
+                                        interval.placeholder(),
+                                        true,
+                                        gpui_component::Size::Medium,
+                                        cx,
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    NumberInput::new(&self.timers[interval as usize])
+                                        .accessibility_label(tr(interval.name()))
+                                        .disabled(!editable)
                                         .into_any_element()
-                                    } else {
-                                        NumberInput::new(&self.timers[interval as usize])
-                                            .accessibility_label(tr(interval.name()))
-                                            .disabled(!editable)
-                                            .into_any_element()
-                                    }),
-                            ),
-                    ),
-                );
+                                }),
+                        ),
+                ),
+            );
             let start = self.anchor_editor(index, id, window, cx);
             clocks = clocks
                 .child(
@@ -584,7 +520,7 @@ impl SettingsPane {
                 .child(note(
                     gpui::text!(
                         id = gpui::SharedString::from(format!("{id}-interval-note")),
-                        tr("Repeats from the saved start time, even after an app restart.")
+                        tr("A new start uses the next occurrence of this local time, then repeats by elapsed hours.")
                     ),
                     cx,
                 ));
@@ -592,9 +528,11 @@ impl SettingsPane {
             clocks = clocks.child(self.daily_times_editor(index, times, id, window, cx));
         }
         let saved_preview = upcoming.filter(|slots| !slots.is_empty()).map(|slots| {
+            let now = local_now();
+            let language = w2g_studio_core::theme::language();
             let slots = slots
                 .iter()
-                .map(|slot| format_local_schedule_stamp(slot))
+                .map(|slot| time_label::relative_stamp(slot, &now, language))
                 .collect::<Vec<_>>();
             note(
                 gpui::text!(
@@ -612,10 +550,14 @@ impl SettingsPane {
                     .gap_2()
                     .flex_wrap()
                     .child(
-                        div().flex_1().min_w_0().child(
-                            self.toggle_control(id, label, toggle, window, cx)
-                                .font_weight(gpui::FontWeight::SEMIBOLD),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(move || format!("{id}-switch"))
+                            .child(
+                                self.toggle_control(id, label, toggle, window, cx)
+                                    .font_weight(gpui::FontWeight::SEMIBOLD),
+                            ),
                     )
                     .child(
                         button(
@@ -639,26 +581,13 @@ impl SettingsPane {
             rule = rule.child(
                 h_flex()
                     .gap_2()
-                    .items_end()
+                    .items_center()
                     .flex_wrap()
                     .child(
-                        div().w_64().max_w_full().child(
-                            Form::new().child(
-                                Field::new().label(tr(CLEANUP_MODE_LABEL)).child(
-                                    div()
-                                        .debug_selector(|| "settings-cleanup-mode".into())
-                                        .child(
-                                            Select::new(&self.cleanup_mode_select)
-                                                .id("settings-cleanup-mode-select")
-                                                .w_full()
-                                                .disabled(!editable)
-                                                .accessibility_label(tr(CLEANUP_MODE_LABEL)),
-                                        ),
-                                ),
-                            ),
-                        ),
+                        title(tr("Search & Trash"))
+                            .debug_selector(|| "settings-cleanup-search".into()),
                     )
-                    .child(inline_action_field(
+                    .child(
                         button(
                             "edit-trash-rules",
                             tr("Edit cleanup rules"),
@@ -669,7 +598,7 @@ impl SettingsPane {
                         )
                         .ghost()
                         .debug_selector(|| "edit-trash-rules".into()),
-                    )),
+                    ),
             );
             rule = if saved.is_some() {
                 let status = if view.state_warning {
@@ -706,6 +635,16 @@ impl SettingsPane {
             });
             rule = rule
                 .children(feedback("cleanup-unsaved", rules_warning, window, cx))
+                .child(
+                    Checkbox::new("include-archive")
+                        .label(tr(INCLUDE_ARCHIVE_LABEL))
+                        .debug_selector(|| "settings-include-archive".into())
+                        .checked(self.flags.include_archive)
+                        .disabled(!editable)
+                        .on_change(cx.listener(|pane, checked, _, cx| {
+                            pane.set_schedule_flag(Toggle::IncludeArchive, *checked, cx);
+                        })),
+                )
                 .children(feedback("cleanup-archive", archive_warning, window, cx));
         }
         rule
@@ -733,7 +672,7 @@ impl SettingsPane {
             .placeholder(field.placeholder())
             .disabled(!editable)
             .render(window, cx);
-        let entry = div().w_64().max_w_full().child(
+        let entry = div().w(SHORT_CHOICE).max_w_full().child(
             Form::new().child(
                 Field::new()
                     .label(tr("Local times · HH:mm (24-hour)"))
@@ -816,10 +755,8 @@ impl SettingsPane {
     pub(crate) fn cleanup(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let cleanup = cleanup_view(
             self.app.as_ref(),
-            self.cleanup_mode_choice,
+            self.flags.include_archive,
             self.flags.cleanup,
-            self.cleanup_mode_edit()
-                .is_some_and(ScheduledCleanup::includes_archive),
         );
         self.schedule_rule(Some(cleanup), window, cx)
     }

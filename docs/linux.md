@@ -100,9 +100,8 @@ CLI reads these files without writing back. Check readiness with
 mounted them, not through `auth set`, `auth qr-login`, `auth google-login` or
 `auth clear`. Never put the files in the repository or the app configuration.
 
-Choose [screening](cli-and-automation.md#choose-a-photo-screening-mode) and
-[metadata](cli-and-automation.md#choose-a-photo-metadata-mode) in the app home's
-`config.toml`. [Save the profile and bind its Google Photos destination](cli-and-automation.md#bind-a-google-photos-destination).
+Choose [screening](cli-and-automation.md#choose-a-photo-screening-mode) in
+the app home's `config.toml`. Uploads use [Weibo metadata](cli-and-automation.md#weibo-photo-metadata). [Save the profile and bind its Google Photos destination](cli-and-automation.md#bind-a-google-photos-destination).
 In Bash, use `"$w2g"` instead of `& $w2g`. Replace `Aster Vale` with the
 saved album title and check the plan locally:
 

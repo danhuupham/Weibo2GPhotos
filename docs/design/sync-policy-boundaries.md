@@ -53,9 +53,8 @@ source. Neither is required to inspect a run plan.
 - Previously uploaded media may still need attachment. Reuse its durable
   checkpoint on retry rather than uploading it again. Leave unrelated,
   unapproved or out-of-window backlog for the next eligible run.
-- With Original metadata, automatic captions and favorites stay off. An explicitly
-  scoped curate run or a run known locally to be partial defers new metadata.
-  In a full curate run a later remote access denial on one album need not stop
+- An explicitly scoped run or a run known locally to be partial defers new metadata.
+  In a full run a later remote access denial on one album need not stop
   work on a verified, exclusively owned fresh item in another. A reused media
   key shared with an unverified or out-of-scope owner is not permission to
   change that item. Startup repair checks ownership independently.

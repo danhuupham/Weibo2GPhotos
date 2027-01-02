@@ -954,7 +954,6 @@ pub(crate) fn screening_ctx<'a>(
         media,
         face_filter: Some(face_filter),
         face_policy: FacePolicy::default(),
-        metadata_mode: w2g_core::config_profiles::MetadataMode::default(),
         aspect_ratio_filter,
         gif_filter,
         hash_index,

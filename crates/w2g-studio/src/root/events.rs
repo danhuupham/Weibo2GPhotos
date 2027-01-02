@@ -71,6 +71,17 @@ impl StudioRoot {
         self.refresh_workspaces(window, cx, false);
     }
 
+    /// At midnight only Settings' relative date captions need an updated paint.
+    pub(crate) fn on_local_day_changed(&self, cx: &mut Context<'_, Self>) {
+        if self.page == Workspace::Settings {
+            refresh(
+                self.settings.as_ref(),
+                cx,
+                SettingsPane::refresh_schedule_labels,
+            );
+        }
+    }
+
     fn refresh_workspaces(&self, window: &mut Window, cx: &mut Context<'_, Self>, immediate: bool) {
         if !self.hydration_started {
             return;

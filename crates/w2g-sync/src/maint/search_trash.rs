@@ -1,6 +1,6 @@
 //! Headless Google Photos search-and-trash, search-and-archive, archive-to-trash, and trash-restore maintenance services via `GP_AUTH_DATA`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use w2g_core::logging::{
 };
 use w2g_core::pacing::{RETRY_MUTATION, RetryErrorInfo, retry_with_sleeper, sleep_with_stop};
 use w2g_core::shutdown::StopEvent;
-use w2g_db::{DbAccess, DbError, ReadOnlyDb, SyncDatabase};
+use w2g_db::{DbAccess, DbError, ReadOnlyDb};
 use w2g_gphotos::archive::{ARCHIVE_BATCH_SIZE, set_archive_batch};
 use w2g_gphotos::error::{RpcError, compact_error, is_fatal_google_error};
 use w2g_gphotos::rpc::client::GPhotosClient;
@@ -147,15 +147,25 @@ impl SearchSourceStatus {
 }
 
 /// Unique key counts within one configured source. An eligible key may also
-/// be eligible under another source. Applied means the remote batch succeeded
-/// and its local state was persisted, not that a separate read verified it.
+/// be eligible under another source. Applied counts keys in successful remote
+/// batches after local bookkeeping, not local rows or independently verified items.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchSourceSummary {
     pub kind: SearchSourceKind,
     pub label: String,
     pub status: SearchSourceStatus,
     pub found: usize,
+    /// Exact keys with at least one active local upload before this pass applied.
     pub uploaded: usize,
+    /// Skipped for lack of a local key when album ownership or an upload is required.
+    #[serde(default)]
+    pub skipped_untracked: usize,
+    /// Trashed locally, with no active uploaded row.
+    #[serde(default)]
+    pub skipped_local_trashed: usize,
+    /// Known locally, but neither uploaded nor trashed.
+    #[serde(default)]
+    pub skipped_other_status: usize,
     pub excluded: usize,
     pub already_archived: usize,
     pub eligible: usize,
@@ -172,6 +182,9 @@ impl SearchSourceSummary {
             status,
             found: 0,
             uploaded: 0,
+            skipped_untracked: 0,
+            skipped_local_trashed: 0,
+            skipped_other_status: 0,
             excluded: 0,
             already_archived: 0,
             eligible: 0,
@@ -358,7 +371,7 @@ fn collect_configured_search_matches(
     client_ref: &GPhotosClient,
     sleep_enabled: bool,
     stop_event: Option<&StopEvent>,
-    scheduled: bool,
+    action: SearchAction,
     progress: &mut dyn FnMut(SearchTrashProgress),
 ) -> Result<
     (
@@ -370,14 +383,38 @@ fn collect_configured_search_matches(
 > {
     let mut budget = RpcBudget::default_at(Some(budget_path_for(&settings.app_home)));
     let config = &settings.search_trash;
-    let eligible = |included: Option<&[String]>, excluded: &[String]| {
-        if scheduled {
-            config.permits_scheduled_scope(included, excluded)
-        } else {
-            SearchTrashConfig::scope_has_eligible_albums(included, excluded)
+    let keyword_scope = |keyword: &str| match action {
+        SearchAction::Trash => {
+            let (only, except) = config.trash_keyword_albums(keyword);
+            (only.map(<[String]>::to_vec), except.to_vec())
         }
+        SearchAction::Archive => config.effective_keyword_albums(keyword),
     };
-    let (col_inc, col_exc) = config.effective_collection_albums();
+    let (col_inc, col_exc) = match action {
+        SearchAction::Trash => (None, Vec::new()),
+        SearchAction::Archive => config.effective_collection_albums(),
+    };
+    let cli_scope = settings
+        .search_trash_cli_albums
+        .as_ref()
+        .filter(|_| action == SearchAction::Trash);
+    let eligible = |included: Option<&[String]>, excluded: &[String]| {
+        let Some((cli_only, cli_except)) = cli_scope else {
+            return SearchTrashConfig::scope_has_eligible_albums(included, excluded);
+        };
+        // The strict one-run gate requires all owners to satisfy its filters; disjoint
+        // explicit include lists cannot overlap even on a shared photo.
+        let possible = |name: &String| {
+            !excluded.contains(name)
+                && !cli_except.contains(name)
+                && cli_only
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.contains(name))
+        };
+        included
+            .or(cli_only.as_deref())
+            .is_none_or(|albums| albums.iter().any(possible))
+    };
     let mut skipped_sources = Vec::new();
     let mut reports = Vec::new();
     let collections_allowed = eligible(col_inc.as_deref(), &col_exc);
@@ -391,7 +428,7 @@ fn collect_configured_search_matches(
     let mut active_keywords = Vec::new();
     let mut keyword_depths = HashMap::new();
     for kw in config.keywords.keys() {
-        let (inc, exc) = config.effective_keyword_albums(kw);
+        let (inc, exc) = keyword_scope(kw);
         let allowed = eligible(inc.as_deref(), &exc);
         reports.push(SearchSourceSummary::new(
             SearchSourceKind::Keyword,
@@ -406,7 +443,7 @@ fn collect_configured_search_matches(
             skipped_sources.push(format!("keyword:{kw}"));
             continue;
         }
-        if inc.is_some() || !exc.is_empty() {
+        if cli_scope.is_some() || inc.is_some() || !exc.is_empty() {
             keyword_depths.insert(kw.clone(), SCOPED_KEYWORD_MAX_PAGES);
         }
         active_keywords.push(kw.clone());
@@ -457,7 +494,7 @@ fn collect_configured_search_matches(
         &mut || progress(SearchTrashProgress::PageRead),
         |kind, label, keys| {
             let (included_albums, excluded_albums) = match kind {
-                SearchSourceKind::Keyword => config.effective_keyword_albums(&label),
+                SearchSourceKind::Keyword => keyword_scope(&label),
                 SearchSourceKind::Collection => (col_inc.clone(), col_exc.clone()),
             };
             // Utility collections can return the canonical casing/title.
@@ -512,18 +549,52 @@ fn build_search_targets(
     db: &ReadOnlyDb,
     matched_by_source: Vec<SearchSourceMatches>,
     action: SearchAction,
+    cli_scope: Option<&(Option<Vec<String>>, Vec<String>)>,
     reports: &mut [SearchSourceSummary],
 ) -> Result<BuiltSearchTargets, DbError> {
-    let mut all_candidate_keys = Vec::new();
-    let mut seen_lookup = HashSet::new();
-    for source in &matched_by_source {
-        for key in &source.keys {
-            if !key.is_empty() && seen_lookup.insert(key.clone()) {
-                all_candidate_keys.push(key.clone());
-            }
-        }
+    let keys: Vec<_> = matched_by_source.iter().flat_map(|s| &s.keys).collect();
+    let cli_allowed = cli_scope
+        .map(|(only, except)| {
+            db.dedup_keys_owned_by_albums(
+                &keys.iter().map(|s| s.as_str()).collect(),
+                only.as_deref(),
+                except,
+            )
+        })
+        .transpose()?;
+    let local = db.cleanup_key_matches(&keys)?;
+    let uploaded_notes = &local.uploaded_notes;
+    let untracked = local.untracked;
+    let trashed = local.local_trashed.len();
+    let other = local.other_status.len();
+    let without_upload = untracked + trashed + other;
+    if without_upload > 0 && action == SearchAction::Trash {
+        log_info(
+            "maintenance.search_trash",
+            Some("search_key_matches"),
+            &[
+                ("untracked", LogFieldValue::from(untracked)),
+                ("local_trashed", LogFieldValue::from(trashed)),
+                ("other_status", LogFieldValue::from(other)),
+            ],
+            &format!(
+                "Before album filters: {untracked} distinct matches without a local key, {trashed} marked trashed locally, {other} with another local status. Search & Trash uses the Google Photos results."
+            ),
+        );
+    } else if without_upload > 0 {
+        log_info(
+            "maintenance.search_trash",
+            Some("search_key_skips"),
+            &[
+                ("skipped_untracked", LogFieldValue::from(untracked)),
+                ("skipped_local_trashed", LogFieldValue::from(trashed)),
+                ("skipped_other_status", LogFieldValue::from(other)),
+            ],
+            &format!(
+                "Skipped {without_upload} distinct search keys before album filters: {untracked} without a matching local key, {trashed} marked trashed locally, {other} with another local status."
+            ),
+        );
     }
-    let uploaded_notes = db.uploaded_notes_for_dedup_keys(&all_candidate_keys)?;
     let mut skipped_excluded = 0;
     let mut targets: Vec<(String, Vec<String>)> = Vec::new();
     let mut target_idx: HashMap<String, usize> = HashMap::new();
@@ -535,14 +606,21 @@ fn build_search_targets(
             let candidates = source
                 .keys
                 .iter()
-                .filter(|key| uploaded_notes.contains_key(*key))
+                .filter(|key| action == SearchAction::Trash || uploaded_notes.contains_key(*key))
                 .map(String::as_str)
                 .collect();
-            Some(db.dedup_keys_owned_by_albums(
-                &candidates,
-                source.included_albums.as_deref(),
-                &source.excluded_albums,
-            )?)
+            Some(match action {
+                SearchAction::Trash => db.search_trash_keys_for_keyword(
+                    &candidates,
+                    source.included_albums.as_deref(),
+                    &source.excluded_albums,
+                ),
+                SearchAction::Archive => db.dedup_keys_owned_by_albums(
+                    &candidates,
+                    source.included_albums.as_deref(),
+                    &source.excluded_albums,
+                ),
+            }?)
         } else {
             None
         };
@@ -557,19 +635,43 @@ fn build_search_targets(
                 continue;
             }
             report.found += 1;
-            let Some(existing_note) = uploaded_notes.get(&key) else {
+            // Search is authoritative for Trash. Archive still needs an uploaded row
+            // to record provenance, and scoped sources must be able to prove ownership.
+            let existing_note = uploaded_notes.get(&key);
+            if existing_note.is_some() {
+                report.uploaded += 1;
+            } else if action == SearchAction::Archive {
+                if local.local_trashed.contains(&key) {
+                    report.skipped_local_trashed += 1;
+                } else if local.other_status.contains(&key) {
+                    report.skipped_other_status += 1;
+                } else {
+                    report.skipped_untracked += 1;
+                }
                 continue;
-            };
-            report.uploaded += 1;
-            if let Some(ref allowed) = allowed_keys
-                && !allowed.contains(&key)
+            }
+            if allowed_keys
+                .as_ref()
+                .is_some_and(|allowed| !allowed.contains(&key))
+                || cli_allowed
+                    .as_ref()
+                    .is_some_and(|allowed| !allowed.contains(&key))
             {
-                report.excluded += 1;
-                skipped_excluded += 1;
+                if existing_note.is_none()
+                    && !local.local_trashed.contains(&key)
+                    && !local.other_status.contains(&key)
+                {
+                    report.skipped_untracked += 1;
+                } else {
+                    report.excluded += 1;
+                    skipped_excluded += 1;
+                }
                 continue;
             }
             if action == SearchAction::Archive
-                && existing_note.as_deref().is_some_and(is_archive_note)
+                && existing_note
+                    .and_then(Option::as_deref)
+                    .is_some_and(is_archive_note)
             {
                 report.already_archived += 1;
                 continue;
@@ -589,7 +691,7 @@ fn build_search_targets(
             source_targets[source.report_index].push(idx);
         }
     }
-    let unique_skipped = all_candidate_keys.len() - targets.len();
+    let unique_skipped = without_upload + uploaded_notes.len() - targets.len();
     let targets = targets
         .into_iter()
         .map(|(key, sources)| {
@@ -616,7 +718,7 @@ pub(super) enum BatchOutcome {
 
 pub(super) fn execute_key_batches(
     gp_client: &GPhotosClient,
-    db: &SyncDatabase,
+    persist: impl Fn(&HashMap<String, String>) -> Result<usize, DbError>,
     targets: &[(String, String)],
     action: SearchAction,
     stop_event: Option<&StopEvent>,
@@ -664,12 +766,7 @@ pub(super) fn execute_key_batches(
         };
         let outcome = match rpc_res {
             Ok(()) => {
-                let note_map = chunk_note_map(chunk);
-                let persist_res = match action {
-                    SearchAction::Trash => db.photos.mark_trashed_by_dedup_keys(&note_map),
-                    SearchAction::Archive => db.photos.mark_archived_notes_by_dedup_keys(&note_map),
-                };
-                if let Err(db_err) = persist_res {
+                if let Err(db_err) = persist(&chunk_note_map(chunk)) {
                     log_error(
                         "maintenance.search_trash",
                         Some("search_action_db_persist_failed"),
@@ -828,7 +925,7 @@ fn run_search_action_pass(
         client,
         sleep_enabled,
         stop_event,
-        scheduled,
+        action,
         progress,
     )?;
     let BuiltSearchTargets {
@@ -836,7 +933,17 @@ fn run_search_action_pass(
         skipped_excluded,
         source_targets,
         unique_skipped,
-    } = build_search_targets(db.reader(), collected, action, &mut source_results)?;
+    } = build_search_targets(
+        db.reader(),
+        collected,
+        action,
+        if action == SearchAction::Trash {
+            settings.search_trash_cli_albums.as_ref()
+        } else {
+            None
+        },
+        &mut source_results,
+    )?;
     let sources_checked = scan.sources_checked;
     let mut result = SearchPassCounts {
         sources_checked,
@@ -903,7 +1010,7 @@ fn run_search_action_pass(
             "No configured search sources had an eligible album scope; nothing searched.".to_owned()
         } else {
             format!(
-                "No eligible tracked photos matched across {} completed source(s).",
+                "No eligible photos matched across {} completed source(s).",
                 result.completed_sources
             )
         };
@@ -925,7 +1032,10 @@ fn run_search_action_pass(
     });
     let applied_result = execute_key_batches(
         client,
-        rw_db,
+        |notes| match action {
+            SearchAction::Trash => rw_db.photos.mark_search_matches_trashed(notes),
+            SearchAction::Archive => rw_db.photos.mark_archived_notes_by_dedup_keys(notes),
+        },
         &targets,
         action,
         stop_event,
@@ -978,11 +1088,21 @@ fn log_source_results(reports: &[SearchSourceSummary], action: SearchAction, dry
             report.status,
             SearchSourceStatus::ObservedOnly | SearchSourceStatus::Planned
         ) {
-            let not_uploaded = report.found - report.uploaded;
             fields.extend([
                 ("found", LogFieldValue::from(report.found)),
                 ("uploaded", LogFieldValue::from(report.uploaded)),
-                ("not_uploaded", LogFieldValue::from(not_uploaded)),
+                (
+                    "skipped_untracked",
+                    LogFieldValue::from(report.skipped_untracked),
+                ),
+                (
+                    "skipped_local_trashed",
+                    LogFieldValue::from(report.skipped_local_trashed),
+                ),
+                (
+                    "skipped_other_status",
+                    LogFieldValue::from(report.skipped_other_status),
+                ),
                 ("excluded", LogFieldValue::from(report.excluded)),
                 (
                     "already_archived",
@@ -991,8 +1111,9 @@ fn log_source_results(reports: &[SearchSourceSummary], action: SearchAction, dry
                 ("eligible", LogFieldValue::from(report.eligible)),
             ]);
             message.push_str(&format!(
-                " Found {}, uploaded {}, skipped {} not uploaded, {} album-excluded, {} already archived; eligible {}.",
-                report.found, report.uploaded, not_uploaded, report.excluded, report.already_archived, report.eligible,
+                " Found {}, active uploads {}; skipped {} without a matching local key, {} marked trashed locally, {} with another local status, {} album-excluded, {} already archived; eligible {}.",
+                report.found, report.uploaded, report.skipped_untracked, report.skipped_local_trashed,
+                report.skipped_other_status, report.excluded, report.already_archived, report.eligible,
             ));
             if report.status == SearchSourceStatus::Planned && !dry_run {
                 fields.extend([

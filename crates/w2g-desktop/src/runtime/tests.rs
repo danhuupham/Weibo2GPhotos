@@ -10,7 +10,6 @@ use w2g_core::config_profiles::SearchTrashConfig;
 use w2g_core::credentials::{CredentialKey, delete_credential_from, save_credential_to};
 use w2g_gphotos::auth::extract_gp_auth_email;
 use w2g_gphotos::embedded_auth::VerifiedGooglePhotosAuth;
-use w2g_platform::desktop_config::CleanupModeSettings;
 use w2g_platform::lock::{ProcessLock, acquire_run_lock_for_db};
 use w2g_weibo::qr_login::QrLoginResult;
 use w2g_weibo::session::{personal_cookies, personal_login_id};
@@ -26,7 +25,7 @@ pub(super) fn schedule_fixture() -> (
 ) {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config.toml");
-    std::fs::write(&config, "[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n[search_trash.keywords]\nposter = \"all\"\n").unwrap();
+    std::fs::write(&config, "[desktop]\ncleanup_enabled = true\nauto_trash_interval_hours = 1\n[search_trash.keywords]\nposter = \"all\"\n").unwrap();
     let runtime = DesktopRuntime::new(
         home.path().to_path_buf(),
         config.clone(),
@@ -44,6 +43,7 @@ pub(super) fn schedule_fixture() -> (
         auto_trash_interval_hours: 1,
         auto_trash_interval_start: None,
         cleanup_change: Some(CleanupScheduleChange {
+            enable_scope: None,
             expected: CleanupScheduleSnapshot {
                 enabled: true,
                 interval_hours: 1,

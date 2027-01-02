@@ -12,6 +12,18 @@ use crate::tx_mutations::{
 };
 use crate::values::{now_utc_sql, truncate_error};
 
+// One media identity and one dedup key must identify each other before an
+// alias can authorize trash or acquire a missing receipt. Ambiguous aliases
+// can still protect a candidate from an exclusion-only keyword.
+const UNAMBIGUOUS_MEDIA_FOR_KEY: &str = "SELECT seed.media_key FROM photos AS seed
+WHERE seed.dedup_key = ?1 AND seed.media_key <> ''
+AND NOT EXISTS (SELECT 1 FROM photos AS other
+WHERE other.media_key = seed.media_key
+AND other.dedup_key <> '' AND other.dedup_key <> ?1)
+AND NOT EXISTS (SELECT 1 FROM photos AS other
+WHERE other.dedup_key = ?1
+AND other.media_key <> '' AND other.media_key <> seed.media_key)";
+
 fn stored_cleanup_note(note: &str) -> String {
     if is_structured_cleanup_note(note) {
         note.to_owned()
@@ -62,6 +74,23 @@ impl PhotosStore {
         &self,
         notes: &HashMap<String, String>,
     ) -> Result<usize, DbError> {
+        self.record_confirmed_trash(notes, false)
+    }
+
+    /// Search can match only a remote key. Also reconcile uploads and committed attaches whose
+    /// one-to-one local media/dedup mapping proves they are that same item.
+    pub fn mark_search_matches_trashed(
+        &self,
+        notes: &HashMap<String, String>,
+    ) -> Result<usize, DbError> {
+        self.record_confirmed_trash(notes, true)
+    }
+
+    fn record_confirmed_trash(
+        &self,
+        notes: &HashMap<String, String>,
+        reconcile_missing_keys: bool,
+    ) -> Result<usize, DbError> {
         let keys: Vec<String> = unique_ids(
             &notes
                 .keys()
@@ -73,6 +102,17 @@ impl PhotosStore {
             return Ok(0);
         }
         self.handle.with_write(|conn| {
+            if reconcile_missing_keys {
+                let mut bind = conn.prepare_cached(&format!(
+                    "UPDATE photos INDEXED BY idx_photos_media SET dedup_key = ?1
+                     WHERE media_key IN (
+                         {UNAMBIGUOUS_MEDIA_FOR_KEY}
+                     ) AND status IN ('uploaded', 'pending') AND (dedup_key IS NULL OR dedup_key = '')",
+                ))?;
+                for key in &keys {
+                    bind.execute([key])?;
+                }
+            }
             let now = now_utc_sql();
             let uploaded_updated = Self::mutate_by_dedup_keys_tx(
                 conn,
@@ -303,6 +343,46 @@ impl PhotosStore {
                 included.is_none_or(|names| names.iter().any(|n| n == name))
                     && !excluded.iter().any(|n| n == name)
             })
+        })
+    }
+
+    /// Select remote Search & Trash matches using this keyword's known direct or alias owners.
+    /// Inclusion needs one matching album. Exclusion protects any known match, not unknown keys.
+    pub fn search_trash_keys_for_keyword(
+        &self,
+        keys: &HashSet<&str>,
+        only: Option<&[String]>,
+        except: &[String],
+    ) -> Result<HashSet<String>, DbError> {
+        let albums: HashSet<&str> = only.unwrap_or(except).iter().map(String::as_str).collect();
+        self.handle.with_read(|conn| {
+            let media_keys = if only.is_some() {
+                UNAMBIGUOUS_MEDIA_FOR_KEY
+            } else {
+                "SELECT media_key FROM photos WHERE dedup_key = ?1 AND media_key <> ''"
+            };
+            let mut stmt = conn.prepare(&format!(
+                "SELECT DISTINCT a.name FROM albums a JOIN users u ON u.album_num = a.album_num
+                 WHERE u.uid IN (
+                    SELECT uid FROM photos WHERE dedup_key = ?1
+                    UNION ALL SELECT uid FROM photos WHERE media_key IN ({media_keys})
+                 )",
+            ))?;
+            let mut allowed = HashSet::new();
+            for &key in keys {
+                let mut owners = stmt.query(params![key])?;
+                let mut matched = false;
+                while let Some(row) = owners.next()? {
+                    if albums.contains(row.get::<_, String>(0)?.as_str()) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if matched == only.is_some() {
+                    allowed.insert(key.to_owned());
+                }
+            }
+            Ok(allowed)
         })
     }
 

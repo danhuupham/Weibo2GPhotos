@@ -453,7 +453,6 @@ fn screen_candidate_short_circuits_already_trashed_dedup_key() {
         media: &media,
         face_filter: Some(&face),
         face_policy: w2g_media::face_filter::FacePolicy::default(),
-        metadata_mode: w2g_core::config_profiles::MetadataMode::default(),
         aspect_ratio_filter: &ratio,
         gif_filter: &gif,
         hash_index: None,

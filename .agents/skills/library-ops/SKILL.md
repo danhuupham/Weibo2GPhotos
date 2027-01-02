@@ -239,11 +239,10 @@ Live Feed Watch.
   **Settings** → **Sync & schedules** or under `[desktop]` in
   [`config.toml`](../../../config.example.toml).
 - [Scheduled cleanup](../../../docs/design/operations.md#scheduled-jobs)
-  defaults to Search & Trash. A scheduled source without an include list needs
-  `[search_trash].scheduled_search_allow_all_albums = true`; manual Search
-  previews can be broader. Archive on the cleanup clock requires an Archive mode
-  and separate approval of its all-albums scope. Preview Search and Archive
-  separately with `search-and-trash --dry-run` and `archive-to-trash --dry-run`.
+  uses the same Search & Trash rules as a manual pass. Preview with
+  `search-and-trash --dry-run`; if the optional Archive sweep is selected, also
+  preview `archive-to-trash --dry-run`. An old cleanup schedule must be
+  re-enabled after reviewing the broader search scope.
 - For [Windows startup](../../../docs/design/operations.md#windows-startup),
   open **Settings** → **General**, select **Start in the tray when I sign in to
   Windows**, then **Save changes**.
@@ -272,11 +271,11 @@ comma-separated) to scope one run without editing `config.toml`. Use
   database. CLI lock contention exits with code `2`. Preview takes neither lock;
   both paths reserve remote calls through the separate
   [search budget lock](../../../docs/design/storage-and-run-safety.md#the-single-instance-lock).
-- Set shared album filters in `[search_trash]`. In `[search_trash.keywords]`,
-  write
-  [one query and scope per line](../../../docs/design/configuration-and-profiles.md#trash-targets-and-scoping).
-  Use `"all"` for the shared scope, `only` to limit albums and `except` to skip
-  albums. Keep exact phrases quoted. Validation rejects unquoted `-term`.
+- Collections and unfiltered keywords cover remote matches, including untracked
+  and restored photos. Configure filters per keyword, not across the pass:
+  [scope and CLI rules](../../../docs/design/configuration-and-profiles.md#trash-targets-and-scoping).
+  Unlike keyword inclusion, a one-run CLI album filter requires known ownership
+  fully within scope.
 - Report the scope, observed matches, changes and failures. The keyword group
   and each collection use a shared budget of 55 search attempts per rolling 45
   minutes. Budget exhaustion can interrupt the pass. An incomplete run exits
@@ -322,7 +321,8 @@ cargo run --release -p weibo2gphotos -- archive-to-trash
 
 Remove the keyword or collection from `[search_trash]` in `config.toml` first
 (otherwise future `search-and-trash` / `search-and-archive` runs will match the
-items again). Pass `--keyword` once per keyword or collection label, or
+items again). Items without a local record must be restored in Google Photos.
+Pass `--keyword` once per keyword or collection label, or
 `--keyword archive` to restore items that were manually archived and trashed by
 `archive-to-trash`. Always preview with `--dry-run` before restoring.
 

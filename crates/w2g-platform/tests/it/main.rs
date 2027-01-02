@@ -261,6 +261,7 @@ fn test_desktop_config_persistence() {
     save_config_doc(&cfg_path, &initial).unwrap();
 
     let custom = DesktopSettings {
+        legacy_auto_trash_enabled: (),
         auto_sync_enabled: true,
         auto_sync_times: Vec::new(),
         auto_sync_interval_hours: 6,

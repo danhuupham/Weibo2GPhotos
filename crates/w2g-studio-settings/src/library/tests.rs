@@ -1,9 +1,7 @@
 use super::*;
 use gpui::{Modifiers, VisualTestContext, point, px, size};
 use std::sync::Arc;
-use w2g_core::{
-    config::load_config_doc, config_profiles::MetadataMode, credentials::MemoryCredentialStore,
-};
+use w2g_core::{config::load_config_doc, credentials::MemoryCredentialStore};
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_studio_core::preferences::{Language, Style};
 
@@ -81,16 +79,18 @@ fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui
         cx.update(|window, _| window.debug_a11y_tree_json())
             .unwrap()
     };
-    assert!(tree(cx).contains("4 manual · 4 scheduled · 4 total"));
-    click(cx, "shared-limit-albums");
-    assert!(tree(cx).contains("4 manual · 1 scheduled · 4 total"));
-    click(cx, "allow-scheduled-search");
-    assert!(tree(cx).contains("4 manual · 4 scheduled · 4 total"));
-    click(cx, "edit-schedule");
+    assert!(tree(cx).contains("including untracked and restored photos"));
+    assert!(cx.debug_bounds("shared-limit-albums").is_none());
+    assert!(!tree(cx).contains("Review scheduled cleanup"));
+    // A pending search-rules edit cannot overwrite a separately saved Archive checkbox.
+    click(cx, "collection-Receipts");
+    pane.update_in(cx, |pane, window, cx| {
+        pane.open_section(Section::Schedule, window, cx);
+    });
+    draw(cx);
     assert!(tree(cx).contains("You have unsaved changes in Cleanup."));
     pane.update_in(cx, |pane, window, cx| {
-        pane.cleanup_mode_choice = crate::ScheduledCleanup::Both;
-        pane.refresh_dirty(cx);
+        pane.set_schedule_flag(crate::state::Toggle::IncludeArchive, true, cx);
         pane.save_schedule(window, cx);
     });
     draw(cx);
@@ -100,16 +100,18 @@ fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui
         crate::ScheduledCleanup::Both
     );
     assert_eq!(
-        scheduled.search_trash.include_albums,
-        saved.search_trash.include_albums
+        scheduled.search_trash.collections,
+        saved.search_trash.collections
     );
-    click(cx, "edit-trash-rules");
+    open(ConfigGroup::Search, cx);
     pane.update_in(cx, |pane, window, cx| pane.save(window, cx));
     draw(cx);
     let saved = load_config_doc(&path).unwrap();
-    assert!(saved.search_trash.include_albums.is_none());
-    assert!(saved.search_trash.scheduled_search_allow_all_albums);
-    assert!(saved.search_trash.scheduled_archive_allow_all_albums);
+    assert_eq!(saved.search_trash.collections, ["Identity"]);
+    assert_eq!(
+        saved.search_trash.include_albums,
+        scheduled.search_trash.include_albums
+    );
     assert_eq!(
         saved.search_trash.scheduled_cleanup,
         crate::ScheduledCleanup::Both
@@ -135,15 +137,8 @@ fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui
     });
     assert_eq!(load_config_doc(&path).unwrap(), saved);
     open(ConfigGroup::Photos, cx);
-    click(cx, "metadata-mode");
-    let labels = tree(cx);
-    assert!(labels.contains("Original metadata"));
-    assert!(labels.contains("Weibo metadata"));
-    click(cx, "library-option-Original metadata");
-    assert_eq!(
-        load_config_doc(&path).unwrap().metadata.mode,
-        MetadataMode::Weibo
-    );
+    assert!(cx.debug_bounds("metadata-mode").is_none());
+    assert!(tree(cx).contains("Weibo metadata"));
     click(cx, "screening-mode");
     click(cx, "library-option-All photos");
     click(cx, "solo_only");
@@ -157,19 +152,6 @@ fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui
     assert_eq!(
         load_config_doc(&path).unwrap().screening.solo_only,
         saved.screening.solo_only
-    );
-    assert_eq!(
-        load_config_doc(&path).unwrap().metadata.mode,
-        MetadataMode::Original
-    );
-
-    click(cx, "metadata-mode");
-    click(cx, "library-option-Weibo metadata");
-    pane.update_in(cx, |pane, window, cx| pane.save(window, cx));
-    draw(cx);
-    assert_eq!(
-        load_config_doc(&path).unwrap().metadata.mode,
-        MetadataMode::Weibo
     );
     open(ConfigGroup::Duplicates, cx);
     let range = format!("0–{} bits", w2g_core::constants::PIGEONHOLE_MAX_DISTANCE);
@@ -296,15 +278,13 @@ fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
     let edit_number = |cx: &mut VisualTestContext, id: &'static str, keys: &str| {
         draw(cx);
         let bounds = cx.debug_bounds(id).unwrap();
-        cx.simulate_click(
-            point(bounds.center().x, bounds.bottom() - px(10.)),
-            Modifiers::default(),
-        );
+        cx.simulate_click(bounds.center(), Modifiers::default());
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_keystrokes(keys);
         draw(cx);
     };
-    edit_number(cx, "face_confidence_threshold", "x");
+    assert!(cx.debug_bounds("metadata-mode").is_none());
+    edit_number(cx, "face_confidence_threshold-input", "x");
     click(cx, "screening-mode");
     click(cx, "library-option-All photos");
     click(cx, "library-save");
@@ -316,9 +296,7 @@ fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
         "invalid draft has no success receipt"
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-    edit_number(cx, "face_confidence_threshold", "0 . 8 1");
-    click(cx, "metadata-mode");
-    click(cx, "library-option-Original metadata");
+    edit_number(cx, "face_confidence_threshold-input", "0 . 8 1");
     click(cx, "solo_only");
     click(cx, "best_photos");
     click(cx, "library-save");
@@ -330,20 +308,15 @@ fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
     );
     let saved = load_config_doc(&path).unwrap();
     assert!(!saved.screening.uses_face_screening());
-    assert_eq!(saved.metadata.mode, MetadataMode::Original);
     assert!(!saved.screening.solo_only);
     assert!(saved.favorites.best_photos);
     assert_eq!(saved.favorites.min_score, 88.0);
     assert_eq!(saved.screening.face_confidence_threshold, 0.81);
-    // Neither All photos + Weibo nor Faces only + Original permits automatic
-    // favorites. Ordinary interaction must retain both saved controls.
-    click(cx, "metadata-mode");
-    click(cx, "library-option-Weibo metadata");
+    // All photos retains both settings without enabling automatic favorites.
     click(cx, "best_photos");
-    edit_number(cx, "min_score", "7 2");
+    edit_number(cx, "min_score-input", "7 2");
     click(cx, "library-save");
     let saved = load_config_doc(&path).unwrap();
-    assert_eq!(saved.metadata.mode, MetadataMode::Weibo);
     assert!(!saved.screening.uses_face_screening());
     assert!(
         saved.favorites.best_photos,
@@ -353,27 +326,12 @@ fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
 
     click(cx, "screening-mode");
     click(cx, "library-option-Faces only");
-    click(cx, "metadata-mode");
-    click(cx, "library-option-Original metadata");
+    // Faces permits both controls. An opted-in album can inherit the edited threshold.
     click(cx, "best_photos");
-    edit_number(cx, "min_score", "7 2");
+    edit_number(cx, "min_score-input", "7 2");
     click(cx, "library-save");
     let saved = load_config_doc(&path).unwrap();
     assert!(saved.screening.uses_face_screening());
-    assert_eq!(saved.metadata.mode, MetadataMode::Original);
-    assert!(saved.favorites.best_photos);
-    assert_eq!(saved.favorites.min_score, 88.0);
-
-    // Faces + Weibo permits both controls. Even when the global default is
-    // off, an opted-in album may inherit the edited global threshold.
-    click(cx, "metadata-mode");
-    click(cx, "library-option-Weibo metadata");
-    click(cx, "best_photos");
-    edit_number(cx, "min_score", "7 2");
-    click(cx, "library-save");
-    let saved = load_config_doc(&path).unwrap();
-    assert!(saved.screening.uses_face_screening());
-    assert_eq!(saved.metadata.mode, MetadataMode::Weibo);
     assert!(!saved.favorites.best_photos);
     assert_eq!(saved.favorites.min_score, 72.0);
 

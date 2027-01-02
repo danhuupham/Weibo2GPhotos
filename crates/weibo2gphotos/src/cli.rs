@@ -139,13 +139,13 @@ pub enum Commands {
     SetCovers(SetCoversArgs),
     /// Set Google Photos albums to 'Newest first' sort order.
     SetSortOrder(SetSortOrderArgs),
-    /// Trash Google Photos items matching `[search_trash]` `keywords` or `collections`.
+    /// Trash all Google Photos matches for configured keywords and collections. Without album filters this includes untracked and restored items.
     SearchAndTrash(SearchTrashArgs),
-    /// Archive Google Photos items matching `[search_trash]` `keywords` or `collections` for review.
+    /// Archive tracked uploads matching configured keywords or collections for review.
     SearchAndArchive(SearchTrashArgs),
     /// Trash Google Photos items currently in Archive that are uploaded in state.sqlite3.
     ArchiveToTrash(DryRunArgs),
-    /// Restore photos previously trashed by search-and-trash for one or more keywords, collections, or archive.
+    /// Restore locally recorded Trash items by keyword, collection, or archive.
     RestoreTrash(RestoreTrashArgs),
     /// Manage configured albums in `state.sqlite3` atomically.
     Album(AlbumCmdArgs),
