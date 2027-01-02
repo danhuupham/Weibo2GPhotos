@@ -8,3 +8,12 @@ failure-output = "immediate-final"
 [[profile.default.overrides]]
 filter = 'package(xtask)'
 priority = 10
+
+# These durable recovery and four-album grouped-commit fixtures repeatedly
+# create SQLite WAL databases and synchronize writes. Hosted Windows runs
+# showed simultaneous slowdowns in both families with four concurrent tests.
+# Reserve two slots per heavy test without relaxing the failure deadline.
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'package(w2g-sync) and binary(it) and (test(/^recovery_stress::/) or test(/^scheduler_rotation::tests::(ambiguous_(album|upload_selection)_|commit_prepared_group_|grouped_|single_and_group_checkpoint_|lost_commit_reply_)/))'
+threads-required = 2

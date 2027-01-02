@@ -28,7 +28,7 @@ with patch.dict(sys.modules, {
     "gi": Mock(),
     "gi.repository.Atspi": SimpleNamespace(
         Role=SimpleNamespace(PUSH_BUTTON=1, DIALOG=2, LIST=3, LABEL=4, STATUS_BAR=5, HEADING=6), Accessible=object),
-    "gi.repository.GLib": Mock(),
+    "gi.repository.GLib": Mock(Error=type("SnapshotReadError", (Exception,), {})),
 }):
     spec.loader.exec_module(driver)
     sync_spec.loader.exec_module(sync_driver)
@@ -175,12 +175,12 @@ class FocusConfirmationTests(unittest.TestCase):
         return ([t] if labels is None else labels,
                 [t] if controls is None else controls, (*t, path) if focus else None)
 
-    def press(self, observations, *, expect_key, label="Sync Album", review=None):
+    def press(self, observations, *, expect_key, label="Sync Album", review=None, owner_error=None):
         # Drive the real focus/press path; a finite poll budget replaces elapsed time.
         ui = object.__new__(sync_driver.Inputs)
         ui.children = ()
         ui.tree = Mock(side_effect=observations)
-        ui.owner = Mock()
+        ui.owner = Mock(side_effect=owner_error)
         def poll(description, read, _children, _seconds=10):
             for _ in range(10):
                 try:
@@ -201,6 +201,8 @@ class FocusConfirmationTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     ui.press_button(label, review)
                 send.assert_not_called()
+                if owner_error is not None:
+                    ui.owner.assert_called_once_with()
         return ui.tree.call_count
 
     def test_moving_tree_requires_two_consecutive_exact_focused_reads_without_more_input(self):
@@ -227,12 +229,36 @@ class FocusConfirmationTests(unittest.TestCase):
         target, dialog, detail = (scope, 1, "Confirm"), (scope, 2, scope), (scope, 4, review)
         labels = [dialog, detail, target]
         valid = (labels, [target], (*target, (1,)))
-        self.press([valid, valid, valid], expect_key=True, label="Confirm", review=review)
-        for last in (None, (labels, [], valid[2]), (labels, [target], (*target, (2,))),
-                     ([*labels, target], [target], valid[2]), (labels, [target, target], valid[2]),
-                     ([dialog, target], [target], valid[2])):
+        moved = (labels, [target], (*target, (2,)))
+        self.assertEqual(self.press([valid, valid, valid], expect_key=True, label="Confirm", review=review), 3)
+        # A path-only shift after the initial stable pair needs a fresh triple,
+        # with no Tab or Return while the tree moves.
+        self.assertEqual(self.press([valid, valid, moved, moved, moved],
+                                    expect_key=True, label="Confirm", review=review), 5)
+        self.assertEqual(self.press([valid, valid, moved, moved, moved],
+                                    expect_key=False, label="Confirm", review=review,
+                                    owner_error=RuntimeError("synthetic foreground lost")), 5)
+        for unstable in ([moved], [moved, moved], [moved, valid, moved, valid]):
+            with self.subTest(unstable=unstable):
+                self.press([valid, valid, *unstable], expect_key=False, label="Confirm", review=review)
+
+        invalid = (
+            None, (labels, [], valid[2]), (labels, [target], None),
+            (labels, [target], (scope, 1, "Cancel", (2,))),
+            ([*labels, target], [target], valid[2]), (labels, [target, target], valid[2]),
+            ([dialog, target], [target], valid[2]),
+            ([dialog, (scope, 4, "Wrong destination"), target], [target], valid[2]),
+            ([*labels, ("other", 2, "other")], [target], valid[2]),
+            sync_driver.keyboard.GLib.Error("synthetic invalidated tree"),
+        )
+        for last in invalid:
             with self.subTest(last=last):
-                self.press([valid, valid, last], expect_key=False, label="Confirm", review=review)
+                self.assertEqual(self.press([valid, valid, last, valid, valid, valid],
+                                            expect_key=False, label="Confirm", review=review), 3)
+                # Even after an authorized path-only shift, semantic loss is
+                # terminal, not a retry that eventually reaches a good tree.
+                self.assertEqual(self.press([valid, valid, moved, last, moved, moved, moved],
+                                            expect_key=False, label="Confirm", review=review), 4)
 
     def test_hidden_or_disabled_focused_lookalike_invalidates_owned_tree(self):
         types = SimpleNamespace(DEFUNCT=0, VISIBLE=1, SHOWING=2, ENABLED=3, FOCUSED=4)
