@@ -1,0 +1,202 @@
+"""Scripted ACP peer. No network, provider, user configuration, or personal files."""
+
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+
+
+def read():
+    msg = json.loads(sys.stdin.buffer.readline())
+    assert msg["jsonrpc"] == "2.0"
+    return msg
+
+
+def write(**msg):
+    wire = json.dumps(dict(jsonrpc="2.0", **msg)).encode() + b"\n"
+    # Exercise split reads, including the newline.
+    sys.stdout.buffer.write(wire[:2])
+    sys.stdout.buffer.flush()
+    sys.stdout.buffer.write(wire[2:])
+    sys.stdout.buffer.flush()
+
+
+def result(msg, **data):
+    write(id=msg["id"], result=data)
+
+
+def update(value, session="s"):
+    write(method="session/update", params=dict(sessionId=session, update=value))
+
+
+def permission(key, *, session="s", raw=True, options=None):
+    call = dict(name="shell", title="Check fixture", toolCallId="tool")
+    if raw == "no-command":
+        call["rawInput"] = dict(timeout=5)
+    elif raw:
+        call["rawInput"] = dict(command="inspect synthetic", cwd=os.getcwd())
+    write(
+        id=key,
+        method="session/request_permission",
+        params=dict(
+            sessionId=session,
+            toolCall=call,
+            options=options
+            or [
+                dict(optionId="persistent", kind="allow_always"),
+                dict(optionId="transient", kind="allow_once"),
+            ],
+        ),
+    )
+
+
+def denied(key):
+    assert read() == dict(
+        jsonrpc="2.0", id=key, result=dict(outcome=dict(outcome="cancelled"))
+    )
+
+
+case = sys.argv[1]
+init = read()
+assert init["method"] == "initialize"
+assert init["params"]["clientCapabilities"] == {}
+if case == "stall":
+    time.sleep(20)
+if case == "crash":
+    sys.exit(0)
+if case == "malformed":
+    print("not-json", flush=True)
+    sys.exit(0)
+if case == "oversize":
+    sys.stdout.buffer.write(b"a" * (512 * 1024 + 1))
+    sys.stdout.buffer.flush()
+    time.sleep(20)
+
+result(
+    init,
+    protocolVersion=1,
+    agentInfo=dict(name="OpenCode", version="1" if case == "old" else "2.7.0"),
+)
+new = read()
+assert new["method"] == "session/new"
+assert pathlib.Path(new["params"]["cwd"]).samefile(pathlib.Path.cwd())
+assert new["params"]["mcpServers"] == []
+if case == "auth":
+    write(
+        id=new["id"],
+        error=dict(code=-32000, message="private diagnostic must not be exposed"),
+    )
+    sys.exit(0)
+if case == "drop":
+    subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            "import time,pathlib; time.sleep(.6); pathlib.Path('escaped').touch()",
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+assert pathlib.Path.home().samefile(pathlib.Path.cwd())
+assert not pathlib.Path(os.environ["OPENCODE_CONFIG_DIR"]).is_relative_to(
+    pathlib.Path.cwd()
+)
+config = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
+mode = config["default_agent"]
+assert config["agents"][mode]["permissions"][0] == dict(
+    action="*", resource="*", effect="deny"
+)
+assert "experimental.tool.auto" in {
+    p["action"] for p in config["policies"] if p["effect"] == "deny"
+}
+
+
+def option(name, value):
+    return dict(id=name, type="select", currentValue=value, options=[dict(value=value)])
+
+
+options = [option("mode", mode), option("model", "mock/synthetic")]
+if case == "no_model":
+    options = options[:1]
+result(
+    new,
+    sessionId="s",
+    modes=dict(currentModeId="build" if case == "bad_mode" else mode),
+    configOptions=options,
+)
+if case == "drop":
+    time.sleep(20)
+turn = read()
+assert turn["method"] == "session/prompt" and turn["params"]["sessionId"] == "s"
+if case == "modeswitch":
+    update(dict(sessionUpdate="current_mode_update", currentModeId="build"))
+elif case == "modelswitch":
+    update(
+        dict(
+            sessionUpdate="config_option_update",
+            configOptions=[options[0], option("model", "other/model")],
+        )
+    )
+elif case == "turnlimit":
+    update(
+        dict(
+            sessionUpdate="agent_message_chunk",
+            content=dict(type="text", text="x" * (256 * 1024 + 1)),
+        )
+    )
+elif case == "foreignreply":
+    write(id=turn["id"] + 1, result=dict(stopReason="end_turn"))
+elif case == "cancel":
+    permission(42)
+    denied(42)
+    cancel = read()
+    assert cancel == dict(
+        jsonrpc="2.0", method="session/cancel", params=dict(sessionId="s")
+    )
+    result(turn, stopReason="cancelled")
+    result(read(), stopReason="end_turn")
+elif case == "chat":
+    for n, expected in enumerate(["no", "yes"]):
+        if n:
+            turn = read()
+        assert turn["params"]["prompt"] == [dict(type="text", text=expected)]
+        update(
+            dict(
+                sessionUpdate="agent_message_chunk",
+                content=dict(type="text", text="wrong session"),
+            ),
+            session="other",
+        )
+        write(id=80, method="terminal/create", params=dict(command="never"))
+        assert read()["error"]["code"] == -32601
+        permission("foreign", session="other")
+        denied("foreign")
+        permission(30, raw=False)
+        denied(30)
+        permission(33, raw="no-command")
+        denied(33)
+        permission(31, options=[dict(optionId="forever", kind="allow_always")])
+        denied(31)
+        permission("question-009")
+        response = read()
+        assert response["id"] == "question-009"
+        actual = response["result"]["outcome"]
+        assert actual == (
+            dict(outcome="cancelled")
+            if n == 0
+            else dict(outcome="selected", optionId="transient")
+        )
+        update(
+            dict(
+                sessionUpdate="agent_message_chunk",
+                content=dict(type="text", text="denied" if n == 0 else "once"),
+            )
+        )
+        result(turn, stopReason="end_turn")
+# Keep the fixture alive until Studio detaches.
+sys.stdin.buffer.read()

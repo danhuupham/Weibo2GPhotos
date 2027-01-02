@@ -14,6 +14,7 @@ pub mod formatting;
 pub mod ipc;
 pub mod ipc_server;
 pub mod jobs;
+pub mod opencode;
 pub mod runtime;
 pub mod scheduler;
 pub mod services;
