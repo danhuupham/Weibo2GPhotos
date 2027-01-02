@@ -65,16 +65,61 @@ $decision = 'allow'
 $reason = ''
 $lower = $raw.ToLowerInvariant()
 
+# Decode ordinary file operands once, preserving uncertainty on mixed envelopes,
+# repeated keys and unexpected argument types. File names in prose do not name
+# write targets; credential and command screening still sees the raw payload.
+function Get-ObjectFields($Element) {
+    $fields = @{}
+    foreach ($property in $Element.EnumerateObject()) {
+        if ($fields.ContainsKey($property.Name)) { throw 'Repeated hook property.' }
+        $fields[$property.Name] = $property.Value
+    }
+    return $fields
+}
+
+$dataTargets = $lower
+$document = $null
+try {
+    $document = [System.Text.Json.JsonDocument]::Parse($raw)
+    $envelope = Get-ObjectFields $document.RootElement
+    if ($envelope.ContainsKey('toolCall')) {
+        if ($envelope.ContainsKey('tool_name') -or $envelope.ContainsKey('tool_input')) { throw 'Mixed hook envelope.' }
+        $call = Get-ObjectFields $envelope.toolCall
+        $name = $call.name.GetString()
+        $arguments = Get-ObjectFields $call.args
+    } else {
+        $name = $envelope.tool_name.GetString()
+        $arguments = Get-ObjectFields $envelope.tool_input
+    }
+    $pathKeys = @($arguments.Keys | Where-Object { $_ -in 'path', 'file_path', 'filePath', 'TargetFile', 'AbsolutePath' })
+    $paths = @($pathKeys | ForEach-Object { $arguments[$_].GetString() })
+    if ($name -in 'write', 'write_file', 'write_to_file' -and
+        $arguments.Count -eq 2 -and $arguments.content.ValueKind -eq 'String' -and
+        $pathKeys.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($paths[0])) {
+        $dataTargets = $lower -replace '"content"\s*:\s*"(?:[^"\\]|\\.)*"', '"content":""'
+    }
+    $operands = $paths -join "`n"
+    $dataTargets += "`n$operands"
+    $lower += "`n$operands"
+} catch {
+    $decision = 'force_ask'
+    $reason = 'Cannot validate hook input while no guard binary is available.'
+} finally {
+    if ($null -ne $document) { $document.Dispose() }
+}
+if ($dataTargets -match 'state\.sqlite3|\bconfig\.toml\b') {
+    $decision = 'deny'
+    $reason = 'Guard fallback: payload targets library data while no guard binary is available.'
+}
+
 foreach ($pattern in @(
-        'state\.sqlite3',
         '\.weibo_visitor_cache\.json|\.weibo2gphotos\.app\.lock',
-        '\bconfig\.toml\b',
         'gp_auth_data',
         'weibo_cookie',
         'git\s+push[^\r\n]*(?:--force|\s-f(?=\s|["''}\]]|$)|\+)')) {
     if ($lower -match $pattern) {
         $decision = 'deny'
-        $reason = 'Guard fallback: payload references state.sqlite3 or live credentials while no guard binary is available.'
+        $reason = 'Guard fallback: protected credential or Git operation while no guard binary is available.'
         break
     }
 }

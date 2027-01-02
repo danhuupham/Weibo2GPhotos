@@ -2,7 +2,7 @@
 
 Use a local AI agent with terminal access and the installed CLI. The agent
 reads your instructions, runs the commands and verifies the requested task.
-No source checkout or extra server is needed.
+No source checkout, development guard hook or extra server is needed.
 
 ## Set up an agent workspace
 

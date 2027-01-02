@@ -91,21 +91,20 @@ The [library workflow](../.agents/skills/library-ops/SKILL.md) also covers
 
 ### Workspace Rust MCP servers
 
-Open the repository root in each client. Install the servers once on PATH and
-build the guard.
+These are source-checkout tools, not files you need to run Studio or the CLI.
+Open the repository root in your client and install the servers on PATH:
 
 ```powershell
 rustup component add rust-analyzer
 cargo install --locked rust-analyzer-mcp docsrs-mcp
-cargo build --release -p w2g-guard-hook
 ```
 
-The guard resolves the active library from `W2G_HOME` or the app's default
-home. CLI overrides (`--home`, `--db`, `--config`) also protect the selected
-paths for that shell request. A fixture elsewhere can use the same filenames.
-Credential and environment protections still apply. Use explicit paths when
-working near real data, since the guard cannot evaluate arbitrary shell code.
-Without a built guard, the PowerShell fallback applies stricter filename rules.
+Build the separate agent hook with `cargo build --release -p w2g-guard-hook`.
+It follows the [app home selection](design/operations.md#window-tray-and-job-lanes)
+and explicit CLI paths, not every file named `state.sqlite3`. Use a temporary
+`--home` for tests: an old checkout can still contain a live library. The
+hook also protects credential files and destructive operations. It is not a
+sandbox and is not part of a release download.
 
 | Client | Project files | Verify in a new session |
 | :--- | :--- | :--- |
@@ -126,11 +125,10 @@ only for remote lookups. The optional `ast-grep outline` command summarizes a
 Rust file before reading its implementations. Personal skills can live under
 `~/.agents/skills/`.
 
-The guard checks patch targets, including rename destinations. If the executable
-is unavailable, the fallback denies known sensitive targets and returns
-`force_ask` for other patches. Codex and OpenCode block `force_ask` decisions.
-Antigravity receives the native decision. These hooks cover specific tool calls
-and cannot isolate other processes.
+Without the hook executable, the PowerShell fallback uses conservative filename
+rules on file targets (not the body of a simple file write); it cannot resolve
+a custom home or approve a patch. Codex and OpenCode
+block requests needing confirmation; Antigravity receives the decision.
 
 ## Writing rules
 
