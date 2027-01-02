@@ -97,8 +97,8 @@ Keep your existing library.
 | Linux x86_64 | Studio or headless CLI archive |
 
 [Verify your download and install](docs/distributions.md#install-a-verified-download).
-Modern Windows runs the single EXE directly; the legacy ZIP includes a separate
-Studio launcher. For Linux, follow the [Linux setup guide](docs/linux.md).
+Modern Windows runs the single EXE directly; the compatibility ZIP contains
+that same EXE and a small Studio launcher. No adjacent GPU DLLs are needed. For Linux, follow the [Linux setup guide](docs/linux.md).
 
 ### Set up in Desktop Studio
 

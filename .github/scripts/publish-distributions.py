@@ -16,9 +16,10 @@ import tomllib
 import zipfile
 
 MODERN = "weibo2gphotos-windows-x86_64"
+LEGACY = "weibo2gphotos-windows-legacy-x86_64"
 PACKAGES = {
     MODERN: ".zip",
-    "weibo2gphotos-windows-legacy-x86_64": ".zip",
+    LEGACY: ".zip",
     "weibo2gphotos-studio-linux-x86_64": ".tar.gz",
     "weibo2gphotos-linux-x86_64": ".tar.gz",
 }
@@ -26,7 +27,7 @@ PACKAGES = {
 # immutable artifact IDs, not mutable run/name queries, identify the bytes.
 CARRIER_OUTPUTS = {
     MODERN: ("release", "modern"),
-    "weibo2gphotos-windows-legacy-x86_64": ("release", "legacy"),
+    LEGACY: ("release", "legacy"),
     "weibo2gphotos-studio-linux-x86_64": ("linux-release", "studio"),
     "weibo2gphotos-linux-x86_64": ("linux-cli", "cli"),
 }
@@ -121,32 +122,61 @@ def verify(directory, tag, commit, changelog):
         if checksum.read_bytes() != f"{digest}  {archive.name}\n".encode():
             raise ValueError(f"Incorrect checksum for {package}")
         expected = f"version={tag[1:]}\ncommit={commit}\npackage={package}\n".encode()
-        marker, notes = f"{package}/BUILD-INFO.txt", f"{package}/CHANGELOG.md"
-        members = read_members(archive, {marker: 256, notes: CHANGELOG_LIMIT})
-        if members[marker] != expected:
-            raise ValueError(f"Wrong version, commit or platform in {archive.name}")
-        if members[notes] != changelog:
-            raise ValueError(f"Changelog does not match tagged source in {archive.name}")
+        if package == LEGACY:
+            # Its public ZIP has only two EXEs. Check equivalent build identity
+            # in its authenticated ZIP comment, and bind its host below.
+            legacy_archive = archive
+            legacy_identity = expected + f"changelog-sha256={hashlib.sha256(changelog).hexdigest()}\n".encode("ascii")
+        else:
+            marker, notes = f"{package}/BUILD-INFO.txt", f"{package}/CHANGELOG.md"
+            members = read_members(archive, {marker: 256, notes: CHANGELOG_LIMIT})
+            if members[marker] != expected:
+                raise ValueError(f"Wrong version, commit or platform in {archive.name}")
+            if members[notes] != changelog:
+                raise ValueError(f"Changelog does not match tagged source in {archive.name}")
         if package == MODERN:
             # The modern ZIP is only an authenticated CI-to-promotion carrier.
             files.update(portable_windows_host(archive, directory))
         else:
             files[archive] = digest
             files[checksum] = sha256(checksum)
+    verify_legacy_zip(legacy_archive, legacy_identity, files[directory / "weibo2gphotos.exe"])
     return files
+
+
+def exe_member(bundle, name):
+    matches = [m for m in bundle.infolist() if m.filename == name]
+    if (len(matches) != 1 or matches[0].orig_filename != name or matches[0].is_dir()
+            or stat.S_IFMT(matches[0].external_attr >> 16) not in {0, stat.S_IFREG}
+            or not 0 < matches[0].file_size <= 512 * 1024 * 1024):
+        raise ValueError(f"Invalid or missing exact {name} in {bundle.filename}")
+    return matches[0]
+
+
+def verify_legacy_zip(archive, identity, modern_digest):
+    host, launcher = (f"{LEGACY}/{name}" for name in ("weibo2gphotos.exe", "weibo2gphotos-studio.exe"))
+    with zipfile.ZipFile(archive) as bundle:
+        if bundle.comment != identity:
+            raise ValueError("Wrong legacy build identity or tagged changelog")
+        if sorted(bundle.namelist()) != sorted([host, launcher]):
+            raise ValueError("Expected exactly the shared host and launcher in the compatibility ZIP")
+        for name in (host, launcher):
+            # Read both regular members through EOF to enforce CRC; never
+            # materialize archive-controlled names or execute package code.
+            with bundle.open(exe_member(bundle, name)) as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if name == host and digest != modern_digest:
+                raise ValueError("Legacy host differs from verified modern executable")
 
 
 def portable_windows_host(archive, directory):
     """Release the exact modern host from the verified, Windows-smoked CI archive."""
     host = directory / "weibo2gphotos.exe"
     with zipfile.ZipFile(archive) as bundle:
-        matches = [m for m in bundle.infolist() if m.filename == f"{MODERN}/{host.name}"]
-        if (len(matches) != 1 or matches[0].is_dir() or stat.S_ISLNK(matches[0].external_attr >> 16)
-                or not 0 < matches[0].file_size <= 512 * 1024 * 1024):
-            raise ValueError(f"Invalid or missing exact {host.name} in {archive.name}")
+        member = exe_member(bundle, f"{MODERN}/{host.name}")
         # Never use archive-controlled names as filesystem paths. Reading the
         # bounded member through EOF also checks its ZIP CRC.
-        with bundle.open(matches[0]) as source, host.open("wb") as target:
+        with bundle.open(member) as source, host.open("wb") as target:
             shutil.copyfileobj(source, target)
     digest = sha256(host)
     checksum = host.with_suffix(".exe.sha256")

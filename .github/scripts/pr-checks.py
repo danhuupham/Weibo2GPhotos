@@ -24,8 +24,8 @@ NATIVE_CRATES = {"w2g-core", "w2g-platform", "w2g-desktop", "w2g-native-time",
 # slower offline inference exercise only for its owners and shared inputs.
 GPU_PATH = re.compile(
     r"^crates/(?:w2g-native-webgpu/|w2g-media/(?:src/(?:yunet|inference_check)|tests/it/main\.rs)"
-    r"|w2g-sync/src/(?:cpu|models|ports|screen)|w2g-platform/src/(?:system_directml|lib\.rs)"
-    r"|weibo2gphotos/tests/windows_system_directml\.rs)"
+    r"|w2g-sync/src/(?:cpu|models|ports|screen)"
+    r"|weibo2gphotos/src/cli/inference\.rs)"
 )
 # A desktop job, lock or platform change can affect the update reservation,
 # not only the files named updates. The full native handoff runs after merge.
@@ -33,7 +33,7 @@ UPDATER_PATH = re.compile(
     r"^crates/(?:w2g-desktop/|w2g-platform/|weibo2gphotos/src/main\.rs)"
     r"|/(?:updates?[/.]|update_|windows-update)"
 )
-GPU_CODE = r"native[_-]webgpu|system[_-]directml|legacy[_-]directml"
+GPU_CODE = r"native[_-]webgpu|InferenceDevice"
 WINDOWS_NAME = re.compile(r"(windows|win32|\.ps1$|\.manifest$|/updates?[/.]|/update_|/tray[/.]|/shell/window)")
 # Either side of a platform cfg can behave differently on Windows, including
 # cfg(unix), cfg(not(unix)) and multi-line target OS/family predicates.
@@ -128,7 +128,7 @@ def select_changes(base, head, *, snapshot=False):
             return dict.fromkeys(PLAN, True)
         paths.append(os.fsdecode(name))
     if snapshot and "CHANGELOG.md" in paths:
-        # Changelog bytes are part of every release archive, not ordinary prose.
+        # Every package binds the changelog, including the compatibility ZIP digest.
         return dict.fromkeys(PLAN, True)
     native = source_matches(base, WINDOWS_CODE) | source_matches(head, WINDOWS_CODE)
     gpu = source_matches(base, GPU_CODE) | source_matches(head, GPU_CODE)

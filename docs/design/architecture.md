@@ -23,7 +23,7 @@ background sync. Studio and CLI share a configurable inference device for face s
 | :--- | :--- |
 | Storage | Only `w2g-db` uses bundled `rusqlite`. Other crates use its Rust API for the current `state.sqlite3` schema in WAL mode. |
 | Google Photos | `w2g-gphotos` handles the first-party RPCs. It uses `prost` derives and encoding helpers for Protobuf and encodes JSPB directly in Rust. |
-| Inference | `w2g-media` runs YuNet through `ort` using selectable WebGPU hardware or CPU in the accelerator-enabled build. The legacy Windows build keeps DirectML. |
+| Inference | `w2g-media` runs YuNet through `ort` using selectable WebGPU hardware or CPU in the accelerator-enabled build, shared by both Windows distributions. |
 | Desktop Studio | Native GPUI works with in-process Rust types. Blocking work runs off the UI thread. |
 
 ### Developer tooling
@@ -33,8 +33,9 @@ pre-commit checks, independently of the application crates.
 
 **Consequences.**
 
-- The modern Windows distribution is one user-facing executable; the Linux
-  Studio and headless CLI archives include native dependencies. See the
+- Windows distributions share one host; the compatibility ZIP also carries
+  a console-free Studio launcher. The Linux Studio and headless CLI archives
+  include native dependencies. See the
   [distribution guide](../distributions.md) for the packaging and runtime
   requirements of each build.
 - Production selection and CPU fallback belong to `w2g-media`. The native

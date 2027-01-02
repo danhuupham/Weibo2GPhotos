@@ -3,8 +3,6 @@
 //!
 //! Key items: `FaceRow`, `FaceFilterError`, `verify_yunet_model`.
 
-#[cfg(any(all(windows, feature = "legacy-directml"), test))]
-use std::collections::VecDeque;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -35,14 +33,6 @@ pub const YUNET_TOP_K: usize = 512;
 
 const STRIDES: [usize; 3] = [8, 16, 32];
 const EXPECTED_OUTPUT_TENSORS: usize = 12;
-#[cfg(any(all(windows, feature = "legacy-directml"), test))]
-const MAX_FIXED_SESSIONS: usize = 4;
-#[cfg(any(all(windows, feature = "legacy-directml"), test))]
-const SHAPE_HISTORY: usize = 32;
-#[cfg(any(all(windows, feature = "legacy-directml"), test))]
-const MIN_SHAPE_USES: usize = 4;
-#[cfg(any(all(windows, feature = "legacy-directml"), test))]
-type InputShape = (usize, usize);
 
 /// Raw 15-element `YuNet` detection row (`x, y, w, h`, 5 facial landmarks, and confidence score).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -323,7 +313,6 @@ pub trait YunetDetector: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YunetBackend {
     WebGpu,
-    DirectMl,
     Cpu,
 }
 
@@ -333,7 +322,6 @@ impl YunetBackend {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::WebGpu => "webgpu",
-            Self::DirectMl => "directml",
             Self::Cpu => "cpu",
         }
     }
@@ -374,33 +362,6 @@ fn ort_environment() -> Result<Environment, FaceFilterError> {
     Ok(env)
 }
 
-#[cfg(all(windows, feature = "legacy-directml"))]
-fn build_directml_session(
-    env: &Environment,
-    model_bytes: &[u8],
-    shape: Option<InputShape>,
-) -> Result<Session, ort::Error> {
-    let dml = ep::DirectML::default()
-        .with_device_filter(ep::directml::DeviceFilter::Gpu)
-        .with_performance_preference(ep::directml::PerformancePreference::HighPerformance)
-        .build()
-        .error_on_failure();
-    let mut builder = Session::builder(env)?;
-    if let Some((width, height)) = shape {
-        builder = builder
-            .with_dimension_override("width", width as i64)?
-            .with_dimension_override("height", height as i64)?;
-    }
-    builder
-        .with_optimization_level(GraphOptimizationLevel::Level3)?
-        .with_parallel_execution(false)?
-        .with_memory_pattern(false)?
-        .with_intra_threads(1)?
-        .with_inter_threads(1)?
-        .with_execution_providers([dml])?
-        .commit_from_memory(model_bytes)
-}
-
 fn build_cpu_session(env: &Environment, model_bytes: &[u8]) -> Result<Session, ort::Error> {
     Session::builder(env)?
         .with_optimization_level(GraphOptimizationLevel::Level3)?
@@ -417,7 +378,7 @@ mod webgpu_bundle;
 
 /// Enumerate selectable physical GPU keys and names from the actual inference runtime.
 /// Discovery never downloads a model or reads library data. A build without native
-/// WebGPU has no manually selectable adapters, including the legacy DirectML build.
+/// WebGPU has no selectable adapters.
 ///
 /// # Errors
 /// Returns a diagnostic if the packaged accelerator cannot be loaded or probed.
@@ -486,52 +447,30 @@ fn build_yunet_session_from_bytes(
     preference: &InferenceDevice,
 ) -> Result<OrtSessionState, FaceFilterError> {
     let env = ort_environment()?;
+    #[cfg(feature = "native-webgpu")]
     if !matches!(preference, InferenceDevice::Cpu) {
-        #[cfg(feature = "native-webgpu")]
-        {
-            let key = match preference {
-                InferenceDevice::Gpu(key) => Some(key.as_str()),
-                _ => None,
-            };
-            match build_webgpu(&env, model_bytes, key, None) {
-                Ok(state) => return Ok(state),
-                Err(e) => log_warn(
-                    "media.yunet",
-                    Some("yunet_webgpu_fallback"),
-                    &[("reason", LogFieldValue::from(e.to_string()))],
-                    "Requested WebGPU accelerator unavailable. YuNet is using CPU.",
-                ),
-            }
-        }
-        #[cfg(all(windows, feature = "legacy-directml", not(feature = "native-webgpu")))]
-        if matches!(preference, InferenceDevice::Auto) {
-            match build_directml_session(&env, model_bytes, None) {
-                Ok(session) => {
-                    log_info(
-                        "media.yunet",
-                        Some("yunet_session_ready"),
-                        &[("backend", LogFieldValue::from("directml"))],
-                        "YuNet initialized on legacy DirectML.",
-                    );
-                    return Ok(OrtSessionState::new(session, YunetBackend::DirectMl));
-                }
-                Err(e) => log_warn(
-                    "media.yunet",
-                    Some("yunet_directml_fallback"),
-                    &[("reason", LogFieldValue::from(e.to_string()))],
-                    "DirectML unavailable. YuNet is using CPU.",
-                ),
-            }
-        }
-        #[cfg(not(feature = "native-webgpu"))]
-        if matches!(preference, InferenceDevice::Gpu(_)) {
-            log_warn(
+        let key = match preference {
+            InferenceDevice::Gpu(key) => Some(key.as_str()),
+            _ => None,
+        };
+        match build_webgpu(&env, model_bytes, key, None) {
+            Ok(state) => return Ok(state),
+            Err(e) => log_warn(
                 "media.yunet",
                 Some("yunet_webgpu_fallback"),
-                &[],
-                "The saved GPU is unavailable in this build. YuNet is using CPU.",
-            );
+                &[("reason", LogFieldValue::from(e.to_string()))],
+                "Requested WebGPU accelerator unavailable. YuNet is using CPU.",
+            ),
         }
+    }
+    #[cfg(not(feature = "native-webgpu"))]
+    if matches!(preference, InferenceDevice::Gpu(_)) {
+        log_warn(
+            "media.yunet",
+            Some("yunet_webgpu_fallback"),
+            &[],
+            "The saved GPU is unavailable in this build. YuNet is using CPU.",
+        );
     }
     let session = build_cpu_session(&env, model_bytes)
         .map_err(|e| FaceFilterError::Onnx(format!("create CPU ONNX session: {e}")))?;
@@ -544,80 +483,10 @@ fn build_yunet_session_from_bytes(
     Ok(OrtSessionState::new(session, YunetBackend::Cpu))
 }
 
-// DirectML can optimize a fixed shape at session creation. Avoid compiling for rare sizes.
-#[cfg(any(all(windows, feature = "legacy-directml"), test))]
-struct ShapeCache<T> {
-    recent: VecDeque<InputShape>,
-    entries: Vec<(InputShape, T)>,
-}
-
-#[cfg(any(all(windows, feature = "legacy-directml"), test))]
-impl<T> ShapeCache<T> {
-    fn new() -> Self {
-        Self {
-            recent: VecDeque::with_capacity(SHAPE_HISTORY),
-            entries: Vec::new(),
-        }
-    }
-
-    fn get_or_build(
-        &mut self,
-        shape: InputShape,
-        build: impl FnOnce() -> Result<T, FaceFilterError>,
-    ) -> Result<Option<&mut T>, FaceFilterError> {
-        if self.recent.len() == SHAPE_HISTORY {
-            self.recent.pop_front();
-        }
-        self.recent.push_back(shape);
-        if let Some(i) = self.entries.iter().position(|(dims, _)| *dims == shape) {
-            return Ok(Some(&mut self.entries[i].1));
-        }
-        if self.recent.iter().filter(|&&s| s == shape).count() < MIN_SHAPE_USES {
-            return Ok(None);
-        }
-        if self.entries.len() == MAX_FIXED_SESSIONS {
-            // Keep active sizes even when a batch cycles through more shapes than fit.
-            let Some(stale) = self
-                .entries
-                .iter()
-                .position(|(s, _)| !self.recent.contains(s))
-            else {
-                return Ok(None);
-            };
-            self.entries.swap_remove(stale);
-        }
-        self.entries.push((shape, build()?));
-        Ok(self.entries.last_mut().map(|(_, session)| session))
-    }
-}
-
-#[cfg(all(windows, feature = "legacy-directml"))]
-impl ShapeCache<Session> {
-    fn run(
-        &mut self,
-        shape: InputShape,
-        model: &[u8],
-        input: &[f32],
-        threshold: f32,
-    ) -> Result<Option<Vec<FaceRow>>, FaceFilterError> {
-        let Some(session) = self.get_or_build(shape, || {
-            build_directml_session(&ort_environment()?, model, Some(shape))
-                .map_err(|e| FaceFilterError::Onnx(e.to_string()))
-        })?
-        else {
-            return Ok(None);
-        };
-        let (width, height) = shape;
-        run_and_decode_yunet(session, input, height, width, threshold).map(Some)
-    }
-}
-
 struct OrtSessionState {
     session: Session,
     backend: YunetBackend,
     scratch: Vec<f32>,
-    #[cfg(all(windows, feature = "legacy-directml"))]
-    fixed: Option<ShapeCache<Session>>,
     // Rust drops fields in declaration order: release the session before the
     // native handle owner and its reusable ORT context ID.
     #[cfg(feature = "native-webgpu")]
@@ -628,7 +497,6 @@ impl OrtSessionState {
     fn device_label(&self) -> String {
         match self.backend {
             YunetBackend::Cpu => "CPU".into(),
-            YunetBackend::DirectMl => "DirectML".into(),
             YunetBackend::WebGpu => {
                 #[cfg(feature = "native-webgpu")]
                 if let Some(device) = self.device.as_ref() {
@@ -644,8 +512,6 @@ impl OrtSessionState {
             session,
             backend,
             scratch: Vec::new(),
-            #[cfg(all(windows, feature = "legacy-directml"))]
-            fixed: (backend == YunetBackend::DirectMl).then(ShapeCache::new),
             #[cfg(feature = "native-webgpu")]
             device: None,
         }
@@ -721,8 +587,8 @@ impl OrtYunetDetector {
         Self::from_verified_path(verified, preference)
     }
 
-    /// Identity verified from the allocated native GPU; CPU and legacy sessions
-    /// have no verifiable WebGPU device, including after runtime fallback.
+    /// Identity verified from the allocated native GPU; CPU sessions, including
+    /// those that fell back after a GPU failure, have no GPU key.
     #[must_use]
     pub fn effective_gpu_key(&self) -> Option<String> {
         #[cfg(feature = "native-webgpu")]
@@ -858,30 +724,12 @@ impl YunetDetector for OrtYunetDetector {
             session,
             backend,
             scratch,
-            #[cfg(all(windows, feature = "legacy-directml"))]
-            fixed,
             #[cfg(feature = "native-webgpu")]
             device,
         } = &mut *guard;
         fill_bgr_nchw_padded(rgb, width, height, w_pad, h_pad, scratch);
         let tensor_data = &scratch[..needed];
 
-        #[cfg(all(windows, feature = "legacy-directml"))]
-        if let (Some(cache), Some(model)) = (fixed.as_mut(), self.recovery_model.as_deref()) {
-            match cache.run((w_pad, h_pad), model, tensor_data, score_threshold) {
-                Ok(Some(faces)) => return Ok(faces),
-                Ok(None) => {}
-                Err(err) => {
-                    *fixed = None;
-                    log_warn(
-                        "media.yunet",
-                        Some("yunet_fixed_session_failed"),
-                        &[("error", LogFieldValue::from(err.to_string()))],
-                        "Fixed-size DirectML session failed. Retrying on the dynamic session.",
-                    );
-                }
-            }
-        }
         let output = run_and_decode_yunet(session, tensor_data, h_pad, w_pad, score_threshold);
         if output.is_ok() || *backend == YunetBackend::Cpu {
             return output;
@@ -889,21 +737,6 @@ impl YunetDetector for OrtYunetDetector {
         let Some(model) = self.recovery_model.as_deref() else {
             return output;
         };
-        #[cfg(all(windows, feature = "legacy-directml"))]
-        if *backend == YunetBackend::DirectMl {
-            // Preserve legacy GPU sleep/driver-reset recovery: try one fresh
-            // DirectML session before permanently switching this detector to CPU.
-            *fixed = None;
-            if let Ok(rebuilt) = build_directml_session(&ort_environment()?, model, None) {
-                *session = rebuilt;
-                if let Ok(rows) =
-                    run_and_decode_yunet(session, tensor_data, h_pad, w_pad, score_threshold)
-                {
-                    *fixed = Some(ShapeCache::new());
-                    return Ok(rows);
-                }
-            }
-        }
         log_warn(
             "media.yunet",
             Some("yunet_session_recover"),
@@ -914,10 +747,6 @@ impl YunetDetector for OrtYunetDetector {
             .map_err(|e| FaceFilterError::Onnx(format!("rebuild YuNet CPU session: {e}")))?;
         *backend = YunetBackend::Cpu;
         *lock_mutex(&self.device_label) = "CPU".into();
-        #[cfg(all(windows, feature = "legacy-directml"))]
-        {
-            *fixed = None;
-        }
         #[cfg(feature = "native-webgpu")]
         {
             *device = None;
