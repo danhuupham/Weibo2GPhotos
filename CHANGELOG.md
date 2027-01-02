@@ -6,6 +6,12 @@ copying the full commit log.
 
 ## [Unreleased]
 
+### Changed
+
+- The older-Windows ZIP now contains just the Studio launcher and the same
+  WebGPU/CPU program as the standalone Windows download. No adjacent GPU DLL
+  or separate setup is needed. Existing launcher shortcuts keep working.
+
 ## [0.9.1]
 
 ### Changed

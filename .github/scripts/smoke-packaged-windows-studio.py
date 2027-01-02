@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Open the exact finalized single Windows EXE on a disposable hosted runner."""
+"""Open each Windows package through its own entry point on a disposable hosted runner."""
 
 import ctypes as c
+from contextlib import suppress
 import hashlib
 import importlib.util
 import json
@@ -27,6 +28,8 @@ native = sibling("minimized_smoke", "smoke-windows-studio-minimized.py")
 desktop = sibling("desktop_probe", "check-windows-desktop.py")
 require = native.require
 PACKAGE = "weibo2gphotos-windows-x86_64"
+LEGACY_PACKAGE = "weibo2gphotos-windows-legacy-x86_64"
+LAUNCHER = "weibo2gphotos-studio.exe"
 
 
 def hosted_snapshot(platform, env):
@@ -43,11 +46,18 @@ def validate_package(path, commit, version):
             and re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version, re.ASCII),
             "invalid candidate identity")
     require(path.is_file() and not path.is_symlink() and path.name == "weibo2gphotos.exe"
-            and path.parent.name == PACKAGE, "expected extracted modern release host")
-    require((path.parent / "BUILD-INFO.txt").read_text(encoding="utf-8") ==
-            f"version={version}\ncommit={commit}\npackage={PACKAGE}\n", "packaged build identity mismatch")
-    require(not any(path.with_name(name).exists() for name in ("DirectML.dll", "weibo2gphotos-studio.exe")),
-            "modern release must not have compatibility siblings")
+            and path.parent.name in (PACKAGE, LEGACY_PACKAGE), "expected extracted Windows release host")
+    launcher = path.with_name(LAUNCHER)
+    if path.parent.name == LEGACY_PACKAGE:
+        # The packager checks identity against the modern carrier, and the ZIP
+        # comment records it. The compatibility package contains only two EXEs.
+        require(launcher.is_file() and not launcher.is_symlink()
+                and set(path.parent.iterdir()) == {path, launcher}, "expected only the compatibility EXEs")
+    else:
+        require((path.parent / "BUILD-INFO.txt").read_text(encoding="utf-8") ==
+                f"version={version}\ncommit={commit}\npackage={PACKAGE}\n", "packaged build identity mismatch")
+        require(not launcher.exists() and not any(p.suffix.lower() == ".dll" for p in path.parent.iterdir()),
+                "modern release must not have compatibility siblings")
 
 
 def digest(path):
@@ -96,6 +106,65 @@ def responsive_window(api, callback, pid):
                     and api.IsWindowVisible(hwnd) and not api.IsIconic(hwnd)) else None
 
 
+class ForwardedHost:
+    """Observe/clean up the launcher's real child through one path-verified Win32 handle."""
+
+    def __init__(self, pid, exe):
+        import _winapi as win
+        self.win, self.pid = win, pid
+        # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE.
+        self.handle = win.OpenProcess(win.SYNCHRONIZE | 0x1000 | 0x0001, False, pid)
+        try:
+            query = c.WinDLL("kernel32", use_last_error=True).QueryFullProcessImageNameW
+            query.argtypes = [c.c_void_p, native.w.DWORD, native.w.LPWSTR, c.POINTER(native.w.DWORD)]
+            query.restype = native.w.BOOL
+            path = c.create_unicode_buffer(32768)
+            size = native.w.DWORD(len(path))
+            require(query(self.handle, 0, path, c.byref(size)) and Path(path.value).samefile(exe),
+                    "forwarded process does not own the isolated host image")
+        except BaseException:
+            self.close()
+            raise
+
+    def poll(self):
+        if self.win.WaitForSingleObject(self.handle, 0) == self.win.WAIT_TIMEOUT:
+            return None
+        return self.win.GetExitCodeProcess(self.handle)
+
+    def wait(self, timeout):
+        require(self.win.WaitForSingleObject(self.handle, int(timeout * 1000)) == self.win.WAIT_OBJECT_0,
+                "forwarded host did not exit")
+        return self.win.GetExitCodeProcess(self.handle)
+
+    def kill(self):
+        self.win.TerminateProcess(self.handle, 1)
+
+    def close(self):
+        self.win.CloseHandle(self.handle)
+
+
+def start_legacy_host(launcher, exe, options):
+    # Real cold launch: no app subcommand, GUI-host override or startup flags.
+    # W2G_HOME already selects the isolated fixture. Keep the launcher's process
+    # handle open during discovery so its PID cannot be recycled under us.
+    with subprocess.Popen([launcher], stdout=subprocess.DEVNULL, **dict(options, creationflags=0)) as entry:
+        try:
+            require(entry.wait(timeout=15) == 0, "packaged compatibility launcher failed")
+        except subprocess.TimeoutExpired:
+            entry.kill()  # Do not let Popen.__exit__ wait indefinitely on a broken launcher.
+            raise
+        ps = Path(options["env"]["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        result = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command",
+                                 "(Get-CimInstance Win32_Process -ErrorAction Stop "
+                                 "-Filter \"ParentProcessId=$env:W2G_LAUNCH_PID AND Name='weibo2gphotos.exe'\").ProcessId"],
+                                stdout=subprocess.PIPE, timeout=15,
+                                **dict(options, env=dict(options["env"], W2G_LAUNCH_PID=str(entry.pid))))
+        pid = result.stdout.strip()
+        require(result.returncode == 0 and re.fullmatch(rb"[1-9][0-9]{0,9}", pid),
+                "could not identify a single host started by the packaged launcher")
+        return ForwardedHost(int(pid), exe)
+
+
 def launch(binary, commit, version):
     validate_package(binary, commit, version)
     desktop_api = desktop.native_api()
@@ -109,6 +178,11 @@ def launch(binary, commit, version):
         program.mkdir()
         exe = Path(shutil.copyfile(binary, program / binary.name))
         require(digest(exe) == before_digest, "isolated executable differs from extracted host")
+        launcher = None
+        if binary.parent.name == LEGACY_PACKAGE:
+            source = binary.with_name(LAUNCHER)
+            launcher = Path(shutil.copyfile(source, program / LAUNCHER))
+            require(digest(launcher) == digest(source), "isolated launcher differs from extracted package")
         # Production Windows uses its native Credential Manager, not a mounted
         # credential directory. Require empty credentials on the fresh VM;
         # never clear credentials, inherit local provider settings, or start sync.
@@ -133,10 +207,22 @@ def launch(binary, commit, version):
         empty_credentials(cli("auth", "status", "--json"))
         cli("album", "set", "--create-only", "--name", native.ALBUM, "--uids", "99000001", "--json")
         before = native.snapshot(home)
-        # The actual launcher hands off to these arguments. Own the GUI child
-        # directly so only this synthetic process is ever cleaned up.
-        print("Packaged Studio: launch finalized single EXE.", flush=True)
-        child = subprocess.Popen(args + ["app", "--gui-host"], stdout=subprocess.DEVNULL, **options)
+        print("Packaged Studio: cold launch " + (LAUNCHER if launcher else exe.name), flush=True)
+        if launcher:
+            try:
+                child = start_legacy_host(launcher, exe, options)
+            except BaseException:
+                # The launcher may already have spawned a Studio we could not
+                # identify. Ask only this fixture's authenticated endpoint to
+                # quit; never terminate a process by an unverified PID.
+                for _ in range(3):
+                    with suppress(OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+                        if cli("quit", "--json", timeout=3).get("exited") is True:
+                            break
+                    time.sleep(0.2)
+                raise
+        else:
+            child = subprocess.Popen(args + ["app", "--gui-host"], stdout=subprocess.DEVNULL, **options)
         try:
             deadline = time.monotonic() + 45
             while time.monotonic() < deadline:
@@ -164,11 +250,17 @@ def launch(binary, commit, version):
             require(native.snapshot(home) == before, "Studio changed synthetic config, preferences or database")
             require(digest(exe) == before_digest and digest(binary) == before_digest,
                     "packaged executable changed during smoke")
+            if launcher:
+                require(digest(launcher) == digest(source), "packaged launcher changed during smoke")
             empty_credentials(cli("auth", "status", "--json"))
         finally:
-            if child.poll() is None:
-                child.kill()  # Only the process we created in the disposable home.
-                child.wait(timeout=10)
+            try:
+                if child.poll() is None:
+                    child.kill()  # Only our process in the disposable program directory.
+                    child.wait(timeout=10)
+            finally:
+                if launcher:
+                    child.close()
     print("Finalized Windows package: responsive Studio, authenticated fixture, clean Quit and unchanged data/EXE passed.")
 
 

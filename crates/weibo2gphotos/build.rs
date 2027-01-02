@@ -22,7 +22,6 @@ fn embed_windows_notices(root: &Path) -> Result<(), Box<dyn Error>> {
         ("licenses", ".txt"),
         ("licenses/themes", ".txt"),
         ("licenses/runtime/onnxruntime", ".txt"),
-        ("licenses/runtime/directml", ".txt"),
         ("licenses/runtime/dxc", ".txt"),
         ("crates/w2g-studio-core/assets/fonts", "OFL.txt"),
     ] {
@@ -77,13 +76,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return Ok(());
-    }
-
-    if std::env::var_os("CARGO_FEATURE_SYSTEM_DIRECTML").is_some() {
-        // Root the native adapter, not the SDK's eager DirectML import. This
-        // unique data symbol points to our implementation of DMLCreateDevice1.
-        println!("cargo:rustc-link-arg-bin=weibo2gphotos=/INCLUDE:w2g_system_directml_entry");
-        println!("cargo:rustc-link-arg-tests=/INCLUDE:w2g_system_directml_entry");
     }
 
     // GPUI already links its DPI-aware RT_MANIFEST #1. Do not ask link.exe

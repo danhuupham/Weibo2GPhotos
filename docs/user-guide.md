@@ -17,7 +17,7 @@ skip new-library setup and retain the same app home.
 
 ### Choose a Windows library
 
-**New library:** There is no `config.example.toml` beside the single EXE,
+**New library:** There is no `config.example.toml` in either Windows release download,
 and you do not need to download one. Open Studio. Under **Settings** →
 **Files & diagnostics**, confirm the app home before setting up accounts.
 Windows normally uses `%LOCALAPPDATA%\Weibo2GPhotos`. An explicit `--home`

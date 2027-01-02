@@ -100,7 +100,7 @@ def measure(profile, command):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=("windows-legacy", "windows-modern", "linux-cli", "linux-studio"))
+    parser.add_argument("profile", choices=("windows", "linux-cli", "linux-studio"))
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if not args.command:

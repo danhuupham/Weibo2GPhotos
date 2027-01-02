@@ -8,7 +8,7 @@ use w2g_core::config_profiles::InferenceDevice;
 pub struct InferenceReport {
     /// Provider which finished the inference.
     pub backend: YunetBackend,
-    /// CPU, legacy DirectML, or the allocated device's persistable identity.
+    /// CPU or the allocated GPU's persistable identity.
     /// Auto can use a real GPU whose driver offers no stable identifier.
     pub device: Option<String>,
     /// Number of faces recognized in the fixed geometric drawing.
@@ -39,7 +39,7 @@ pub fn check(path: &Path, device: &InferenceDevice) -> Result<InferenceReport, F
         YunetBackend::WebGpu => detector
             .effective_gpu_key()
             .map(|key| String::from(InferenceDevice::Gpu(key))),
-        YunetBackend::Cpu | YunetBackend::DirectMl => Some(backend.as_str().to_owned()),
+        YunetBackend::Cpu => Some(backend.as_str().to_owned()),
     };
     Ok(InferenceReport {
         backend,

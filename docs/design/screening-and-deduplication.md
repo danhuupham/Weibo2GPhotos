@@ -74,20 +74,12 @@ Gate identifiers and types:
   identified by model and OS-reported slot/instance, not menu order. Dawn
   verifies the allocated device's parent adapter. An unidentifiable GPU can
   participate in Auto but cannot be selected or silently substituted by name.
-  The legacy Windows build retains DirectML for automatic acceleration.
 - A callback downloads the model from `YUNET_URL` only if the file is missing or
   smaller than `YUNET_MIN_BYTES`. The detector rejects a cached file that meets
   the size minimum but fails the ONNX header or SHA-256 check.
 - The detector loads the verified ONNX bytes directly. It borrows RGB previews
   that fit the inference limit and writes the BGR channels into the reusable
   tensor, padding both dimensions to multiples of 32.
-- The legacy DirectML path keeps a dynamic session for uncommon sizes. Frequent padded sizes can
-  use fixed-size sessions to reduce inference time at the cost of additional GPU
-  memory. [`yunet.rs`](../../crates/w2g-media/src/yunet.rs) bounds this cache
-  and tracks recent sizes.
-- A fixed-size session failure drops the cache and retries on the dynamic
-  session. A successful DirectML rebuild starts with an empty cache. CPU
-  fallback uses one dynamic session.
 - `CpuLimiter` bounds workers through `resolve_cpu_permits(cpu_threads)`. A
   value of `0` uses `default_cpu_permits()`, clamped to `2..=3`.
 - `lower_current_thread_priority()` applies `THREAD_PRIORITY_LOWEST` and Windows
@@ -162,7 +154,7 @@ accepted faces.
 
 - [`yunet.rs`](../../crates/w2g-media/src/yunet.rs) — YuNet ONNX model SHA-256
   verification, callback-injected download (`ensure_yunet_model_with`),
-  `YunetDetector`, `OrtYunetDetector` (`ort` WebGPU/CPU, or legacy DirectML), and NMS decoding.
+  `YunetDetector`, `OrtYunetDetector` (`ort` WebGPU/CPU), and NMS decoding.
 - [`face_filter.rs`](../../crates/w2g-media/src/face_filter.rs) —
   `ClearFaceFilter`, the per-analysis `FacePolicy`, face-size and monochrome
   gates, and second pass.

@@ -62,14 +62,10 @@ The native WebGPU builds use the unmodified Dawn library from the
 See [ONNX Runtime's license](licenses/runtime/onnxruntime/LICENSE.txt) and
 [its third-party notices](licenses/runtime/onnxruntime/ThirdPartyNotices.txt).
 The bundled Dawn library and headers retain their [pinned upstream license](crates/w2g-native-webgpu/include/LICENSE).
-The single Windows EXE also carries the matching DirectX Shader Compiler
+The host in both Windows distributions also carries the matching DirectX Shader Compiler
 (`dxcompiler.dll`, 1.9.0.1, source [397ffb22](https://github.com/microsoft/DirectXShaderCompiler/tree/397ffb2264b4650c97b2418ec9a0f07228719317));
 see the [DXC license](licenses/runtime/dxc/LICENSE.txt) and
 [third-party notices](licenses/runtime/dxc/ThirdPartyNotices.txt).
-Use `weibo2gphotos.exe --licenses` for its embedded notices.
-
-The older-Windows compatibility ZIP ships the unmodified x64 `DirectML.dll`
-from the locked build, matching the [Microsoft.AI.DirectML 1.15.4 redistributable](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4).
-See [Microsoft's DirectML terms](licenses/runtime/directml/LICENSE.txt),
-[code license](licenses/runtime/directml/LICENSE-CODE.txt), and [third-party notices](licenses/runtime/directml/ThirdPartyNotices.txt).
+Run `weibo2gphotos.exe --licenses` on either Windows distribution to read the
+embedded license texts and copyright notices offline.
 These components retain their own terms; they are not relicensed under the project's MIT license.

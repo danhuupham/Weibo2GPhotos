@@ -1,5 +1,6 @@
 """Offline release-promotion contracts. No GitHub, credentials, or real executables."""
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -53,12 +54,16 @@ class PromotionTest(unittest.TestCase):
         marker = f"{package}/BUILD-INFO.txt"
         data = f"version={TAG[1:]}\ncommit={self.wrong_commit or COMMIT}\npackage={package}\n".encode()
         entries = [(marker, data)]
-        if package == "weibo2gphotos-windows-x86_64" and self.host_bytes is not None:
+        if package == promote.MODERN and self.host_bytes is not None:
             entries.append((f"{package}/weibo2gphotos.exe", self.host_bytes))
         if self.archive_changelog is not None:
             entries.append((f"{package}/CHANGELOG.md", self.archive_changelog))
         if suffix == ".zip":
             with zipfile.ZipFile(archive, "w") as writer:
+                if package == promote.LEGACY:
+                    entries = [(f"{package}/weibo2gphotos-studio.exe", b"fixture launcher"),
+                               (f"{package}/weibo2gphotos.exe", self.host_bytes or b"")]
+                    writer.comment = data + f"changelog-sha256={hashlib.sha256(self.archive_changelog or b'').hexdigest()}\n".encode()
                 for name, content in entries:
                     writer.writestr(name, content)
         else:
@@ -433,6 +438,48 @@ class PromotionTest(unittest.TestCase):
         self.assertNotIn("weibo2gphotos-windows-x86_64.zip.sha256", remote)
         self.assertEqual(remote[exe.name], f"sha256:{checksum}")
         self.assertEqual(remote["weibo2gphotos.exe.sha256"], "sha256:" + promote.sha256(exe.with_suffix(".exe.sha256")))
+
+    def test_legacy_exact_two_file_archive_promoted_unchanged_with_shared_host(self):
+        self.promote()
+        legacy = self.root / promote.LEGACY / f"{promote.LEGACY}.zip"
+        remote = {a["name"]: a["digest"] for a in self.remote}
+        self.assertEqual(remote[legacy.name], f"sha256:{promote.sha256(legacy)}")
+        with zipfile.ZipFile(legacy) as bundle:
+            self.assertEqual(sorted(bundle.namelist()), sorted([f"{promote.LEGACY}/weibo2gphotos.exe",
+                                                               f"{promote.LEGACY}/weibo2gphotos-studio.exe"]))
+            self.assertEqual(bundle.read(f"{promote.LEGACY}/weibo2gphotos.exe"), (self.root / "weibo2gphotos.exe").read_bytes())
+
+    def test_rejects_bad_legacy_archive_before_draft_even_with_valid_checksum(self):
+        host, launcher = (f"{promote.LEGACY}/{name}" for name in ("weibo2gphotos.exe", "weibo2gphotos-studio.exe"))
+        original_download = self.download
+        for kind in ("wrong-host", "extra", "traversal", "symlink", "duplicate", "missing", "empty", "wrong-commit",
+                     "missing-comment", "wrong-notes"):
+            def download(package, folder):
+                archive = original_download(package, folder)
+                if package != promote.LEGACY:
+                    return
+                with zipfile.ZipFile(archive) as f:
+                    comment = f.comment
+                with zipfile.ZipFile(archive, "w") as f:
+                    f.comment = (b"" if kind == "missing-comment" else
+                                 comment.replace(COMMIT.encode(), b"2" * 40) if kind == "wrong-commit" else
+                                 comment.replace(hashlib.sha256(CHANGELOG).hexdigest().encode(), b"a" * 64) if kind == "wrong-notes" else comment)
+                    f.writestr(host, b"other host" if kind == "wrong-host" else self.host_bytes)
+                    if kind == "symlink":
+                        link = zipfile.ZipInfo(launcher)
+                        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+                        f.writestr(link, host)
+                    elif kind != "missing":
+                        f.writestr(launcher, b"" if kind == "empty" else b"fixture launcher")
+                    if kind == "duplicate":
+                        with self.assertWarns(UserWarning):
+                            f.writestr(host, self.host_bytes)
+                    if kind in {"extra", "traversal"}:
+                        f.writestr("unexpected.dll" if kind == "extra" else "../outside", b"unwanted")
+                archive.with_suffix(".zip.sha256").write_bytes(f"{promote.sha256(archive)}  {archive.name}\n".encode())
+            with self.subTest(kind=kind), patch.object(self, "download", download), self.assertRaises(ValueError):
+                self.promote()
+            self.assertEqual(self.releases, [])
 
     def test_missing_or_empty_modern_exe_rejected_before_creating_draft(self):
         for host in (None, b""):

@@ -102,11 +102,8 @@ jobs:
       - name: Workspace tests and doctests
         run: cargo gate --tests-only
 
-      - name: Exercise optional system DirectML and offline portrait inference
-        run: |
-          cargo test --locked -p w2g-platform --features system-directml --lib system_directml::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p weibo2gphotos --features system-directml --test windows_system_directml test_yunet_ort_synthetic_face_offline -- --nocapture
+      - name: Exercise offline WebGPU-profile portrait inference and CPU fallback
+        run: cargo test --locked -p w2g-media --features native-webgpu --test it
 
       - name: Exercise w2g-desktop demo tests
         run: cargo test --locked -p w2g-desktop --features demo --lib
@@ -134,25 +131,26 @@ jobs:
       - *rust
       - *cargo-cache
       - name: Check release profile
-        run: cargo check --locked --release --all-targets
+        run: cargo check --locked --release --all-targets --features weibo2gphotos/native-webgpu
 
       - name: Fetch the pinned synthetic-inference model for packaged CLI checks
         shell: bash
         run: bash .github/scripts/ensure-yunet.sh
-      - name: Build release binaries
+      - name: Build the shared Windows host and compatibility launcher
         env:
           W2G_CARGO_CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
-        run: python -I -B .github/scripts/measure-build.py windows-legacy cargo build --locked --release -p weibo2gphotos --features legacy-directml
+        run: python -I -B .github/scripts/measure-build.py windows cargo build --locked --release -p weibo2gphotos --features native-webgpu --bins
 
-      - name: Package compatibility host, then link the modern WebGPU host
-        env:
-          W2G_CARGO_CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
+      - name: Finalize the host once and verify both Windows packages
+        shell: bash
         run: |
-          python -I -B .github/scripts/package-distribution.py windows-legacy target/release dist
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -I -B .github/scripts/measure-build.py windows-modern cargo build --locked --release -p weibo2gphotos --features native-webgpu --bin weibo2gphotos
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -I -B .github/scripts/package-distribution.py windows target/release dist --hardware-gate
+          set -euo pipefail
+          stage=$(mktemp -d)
+          trap 'rm -rf -- "$stage"' EXIT
+          python -I -B .github/scripts/check-windows-distribution.py --finalize target/release/weibo2gphotos.exe "$stage/weibo2gphotos.exe"
+          cp target/release/weibo2gphotos-studio.exe "$stage/"
+          python -I -B .github/scripts/package-distribution.py windows "$stage" dist --hardware-gate
+          python -I -B .github/scripts/package-distribution.py windows-legacy "$stage" dist
 
       - name: Upload modern Windows Studio + CLI (single executable)
         id: modern

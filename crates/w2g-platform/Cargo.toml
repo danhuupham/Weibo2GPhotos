@@ -6,9 +6,6 @@ license.workspace = true
 publish = false
 description = "OS platform adapter for Weibo2GPhotos (process locks, keyring, startup registry, signals, Win32 helpers)"
 
-[features]
-system-directml = ["windows-sys/Win32_System_SystemInformation"]
-
 [dependencies]
 w2g-core = { path = "../w2g-core" }
 ctrlc.workspace = true
