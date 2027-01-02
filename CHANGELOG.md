@@ -16,9 +16,12 @@ copying the full commit log.
   Existing uploads are not rewritten, and qualifying favorites still follow
   the screening and favorite rules.
 - Search & Trash now uses Google Photos matches, including untracked and restored
-  items. Existing cleanup schedules stay off after upgrade until you check the
-  sources and re-enable the clock. Its timing and optional Archive sweep are
-  preserved. See [cleanup rules](docs/user-guide.md#set-up-cleanup-rules).
+  items. After upgrading, review saved sources before running **Cleanup now** or
+  re-enabling the paused clock. Old shared album limits no longer apply to Search,
+  even during manual cleanup with the clock off. Timing and the Archive choice
+  are retained; old Archive-only schedules resume Search + Archive.
+  Use `archive-to-trash` for Archive only.
+  See [cleanup rules](https://github.com/danhuupham/Weibo2GPhotos/blob/main/docs/user-guide.md#set-up-cleanup-rules).
 
 ## [0.8.0]
 
