@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 LANES = ("headless", "studio", "windows")
-WINDOWS_DETAILS = ("windows_gpu", "windows_updater")
+WINDOWS_DETAILS = ("windows_gpu", "windows_updater", "windows_packaging")
 PLAN = (*LANES, *WINDOWS_DETAILS)
 # Changing a known platform-neutral crate is not by itself a reason to pay for
 # MSVC. Unknown crates, manifests/build scripts and unclassified paths fail wide.
@@ -32,6 +32,18 @@ GPU_PATH = re.compile(
 UPDATER_PATH = re.compile(
     r"^crates/(?:w2g-desktop/|w2g-platform/|weibo2gphotos/src/main\.rs)"
     r"|/(?:updates?[/.]|update_|windows-update)"
+)
+# Building and smoke-testing both actual release packages is deliberately
+# restricted to their entry points and build/verification inputs. Other wide
+# changes still receive the normal native checks and full main snapshot.
+PACKAGING_PATH = re.compile(
+    r"(?:\.github/(?:scripts/(?:package-distribution\.py|check-windows-distribution\.py"
+    r"|smoke-packaged-windows-studio\.py|packaged-studio-config\.toml"
+    r"|smoke-windows-studio-minimized\.py|check-windows-desktop\.py|pr-checks\.py)"
+    r"|workflows/(?:ci|snapshot)\.yml)"
+    r"|crates/weibo2gphotos/(?:Cargo\.toml|build\.rs|src/main\.rs"
+    r"|assets/(?:windows-host\.manifest|w2g_logo\.ico)"
+    r"|src/bin/(?:weibo2gphotos-studio\.rs|studio/.+)))"
 )
 GPU_CODE = r"native[_-]webgpu|InferenceDevice"
 WINDOWS_NAME = re.compile(r"(windows|win32|\.ps1$|\.manifest$|/updates?[/.]|/update_|/tray[/.]|/shell/window)")
@@ -86,11 +98,13 @@ def classify(paths, native_sources, gpu_sources=()):
                 or p.name in {"Cargo.toml", "build.rs"} or p.suffix in {".c", ".cpp", ".h", ".hpp", ".rc"})
         gpu = bool(GPU_PATH.search(name)) or (name in gpu_sources and parts[:2] != ("crates", "xtask"))
         updater = bool(UPDATER_PATH.search(name))
+        packaging = bool(PACKAGING_PATH.fullmatch(name))
         if (wide or (parts[1] not in PORTABLE and not cli)
-                or WINDOWS_NAME.search(name) or name in native_sources or gpu or updater):
+                or WINDOWS_NAME.search(name) or name in native_sources or gpu or updater or packaging):
             result["windows"] = True
             result["windows_gpu"] |= wide or gpu
             result["windows_updater"] |= wide or updater
+            result["windows_packaging"] |= packaging
     return result
 
 

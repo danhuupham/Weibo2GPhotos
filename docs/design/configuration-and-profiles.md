@@ -92,8 +92,9 @@ Find each section's keys and recommended setup in
 | `[desktop]` | Tray close behavior, independent built-in schedules, and Live Feed Watch polling |
 | `[search_trash]` | Cleanup collections and keyword rules; optional Archive sweep |
 
-The retired `[safety]` booleans remain valid legacy input but are ignored.
-Eligible duplicate retirement is part of live sync, not a setting.
+Live sync automatically retires eligible duplicates and applies Weibo photo
+metadata. For compatibility, configuration parsing accepts old `[safety]`
+booleans and `[metadata].mode` but ignores them.
 
 ### Screening mode
 

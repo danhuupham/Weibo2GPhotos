@@ -2,10 +2,8 @@
 
 Get the file for your platform and its matching `.sha256` from the
 [latest stable release](https://github.com/danhuupham/Weibo2GPhotos/releases/latest).
-You do not need Rust, Git or a local build.
-The table lists **stable release** assets. To try a build from before or between
-releases, follow the separate [CI snapshot instructions](#use-a-ci-snapshot).
-The stable release page lists the changes for that version.
+For development builds, follow the [CI snapshot instructions](#use-a-ci-snapshot).
+Each stable release includes version-specific change notes.
 
 | Platform | File | Run |
 | --- | --- | --- |
@@ -20,10 +18,8 @@ lets Explorer open Studio without a console while terminal commands keep
 their output and exit codes. Older Windows ignores that policy. The
 compatibility ZIP adds just `weibo2gphotos-studio.exe`, a console-free launcher
 for the same host. Keep the two EXEs together for existing shortcuts and
-login entries. Neither distribution needs adjacent runtime DLLs. Run
-`weibo2gphotos.exe --licenses` for the full offline notices. If you're using
-the v0.9.1 compatibility ZIP or an earlier release, keep its supplied runtime
-files with that version; upgrade rather than removing its DLLs.
+login entries. Run `weibo2gphotos.exe --licenses` for the full offline notices.
+Keep earlier releases and their supplied runtime files together.
 
 **Face screening:** Both packages offer CPU and native WebGPU. The host embeds
 Dawn and its shader compiler. GPU discovery or inference stages verified
@@ -39,10 +35,9 @@ obtains the verified YuNet model separately on first use.
 
 Linux packages are built on **Ubuntu 24.04** for x86-64-v2 processors. A Linux
 Studio session needs X11 or Wayland, Fontconfig, xkbcommon/XCB, a Vulkan loader and
-a working graphics driver; it is not a statically linked AppImage. Keep the full
-extracted directory: device-picker builds include `lib/libwebgpu_dawn.so`. See the
-[Linux setup guide](linux.md) for the different v0.1.0 face inference runtime. Older glibc,
-ARM and other distributions are not verified by these builds. Windows builds target
+a working graphics driver. Keep the full extracted directory, including
+`lib/libwebgpu_dawn.so`. See the [Linux setup guide](linux.md). Other distributions,
+older glibc and ARM are outside the tested target. Windows builds target
 x64-v2 and may require the Microsoft Visual C++ x64 runtime.
 
 ## Install a verified download
@@ -53,8 +48,7 @@ over an app home or live installation.
 Use only this project's Releases or CI: a matching hash detects damaged downloads,
 not a compromised publisher.
 
-The v0.1.0 Windows EXE is unsigned, so SmartScreen may warn about an unknown
-publisher. Leave SmartScreen enabled. Check that the download came from
+Windows SmartScreen may warn about an unknown publisher. Leave SmartScreen enabled. Check that the download came from
 `danhuupham/Weibo2GPhotos` on GitHub and verify it before opening it. A
 matching checksum is not a publisher signature.
 
@@ -87,7 +81,7 @@ program's `--version` there before starting.
 
 ### Use a CI snapshot
 
-PR checks do not build downloads. [Main validation](../.github/workflows/main-snapshot.yml)
+[Main validation](../.github/workflows/main-snapshot.yml)
 automatically builds snapshots after code and build-input changes. Maintainers
 can also dispatch [Distribution snapshot](../.github/workflows/snapshot.yml)
 on `main` for diagnostics. Open a successful
@@ -162,14 +156,8 @@ Older helpers or unsupported receivers also keep recovery copies; Studio
 does not scan or delete older backups. After verifying the new installation
 and retaining your backups, you can remove that update's recovery folder.
 
-If an older version shows **Update & restart** before checking, it checks and
-restarts in a single action. If it shows **Check for updates** followed by
-**Prepare update**,
-use those two actions first. Then choose **Update & restart** to install.
-
-**Don't see an in-place update after checking?** The v0.2.0 release and
-earlier cannot install an update in place. Legacy Windows packages, Linux,
-developer builds and snapshots also use the manual path. Choose **Download update**, select a folder, then
+**Manual updates:** use the manual path when in-place updates are unavailable,
+including compatibility Windows packages, Linux, developer builds and snapshots. Choose **Download update**, select a folder, then
 **Show downloaded package**. Studio verifies the size and SHA-256 before saving
 the file. For builds without that button, download and verify the file as above.
 Then:
@@ -188,9 +176,7 @@ Then:
    directory. Retain the existing program path if shortcuts, services or login
    entries use it. **Never replace** `config.toml`, `state.sqlite3` and its sidecars,
    credentials, models or your photo library with files from an archive.
-   Old Windows ZIPs may also contain `DirectML.dll` and example files: the new
-   host doesn't use them. Don't remove shared or system files. Where provided,
-   `config.example.toml` is a template, not an update.
+   Keep shared or system files intact.
 4. Reopen Studio with the same home, confirm its version and storage path, then
    resume jobs. Keeping an old binary is not a database downgrade strategy:
    newer versions can migrate the schema.
@@ -240,10 +226,9 @@ A refusal or timeout in any expected successful-restart case fails acceptance.
 ## Publish a stable version (maintainers)
 
 Windows CI jobs, including the native desktop preflight and minimized check, use
-the explicit `windows-2025-vs2026` runner label: the same Server 2025/Visual Studio
-2026 image family as the previously used `windows-latest`, without automatically
-changing families later. Linux production packages use `ubuntu-24.04` to avoid
-inadvertently raising their glibc requirement. Image patches still update.
+`windows-2025-vs2026` to pin the Server 2025/Visual Studio 2026 image family.
+Linux production packages use `ubuntu-24.04` to preserve the glibc baseline.
+Both images still receive patches.
 
 Keep user-visible changes under `[Unreleased]` in [CHANGELOG.md](../CHANGELOG.md),
 using the Conventional Commits history as a guide. Before a stable release, move

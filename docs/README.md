@@ -60,10 +60,8 @@ and schema definitions.
 
 ## For agents
 
-**Using a downloaded app?** Use the installed CLI for local agents with
-terminal access. Run `weibo2gphotos skills guide` on builds with public skills,
-or read [Use an AI assistant with the installed app](agent-integration.md).
-Neither a checkout nor the development tools below are needed.
+**Using the app?** [Set up Studio or a terminal agent](agent-integration.md).
+Run `weibo2gphotos skills guide` for the installed operating guides.
 
 **Working on the code?** Start with [AGENTS.md](../AGENTS.md). Use the single
 [task map](CODEBASE_MAP.md#task-map) for source and test entry points instead
@@ -91,21 +89,18 @@ The [library workflow](../.agents/skills/library-ops/SKILL.md) also covers
 
 ### Workspace Rust MCP servers
 
-Open the repository root in each client. Install the servers once on PATH and
-build the guard.
+Open the source checkout in your client and install the servers on PATH:
 
 ```powershell
 rustup component add rust-analyzer
 cargo install --locked rust-analyzer-mcp docsrs-mcp
-cargo build --release -p w2g-guard-hook
 ```
 
-The guard resolves the active library from `W2G_HOME` or the app's default
-home. CLI overrides (`--home`, `--db`, `--config`) also protect the selected
-paths for that shell request. A fixture elsewhere can use the same filenames.
-Credential and environment protections still apply. Use explicit paths when
-working near real data, since the guard cannot evaluate arbitrary shell code.
-Without a built guard, the PowerShell fallback applies stricter filename rules.
+Build the separate agent hook with `cargo build --release -p w2g-guard-hook`.
+It follows the [app home selection](design/operations.md#window-tray-and-job-lanes)
+and explicit CLI paths. Use a temporary `--home` for tests: an old checkout
+can still contain a live library. The hook checks credential files and
+destructive operations but cannot isolate other processes.
 
 | Client | Project files | Verify in a new session |
 | :--- | :--- | :--- |
@@ -126,11 +121,9 @@ only for remote lookups. The optional `ast-grep outline` command summarizes a
 Rust file before reading its implementations. Personal skills can live under
 `~/.agents/skills/`.
 
-The guard checks patch targets, including rename destinations. If the executable
-is unavailable, the fallback denies known sensitive targets and returns
-`force_ask` for other patches. Codex and OpenCode block `force_ask` decisions.
-Antigravity receives the native decision. These hooks cover specific tool calls
-and cannot isolate other processes.
+Without the hook executable, the PowerShell fallback uses conservative filename
+rules on file targets; it cannot resolve a custom home or approve a patch.
+Codex and OpenCode block requests needing confirmation; Antigravity receives the decision.
 
 ## Writing rules
 

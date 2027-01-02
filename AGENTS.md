@@ -1,8 +1,8 @@
 # Weibo2GPhotos agent guide
 
-- Protect live data: use synthetic fixtures, mocks and temporary databases for
-  development. Never delete or externally modify a real database or sidecars,
-  or expose credentials or personal media. Follow
+- Use synthetic fixtures and mocks. Point CLI tests at a temporary `--home`,
+  not the checkout or your library. Never delete or externally modify a live
+  database or its sidecars, or expose credentials or personal media. Follow
   [storage and run safety](docs/design/storage-and-run-safety.md); check
   `auth status` before authorized live checks.
 - Find the owner in the [task map](docs/CODEBASE_MAP.md#task-map), read only the

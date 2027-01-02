@@ -23,6 +23,7 @@ jobs:
       windows: ${{ steps.scope.outputs.windows }}
       windows_gpu: ${{ steps.scope.outputs.windows_gpu }}
       windows_updater: ${{ steps.scope.outputs.windows_updater }}
+      windows_packaging: ${{ steps.scope.outputs.windows_packaging }}
     steps:
       - name: Checkout Git history for the diff
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -197,6 +198,23 @@ jobs:
       - name: Test hosted updater case selection
         if: needs.secrets.outputs.windows_updater == 'true'
         run: cargo test --locked -p w2g-desktop --example windows-update-fixture
+
+      - name: Verify actual modern and compatibility Windows packages
+        if: needs.secrets.outputs.windows_packaging == 'true'
+        # Same portable release profile and packager as the snapshot, but
+        # never upload artifacts or produce release acceptance evidence in PR CI.
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64-v2"
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage=$(mktemp -d)
+          trap 'rm -rf -- "$stage"' EXIT
+          cargo build --locked --release -p weibo2gphotos --features native-webgpu --bins
+          python -I -B .github/scripts/check-windows-distribution.py --finalize target/release/weibo2gphotos.exe "$stage/weibo2gphotos.exe"
+          cp target/release/weibo2gphotos-studio.exe "$stage/"
+          python -I -B .github/scripts/package-distribution.py windows "$stage" "$stage/dist"
+          python -I -B .github/scripts/package-distribution.py windows-legacy "$stage" "$stage/dist"
 
   fast:
     name: Fast CI

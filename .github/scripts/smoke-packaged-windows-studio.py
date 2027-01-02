@@ -32,13 +32,14 @@ LEGACY_PACKAGE = "weibo2gphotos-windows-legacy-x86_64"
 LAUNCHER = "weibo2gphotos-studio.exe"
 
 
-def hosted_snapshot(platform, env):
+def hosted_package_run(platform, env):
     ref, event = env.get("GITHUB_REF", ""), env.get("GITHUB_EVENT_NAME")
     return (platform == "win32" and env.get("RUNNER_OS") == "Windows"
             and env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_ENVIRONMENT") == "github-hosted"
             and env.get("GITHUB_REPOSITORY") == "danhuupham/Weibo2GPhotos"
             and ((ref == "refs/heads/main" and event in ("push", "workflow_dispatch"))
-                 or (event == "push" and re.fullmatch(r"refs/tags/v[0-9]+\.[0-9]+\.[0-9]+", ref) is not None)))
+                 or (event == "push" and re.fullmatch(r"refs/tags/v[0-9]+\.[0-9]+\.[0-9]+", ref) is not None)
+                 or (event == "pull_request" and re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", ref) is not None)))
 
 
 def validate_package(path, commit, version):
@@ -106,6 +107,48 @@ def responsive_window(api, callback, pid):
                     and api.IsWindowVisible(hwnd) and not api.IsIconic(hwnd)) else None
 
 
+def child_host_ids(parent_pid, host_name):
+    """Find only the launcher's host in a native process snapshot, without WMI."""
+    w = native.w
+
+    class ProcessEntry(c.Structure):
+        # PROCESSENTRY32W, including the pointer-sized ULONG_PTR field.
+        _fields_ = [("dwSize", w.DWORD), ("cntUsage", w.DWORD),
+                    ("th32ProcessID", w.DWORD), ("th32DefaultHeapID", c.c_size_t),
+                    ("th32ModuleID", w.DWORD), ("cntThreads", w.DWORD),
+                    ("th32ParentProcessID", w.DWORD), ("pcPriClassBase", w.LONG),
+                    ("dwFlags", w.DWORD), ("szExeFile", w.WCHAR * 260)]
+
+    api = c.WinDLL("kernel32", use_last_error=True)
+    api.CreateToolhelp32Snapshot.argtypes = [w.DWORD, w.DWORD]
+    api.CreateToolhelp32Snapshot.restype = w.HANDLE
+    for read in (api.Process32FirstW, api.Process32NextW):
+        read.argtypes = [w.HANDLE, c.POINTER(ProcessEntry)]
+        read.restype = w.BOOL
+    api.CloseHandle.argtypes = [w.HANDLE]
+    api.CloseHandle.restype = w.BOOL
+    # TH32CS_SNAPPROCESS snapshots local kernel metadata, with no WMI service,
+    # child shell, COM startup or dependency on the runner's profile.
+    snapshot = api.CreateToolhelp32Snapshot(2, 0)
+    require(snapshot not in (None, c.c_void_p(-1).value),
+            f"compatibility child snapshot failed (Win32 {c.get_last_error()})")
+    ids = []
+    try:
+        row = ProcessEntry()
+        row.dwSize = c.sizeof(row)
+        found = api.Process32FirstW(snapshot, c.byref(row))
+        while found:
+            if (row.th32ParentProcessID == parent_pid
+                    and row.szExeFile.casefold() == host_name.casefold()):
+                ids.append(row.th32ProcessID)
+            found = api.Process32NextW(snapshot, c.byref(row))
+        error = c.get_last_error()
+        require(error == 18, f"compatibility child enumeration failed (Win32 {error})")  # ERROR_NO_MORE_FILES
+        return ids
+    finally:
+        api.CloseHandle(snapshot)
+
+
 class ForwardedHost:
     """Observe/clean up the launcher's real child through one path-verified Win32 handle."""
 
@@ -113,15 +156,23 @@ class ForwardedHost:
         import _winapi as win
         self.win, self.pid = win, pid
         # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE.
-        self.handle = win.OpenProcess(win.SYNCHRONIZE | 0x1000 | 0x0001, False, pid)
+        try:
+            self.handle = win.OpenProcess(win.SYNCHRONIZE | 0x1000 | 0x0001, False, pid)
+        except OSError as error:
+            raise RuntimeError(f"compatibility child open failed (Win32 {error.winerror})") from None
         try:
             query = c.WinDLL("kernel32", use_last_error=True).QueryFullProcessImageNameW
             query.argtypes = [c.c_void_p, native.w.DWORD, native.w.LPWSTR, c.POINTER(native.w.DWORD)]
             query.restype = native.w.BOOL
             path = c.create_unicode_buffer(32768)
             size = native.w.DWORD(len(path))
-            require(query(self.handle, 0, path, c.byref(size)) and Path(path.value).samefile(exe),
-                    "forwarded process does not own the isolated host image")
+            require(query(self.handle, 0, path, c.byref(size)),
+                    f"compatibility child image query failed (Win32 {c.get_last_error()})")
+            try:
+                same_image = Path(path.value).samefile(exe)
+            except OSError:
+                same_image = False
+            require(same_image, "forwarded process does not own the isolated host image")
         except BaseException:
             self.close()
             raise
@@ -149,20 +200,20 @@ def start_legacy_host(launcher, exe, options):
     # handle open during discovery so its PID cannot be recycled under us.
     with subprocess.Popen([launcher], stdout=subprocess.DEVNULL, **dict(options, creationflags=0)) as entry:
         try:
-            require(entry.wait(timeout=15) == 0, "packaged compatibility launcher failed")
+            status = entry.wait(timeout=15)
         except subprocess.TimeoutExpired:
             entry.kill()  # Do not let Popen.__exit__ wait indefinitely on a broken launcher.
-            raise
-        ps = Path(options["env"]["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-        result = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command",
-                                 "(Get-CimInstance Win32_Process -ErrorAction Stop "
-                                 "-Filter \"ParentProcessId=$env:W2G_LAUNCH_PID AND Name='weibo2gphotos.exe'\").ProcessId"],
-                                stdout=subprocess.PIPE, timeout=15,
-                                **dict(options, env=dict(options["env"], W2G_LAUNCH_PID=str(entry.pid))))
-        pid = result.stdout.strip()
-        require(result.returncode == 0 and re.fullmatch(rb"[1-9][0-9]{0,9}", pid),
-                "could not identify a single host started by the packaged launcher")
-        return ForwardedHost(int(pid), exe)
+            raise RuntimeError("compatibility launcher did not exit within 15s") from None
+        require(status == 0, f"packaged compatibility launcher exited with status {status}")
+        print("Packaged Studio: launcher returned; find its host.", flush=True)
+        # The launcher returns only after spawning the child. Its process handle
+        # remains open, so parent PID reuse cannot select an unrelated child.
+        ids = child_host_ids(entry.pid, exe.name)
+        require(len(ids) == 1 and ids[0] > 0,
+                f"expected one forwarded compatibility host, found {len(ids)}")
+        child = ForwardedHost(ids[0], exe)
+        print("Packaged Studio: forwarded host verified.", flush=True)
+        return child
 
 
 def launch(binary, commit, version):
@@ -265,10 +316,15 @@ def launch(binary, commit, version):
 
 
 def main(argv):
-    require(hosted_snapshot(sys.platform, os.environ),
-            "requires official GitHub-hosted Windows main/release snapshot; refuses local execution")
+    require(hosted_package_run(sys.platform, os.environ),
+            "requires official GitHub-hosted Windows main/release or PR merge check; refuses local execution")
     require(sys.getwindowsversion().build >= 26100, "requires Windows build 26100 or later")
     require(len(argv) == 3, "expected extracted EXE path, commit and version")
+    # Main/tag snapshots already validate the exact checkout in snapshot-guard
+    # (peeling annotated tags). PR package tests bind the merge SHA directly.
+    if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+        require(argv[1] == os.environ.get("GITHUB_SHA"),
+                "packaged build does not match the exact hosted candidate commit")
     launch(Path(argv[0]).absolute(), argv[1], argv[2])
 
 

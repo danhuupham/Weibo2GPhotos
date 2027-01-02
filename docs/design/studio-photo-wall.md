@@ -2,12 +2,9 @@
 
 [Documentation](../README.md) · [Studio shortcuts and other workspaces](desktop-studio-ui.md#shell-layout-and-shortcuts)
 
-This guide supersedes earlier descriptions of a Photos pager, **Select page**,
-and cleanup limited to the current page. The Albums cover pager is unchanged.
-
 ## Browse the photo wall
 
-Photos uses a continuous wall instead of pages. Up to five columns share the
+Photos uses a continuous scrolling wall. Up to five columns share the
 available width. Stored dimensions determine each tile’s initial height.
 All formats and filters share the 3:10–2:1 aspect limits. Without valid stored
 dimensions, a square placeholder adopts the decoded thumbnail’s aspect once;
@@ -85,8 +82,7 @@ decoded-canvas work and the [CDN body limits](../reference/sina-cdn.md#sizes-req
 Animations remain limited to 180 frames. If none loads an animation, Studio
 labels the remaining still preview. Transparent GIF frames and gallery posters
 are downscaled using alpha-aware interpolation to avoid dark borders.
-**Albums → Cover** has a separate pager for ranked cover candidates. Photos
-has no page-number field or **Select page** command.
+**Albums → Cover** has a pager for ranked cover candidates.
 
 Studio loads neighboring batches as needed rather than reading the entire
 query or retaining all its images. Editing filters starts a new feed. The

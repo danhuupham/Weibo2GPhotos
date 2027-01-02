@@ -65,16 +65,79 @@ $decision = 'allow'
 $reason = ''
 $lower = $raw.ToLowerInvariant()
 
+# Decode ordinary file operands once, preserving uncertainty on mixed envelopes,
+# repeated keys and unexpected argument types. File names in prose do not name
+# write targets; credential and command screening still sees the raw payload.
+function Get-ObjectFields($Element) {
+    $fields = @{}
+    foreach ($property in $Element.EnumerateObject()) {
+        if ($fields.ContainsKey($property.Name)) { throw 'Repeated hook property.' }
+        $fields[$property.Name] = $property.Value
+    }
+    return $fields
+}
+
+# Project only object properties outside one structurally identified field.
+function Get-OtherFields($Element, [string]$Excluded) {
+    foreach ($property in $Element.EnumerateObject()) {
+        if ($property.Name -ine $Excluded) { $property.ToString() }
+    }
+}
+
+$dataTargets = $lower
+$document = $null
+try {
+    $document = [System.Text.Json.JsonDocument]::Parse($raw)
+    $envelope = Get-ObjectFields $document.RootElement
+    if ($envelope.ContainsKey('toolCall')) {
+        if ($envelope.ContainsKey('tool_name') -or $envelope.ContainsKey('tool_input')) { throw 'Mixed hook envelope.' }
+        $call = Get-ObjectFields $envelope.toolCall
+        $name = $call.name.GetString()
+        $argumentObject = $call.args
+        $other = @(Get-OtherFields $document.RootElement 'toolCall'
+            Get-OtherFields $envelope.toolCall 'args')
+    } else {
+        $name = $envelope.tool_name.GetString()
+        $argumentObject = $envelope.tool_input
+        $other = @(Get-OtherFields $document.RootElement 'tool_input')
+    }
+    $arguments = Get-ObjectFields $argumentObject
+    $pathKeys = @($arguments.Keys | Where-Object { $_ -in 'path', 'file_path', 'filePath', 'TargetFile', 'AbsolutePath' })
+    $paths = @($pathKeys | ForEach-Object {
+        if ($arguments[$_].ValueKind -eq 'String') { $arguments[$_].GetString() }
+    })
+    $onePath = $pathKeys.Count -eq 1 -and $paths.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($paths[0])
+    if ($name -in 'write', 'write_file', 'write_to_file', 'edit', 'edit_file', 'multiedit', 'multi_edit',
+        'replace_file_content', 'multi_replace_file_content' -and -not $onePath) {
+        $decision = 'force_ask'
+        $reason = 'Cannot identify one write target while no guard binary is available.'
+    }
+    if ($name -in 'write', 'write_file', 'write_to_file' -and $onePath -and
+        $arguments.Count -eq 2 -and $arguments.content.ValueKind -eq 'String') {
+        $dataTargets = ($other + @(Get-OtherFields $argumentObject 'content')) -join "`n"
+    }
+    $operands = $paths -join "`n"
+    $dataTargets += "`n$operands"
+    $lower += "`n$operands"
+} catch {
+    $decision = 'force_ask'
+    $reason = 'Cannot validate hook input while no guard binary is available.'
+} finally {
+    if ($null -ne $document) { $document.Dispose() }
+}
+if ($dataTargets -match 'state\.sqlite3|\bconfig\.toml\b') {
+    $decision = 'deny'
+    $reason = 'Guard fallback: payload targets library data while no guard binary is available.'
+}
+
 foreach ($pattern in @(
-        'state\.sqlite3',
         '\.weibo_visitor_cache\.json|\.weibo2gphotos\.app\.lock',
-        '\bconfig\.toml\b',
         'gp_auth_data',
         'weibo_cookie',
         'git\s+push[^\r\n]*(?:--force|\s-f(?=\s|["''}\]]|$)|\+)')) {
     if ($lower -match $pattern) {
         $decision = 'deny'
-        $reason = 'Guard fallback: payload references state.sqlite3 or live credentials while no guard binary is available.'
+        $reason = 'Guard fallback: protected credential or Git operation while no guard binary is available.'
         break
     }
 }

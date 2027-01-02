@@ -397,7 +397,7 @@ fn repo_root() -> &'static std::path::Path {
 #[cfg(test)]
 fn run_hooks<T: serde::de::DeserializeOwned>(
     script: &std::path::Path,
-    payloads: &[&Value],
+    payloads: &[impl std::fmt::Display],
     flags: &[&str],
 ) -> Option<Vec<T>> {
     use std::io::Write as _;
@@ -577,6 +577,26 @@ fn test_guard_command_ps1_shim_fallback_policy() {
             json!({"toolCall": {"name": "write_file", "args": {"Path": "notes.txt"}}}),
             Decision::Allow,
         ),
+        (
+            json!({"tool_name":"write_file","tool_input":{"path":"fixture-notes.txt","content":"The fixture uses state.sqlite3 and config.toml."}}),
+            Decision::Allow,
+        ),
+        (
+            json!({"tool_name":"write","tool_input":{"filePath":"fixture-notes.txt","content":"The fixture uses config.toml."}}),
+            Decision::Allow,
+        ),
+        (
+            json!({"tool_name":"write","tool_input":{"filePath":"config.toml","content":"fixture"}}),
+            Decision::Deny,
+        ),
+        (
+            json!({"toolCall":{"name":"write","args":{"Path":"state.sqlite3","content":"fixture"}}}),
+            Decision::Deny,
+        ),
+        (
+            json!({"tool_name":"write_file","tool_input":{"path":"fixture-notes.txt","content":"WEIBO_COOKIE"}}),
+            Decision::Deny,
+        ),
         (cmd("cargo test -p w2g-core"), Decision::Allow),
     ];
     let payloads = cases.each_ref().map(|(payload, _)| payload);
@@ -588,6 +608,100 @@ fn test_guard_command_ps1_shim_fallback_policy() {
             verdict.decision, expected,
             "fallback shim mismatch for {payload}: {verdict:?}"
         );
+    }
+}
+
+#[test]
+fn fallback_classifies_decoded_paths_before_checking_the_write_body() {
+    let (_sandbox, script) = make_shim_sandbox(false).expect("create shim sandbox");
+    // Supply raw JSON because serializing a Value normalizes these escapes.
+    let inputs = [
+        r#"{"tool_name":"write","tool_input":{"filePath":"config\u002etoml","content":"fixture"}}"#,
+        r#"{"toolCall":{"name":"write_file","args":{"Path":"state\u002esqlite3","content":"fixture"}}}"#,
+        r#"{"tool_name":"write","tool_input":{"filePath":"GP\u005fAUTH_DATA","content":"fixture"}}"#,
+        r#"{"toolCall":{"name":"write_file","args":{"Path":"\u002eweibo_visitor_cache.json","content":"fixture"}}}"#,
+        r#"{"tool_name":"write","tool_input":{"filePath":"note\u002emd","content":"fixture uses state.sqlite3"}}"#,
+    ];
+    let Some(native) = run_hooks::<Verdict>(&script, &inputs, &[]) else {
+        return;
+    };
+    let codex = run_hooks::<Value>(&script, &inputs, &["-Codex"]).expect("pwsh already present");
+    for (index, (verdict, response)) in native.iter().zip(codex).enumerate() {
+        if index + 1 == inputs.len() {
+            assert_eq!(verdict.decision, Decision::Allow);
+            assert_eq!(response, json!({}));
+        } else {
+            assert_eq!(verdict.decision, Decision::Deny);
+            assert_eq!(response["hookSpecificOutput"]["permissionDecision"], "deny");
+        }
+    }
+}
+
+#[test]
+fn fallback_requires_one_write_target_and_excludes_only_the_body_field() {
+    use Decision::{Allow, Deny, ForceAsk};
+    let (_sandbox, script) = make_shim_sandbox(false).expect("create shim sandbox");
+    let cases = [
+        (
+            r#"{"tool_name":"write","tool_input":{"content":"fixture"}}"#,
+            ForceAsk,
+        ),
+        (
+            r#"{"tool_name":"write","tool_input":{"path":null,"content":"fixture"}}"#,
+            ForceAsk,
+        ),
+        (
+            r#"{"toolCall":{"name":"write_file","args":{"Path":"  ","content":"fixture"}}}"#,
+            ForceAsk,
+        ),
+        (
+            r#"{"tool_name":"write","tool_input":{"path":"note.md","filePath":"note2.md","content":"fixture"}}"#,
+            ForceAsk,
+        ),
+        (
+            r#"{"tool_name":"write","tool_input":{"path":null,"filePath":"config\u002etoml","content":"fixture"}}"#,
+            Deny,
+        ),
+        (
+            r#"{"tool_name":"write","tool_input":{"path":"notes.md","con\u0074ent":"fixture state.sqlite3"}}"#,
+            Allow,
+        ),
+        (
+            r#"{"toolCall":{"name":"write_file","args":{"Path":"notes.md","con\u0074ent":"fixture state.sqlite3"}}}"#,
+            Allow,
+        ),
+        (
+            r#"{"toolCall":{"name":"write_file","args":{"Path":"notes.md","content":"fixture state.sqlite3"},"meta":{"content":"config.toml"}}}"#,
+            Deny,
+        ),
+        (
+            r#"{"tool_name":"write","tool_input":{"path":"notes.md","content":"fixture state.sqlite3"},"metadata":{"content":"config.toml"}}"#,
+            Deny,
+        ),
+        (
+            r#"{"tool_name":"write","tool_input":{"path":"state\u002esqlite3","con\u0074ent":"fixture"}}"#,
+            Deny,
+        ),
+        (
+            r#"{"tool_name":"write","tool_input":{"path":"notes.md","content":"WEIBO_COOKIE"}}"#,
+            Deny,
+        ),
+    ];
+    let inputs = cases.each_ref().map(|(input, _)| input);
+    let Some(native) = run_hooks::<Verdict>(&script, &inputs, &[]) else {
+        return;
+    };
+    let codex = run_hooks::<Value>(&script, &inputs, &["-Codex"]).expect("pwsh already present");
+    for (((input, expected), verdict), response) in cases.into_iter().zip(native).zip(codex) {
+        assert_eq!(verdict.decision, expected, "{input}");
+        if expected == Decision::Allow {
+            assert_eq!(response, json!({}), "{input}");
+        } else {
+            assert_eq!(
+                response["hookSpecificOutput"]["permissionDecision"], "deny",
+                "{input}"
+            );
+        }
     }
 }
 

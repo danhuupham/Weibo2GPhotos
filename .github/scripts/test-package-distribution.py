@@ -8,6 +8,7 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -438,22 +439,41 @@ class PackagedStudio(unittest.TestCase):
                                              "live_watch_enabled": False, "run_at_login": False},
                                 "live_watch": {"enabled": False}}}
 
-    def test_refuses_local_fork_and_pr_before_launch(self):
+    def test_hosted_exact_package_context_only(self):
         env = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Windows",
                "GITHUB_REPOSITORY": "danhuupham/Weibo2GPhotos", "GITHUB_REF": "refs/heads/main",
                "GITHUB_EVENT_NAME": "push"}
-        self.assertTrue(packaged.hosted_snapshot("win32", env))
-        self.assertTrue(packaged.hosted_snapshot("win32", dict(env, GITHUB_REF="refs/tags/v1.2.10")))
-        self.assertTrue(packaged.hosted_snapshot("win32", dict(env, GITHUB_EVENT_NAME="workflow_dispatch")))
+        self.assertTrue(packaged.hosted_package_run("win32", env))
+        self.assertTrue(packaged.hosted_package_run("win32", dict(env, GITHUB_REF="refs/tags/v1.2.10")))
+        self.assertTrue(packaged.hosted_package_run("win32", dict(env, GITHUB_EVENT_NAME="workflow_dispatch")))
+        pr = dict(env, GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/pull/1/merge")
+        self.assertTrue(packaged.hosted_package_run("win32", pr))
+        self.assertFalse(packaged.hosted_package_run("win32", dict(pr, GITHUB_REF="refs/pull/1/head")))
+        self.assertFalse(packaged.hosted_package_run("win32", dict(pr, GITHUB_EVENT_NAME="pull_request_target")))
         for wrong in ({"RUNNER_ENVIRONMENT": "self-hosted"}, {"GITHUB_REPOSITORY": "fork/Weibo2GPhotos"},
                       {"GITHUB_REF": "refs/pull/1/merge"}, {"GITHUB_EVENT_NAME": "pull_request"},
                       {"GITHUB_REF": "refs/tags/latest"}, {"GITHUB_ACTIONS": "false"}):
-            self.assertFalse(packaged.hosted_snapshot("win32", dict(env, **wrong)))
-        self.assertFalse(packaged.hosted_snapshot("linux", env))
-        with patch.object(packaged, "hosted_snapshot", return_value=False), patch.object(packaged, "launch") as launch:
+            self.assertFalse(packaged.hosted_package_run("win32", dict(env, **wrong)))
+        self.assertFalse(packaged.hosted_package_run("linux", env))
+        with patch.object(packaged, "hosted_package_run", return_value=False), patch.object(packaged, "launch") as launch:
             with self.assertRaisesRegex(RuntimeError, "refuses local execution"):
                 packaged.main([str(self.binary), SHA, "1.2.10"])
             launch.assert_not_called()
+        with (patch.object(packaged, "hosted_package_run", return_value=True),
+              patch.object(packaged.sys, "getwindowsversion", return_value=Mock(build=26100), create=True),
+              patch.dict(os.environ, dict(pr, GITHUB_SHA="f" * 40)), patch.object(packaged, "launch") as launch):
+            with self.assertRaisesRegex(RuntimeError, "exact hosted candidate commit"):
+                packaged.main([str(self.binary), SHA, "1.2.10"])
+            launch.assert_not_called()
+            with patch.dict(os.environ, {"GITHUB_SHA": SHA}):
+                packaged.main([str(self.binary), SHA, "1.2.10"])
+            launch.assert_called_once_with(self.binary.absolute(), SHA, "1.2.10")
+            # Snapshot source guard peels annotated tags before these smoke
+            # checks; their event SHA can be the tag object, not the commit.
+            launch.reset_mock()
+            with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/tags/v1.2.10"}):
+                packaged.main([str(self.binary), SHA, "1.2.10"])
+            launch.assert_called_once_with(self.binary.absolute(), SHA, "1.2.10")
 
     def test_rejects_wrong_artifact_or_compatibility_siblings(self):
         packaged.validate_package(self.binary, SHA, "1.2.10")
@@ -535,32 +555,126 @@ class PackagedStudio(unittest.TestCase):
         with patch.object(packaged.native, "owned_window", side_effect=[123, None]):
             self.assertIsNone(packaged.responsive_window(api, Mock(), 44))
 
+    def test_native_child_snapshot_selects_parent_and_host_name_and_closes_handle(self):
+        # A same-named unrelated binary, the parent itself and an unrelated
+        # child must not be opened. Windows EXE names are case-insensitive.
+        rows = [(1, 81, "weibo2gphotos.exe"), (276, 88, "WEIBO2GPHOTOS.EXE"),
+                (276, 91, "not-the-host.exe"), (1, 276, packaged.LAUNCHER)]
+        for error, expected in ((18, [88]), (5, None)):
+            with self.subTest(error=error):
+                api = Mock()
+                api.CreateToolhelp32Snapshot.return_value = 123
+                entries = iter(rows)
+
+                def read(handle, pointer):
+                    self.assertEqual(handle, 123)
+                    row = pointer._obj
+                    self.assertEqual(row.dwSize, packaged.c.sizeof(row))
+                    values = next(entries, None)
+                    if values is None:
+                        return False
+                    row.th32ParentProcessID, row.th32ProcessID, row.szExeFile = values
+                    return True
+
+                api.Process32FirstW.side_effect = api.Process32NextW.side_effect = read
+                with (patch.object(packaged.c, "WinDLL", return_value=api, create=True),
+                      patch.object(packaged.c, "get_last_error", return_value=error, create=True)):
+                    if expected is None:
+                        with self.assertRaisesRegex(RuntimeError, "enumeration failed .Win32 5"):
+                            packaged.child_host_ids(276, "weibo2gphotos.exe")
+                    else:
+                        self.assertEqual(packaged.child_host_ids(276, "weibo2gphotos.exe"), expected)
+                api.CreateToolhelp32Snapshot.assert_called_once_with(2, 0)
+                api.CloseHandle.assert_called_once_with(123)
+
+        api = Mock()
+        api.CreateToolhelp32Snapshot.return_value = packaged.c.c_void_p(-1).value
+        with (patch.object(packaged.c, "WinDLL", return_value=api, create=True),
+              patch.object(packaged.c, "get_last_error", return_value=5, create=True)):
+            with self.assertRaisesRegex(RuntimeError, "snapshot failed .Win32 5"):
+                packaged.child_host_ids(276, "weibo2gphotos.exe")
+        api.CloseHandle.assert_not_called()
+        api.Process32FirstW.assert_not_called()
+
+    def test_forwarded_host_checks_image_on_owned_handle_before_cleanup(self):
+        unrelated = self.root / "other.exe"
+        unrelated.write_bytes(b"other host")
+        for image, query_ok, expected in (
+            (self.binary, True, None),
+            (unrelated, True, "does not own the isolated host image"),
+            (self.root / "missing.exe", True, "does not own the isolated host image"),
+            (self.binary, False, "child image query failed"),
+        ):
+            with self.subTest(image=image.name, query_ok=query_ok):
+                api = Mock()
+                winapi = Mock(SYNCHRONIZE=0x100000)
+                winapi.OpenProcess.return_value = 321
+
+                def query(handle, flags, buffer, size):
+                    self.assertEqual((handle, flags), (321, 0))
+                    self.assertGreaterEqual(size._obj.value, len(str(image)) + 1)
+                    buffer.value = str(image)
+                    return query_ok
+
+                api.QueryFullProcessImageNameW.side_effect = query
+                with (patch.dict(sys.modules, {"_winapi": winapi}),
+                      patch.object(packaged.c, "WinDLL", return_value=api, create=True),
+                      patch.object(packaged.c, "get_last_error", return_value=5, create=True)):
+                    if expected is None:
+                        host = packaged.ForwardedHost(88, self.binary)
+                        winapi.CloseHandle.assert_not_called()
+                        host.close()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, expected):
+                            packaged.ForwardedHost(88, self.binary)
+                winapi.OpenProcess.assert_called_once_with(0x101001, False, 88)
+                winapi.CloseHandle.assert_called_once_with(321)
+                winapi.TerminateProcess.assert_not_called()
+
     def test_legacy_starts_unmodified_launcher_and_requires_one_forwarded_pid(self):
         launcher, host = self.root / packaged.LAUNCHER, self.root / self.binary.name
         opts = {"cwd": self.root, "env": {"SystemRoot": str(self.root)}, "creationflags": 123}
-        for status, query_status, stdout, valid in (
-            (0, 0, b"81\r\n", True), (1, 0, b"81", False), (0, 1, b"81", False),
-            (0, 0, b"", False), (0, 0, b"0", False), (0, 0, b"81\r\n82", False),
+        for status, children, expected in (
+            (0, [81], None), (1, [81], "launcher exited with status 1"), (0, [], "found 0"),
+            (0, [0], "expected one forwarded"), (0, [81, 82], "found 2"),
+            (subprocess.TimeoutExpired([], 15), [81], "launcher did not exit within 15s"),
         ):
-            with (self.subTest(status=status, query_status=query_status, stdout=stdout),
+            with (self.subTest(status=status, children=children),
                   patch.object(packaged.subprocess, "Popen") as popen,
-                  patch.object(packaged.subprocess, "run", return_value=subprocess.CompletedProcess(
-                      [], query_status, stdout)) as query, patch.object(packaged, "ForwardedHost") as forwarded):
+                  patch.object(packaged.subprocess, "run") as query,
+                  patch.object(packaged, "child_host_ids", return_value=children) as detect,
+                  patch.object(packaged, "ForwardedHost") as forwarded):
                 entry = popen.return_value.__enter__.return_value
-                entry.pid, entry.wait.return_value = 276, status
-                if valid:
+                entry.pid = 276
+                if isinstance(status, subprocess.TimeoutExpired):
+                    entry.wait.side_effect = status
+                else:
+                    entry.wait.return_value = status
+
+                def lookup(*_args):
+                    popen.return_value.__exit__.assert_not_called()
+                    return children
+
+                detect.side_effect = lookup
+                if expected is None:
                     self.assertIs(packaged.start_legacy_host(launcher, host, opts), forwarded.return_value)
                     forwarded.assert_called_once_with(81, host)
                 else:
-                    with self.assertRaises(RuntimeError):
+                    with self.assertRaisesRegex(RuntimeError, expected):
                         packaged.start_legacy_host(launcher, host, opts)
                     forwarded.assert_not_called()
                 self.assertEqual(popen.call_args.args[0], [launcher])  # As opened in Explorer; no --gui-host.
                 self.assertEqual(popen.call_args.kwargs["creationflags"], 0)
+                query.assert_not_called()  # No external PowerShell/WMI startup.
+                entry.wait.assert_called_once_with(timeout=15)
                 if status == 0:
-                    self.assertEqual(query.call_args.kwargs["env"]["W2G_LAUNCH_PID"], "276")
+                    detect.assert_called_once_with(entry.pid, host.name)
                 else:
-                    query.assert_not_called()
+                    detect.assert_not_called()
+                if isinstance(status, subprocess.TimeoutExpired):
+                    entry.kill.assert_called_once_with()
+                else:
+                    entry.kill.assert_not_called()
 
     def test_launch_isolated_or_fails_closed_and_reaps_only_own_child(self):
         legacy_folder = self.root / packaged.LEGACY_PACKAGE

@@ -17,9 +17,8 @@ skip new-library setup and retain the same app home.
 
 ### Choose a Windows library
 
-**New library:** There is no `config.example.toml` in either Windows release download,
-and you do not need to download one. Open Studio. Under **Settings** →
-**Files & diagnostics**, confirm the app home before setting up accounts.
+**New library:** Open Studio. Under **Settings** → **Files & diagnostics**,
+confirm the app home before setting up accounts.
 Windows normally uses `%LOCALAPPDATA%\Weibo2GPhotos`. An explicit `--home`
 or `W2G_HOME` takes precedence; otherwise an existing `config.toml` or
 `state.sqlite3` in the working directory or
@@ -241,11 +240,10 @@ Use the save button on the current page or **Ctrl+S** to apply its changes.
 | **Cleanup** | Collections and keyword rules, including filters for individual keywords | `[search_trash]` |
 | **Photo defaults** | Face filters, aspect ratios, favorites | `[screening]` and `[favorites]` |
 | **Duplicates** | Distance limits and UID overrides; eligible replacements retire automatically | `[phash]` |
-| **Performance** | Workers, memory, page delay, feed discovery and (newer builds) inference device | `[runtime]` and `[discovery]` |
+| **Performance** | Workers, memory, page delay, feed discovery and inference device | `[runtime]` and `[discovery]` |
 | **Albums** → **Profile** → **Screening and favorites** | Face filters and favorite rules for the selected album | Album overrides in `state.sqlite3` |
 
-In builds with the new device picker (added after v0.1.0), use **Performance**
-→ **Face screening device** to select Automatic, CPU or an available GPU.
+In **Performance** → **Face screening device**, select Automatic, CPU or an available GPU.
 Save the choice. Automatic and unavailable-GPU fallbacks can use CPU; a saved
 unavailable GPU is retained. This affects only face screening. Check the
 actual effective backend with the
@@ -465,8 +463,7 @@ preserve Vietnamese accents and not add accounts without checking with you.
 Never include cookies or credentials in prompts.
 
 1. Use `find-uid` to find candidates and verify the source and UID against
-   the requested account. Optional Hán–Việt lookup and `--han` can help with
-   names; they are not needed to add an album.
+   the requested account. Optional Hán–Việt lookup and `--han` can help with names.
 2. Use `album set --create-only` for a new local profile. If a name or UID
    is reserved by an existing or removed album, stop and check its identity.
    Use plain `album set` only for deliberate edits: it replaces the source list.

@@ -6,11 +6,16 @@ copying the full commit log.
 
 ## [Unreleased]
 
+### Added
+
+- Studio offers optional OpenCode chat with private saved instructions and
+  permission prompts for supported actions through the installed CLI.
+  The public operating guides now include photo cleanup and operations.
+
 ### Changed
 
-- The older-Windows ZIP now contains just the Studio launcher and the same
-  WebGPU/CPU program as the standalone Windows download. No adjacent GPU DLL
-  or separate setup is needed. Existing launcher shortcuts keep working.
+- The Windows compatibility ZIP contains the shared WebGPU/CPU executable
+  and Studio launcher. Existing launcher shortcuts keep working.
 
 ## [0.9.1]
 

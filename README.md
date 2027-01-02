@@ -98,7 +98,8 @@ Keep your existing library.
 
 [Verify your download and install](docs/distributions.md#install-a-verified-download).
 Modern Windows runs the single EXE directly; the compatibility ZIP contains
-that same EXE and a small Studio launcher. No adjacent GPU DLLs are needed. For Linux, follow the [Linux setup guide](docs/linux.md).
+that same EXE and a small Studio launcher. For Linux, follow the
+[Linux setup guide](docs/linux.md).
 
 ### Set up in Desktop Studio
 
@@ -147,8 +148,7 @@ Open **Agent** in Studio to chat with a separately installed OpenCode. Write
 your album-naming preferences once under **Instructions**. For example:
 “Suggest a Vietnamese name for this album. Don't change anything yet.”
 
-Studio uses the running executable and its built-in guides. No source checkout
-is needed. Prefer your own terminal agent? The same CLI works there too.
+Studio and terminal agents use the installed CLI and its built-in guides.
 [Setup, permissions and privacy](docs/agent-integration.md).
 
 ## Keep your library safe

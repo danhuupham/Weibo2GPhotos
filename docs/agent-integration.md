@@ -1,16 +1,15 @@
 # Use an AI assistant with the installed app
 
-Use OpenCode in Studio, or use a local agent in your terminal. Both use the
-installed CLI and its version-matched operating guides. Neither requires a
-source checkout, a separate Weibo2GPhotos server or adding the app to PATH.
+Use OpenCode in Studio or a local agent in your terminal. Both use the
+installed CLI and its version-matched operating guides.
 
 ## Chat in Studio
 
 1. Install the supported native [OpenCode](https://opencode.ai/docs/) 2.7.0
    executable separately and make it available on PATH. Sign in to a supported
-   provider in OpenCode, then reopen Studio. Studio uses OpenCode's account
-   store, not your custom project configuration, plugins or provider settings
-   supplied only through environment variables. The app needs no agent to run.
+   provider in OpenCode, then reopen Studio. Configure the provider in
+   OpenCode's account store: Studio starts sessions with isolated project
+   configuration, plugins and environment.
 2. Open **Agent** in Studio. Under **Instructions**, write the preferences you
    want the agent to use, such as “Use Vietnamese album names; ask if two
    accounts could be the same person.” Your edits are saved locally.
@@ -25,23 +24,20 @@ source checkout, a separate Weibo2GPhotos server or adding the app to PATH.
    following or syncing.
 
 Studio uses a dedicated `agent` folder under the effective app home. It
-creates the same private `AGENTS.md` used by the CLI below. Existing custom
-instructions are preserved, and earlier `personal-workflow.md` is left
-untouched. If your own agent workspace is elsewhere, Studio does not search
-your computer for it: copy only the preferences you want into **Instructions**.
+creates the same private [`AGENTS.md` used by the CLI](#set-up-an-agent-workspace)
+and preserves existing instructions. Copy selected preferences from a
+separate trusted workspace into **Instructions**.
 Never copy passwords, cookies or tokens.
 
 After you confirm the model, Studio sends your saved personal instructions,
 the running executable and the selected library paths with the first message
-of each new chat. This works even when the isolated OpenCode session does not
-automatically discover AGENTS.md. The selected model stays fixed in that chat;
-Studio disables OpenCode’s automatic title, summary and compaction requests.
+of each new chat. The selected model stays fixed in that chat; Studio turns
+off OpenCode’s automatic title, summary and compaction requests.
 The provider still controls its own routing, retention and any usage charges.
 
 The CLI supplies the guide with `skills guide --brief` and each relevant
-skill with `skills show NAME`. Updating the app updates those built-in guides;
-there is nothing to export or reinstall. A bundle you exported manually is
-a static copy, not a live link.
+skill with `skills show NAME`. Updates refresh the built-in guides. Export
+a fresh bundle after updating if you use exported copies.
 
 **Privacy:** “local agent” means OpenCode runs on your computer, not that your
 conversation stays there. Your chosen provider may receive messages, agent
@@ -56,11 +52,9 @@ plugins and provider you trust; don't approve a command that prints secrets.
 
 ## Set up an agent workspace
 
-Skip this setup when using Studio. For a terminal agent,
-keep one private `AGENTS.md` beside the executable or in a dedicated agent
-folder. Open your agent in that folder, not in the library or source checkout.
-Agents such as OpenCode load workspace `AGENTS.md` automatically. A normal
-chat without access to that folder cannot discover your instructions.
+For terminal use, keep one private `AGENTS.md` beside the executable or in a
+dedicated agent folder separate from your library and source checkout. Open
+your local agent there to load that workspace’s instructions.
 
 On Windows, for example, save the portable EXE in `Desktop\W2G`, then run
 once in PowerShell (use your actual executable, library and workspace paths):

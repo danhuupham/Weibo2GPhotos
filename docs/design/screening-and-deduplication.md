@@ -304,8 +304,7 @@ and earliest post time to break quality ties.
   without settling the receipt until upload reconciliation or attachment resolves.
   If cleanup fails, stops, or cannot verify scope, the original stays in Google
   Photos and the job stays pending for a later eligible sync.
-  Targeted Watch drains skip startup retries. Legacy preference values no
-  longer suppress this behavior.
+  Targeted Watch drains skip startup retries.
 
 ### Byte-identical pairs
 
