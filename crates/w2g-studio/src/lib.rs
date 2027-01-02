@@ -4,6 +4,7 @@
 #![cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 
 pub(crate) mod activity_sheet;
+mod agent;
 #[cfg(feature = "studio-demo")]
 pub mod demo;
 pub(crate) mod launcher;

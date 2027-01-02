@@ -113,6 +113,25 @@ impl DesktopRuntime {
         self.inner.picker.clone()
     }
 
+    /// Open the agent's isolated workspace only after a user opens the panel.
+    /// All three locations reflect this running instance, including CLI overrides.
+    pub fn open_agent_workspace(
+        &self,
+    ) -> Result<w2g_platform::workflow::StudioWorkspace, w2g_platform::workflow::WorkflowError>
+    {
+        use w2g_platform::workflow::{StudioWorkspace, WorkflowError};
+        if self.is_demo() {
+            return Err(WorkflowError::InvalidLocation);
+        }
+        let exe = std::env::current_exe().map_err(|_| WorkflowError::InvalidLocation)?;
+        StudioWorkspace::open(
+            &self.inner.app_home,
+            &exe,
+            &self.inner.config_path,
+            &self.inner.db_path,
+        )
+    }
+
     /// Return the resolved `state.sqlite3` path.
     #[must_use]
     pub fn db_path(&self) -> &Path {

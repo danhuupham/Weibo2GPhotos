@@ -150,6 +150,7 @@ impl StudioRoot {
         let suspended = self.discard_dialog.is_some()
             || self.launcher.is_some()
             || self.activity_open
+            || self.agent_open
             || (self.page == Workspace::Photos
                 && self
                     .photos
