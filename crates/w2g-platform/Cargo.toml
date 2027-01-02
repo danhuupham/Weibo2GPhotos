@@ -13,7 +13,6 @@ system-directml = ["windows-sys/Win32_System_SystemInformation"]
 w2g-core = { path = "../w2g-core" }
 ctrlc.workspace = true
 keyring-core.workspace = true
-serde.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
 toml_edit = { workspace = true, features = ["serde"] }

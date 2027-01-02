@@ -8116,7 +8116,6 @@ dependencies = [
  "ctrlc",
  "keyring-core",
  "libc",
- "serde",
  "tempfile",
  "thiserror 2.0.28",
  "toml_edit 0.25.22+spec-1.1.0",

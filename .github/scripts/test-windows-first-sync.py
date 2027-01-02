@@ -1,8 +1,12 @@
 """Guard the dedicated hosted first-sync driver; these stand-ins are not native evidence."""
 
 import importlib.util
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -115,6 +119,90 @@ class GuardTests(unittest.TestCase):
             with self.subTest(title=title), patch.object(driver.probe, "active_desktop"), self.assertRaises(RuntimeError):
                 ui.emit(driver.sequence("enter", None))
             ui.api.SendInput.assert_not_called()
+
+    def test_partial_read_failure_reports_only_stage_and_never_returns_state(self):
+        ui = object.__new__(driver.Windows)
+        ui.in_foreground = Mock(return_value=True)
+        ui.hwnd = 7
+        ui.deadline = time.monotonic() + 60
+        partial = b"UIA_ROW|A|0|50020|1|1|0|42:7\nUIA_ERROR:nodes:ElementNotAvailableException"
+        # A partial snapshot is not readiness or permission to send input.
+        self.assertEqual(driver.studio.uia.uia_failure(partial), "UIA nodes: ElementNotAvailableException")
+        with tempfile.TemporaryDirectory() as temp:
+            ui.home = Path(temp)
+            marker = ui.home / "uia-stage"
+            ui.env = {"W2G_UIA_STAGE_PATH": str(marker)}
+
+            def stopped(*_args):
+                self.assertEqual(marker.read_text(encoding="utf-8"), "startup")
+                marker.write_text("nodes", encoding="utf-8")
+                return SimpleNamespace(returncode=1, stdout=partial)
+
+            with (patch.object(driver.studio.uia, "uia_client", side_effect=stopped) as query,
+                  patch.object(driver.studio, "parse_uia_rows") as parse,
+                  self.assertRaisesRegex(RuntimeError, r"UIA nodes: ElementNotAvailableException .*last stage nodes")):
+                ui.state()
+            query.assert_called_once()
+            parse.assert_not_called()
+            self.assertEqual(driver.studio.uia.uia_failure(b"UIA_ERROR:nodes:raw provider text"), "UIA query exited nonzero")
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell stand-in requires pwsh (installed in portable CI)")
+    def test_cached_reader_uses_snapshot_even_when_live_node_is_gone(self):
+        # Execute the actual function from the WinPS reader using synthetic
+        # cache/element stand-ins. No UIA assemblies or native desktop needed.
+        ps = r"""
+$ErrorActionPreference = 'Stop'
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:W2G_TEST_READER, [ref]$null, [ref]$null)
+$reader = $ast.Find({param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+    $a.Name -eq 'Read-FixtureNodes'}, $true)
+. ([scriptblock]::Create($reader.Extent.Text))
+class FixtureCache {
+    [bool]$Active = $false
+    [void]Push() { $this.Active = $true }
+    [void]Pop() { $this.Active = $false }
+}
+class FixtureProperties { static [string]$RuntimeIdProperty = 'runtime' }
+function Mark-Stage([string]$name) { $script:testStage = $name }
+$A = [FixtureProperties]
+$cache = [FixtureCache]::new()
+$records = [Collections.Generic.List[string]]::new()
+$owner = 42
+$names = [string[]]@('Receipt')
+$scope = 'descendants'
+$query = 'fixture query'
+$windowType = [pscustomobject]@{ Id = 50032 }
+$node = [pscustomobject]@{ Cached = [pscustomobject]@{
+    ProcessId = $owner; Name = 'Receipt'; HasKeyboardFocus = $true
+    ControlType = [pscustomobject]@{ Id = 50020 }; IsOffscreen = $false; IsEnabled = $true
+}}
+$node | Add-Member ScriptProperty Current { throw 'Live element was invalidated' }
+$node | Add-Member ScriptMethod GetRuntimeId { throw 'Live element was invalidated' }
+$node | Add-Member ScriptMethod GetCachedPropertyValue {
+    param($property)
+    if ($property -ne 'runtime') { throw 'Wrong cached property' }
+    [int[]]@(42, 7)
+}
+$root = [pscustomobject]@{}
+$root | Add-Member ScriptMethod FindAll {
+    param($s, $q)
+    if (-not $script:cache.Active -or $s -ne 'descendants' -or $q -ne 'fixture query') { throw 'Missing cache' }
+    ,@($script:node)
+}
+$emitted = @(Read-FixtureNodes $root 'D')
+if ($emitted.Count -ne 0 -or $cache.Active -or $records.Count -ne 1 -or
+    $records[0] -ne 'UIA_ROW|D|0|50020|1|1|1|42:7') { throw 'Invalid cached snapshot' }
+# The same cached decoder must reject foreign ownership before publication.
+$records.Clear()
+$node.Cached.ProcessId = 99
+$failed = $false
+try { Read-FixtureNodes $root 'D' } catch { $failed = $_.Exception.Message -eq 'Unexpected node owner' }
+if (-not $failed -or $records.Count -ne 0 -or $cache.Active) { throw 'Foreign node was accepted' }
+"""
+        reader = Path(__file__).with_name("read-windows-first-sync-uia.ps1").resolve()
+        result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", ps],
+                                env={**os.environ, "W2G_TEST_READER": str(reader)}, capture_output=True,
+                                text=True, timeout=20, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_cargo_artifact_accepts_both_layouts_and_rejects_unmatched_paths(self):
         with tempfile.TemporaryDirectory() as temp:

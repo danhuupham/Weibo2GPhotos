@@ -151,7 +151,10 @@ def probe_before_deadline(deadline, limit, probe):
 
 
 def uia_failure(output):
-    parts = output.decode("utf-8-sig", errors="replace").strip().split(":")
+    # A read that fails after serializing some rows may still carry a valid
+    # final error marker. Classify only that marker, never return provider data.
+    lines = output.decode("utf-8-sig", errors="replace").strip().splitlines()
+    parts = lines[-1].split(":") if lines else []
     if (len(parts) == 3 and parts[0] == "UIA_ERROR"
             and parts[1] in UIA_STAGES
             and len(parts[2]) <= 64 and parts[2].isascii() and parts[2].isidentifier()):
