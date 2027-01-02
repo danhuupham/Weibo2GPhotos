@@ -60,8 +60,7 @@ fn check_storage_menu(cx: &mut VisualTestContext) -> Option<()> {
     for section in Section::ALL {
         assert!(
             rendered["nodes"].as_object()?.values().any(|node| {
-                node["aria"]["role"] == "TreeItem"
-                    && node["aria"]["label"] == section.navigation_label()
+                node["aria"]["role"] == "TreeItem" && node["aria"]["label"] == section.label()
             }),
             "missing {section:?} in native Settings navigation"
         );

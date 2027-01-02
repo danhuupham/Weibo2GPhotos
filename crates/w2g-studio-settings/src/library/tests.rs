@@ -350,7 +350,7 @@ fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
     assert!(!saved.favorites.best_photos);
     assert_eq!(saved.favorites.min_score, 72.0);
 
-    // Category labels do not change the stored route or draft identity.
+    // Display labels do not change the stored route or draft identity.
     for query in [
         "Same UID distance",
         "Khoảng cách khi cùng UID",
@@ -368,8 +368,10 @@ fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
         assert!(cx.debug_bounds("same_uid_threshold").is_some());
     }
     // Kit filters by literal text. Its scoped Save row must follow the same
-    // bilingual result, including the actual category prefix and punctuation.
+    // bilingual result for short titles and legacy categories, with or without punctuation.
     for (query, group) in [
+        ("Photo defaults", ConfigGroup::Photos),
+        ("Mặc định cho ảnh", ConfigGroup::Photos),
         ("Photo rules · Defaults", ConfigGroup::Photos),
         ("Photo rules Defaults", ConfigGroup::Photos),
         ("Quy tắc ảnh · Mặc định", ConfigGroup::Photos),

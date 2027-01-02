@@ -120,7 +120,7 @@ releases can report the same version.
 
 ## Update an existing installation
 
-Open **Settings → System · Files & diagnostics** and choose
+Open **Settings → Files & diagnostics** and choose
 **Check for updates**.
 Studio checks for a newer stable release without downloading or installing it.
 If an update is available on a supported portable Windows installation, save
@@ -171,7 +171,7 @@ developer builds and snapshots also use the manual path. Choose **Download updat
 the file. For builds without that button, download and verify the file as above.
 Then:
 
-1. In **Settings → System · Files & diagnostics**, note your existing app home and
+1. In **Settings → Files & diagnostics**, note your existing app home and
    database path. If your old source build found a library relative to your
    checkout or executable, use that existing path via `--home` or `W2G_HOME`
    after moving. Do not run first-time setup.

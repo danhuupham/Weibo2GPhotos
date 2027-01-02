@@ -61,6 +61,7 @@ const ARCHIVE_WARNING: &str = "Archive to Trash covers all tracked uploads in Ar
 const WATCH_CHECK_LABEL: &str = "Check Now";
 const INCLUDE_ARCHIVE_LABEL: &str = "Also move archived uploads to Trash";
 const RESET_STYLE_LABEL: &str = "Reset to defaults";
+const WINDOW_SIZE_HINT: &str = "Studio uses a smaller size when this one does not fit.";
 const DEFAULT_FONT_LABEL: &str = "Default font";
 
 /// All data access uses the current typed runtime API on a background task.

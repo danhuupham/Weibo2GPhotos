@@ -439,15 +439,15 @@ keeping manual `GP_AUTH_DATA` entry as a compatibility path. Linux
 shows [read-only mounted credentials](../linux.md#set-up-linux-sync). **Sync
 & schedules** offers recurring jobs. **General** contains startup and window
 preferences on Windows; on Linux it is informational. **Sync & schedules**,
-**Photo rules · Defaults**, **Photo rules · Duplicates**, **Cleanup** and
-**System · Performance** are editable on both platforms. The sidebar uses one
-list. Defaults and Duplicates share the **Photo rules** prefix; Performance
-and Files & diagnostics share **System**.
-Cleanup remains separate. Each page has its own draft, Save and Revert
+**Photo defaults**, **Duplicates**, **Cleanup** and
+**Performance** are editable on both platforms. The sidebar is a single keyboard
+list: Studio preferences, accounts, schedules and cleanup rules, photo defaults
+and duplicates, then performance and diagnostics. Search also recognizes the
+older qualified titles. Each editable page keeps its own draft, Save and Revert
 controls, and scoped Ctrl/Cmd+S. **Edit schedule** and **Edit cleanup rules**
 link the two cleanup pages. Saving a mode also updates the shared archive
 permission while keeping other draft edits.
-**System · Files & diagnostics** shows the local database path, the read-only
+**Files & diagnostics** shows the local database path, the read-only
 configuration file path (quit Studio before editing it), and the same sanitized
 diagnostics report as Activity.
 

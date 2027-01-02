@@ -113,25 +113,36 @@ fn localized_update_actions_fit_and_keep_the_leading_slot_at_each_text_size(
         let bounds = cx.debug_bounds(id).expect("visible action");
         let row = cx.debug_bounds("studio-update-actions").unwrap();
         let label = lang.translate(key);
-        let required = cx.update(|window, app| {
-            let run = TextRun {
-                len: label.len(),
-                font: font(Theme::global(app).font_family.clone()),
-                color: gpui::black(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
+        let (required, widest) = cx.update(|window, app| {
+            let measure = |label: &'static str| {
+                let run = TextRun {
+                    len: label.len(),
+                    font: font(Theme::global(app).font_family.clone()),
+                    color: gpui::black(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                // Default Kit Button: 0.875rem text, 1rem icon, 0.5rem gap,
+                // two 0.625rem horizontal paddings, and a possible 1px border each side.
+                let rem = window.rem_size();
+                window
+                    .text_system()
+                    .shape_line(label.into(), rem * 0.875, &[run], None)
+                    .width
+                    + rem * 2.75
+                    + px(2.)
             };
-            // Default Kit Button: 0.875rem text, 1rem icon, 0.5rem gap,
-            // two 0.625rem horizontal paddings, and a possible 1px border each side.
-            let rem = window.rem_size();
-            window
-                .text_system()
-                .shape_line(label.into(), rem * 0.875, &[run], None)
-                .width
-                + rem * 2.75
-                + px(2.)
+            let widest = ["Check for updates", "Update & restart", "Download update"]
+                .map(|key| measure(lang.translate(key)))
+                .into_iter()
+                .fold(px(0.), gpui::Pixels::max);
+            (measure(label), widest)
         });
+        assert!(
+            bounds.size.width <= widest.ceil() + px(1.),
+            "{lang:?}: {key} reserves space beyond the longest command: {bounds:?} vs {widest:?}"
+        );
         assert!(
             bounds.size.width + px(0.5) >= required,
             "{lang:?} {key}: button width {:?} is smaller than full text, icon and padding {required:?}",

@@ -6,6 +6,13 @@ copying the full commit log.
 
 ## [Unreleased]
 
+### Changed
+
+- Settings keeps schedules beside cleanup rules and uses shorter page names.
+  Appearance groups related controls and aligns dropdowns. The aspect-ratio
+  list, feed group ID and update buttons no longer stretch beyond the space
+  their contents need. Cleanup checkboxes stay aligned when a label wraps.
+
 ## [0.9.0]
 
 ### Changed

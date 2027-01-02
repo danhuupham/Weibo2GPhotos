@@ -76,13 +76,13 @@ impl SettingsPane {
             Section::Library(group) => self.library.iter().any(|d| d.group == group && d.dirty),
             Section::Storage => false,
         };
-        let label = section.navigation_label();
+        let label = section.label();
         let visible = Rc::clone(&self.visible_page);
         let page = SettingPage::new(if dirty {
             // The sidebar can truncate the trailing status at large text sizes.
             format!("• {}", message("{} · Unsaved changes", &[&label]))
         } else {
-            label
+            label.to_owned()
         })
         .header_style(
             &gpui::StyleRefinement::default()
@@ -142,7 +142,7 @@ impl SettingsPane {
             Section::Library(group) => self.library_page(page, group, cx),
             Section::Storage => page
                 .icon(IconName::HardDrive)
-                .description(tr("Library database, configuration file and diagnostics."))
+                .description(tr("Library files, diagnostics and Studio updates."))
                 .group(
                     group
                         .item(custom("diagnostics", Self::storage_diagnostics))

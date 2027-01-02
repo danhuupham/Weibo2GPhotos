@@ -39,7 +39,7 @@ album renames O(1).
 - `save_config_doc` validates and re-parses the rendered TOML before writing
   `config.toml` atomically with `w2g_core::paths::write_bytes_atomic`.
 
-**Settings → System · Performance** exposes face inference device, workers,
+**Settings → Performance** exposes face inference device, workers,
 memory, page delay and feed discovery (`[runtime]` and `[discovery]`). Face inference
 is global. An existing configuration without `runtime.inference_device` means
 `"auto"`;

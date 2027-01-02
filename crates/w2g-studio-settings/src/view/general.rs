@@ -1,7 +1,7 @@
 use crate::search::SectionExt;
 use crate::state::Toggle;
 use crate::view::{button, feedback, note, title, warning};
-use crate::{DEFAULT_FONT_LABEL, RESET_STYLE_LABEL, SettingsPane};
+use crate::{DEFAULT_FONT_LABEL, RESET_STYLE_LABEL, SettingsPane, WINDOW_SIZE_HINT};
 use gpui::prelude::*;
 use gpui::{Context, Div, Entity, Window, div};
 use gpui_component::button::ButtonVariants;
@@ -203,7 +203,15 @@ impl SettingsPane {
         let pane = cx.entity();
         let reset = pane.clone();
         let offset = self.section_slide.offset;
+        let group_heading = |id: &'static str, label: &'static str| {
+            SettingItem::render(move |_, _, cx| {
+                let _palette = paint_scope(cx);
+                MotionOffset::new(title(tr(label)), offset)
+            })
+            .id(id)
+        };
         let items = [
+            group_heading("appearance-colors", "Colors and themes"),
             picker(
                 offset,
                 "Color scheme",
@@ -225,6 +233,7 @@ impl SettingsPane {
                 &self.pickers.dark_theme,
                 Some(tr("Search themes")),
             ),
+            group_heading("appearance-text", "Language and text"),
             picker(
                 offset,
                 "Language",
@@ -246,14 +255,20 @@ impl SettingsPane {
                 &self.pickers.text_size,
                 Some(tr("Search options")),
             ),
+            group_heading("appearance-window", "Window and motion"),
             picker(
                 offset,
                 "Window size",
                 "style-window-size-picker",
                 &self.pickers.window_size,
                 Some(tr("Search options")),
-            )
-            .description(tr("Studio uses a smaller size when this one does not fit.")),
+            ),
+            // A full-width hint leaves the picker lane independent of translated prose.
+            SettingItem::render(move |_, _, cx| {
+                let _palette = paint_scope(cx);
+                MotionOffset::new(note(tr(WINDOW_SIZE_HINT), cx), offset)
+            })
+            .id("window-size-hint"),
             SettingItem::new(
                 tr("Reduce motion"),
                 SettingField::switch(
@@ -292,6 +307,7 @@ impl SettingsPane {
         SettingGroup::new()
             .opacity(self.section_slide.opacity)
             .max_w(gpui::rems(36.))
+            .gap_2()
             .items(items.map(|item| item.keywords(Section::Appearance.keywords())))
     }
 }
@@ -310,12 +326,9 @@ fn picker<D: gpui_component::select::SelectDelegate + 'static>(
         SettingField::render(move |_, window, cx| {
             let field = div()
                 .id((gpui::ElementId::from("settings-picker-host"), id))
-                .w(match label {
-                    "Color scheme" | "Language" | "Text size" => {
-                        w2g_studio_core::input::SHORT_CHOICE
-                    }
-                    _ => gpui::rems(15.), // Font, theme and window names can be long.
-                })
+                // Alternate menu contents, not trigger geometry. Long theme/font
+                // choices and shorter options share both edges of the same lane.
+                .w(gpui::rems(15.))
                 .max_w_full()
                 .debug_selector(move || id.to_owned())
                 .child(

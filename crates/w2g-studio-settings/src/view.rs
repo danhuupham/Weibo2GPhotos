@@ -155,7 +155,7 @@ impl Render for SettingsPane {
             .sidebar_style(&sidebar_style);
         // Keep one native sidebar menu: separate virtualized Kit sections can
         // publish duplicate accessibility IDs when End reveals a clipped row
-        // on a short window. Category prefixes keep related leaf routes clear.
+        // on a short window. Page order keeps related tasks adjacent without extra stops.
         let settings = settings.pages(
             Section::ALL
                 .into_iter()

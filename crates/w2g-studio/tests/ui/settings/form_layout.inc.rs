@@ -130,6 +130,43 @@ fn appearance_select_navigates_by_keyboard_and_tabs_to_theme_search(cx: &mut Tes
 }
 
 #[gpui::test]
+fn appearance_selects_share_one_lane_in_both_languages_and_window_sizes(cx: &mut TestAppContext) {
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
+    for language in [Language::En, Language::Vi] {
+        let (_studio, cx, _home) = compact_settings(cx, language).unwrap();
+        select_page(cx, Section::Appearance);
+        for (width, height) in [(960., 560.), (1280., 720.), (1600., 900.), (1920., 1080.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            redraw(cx);
+            let viewport = cx.debug_bounds("settings-form-viewport").unwrap();
+            let scheme = cx.debug_bounds("style-color-scheme").unwrap();
+            let rem = cx.update(|window, _| window.rem_size());
+            assert!(scheme.size.width >= rem * 12. && scheme.size.width <= rem * 15. + px(1.));
+            eprintln!("appearance {language:?} {width}x{height}: dropdown {scheme:?}");
+            assert!(scheme.left() >= viewport.left() && scheme.right() <= viewport.right());
+            for id in [
+                "style-light-theme-picker",
+                "style-dark-theme-picker",
+                "style-language-picker",
+                "style-font-picker",
+                "style-text-size-picker",
+                "style-window-size-picker",
+            ] {
+                let field = cx
+                    .debug_bounds(id)
+                    .unwrap_or_else(|| panic!("missing {id}"));
+                assert!(
+                    f32::from(field.left() - scheme.left()).abs() <= 1.
+                        && f32::from(field.right() - scheme.right()).abs() <= 1.
+                        && (field.size.height - scheme.size.height).abs() <= px(1.),
+                    "{language:?}, {width}px, {id}: {field:?} vs {scheme:?}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn settings_forms_and_numeric_fields_stop_growing_on_wide_windows(cx: &mut TestAppContext) {
     use w2g_desktop::config_service::ConfigGroup;
 

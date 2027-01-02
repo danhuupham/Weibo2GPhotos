@@ -91,7 +91,14 @@ impl Draft {
             cx,
         );
         panel
-            .child(h_flex().w_full().flex_wrap().gap_2().children(options))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(options),
+            )
             .child(
                 h_flex()
                     .flex_wrap()
