@@ -11,8 +11,9 @@ use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::ChildStdin;
@@ -23,6 +24,7 @@ const TURN: Duration = Duration::from_secs(600);
 const STOP: Duration = Duration::from_secs(4);
 const PROMPT_LIMIT: usize = 128 * 1024; // instructions, scoped binding and user text
 const EVENT_CAPACITY: usize = 128;
+const MAX_WORKERS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentError {
@@ -51,15 +53,38 @@ enum Input {
     Permission(u64, bool),
 }
 
-pub struct AgentSession {
+/// Owned by Studio's runtime, not the transient Agent sheet. Closing a sheet
+/// only requests stop; orderly application exit waits for every owned worker.
+#[derive(Default)]
+pub struct AgentSessions {
+    workers: Mutex<Workers>,
+}
+
+#[derive(Default)]
+struct Workers {
+    shutdown: bool,
+    running: Vec<Worker>,
+}
+
+struct Worker {
     input: Sender<Input>,
+    thread: JoinHandle<()>,
+}
+
+struct WorkerChannels {
+    input: Sender<Input>,
+    rx: Receiver<Input>,
+    out: Sender<AgentEvent>,
     ready: Arc<AtomicBool>,
 }
 
-impl AgentSession {
+impl AgentSessions {
     /// Start the installed native program by absolute path, never via a shell.
     /// A closed event stream means the session is no longer usable.
-    pub fn spawn(workspace: &Path) -> Result<(Self, Receiver<AgentEvent>), AgentError> {
+    pub fn spawn(
+        &self,
+        workspace: &Path,
+    ) -> Result<(AgentSession, Receiver<AgentEvent>), AgentError> {
         let path = std::env::var_os("PATH").ok_or(AgentError::Missing)?;
         let name = if cfg!(windows) {
             "opencode.exe"
@@ -84,42 +109,88 @@ impl AgentSession {
                 Some(file)
             })
             .ok_or(AgentError::Missing)?;
-        Self::launch(exe, vec![OsString::from("acp")], workspace, START)
+        self.launch(exe, vec![OsString::from("acp")], workspace, START)
     }
 
     fn launch(
+        &self,
         exe: PathBuf,
         args: Vec<OsString>,
         workspace: &Path,
         startup: Duration,
-    ) -> Result<(Self, Receiver<AgentEvent>), AgentError> {
+    ) -> Result<(AgentSession, Receiver<AgentEvent>), AgentError> {
         if !workspace.is_absolute() || !workspace.is_dir() || !exe.is_absolute() {
             return Err(AgentError::Unavailable);
+        }
+        let mut workers = w2g_core::lock_mutex(&self.workers);
+        if workers.shutdown {
+            return Err(AgentError::Unavailable);
+        }
+        workers
+            .running
+            .retain(|worker| !worker.thread.is_finished());
+        if workers.running.len() >= MAX_WORKERS {
+            return Err(AgentError::Busy);
         }
         let workspace = workspace.to_owned();
         let (input, rx) = async_channel::bounded(8);
         let (out, events) = async_channel::bounded(EVENT_CAPACITY);
         let ready = Arc::new(AtomicBool::new(false));
-        let gate = ready.clone();
-        std::thread::Builder::new()
+        let channels = WorkerChannels {
+            input: input.clone(),
+            rx,
+            out,
+            ready: ready.clone(),
+        };
+        // Register before releasing the admission lock. Shutdown cannot miss a
+        // worker that is starting but has not yet acquired its child handle.
+        let thread = std::thread::Builder::new()
             .name("studio-opencode".into())
             .spawn(move || {
                 let run = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(|_| AgentError::Unavailable)
-                    .and_then(|rt| {
-                        rt.block_on(run(exe, args, workspace, startup, &rx, &out, &gate))
-                    });
-                gate.store(false, Ordering::Release);
+                    .and_then(|rt| rt.block_on(run(exe, args, workspace, startup, &channels)));
+                channels.ready.store(false, Ordering::Release);
                 if let Err(err) = run {
-                    let _ = out.try_send(AgentEvent::Failed(err));
+                    let _ = channels.out.try_send(AgentEvent::Failed(err));
                 }
             })
             .map_err(|_| AgentError::Unavailable)?;
-        Ok((Self { input, ready }, events))
+        workers.running.push(Worker {
+            input: input.clone(),
+            thread,
+        });
+        Ok((AgentSession { input, ready }, events))
     }
 
+    /// No more workers can start. Close all inboxes first, then join each
+    /// worker; ordinary sheet closes never call this blocking exit path.
+    pub fn shutdown_blocking(&self) {
+        let mut workers = w2g_core::lock_mutex(&self.workers);
+        workers.shutdown = true;
+        for worker in &workers.running {
+            worker.input.close();
+        }
+        for worker in workers.running.drain(..) {
+            let _ = worker.thread.join();
+        }
+    }
+}
+
+impl Drop for AgentSessions {
+    fn drop(&mut self) {
+        self.shutdown_blocking();
+    }
+}
+
+pub struct AgentSession {
+    input: Sender<Input>,
+    ready: Arc<AtomicBool>,
+}
+
+impl AgentSession {
     pub fn prompt(&self, text: String) -> Result<(), AgentError> {
         if text.trim().is_empty() || text.len() > PROMPT_LIMIT {
             return Err(AgentError::Limit);
@@ -190,10 +261,11 @@ async fn run(
     args: Vec<OsString>,
     cwd: PathBuf,
     startup: Duration,
-    rx: &Receiver<Input>,
-    out: &Sender<AgentEvent>,
-    ready: &AtomicBool,
+    channels: &WorkerChannels,
 ) -> Result<(), AgentError> {
+    if channels.input.is_closed() {
+        return Ok(());
+    }
     let mode = format!("w2g-{:032x}", rand::random::<u128>());
     // Preserve OpenCode's ordinary account store, never inherit developer tokens,
     // server overrides, user plug-ins, or policy overrides from the host process.
@@ -257,6 +329,9 @@ async fn run(
     command
         .wrap(process_wrap::tokio::CreationFlags(0x0800_0000))
         .wrap(process_wrap::tokio::JobObject);
+    if channels.input.is_closed() {
+        return Ok(());
+    }
     let mut child = command
         .wrap(KillOnDrop)
         .spawn()
@@ -274,20 +349,30 @@ async fn run(
             }
         }
     });
-    let mut state = wire::Protocol::new(&mode, &cwd, startup, ready, out);
-    let result = async {
-        send(&mut input, &wire::request(1, "initialize", json!({
-            "protocolVersion":1,"clientCapabilities":{},
-            "clientInfo":{"name":"Weibo2GPhotos","version":env!("CARGO_PKG_VERSION")}
-        }))).await?;
+    let mut state = wire::Protocol::new(&mode, &cwd, startup, &channels.ready, &channels.out);
+    // Observe channel closure even while a peer is failing to read a partly
+    // written frame. Cancel the protocol future; kill the owned process tree.
+    let protocol = async {
+        send(
+            &mut input,
+            &wire::request(
+                1,
+                "initialize",
+                json!({
+                    "protocolVersion":1,"clientCapabilities":{},
+                    "clientInfo":{"name":"Weibo2GPhotos","version":env!("CARGO_PKG_VERSION")}
+                }),
+            ),
+        )
+        .await?;
         loop {
             let deadline = state.deadline;
             tokio::select! {
                 biased;
                 () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => return Err(AgentError::Timeout),
-                action = rx.recv() => {
+                action = channels.rx.recv() => {
                     // Dropping the handle must not run queued work any further.
-                    if rx.is_closed() { return Ok(()); }
+                    if channels.rx.is_closed() { return Ok(()); }
                     state.input(action.map_err(|_| AgentError::Unavailable)?, &mut input).await?;
                 }
                 frame = incoming.recv() => {
@@ -295,7 +380,12 @@ async fn run(
                 }
             }
         }
-    }.await;
+    };
+    let result = tokio::select! {
+        biased;
+        () = channels.input.closed() => Ok(()),
+        result = protocol => result,
+    };
     reader.abort();
     drop(input); // ACP EOF also ends OpenCode's private server lease.
     // Kill the whole process group/job, even when a stalled agent ignores EOF.

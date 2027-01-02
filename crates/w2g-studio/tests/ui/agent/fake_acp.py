@@ -34,6 +34,7 @@ def main():
         elif method == "session/new":
             assert Path(msg["params"]["cwd"]) == Path.cwd()
             assert Path("AGENTS.md").is_file()
+            Path("synthetic-agent-pid").write_text(str(os.getpid()), encoding="ascii")
             emit(id=msg["id"], result={"sessionId": "test", "modes": {"currentModeId": mode},
                 "configOptions": [choice("model", "fixture/offline"), choice("mode", mode)]})
         elif method == "session/set_config_option":

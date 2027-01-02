@@ -151,6 +151,30 @@ elif case == "pin_other_mode":
 elif case == "pin_missing":
     options = []
 result(pin, configOptions=options)
+if case == "parent_exit":
+    # Consume only the first prompt byte: its large remaining body fills the
+    # pipe, leaving the Studio worker in a write while the app exits.
+    assert sys.stdin.buffer.read(1)
+    subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            "import pathlib,sys,time\n"
+            "for _ in range(500):\n"
+            "    if not pathlib.Path('/proc',sys.argv[1]).exists():\n"
+            "        pathlib.Path('escaped').touch(); break\n"
+            "    time.sleep(.01)",
+            str(os.getppid()),
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    pathlib.Path("blocked").touch()
+    time.sleep(2)
+    sys.exit(0)
 if case == "drop":
     time.sleep(20)
 turn = read()

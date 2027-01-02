@@ -2,8 +2,29 @@ use super::*;
 use std::time::Instant as WallClock;
 use tempfile::TempDir;
 
-fn fixture(case: &str, timeout: Duration) -> (TempDir, AgentSession, Receiver<AgentEvent>) {
+fn fixture(
+    case: &str,
+    timeout: Duration,
+) -> (TempDir, AgentSessions, AgentSession, Receiver<AgentEvent>) {
     let home = tempfile::tempdir().unwrap();
+    let sessions = AgentSessions::default();
+    let (app, events) = fixture_at(&sessions, case, timeout, home.path());
+    (home, sessions, app, events)
+}
+fn fixture_at(
+    sessions: &AgentSessions,
+    case: &str,
+    timeout: Duration,
+    home: &Path,
+) -> (AgentSession, Receiver<AgentEvent>) {
+    try_fixture_at(sessions, case, timeout, home).unwrap()
+}
+fn try_fixture_at(
+    sessions: &AgentSessions,
+    case: &str,
+    timeout: Duration,
+    home: &Path,
+) -> Result<(AgentSession, Receiver<AgentEvent>), AgentError> {
     let python = if cfg!(windows) {
         "python.exe"
     } else {
@@ -15,14 +36,12 @@ fn fixture(case: &str, timeout: Duration) -> (TempDir, AgentSession, Receiver<Ag
         .find(|p| p.is_file())
         .expect("Python 3 (repository test tool)");
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode_acp.py");
-    let (app, events) = AgentSession::launch(
+    sessions.launch(
         exe,
         vec!["-I".into(), "-S".into(), path.into_os_string(), case.into()],
-        home.path(),
+        home,
         timeout,
     )
-    .unwrap();
-    (home, app, events)
 }
 fn event(rx: &Receiver<AgentEvent>) -> AgentEvent {
     let until = WallClock::now() + Duration::from_secs(10);
@@ -38,7 +57,7 @@ fn event(rx: &Receiver<AgentEvent>) -> AgentEvent {
 }
 #[test]
 fn split_frames_permissions_correlation_two_turns_and_no_host_tools() {
-    let (_home, app, events) = fixture("chat", START);
+    let (_home, _sessions, app, events) = fixture("chat", START);
     assert_eq!(
         event(&events),
         AgentEvent::Ready {
@@ -64,7 +83,7 @@ fn split_frames_permissions_correlation_two_turns_and_no_host_tools() {
 }
 #[test]
 fn cancel_rejects_pending_permission_and_reuses_only_settled_session() {
-    let (_home, app, events) = fixture("cancel", START);
+    let (_home, _sessions, app, events) = fixture("cancel", START);
     assert_eq!(
         event(&events),
         AgentEvent::Ready {
@@ -96,11 +115,11 @@ fn handshake_and_faults_fail_closed_without_forwarding_diagnostics() {
         ("malformed", AgentError::Protocol),
         ("oversize", AgentError::Limit),
     ] {
-        let (_home, _app, events) = fixture(case, START);
+        let (_home, _sessions, _app, events) = fixture(case, START);
         assert_eq!(event(&events), AgentEvent::Failed(err), "{case}");
     }
     for case in ["stall", "pin_stall"] {
-        let (_home, app, events) = fixture(case, Duration::from_millis(300));
+        let (_home, _sessions, app, events) = fixture(case, Duration::from_millis(300));
         assert_eq!(
             app.prompt("must not send before pin acknowledgement".into()),
             Err(AgentError::Busy)
@@ -114,7 +133,7 @@ fn handshake_and_faults_fail_closed_without_forwarding_diagnostics() {
 }
 #[test]
 fn closing_panel_stops_owned_child_and_its_worker() {
-    let (home, app, events) = fixture("drop", START);
+    let (home, _sessions, app, events) = fixture("drop", START);
     assert_eq!(
         event(&events),
         AgentEvent::Ready {
@@ -138,7 +157,7 @@ fn incompatible_session_or_resource_exhaustion_is_never_a_successful_turn() {
         ("turnlimit", AgentError::Limit),
         ("foreignreply", AgentError::Protocol),
     ] {
-        let (_home, app, events) = fixture(case, START);
+        let (_home, _sessions, app, events) = fixture(case, START);
         assert_eq!(
             event(&events),
             AgentEvent::Ready {
@@ -168,4 +187,64 @@ fn relative_workspace_and_aliased_search_dirs_never_become_install_paths() {
         installed_paths(&paths, &workspace).unwrap(),
         [external.canonicalize().unwrap()]
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn orderly_exit_does_not_orphan_worker() {
+    const FIXTURE_ENV: &str = "W2G_SYNTHETIC_ACP_EXIT_DIRECTORY";
+    if let Some(dir) = std::env::var_os(FIXTURE_ENV) {
+        let dir = PathBuf::from(dir);
+        let sessions = AgentSessions::default();
+        let (app, events) = fixture_at(&sessions, "parent_exit", START, &dir);
+        assert!(matches!(event(&events), AgentEvent::Ready { .. }));
+        app.prompt("x".repeat(120 * 1024)).unwrap();
+        let until = WallClock::now() + Duration::from_secs(5);
+        while !dir.join("blocked").exists() {
+            assert!(WallClock::now() < until, "fixture never received prompt");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(app);
+        sessions.shutdown_blocking();
+        std::process::exit(0);
+    }
+    let home = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "opencode::tests::orderly_exit_does_not_orphan_worker",
+        ])
+        .env(FIXTURE_ENV, home.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(home.path().join("blocked").exists());
+    std::thread::sleep(Duration::from_millis(2200));
+    assert!(
+        !home.path().join("escaped").exists(),
+        "OpenCode grandchild survived orderly app exit"
+    );
+}
+
+#[test]
+fn shutdown_drains_pending_starts_and_refuses_future_admission() {
+    let home = tempfile::tempdir().unwrap();
+    let sessions = AgentSessions::default();
+    let peers: Vec<_> = (0..MAX_WORKERS)
+        .map(|_| fixture_at(&sessions, "stall", START, home.path()))
+        .collect();
+    assert!(matches!(
+        try_fixture_at(&sessions, "stall", START, home.path()),
+        Err(AgentError::Busy)
+    ));
+    sessions.shutdown_blocking();
+    for (app, events) in peers {
+        assert!(events.is_closed());
+        assert_eq!(app.cancel(), Err(AgentError::Unavailable));
+    }
+    assert!(matches!(
+        try_fixture_at(&sessions, "stall", START, home.path()),
+        Err(AgentError::Unavailable)
+    ));
+    sessions.shutdown_blocking();
 }

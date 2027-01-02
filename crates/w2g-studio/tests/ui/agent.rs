@@ -141,8 +141,8 @@ fn native_child_streams_to_the_sheet_and_honors_deny_and_stop(cx: &mut TestAppCo
         Arc::new(|| {}),
         Arc::new(|| {}),
     );
-    let (_root, cx) =
-        cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, false, window, cx));
+    let (kit, cx) =
+        cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime.clone(), false, window, cx));
     cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
     cx.simulate_accessibility_activation();
     let click = |cx: &mut VisualTestContext, target: &'static str| {
@@ -210,4 +210,31 @@ fn native_child_streams_to_the_sheet_and_honors_deny_and_stop(cx: &mut TestAppCo
     until(cx, &["Synthetic still running"]);
     click(cx, "agent-stop");
     until(cx, &["Stopped. The next message starts a new session."]);
+
+    // The native host drops its sheet and then drains the runtime after
+    // the GPUI loop ends. Exercise that same order with an actual child.
+    click(cx, "agent-prompt");
+    cx.simulate_input("Do not send this final fixture request");
+    click(cx, "agent-send");
+    until(cx, &["fixture/offline", "Send with this model"]);
+    let pid: u32 = fs::read_to_string(temp.path().join("agent/synthetic-agent-pid"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let child = std::path::Path::new("/proc").join(pid.to_string());
+    assert!(child.exists(), "the companion really started");
+    let studio = kit.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+    studio.update_in(cx, |studio, w, cx| {
+        assert!(studio.request_window_close(w, cx));
+    });
+    runtime.shutdown_blocking();
+    assert!(
+        !child.exists(),
+        "ordinary native quit waits for the owned companion"
+    );
+    let workspace = runtime.open_agent_workspace().unwrap();
+    assert!(
+        runtime.spawn_agent_session(&workspace).is_err(),
+        "shutdown seals any late startup"
+    );
 }

@@ -68,6 +68,7 @@ struct RuntimeInner {
     on_show_window: Arc<dyn Fn() + Send + Sync>,
     quit_flag: Arc<AtomicBool>,
     agent_notes_pending: AtomicBool,
+    agent_sessions: crate::opencode::AgentSessions,
 }
 
 /// Unified Desktop Studio backend driving sync, maintenance jobs, config CRUD, and scheduling.
@@ -133,6 +134,25 @@ impl DesktopRuntime {
         )
     }
 
+    /// Register every companion launch with this runtime before it can
+    /// create a child. Shutdown closes admission even if Studio exits while
+    /// the background launch task is still preparing the session.
+    pub fn spawn_agent_session(
+        &self,
+        workspace: &w2g_platform::workflow::StudioWorkspace,
+    ) -> Result<
+        (
+            crate::opencode::AgentSession,
+            async_channel::Receiver<crate::opencode::AgentEvent>,
+        ),
+        crate::opencode::AgentError,
+    > {
+        if self.is_demo() {
+            return Err(crate::opencode::AgentError::Unavailable);
+        }
+        self.inner.agent_sessions.spawn(workspace.directory())
+    }
+
     /// Return the resolved `state.sqlite3` path.
     #[must_use]
     pub fn db_path(&self) -> &Path {
@@ -190,10 +210,12 @@ impl DesktopRuntime {
         self.inner.jobs.subscribe_job_failures()
     }
 
-    /// Gracefully stop scheduler + any active worker, escalating to force-stop after 20s, and close logging.
+    /// Drain tracked OpenCode sessions, stop scheduler and active workers,
+    /// and close logging during orderly shutdown.
     pub fn shutdown_blocking(&self) {
         self.inner.lookup_stop.set();
         self.inner.jobs.begin_shutdown();
+        self.inner.agent_sessions.shutdown_blocking();
         self.inner.scheduler.stop_and_join();
         self.inner.watcher.stop_and_join();
         self.inner.jobs.drain_worker_blocking();

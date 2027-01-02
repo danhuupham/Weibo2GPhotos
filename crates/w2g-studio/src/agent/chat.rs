@@ -70,7 +70,7 @@ impl AgentPanel {
             // Never spawn from paint or block the Studio input loop.
             let launch = cx.background_spawn(async move {
                 runtime.open_agent_workspace().map(|workspace| {
-                    let child = AgentSession::spawn(workspace.directory());
+                    let child = runtime.spawn_agent_session(&workspace);
                     (workspace, child)
                 })
             });
