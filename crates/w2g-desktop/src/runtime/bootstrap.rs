@@ -153,6 +153,8 @@ impl DesktopRuntime {
                 notify_ui,
                 on_show_window,
                 quit_flag: Arc::new(AtomicBool::new(false)),
+                agent_notes_pending: AtomicBool::new(false),
+                agent_sessions: crate::opencode::AgentSessions::default(),
             }),
         }
     }

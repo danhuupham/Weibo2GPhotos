@@ -457,6 +457,9 @@ to configure or run them without opening the settings panel.
 
 ## Set up an album with an agent
 
+With [OpenCode set up](agent-integration.md#chat-in-studio), open **Agent** in
+Studio. You can also use your own terminal agent.
+
 Give the agent the exact album titles and Weibo sources to group. Ask it to
 preserve Vietnamese accents and not add accounts without checking with you.
 Never include cookies or credentials in prompts.

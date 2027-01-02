@@ -23,17 +23,30 @@ impl StudioRoot {
     ) {
         let studio = studio.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
-            if hide_window(window) {
-                return false;
-            }
             studio
-                .update(cx, |root, cx| root.request_window_close(window, cx))
+                .update(cx, |root, cx| {
+                    if !root.prepare_agent_close(window, cx) {
+                        return false;
+                    }
+                    !hide_window(window) && root.request_window_close_after_agent(window, cx)
+                })
                 .unwrap_or(true)
         });
     }
 
     #[doc(hidden)]
     pub fn request_window_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if !self.prepare_agent_close(window, cx) {
+            return false;
+        }
+        self.request_window_close_after_agent(window, cx)
+    }
+
+    fn request_window_close_after_agent(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,

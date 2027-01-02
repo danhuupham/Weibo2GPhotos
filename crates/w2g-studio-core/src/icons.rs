@@ -17,6 +17,7 @@ pub const EXIT_FULLSCREEN: IconName = IconName::Minimize;
 
 // These Lucide glyphs are outside Kit's default component bundle. The same
 // named asset serves both a command and its corresponding destination.
+pub const AGENT: Lucide = Lucide::MessagesSquare;
 pub const ACTIVITY: Lucide = Lucide::Activity;
 pub const STOP: Lucide = Lucide::CircleStop;
 pub const TRASH: Lucide = Lucide::Trash;
@@ -29,6 +30,7 @@ gpui_kit_assets::icon_assets!(
     ExtraIcons,
     [
         Activity,
+        MessagesSquare,
         CircleStop,
         Trash,
         Archive,
@@ -91,6 +93,7 @@ mod tests {
     fn composed_assets_add_only_the_named_lucide_glyphs_to_the_default_bundle() {
         let mut expected = BTreeSet::new();
         for (icon, path) in [
+            (AGENT, "icons/messages-square.svg"),
             (ACTIVITY, "icons/activity.svg"),
             (STOP, "icons/circle-stop.svg"),
             (TRASH, "icons/trash.svg"),

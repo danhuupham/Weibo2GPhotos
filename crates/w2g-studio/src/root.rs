@@ -169,6 +169,8 @@ pub struct StudioRoot {
     #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
     pub(crate) activity_open: bool,
     pub(crate) activity_open_epoch: u64,
+    pub(crate) agent: Option<Entity<crate::agent::AgentPanel>>,
+    pub(crate) agent_open: bool,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     #[doc(hidden)]
     pub activity_button_focus: FocusHandle,
@@ -326,6 +328,8 @@ impl StudioRoot {
             launcher_button_focus: cx.focus_handle().tab_stop(true),
             activity_open: false,
             activity_open_epoch: 0,
+            agent: None,
+            agent_open: false,
             activity_button_focus: cx.focus_handle().tab_stop(true),
             copied_activity: false,
             activity_panel_focus: cx.focus_handle(),

@@ -57,6 +57,8 @@ fn open_other_dialog(cx: &mut gpui::VisualTestContext) -> gpui_component::dialog
 #[cfg(test)]
 mod activity;
 #[cfg(test)]
+mod agent;
+#[cfg(test)]
 mod album_status;
 #[cfg(test)]
 mod albums;

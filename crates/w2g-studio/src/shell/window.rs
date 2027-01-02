@@ -13,7 +13,7 @@ use rand::Rng;
 use w2g_core::datetime::local_time_zone;
 use w2g_core::logging::{log_error, log_info};
 
-use crate::root::StudioRoot;
+use crate::{agent::AgentClose, root::StudioRoot};
 use w2g_desktop::ipc::{
     app_lock_path_for_db, format_app_holder_metadata, probe_or_wait_starting_app, send_app_show,
 };
@@ -442,11 +442,26 @@ impl NativeLaunch {
             (tray, menu_rx, changes)
         };
 
+        let mut quit_waiting_for_notes = false;
         while self.wake.recv().await.is_ok() {
             let pending = self.signals.take_pending();
-            if self.runtime.quit_requested() {
-                cx.update(|app| app.quit());
-                return;
+            let decision = window.update(cx, |_, window, cx| {
+                studio.update(cx, |studio, cx| {
+                    let decision = studio.poll_agent_quit(&mut quit_waiting_for_notes, window, cx);
+                    if decision == Some(AgentClose::NeedsEditing) {
+                        show_window(window);
+                        studio.on_window_shown(window, cx);
+                    }
+                    decision
+                })
+            });
+            match decision {
+                Ok(Some(AgentClose::Ready)) => {
+                    cx.update(|app| app.quit());
+                    return;
+                }
+                Err(_) => return,
+                _ => {}
             }
             #[cfg(windows)]
             if pending & RUNTIME_CHANGED != 0

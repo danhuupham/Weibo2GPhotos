@@ -1,5 +1,6 @@
 //! The installed CLI keeps private workflows separate from public, compiled skills.
 
+use clap::{CommandFactory as _, Parser as _};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
@@ -56,6 +57,8 @@ fn brief_guide_routes_tasks_without_reading_private_workflow() {
         "--toon",
         "auth-and-verify",
         "library-ops",
+        "operations",
+        "photo-cleanup",
         "sync-ops",
         "workflow show",
         "explicitly shares",
@@ -71,7 +74,13 @@ fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
     let cwd = temp.path();
     let list = success(cli(cwd, &["list", "--json"]));
     let inventory: serde_json::Value = serde_json::from_slice(&list).unwrap();
-    let skills = ["auth-and-verify", "library-ops", "sync-ops"];
+    let skills = [
+        "auth-and-verify",
+        "library-ops",
+        "operations",
+        "photo-cleanup",
+        "sync-ops",
+    ];
     assert_eq!(inventory["skills"], serde_json::json!(skills));
     assert_eq!(inventory["version"], env!("CARGO_PKG_VERSION"));
     assert!(
@@ -94,6 +103,8 @@ fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
             "VERSION",
             "auth-and-verify",
             "library-ops",
+            "operations",
+            "photo-cleanup",
             "sync-ops"
         ]
     );
@@ -156,6 +167,62 @@ fn standalone_bundle_is_version_matched_and_only_exports_its_allowlist() {
         assert!(!String::from_utf8_lossy(&output.stdout).contains("synthetic-private-sentinel"));
     }
     assert!(!cwd.join("unused-app-home").exists());
+}
+
+#[test]
+fn public_skills_cover_cli_operations_and_examples_parse_without_dispatch() {
+    use weibo2gphotos::cli::Cli;
+
+    let temp = tempfile::tempdir().unwrap();
+    let inventory: serde_json::Value =
+        serde_json::from_slice(&success(cli(temp.path(), &["list", "--json"]))).unwrap();
+    let mut guides = String::new();
+    for name in inventory["skills"].as_array().unwrap() {
+        let guide = String::from_utf8(success(cli(temp.path(), &["show", name.as_str().unwrap()])))
+            .unwrap();
+        for line in guide
+            .lines()
+            .filter(|line| line.starts_with("weibo2gphotos "))
+        {
+            Cli::try_parse_from(line.split_ascii_whitespace())
+                .unwrap_or_else(|error| panic!("Unusable installed CLI example: {line}: {error}"));
+        }
+        guides.push_str(&guide);
+        guides.push('\n');
+    }
+    // Make sure targeted recipes, not just high-level command names, stay available.
+    for example in [
+        "search-and-trash --album",
+        "photo restore --target",
+        "schedule show",
+    ] {
+        assert!(guides.contains(&format!("weibo2gphotos {example}")));
+    }
+    fn check_leaves(cmd: &clap::Command, parent: &str, guides: &str) {
+        for child in cmd.get_subcommands().filter(|child| !child.is_hide_set()) {
+            let name = child.get_name();
+            // Bootstrap commands are covered by the installed guide and tests above.
+            if matches!(name, "skills" | "workflow" | "help") {
+                continue;
+            }
+            let path = format!("{parent}{name}");
+            if child.has_subcommands() {
+                check_leaves(child, &format!("{path} "), guides);
+            } else {
+                let spellings = [
+                    format!("`{path}`"),
+                    format!("`{path} "),
+                    format!("weibo2gphotos {path} "),
+                ];
+                assert!(
+                    spellings.iter().any(|s| guides.contains(s)),
+                    "No public guide for {path}"
+                );
+            }
+        }
+    }
+    check_leaves(&Cli::command(), "", &guides);
+    assert!(names(temp.path()).is_empty());
 }
 
 #[test]
@@ -433,6 +500,8 @@ fn competing_exports_publish_one_complete_bundle_without_replacing_it() {
             "VERSION",
             "auth-and-verify",
             "library-ops",
+            "operations",
+            "photo-cleanup",
             "sync-ops"
         ]
     );
