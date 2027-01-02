@@ -143,13 +143,13 @@ winner uploads successfully, independently of the [cleanup schedule](docs/design
 
 ### AI assistants
 
-A local agent with terminal access runs the installed CLI directly. Keep your
-personal instructions in a private `AGENTS.md`, and open the agent in that
-folder. Run `workflow setup` once to create the file using the exact library
-paths and any existing instructions. No source checkout or extra server
-is needed.
+Open **Agent** in Studio to chat with a separately installed OpenCode. Write
+your album-naming preferences once under **Instructions**. For example:
+“Suggest a Vietnamese name for this album. Don't change anything yet.”
 
-[Set up an agent workspace and read the public skills](docs/agent-integration.md).
+Studio uses the running executable and its built-in guides. No source checkout
+is needed. Prefer your own terminal agent? The same CLI works there too.
+[Setup, permissions and privacy](docs/agent-integration.md).
 
 ## Keep your library safe
 

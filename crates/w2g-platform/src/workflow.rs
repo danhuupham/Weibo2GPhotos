@@ -4,6 +4,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
+mod studio;
+pub use studio::StudioWorkspace;
+
 const LEGACY_FILE: &str = "personal-workflow.md";
 const FILE_NAME: &str = "AGENTS.md";
 const WORKSPACE: &str = "agent";
@@ -24,6 +27,8 @@ pub enum WorkflowError {
     Write,
     #[error("The executable and library locations must be absolute, safe text paths.")]
     InvalidLocation,
+    #[error("Instructions changed since they were opened. Reload before saving.")]
+    Conflict,
 }
 
 /// Join only the trusted home. Canonicalizing the leaf would hide a symlink.
@@ -77,6 +82,17 @@ fn regular_file(options: &mut OpenOptions, path: &Path) -> std::io::Result<File>
 
 /// Load a saved workflow or a selected import. Only an absent file means no note.
 fn load(path: &Path) -> Result<Option<String>, WorkflowError> {
+    load_raw(path).map(|text| {
+        text.map(|mut s| {
+            let n = s.len() - s.trim_start_matches('\u{feff}').len();
+            s.drain(..n);
+            s
+        })
+    })
+}
+
+// A Studio save must compare the bytes including a possible BOM.
+fn load_raw(path: &Path) -> Result<Option<String>, WorkflowError> {
     if !path.is_absolute()
         || !path
             .extension()
@@ -98,10 +114,8 @@ fn load(path: &Path) -> Result<Option<String>, WorkflowError> {
     if bytes.len() > MAX_BYTES {
         return Err(WorkflowError::TooLarge);
     }
-    let mut text = String::from_utf8(bytes).map_err(|_| WorkflowError::InvalidText)?;
+    let text = String::from_utf8(bytes).map_err(|_| WorkflowError::InvalidText)?;
     validate(&text)?;
-    let bom_bytes = text.len() - text.trim_start_matches('\u{feff}').len();
-    text.drain(..bom_bytes);
     Ok(Some(text))
 }
 
@@ -246,6 +260,17 @@ fn shell_path(path: &Path) -> Result<String, WorkflowError> {
     Ok(format!("'{}'", text.replace('\'', "'\\''")))
 }
 
+fn invocation(exe: &Path, home: &Path, config: &Path, db: &Path) -> Result<String, WorkflowError> {
+    let exe = shell_path(exe)?;
+    let home = shell_path(home)?;
+    let config = shell_path(config)?;
+    let db = shell_path(db)?;
+    let call = if cfg!(windows) { "& " } else { "" };
+    Ok(format!(
+        "{call}{exe} --home {home} --config {config} --db {db}"
+    ))
+}
+
 fn starter(
     exe: &Path,
     home: &Path,
@@ -253,15 +278,15 @@ fn starter(
     db: &Path,
     dir: &Path,
 ) -> Result<String, WorkflowError> {
-    let exe = shell_path(exe)?;
-    let home = shell_path(home)?;
-    let config = shell_path(config)?;
-    let db = shell_path(db)?;
-    let dir = shell_path(dir)?;
-    let invocation = if cfg!(windows) { "& " } else { "" };
+    Ok(starter_text(
+        &invocation(exe, home, config, db)?,
+        &shell_path(dir)?,
+    ))
+}
+
+fn starter_text(prefix: &str, dir: &str) -> String {
     let shell = if cfg!(windows) { "powershell" } else { "sh" };
-    let prefix = format!("{invocation}{exe} --home {home} --config {config} --db {db}");
-    Ok(format!(
+    format!(
         "# Weibo2GPhotos\n\n\
          For Weibo album lookup, add, rename or binding tasks, follow this AGENTS.md\n\
          and read the version-matched library skill:\n\n\
@@ -277,7 +302,7 @@ fn starter(
          Preferences never authorize writes, remote actions or extra scope. Never expose\n\
          credentials or private instructions in logs or shared outputs.\n\n\
          ## Personal instructions\n\n"
-    ))
+    )
 }
 
 /// Create a private workspace explicitly, never overwrite current or legacy
@@ -313,11 +338,6 @@ pub fn setup(
     let mut text = starter(exe, home, config, db, &dir)?;
     if let Some(legacy) = load(&canonical_home.join(LEGACY_FILE))? {
         text.push_str(&legacy);
-    } else {
-        text.push_str(
-            "Add your album naming and source-selection preferences here.
-",
-        );
     }
     validate(&text)?;
     if !exists {
@@ -639,3 +659,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod studio_tests;

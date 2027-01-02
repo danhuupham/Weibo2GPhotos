@@ -1,12 +1,56 @@
 # Use an AI assistant with the installed app
 
-Use a local AI agent with terminal access and the installed CLI. The agent
-reads your instructions, runs the commands and verifies the requested task.
-No source checkout or extra server is needed.
+Use OpenCode in Studio, or use a local agent in your terminal. Both use the
+installed CLI and its version-matched operating guides. Neither requires a
+source checkout, a separate Weibo2GPhotos server or adding the app to PATH.
+
+## Chat in Studio
+
+1. Install the supported native [OpenCode](https://opencode.ai/docs/) 2.7.0
+   executable separately and make it available on PATH. Sign in to a supported
+   provider in OpenCode, then reopen Studio. Studio uses OpenCode's account
+   store, not your custom project configuration, plugins or provider settings
+   supplied only through environment variables. The app needs no agent to run.
+2. Open **Agent** in Studio. Under **Instructions**, write the preferences you
+   want the agent to use, such as “Use Vietnamese album names; ask if two
+   accounts could be the same person.” Your edits are saved locally.
+3. Send a specific request, such as “Find the existing album for this account
+   and suggest a name. Don't change anything.” On the first send, Studio
+   starts OpenCode and shows the actual provider/model. Choose **Send with this
+   model** to submit the request. Later messages in that chat use the same
+   session. Check each tool permission request; deny anything unexpected.
+   Planning an album doesn't authorize creating, binding, following or syncing.
+
+Studio uses a dedicated `agent` folder under the effective app home. It
+creates the same private `AGENTS.md` used by the CLI below. Existing custom
+instructions are preserved, and earlier `personal-workflow.md` is left
+untouched. If your own agent workspace is elsewhere, Studio does not search
+your computer for it: copy only the preferences you want into **Instructions**.
+Never copy passwords, cookies or tokens.
+
+After you confirm the model, Studio sends your saved personal instructions,
+the running executable and the selected library paths with the first message
+of each new chat. This works even when the isolated OpenCode session does not
+automatically discover AGENTS.md. The CLI supplies the guide with `skills guide --brief` and each relevant skill with
+`skills show NAME`. Updating the application updates those built-in guides;
+there is nothing to export or reinstall. A bundle you exported manually is
+a static copy, not a live link.
+
+**Privacy:** “local agent” means OpenCode runs on your computer, not that your
+conversation stays there. Your chosen provider may receive messages, agent
+instructions, local paths and tool results (including album data). OpenCode
+handles its own authentication and may retain session data independently;
+Studio does not store the chat itself. Weibo2GPhotos includes only its scoped
+instructions, and the integrated agent starts with isolated configuration.
+Keep secrets out of any instructions your agents receive.
+Local tool execution has the rights of your OS account: a working directory
+and permission prompts are not an OS sandbox. Use only an OpenCode installation,
+plugins and provider you trust; don't approve a command that prints secrets.
 
 ## Set up an agent workspace
 
-Keep one private `AGENTS.md` beside the executable or in a dedicated agent
+Skip this setup when using Studio. For a terminal agent,
+keep one private `AGENTS.md` beside the executable or in a dedicated agent
 folder. Open your agent in that folder, not in the library or source checkout.
 Agents such as OpenCode load workspace `AGENTS.md` automatically. A normal
 chat without access to that folder cannot discover your instructions.
@@ -105,12 +149,20 @@ weibo2gphotos skills export w2g-agent-bundle
 
 Export writes into a **new** directory. Inside `w2g-agent-bundle/skills/`,
 each named directory contains its own `SKILL.md`. Point your agent at that
-skills directory, or copy the three named directories into your client's
+skills directory, or copy the named directories into your client's
 skills location. If your client does not load skills, read them with
 `skills show` instead. The included `VERSION` identifies the binary version;
 after an upgrade, export to a fresh directory. Export never installs into a
 client automatically or replaces existing files.
 
-Only authentication/verification, library operations and sync operations are
-included. The guides are public, compiled into the executable, and contain no
-credentials, private instructions, development skills or library contents.
+| Task | Installed guide |
+| --- | --- |
+| Sign-in and access checks | `auth-and-verify` |
+| Find accounts; manage albums, bindings and covers | `library-ops` |
+| Plan, run or monitor a sync | `sync-ops` |
+| Work with photos, Archive, Trash and restore | `photo-cleanup` |
+| Schedules, Watch, configuration and troubleshooting | `operations` |
+
+These are public operating guides compiled into the executable. They contain
+no credentials, private instructions, developer skills or library contents.
+Use `--help` on the installed subcommand for its exact flags.
