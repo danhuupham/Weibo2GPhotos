@@ -1,5 +1,5 @@
 use crate::state::TimerField;
-use crate::{CLEANUP_MODE_LABEL, DEFAULT_FONT_LABEL, RESET_STYLE_LABEL, WATCH_CHECK_LABEL};
+use crate::{DEFAULT_FONT_LABEL, INCLUDE_ARCHIVE_LABEL, RESET_STYLE_LABEL, WATCH_CHECK_LABEL};
 use gpui_component::setting::SelectIndex;
 use w2g_core::text::vietnamese_fold;
 use w2g_desktop::config_service::ConfigGroup;
@@ -60,7 +60,7 @@ impl SectionExt for Section {
                  sáng tối hệ thống đặt lại mặc định ngôn ngữ tiếng Anh"
             }
             Self::Schedule => {
-                "Sync & schedules scheduled cleanup archive trash interval hours times live feed watch minutes \
+                "Sync & schedules scheduled cleanup mode archive trash interval hours times live feed watch minutes chế độ dọn dẹp \
                  save schedule Đồng bộ và lịch chạy dọn dẹp định kỳ hẹn giờ \
                  theo dõi bảng tin phút lưu lịch"
             }
@@ -74,7 +74,7 @@ impl SectionExt for Section {
                 "phash same_uid_threshold cross_uid_threshold same_uid_overrides replaced duplicates trash chống trùng ngưỡng ảnh trùng bị thay thế thùng rác"
             }
             Self::Library(ConfigGroup::Search) => {
-                "search_trash search rules Trash rules cleanup thùng rác collections keywords include_albums exclude_albums search_allow_all_albums archive_allow_all_albums từ khóa bộ sưu tập loại trừ"
+                "search_trash search rules Trash rules cleanup thùng rác collections keywords album filters từ khóa bộ sưu tập loại trừ"
             }
             Self::Storage => {
                 "Storage local files paths database SQLite diagnostics photo history \
@@ -110,7 +110,7 @@ impl SectionExt for Section {
                 "Scheduled Sync",
                 "Scheduled Cleanup",
                 WATCH_CHECK_LABEL,
-                CLEANUP_MODE_LABEL,
+                INCLUDE_ARCHIVE_LABEL,
                 "Search & Trash",
                 "Archive to Trash",
             ],
@@ -131,8 +131,6 @@ impl SectionExt for Section {
                 "Add keyword",
                 "Edit custom filters",
                 "Remove unsupported collections",
-                "Allow scheduled searches without an include list",
-                "Allow scheduled Archive to Trash across all albums",
             ],
             Self::Library(ConfigGroup::Duplicates) => &[
                 "Duplicate detection",

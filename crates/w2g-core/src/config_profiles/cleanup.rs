@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use super::ConfigError;
 
-/// Which explicitly authorized jobs the existing cleanup clock runs.
+/// The passes that can actually run. Archive alone is possible when Search has no sources.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScheduledCleanup {
@@ -15,6 +15,22 @@ pub enum ScheduledCleanup {
 }
 
 impl ScheduledCleanup {
+    #[must_use]
+    pub const fn with_archive(include: bool) -> Self {
+        if include {
+            Self::Both
+        } else {
+            Self::SearchAndTrash
+        }
+    }
+
+    fn deserialize_schedule<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        // Legacy archive-only schedules now include Search, like the checkbox in Studio.
+        Self::deserialize(deserializer).map(|mode| Self::with_archive(mode.includes_archive()))
+    }
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -46,7 +62,7 @@ pub struct SearchScopeSummary {
     pub restricted_albums: bool,
 }
 
-/// Each keyword uses the shared search scope or narrows it with album lists.
+/// A keyword matches all albums unless it specifies its own filters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum KeywordScope {
@@ -64,11 +80,21 @@ pub enum KeywordScope {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SearchTrashConfig {
+    #[serde(deserialize_with = "ScheduledCleanup::deserialize_schedule")]
     pub scheduled_cleanup: ScheduledCleanup,
-    /// Let scheduled Search run sources that have no include list. Manual Search is unaffected.
-    pub scheduled_search_allow_all_albums: bool,
-    /// Confirm that the scheduled Archive pass spans all tracked albums.
-    pub scheduled_archive_allow_all_albums: bool,
+    /// Accept both old permission keys, but never persist or enforce them.
+    #[serde(
+        rename = "scheduled_search_allow_all_albums",
+        skip_serializing,
+        deserialize_with = "ignore_legacy_permission"
+    )]
+    pub legacy_search_permission: (),
+    #[serde(
+        rename = "scheduled_archive_allow_all_albums",
+        skip_serializing,
+        deserialize_with = "ignore_legacy_permission"
+    )]
+    pub legacy_archive_permission: (),
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_albums: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -76,6 +102,12 @@ pub struct SearchTrashConfig {
     pub collections: Vec<String>,
     /// Search order matters when the shared RPC budget runs low.
     pub keywords: IndexMap<String, KeywordScope>,
+}
+
+fn ignore_legacy_permission<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(), D::Error> {
+    bool::deserialize(deserializer).map(|_| ())
 }
 
 impl SearchTrashConfig {
@@ -117,7 +149,7 @@ impl SearchTrashConfig {
 
     /// Return `true` when `(included, excluded)` can match at least one album.
     ///
-    /// Omitting `included` (`None`) targets all tracked albums minus `excluded`.
+    /// An unfiltered Trash source covers all Google Photos results; filters require known owners.
     /// An explicit empty list (`Some(&[])`) matches nothing and never widens.
     #[must_use]
     pub fn scope_has_eligible_albums(included: Option<&[String]>, excluded: &[String]) -> bool {
@@ -128,41 +160,25 @@ impl SearchTrashConfig {
         })
     }
 
-    /// Scheduled Search may use an unbounded include scope only after explicit opt-in.
-    ///
-    /// An explicit include list still controls eligibility, even after opting in.
+    /// Search & Trash uses the keyword's own selection, never the old shared filters.
     #[must_use]
-    pub fn permits_scheduled_scope(
-        &self,
-        included: Option<&[String]>,
-        excluded: &[String],
-    ) -> bool {
-        (included.is_some() || self.scheduled_search_allow_all_albums)
-            && Self::scope_has_eligible_albums(included, excluded)
+    pub fn trash_keyword_albums(&self, keyword: &str) -> (Option<&[String]>, &[String]) {
+        match self.keywords.get(keyword) {
+            Some(KeywordScope::Filtered {
+                only: Some(only), ..
+            }) => (Some(only), &[]),
+            Some(KeywordScope::Filtered { only: None, except }) => (None, except),
+            _ => (None, &[]),
+        }
     }
 
-    /// Summarize configured Search sources using the same gate as the scheduled pass.
+    /// Collections always search all of Google Photos. An empty keyword selection matches nothing.
     #[must_use]
     pub fn search_scope_summary(&self) -> SearchScopeSummary {
-        self.summarize_search(true)
-    }
-
-    /// Manual previews use the same album filters without scheduled permissions.
-    #[must_use]
-    pub fn manual_search_scope_summary(&self) -> SearchScopeSummary {
-        self.summarize_search(false)
-    }
-
-    fn summarize_search(&self, scheduled: bool) -> SearchScopeSummary {
         let mut summary = SearchScopeSummary::default();
         let mut count_source = |included: Option<&[String]>, excluded: &[String]| {
             summary.configured_sources += 1;
-            let eligible = if scheduled {
-                self.permits_scheduled_scope(included, excluded)
-            } else {
-                Self::scope_has_eligible_albums(included, excluded)
-            };
-            if eligible {
+            if Self::scope_has_eligible_albums(included, excluded) {
                 summary.active_sources += 1;
                 if included.is_none() && excluded.iter().all(|album| album.trim().is_empty()) {
                     summary.unrestricted_search_sources += 1;
@@ -170,7 +186,6 @@ impl SearchTrashConfig {
             }
         };
 
-        let (col_inc, col_exc) = self.effective_collection_albums();
         let mut seen_cols = HashSet::new();
         for name in self
             .collections
@@ -178,13 +193,13 @@ impl SearchTrashConfig {
             .filter_map(|s| super::collection_choice(s))
         {
             if seen_cols.insert(name) {
-                count_source(col_inc.as_deref(), &col_exc);
+                count_source(None, &[]);
             }
         }
 
         for keyword in self.keywords.keys() {
-            let (inc, exc) = self.effective_keyword_albums(keyword);
-            count_source(inc.as_deref(), &exc);
+            let (inc, exc) = self.trash_keyword_albums(keyword);
+            count_source(inc, exc);
         }
 
         summary.skipped_sources = summary.configured_sources - summary.active_sources;
@@ -205,11 +220,10 @@ impl SearchTrashConfig {
     /// Which cleanup passes have eligible targets in a validated configuration.
     #[must_use]
     pub fn effective_scheduled_cleanup(&self) -> Option<ScheduledCleanup> {
-        let search =
-            self.scheduled_cleanup.includes_search() && self.has_scheduled_search_targets();
-        let archive =
-            self.scheduled_cleanup.includes_archive() && self.scheduled_archive_allow_all_albums;
-        match (search, archive) {
+        match (
+            self.has_scheduled_search_targets(),
+            self.scheduled_cleanup.includes_archive(),
+        ) {
             (true, true) => Some(ScheduledCleanup::Both),
             (true, false) => Some(ScheduledCleanup::SearchAndTrash),
             (false, true) => Some(ScheduledCleanup::ArchiveToTrash),
@@ -295,7 +309,7 @@ pub(super) fn validate_search_trash_section(
                 let except = dedup_trimmed_strings(except);
                 if only.is_none() && except.is_empty() {
                     return Err(ConfigError::Validation(format!(
-                        "Set 'only' or list albums in 'except' for '{query}'. Use 'all' for the shared search scope."
+                        "Set 'only' or list albums in 'except' for '{query}'. Use 'all' to search without an album filter."
                     )));
                 }
                 KeywordScope::Filtered { only, except }
@@ -309,9 +323,11 @@ pub(super) fn validate_search_trash_section(
     }
 
     Ok(SearchTrashConfig {
-        scheduled_cleanup: search.scheduled_cleanup,
-        scheduled_search_allow_all_albums: search.scheduled_search_allow_all_albums,
-        scheduled_archive_allow_all_albums: search.scheduled_archive_allow_all_albums,
+        scheduled_cleanup: ScheduledCleanup::with_archive(
+            search.scheduled_cleanup.includes_archive(),
+        ),
+        legacy_search_permission: (),
+        legacy_archive_permission: (),
         include_albums: search.include_albums.as_deref().map(dedup_trimmed_strings),
         exclude_albums: dedup_trimmed_strings(&search.exclude_albums),
         collections: selected_collections(&search.collections)?,

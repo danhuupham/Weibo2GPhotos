@@ -9,7 +9,7 @@ mod commits;
 mod lookup;
 mod requeue;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -65,6 +65,17 @@ pub enum PendingUpload {
         /// Stored dedup key, when the commit recorded one.
         dedup_key: Option<String>,
     },
+}
+
+/// Exact cleanup key matches in one read snapshot, before album and archive filters.
+/// An uploaded row wins over a trashed alias, which wins over other statuses.
+#[derive(Debug, Default)]
+pub struct CleanupKeyMatches {
+    pub uploaded_notes: HashMap<String, Option<String>>,
+    pub local_trashed: HashSet<String>,
+    pub other_status: HashSet<String>,
+    /// Count of distinct requested keys absent from all three groups.
+    pub untracked: usize,
 }
 
 /// Classification of distinct Archive deduplication keys in one local read snapshot.

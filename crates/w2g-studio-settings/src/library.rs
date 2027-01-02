@@ -219,7 +219,6 @@ pub(super) struct Draft {
     saved: ConfigDocument,
     values: ConfigDocument,
     fields: Vec<Field>,
-    scope: Option<Scope>,
     keywords: Vec<Keyword>,
     keywords_open: bool,
     overrides: Vec<Override>,
@@ -242,7 +241,6 @@ impl Draft {
                 apply: field.write,
             })
             .collect();
-        let mut scope = None;
         let mut keywords = Vec::new();
         let mut overrides = Vec::new();
         match group {
@@ -257,12 +255,6 @@ impl Draft {
             }
             ConfigGroup::Search => {
                 let search = &doc.search_trash;
-                scope = Some(Scope::new(
-                    search.include_albums.as_deref(),
-                    &search.exclude_albums,
-                    window,
-                    cx,
-                ));
                 keywords = search
                     .keywords
                     .iter()
@@ -275,7 +267,6 @@ impl Draft {
             saved: doc.clone(),
             values: doc.clone(),
             fields,
-            scope,
             keywords,
             keywords_open: false,
             overrides,
@@ -290,10 +281,8 @@ impl Draft {
             (field.apply)(&mut next, &field.text.value(cx))
                 .map_err(|()| message("Check the value for {}.", &[&tr(field.text.label)]))?;
         }
-        if let Some(scope) = &self.scope {
+        if self.group == ConfigGroup::Search {
             let search = &mut next.search_trash;
-            (search.include_albums, search.exclude_albums) =
-                scope.read(search.include_albums.as_deref(), &search.exclude_albums, cx);
             search.keywords.clear();
             for row in &self.keywords {
                 let original = self
@@ -349,7 +338,7 @@ impl SettingsPane {
             .map(|draft| &draft.saved.search_trash)
     }
 
-    // A mode selection also saves the archive permission shared with Trash rules.
+    // Keep unsaved search rules when the schedule mode is saved separately.
     pub(super) fn adopt_cleanup_mode(&mut self, mode: crate::ScheduledCleanup, cx: &App) {
         let Some(draft) = self
             .library
@@ -358,16 +347,8 @@ impl SettingsPane {
         else {
             return;
         };
-        let saved = &mut draft.saved.search_trash;
-        let edited = &mut draft.values.search_trash;
-        let grant =
-            w2g_platform::desktop_config::CleanupModeSettings::selected(mode).archive_allowed;
-        if edited.scheduled_archive_allow_all_albums == saved.scheduled_archive_allow_all_albums {
-            edited.scheduled_archive_allow_all_albums = grant;
-        }
-        saved.scheduled_archive_allow_all_albums = grant;
-        saved.scheduled_cleanup = mode;
-        edited.scheduled_cleanup = mode;
+        draft.saved.search_trash.scheduled_cleanup = mode;
+        draft.values.search_trash.scheduled_cleanup = mode;
         draft.dirty = draft.changed(cx);
     }
 

@@ -193,7 +193,13 @@ impl HistoryEntry {
                     ],
                 );
             }
-            HistorySummary::Job(text) => text.render(tr),
+            HistorySummary::Job(text) => text.render(|key| match key {
+                // Older receipts only recorded found minus active uploads, not the individual reasons.
+                "({} not uploaded, {} album-filtered, {} already archived)" => tr(
+                    "({} without an active upload record, {} album-filtered, {} already archived)",
+                ),
+                _ => tr(key),
+            }),
             HistorySummary::Text(text) => text.clone(),
         };
         // A matched count identifies a measured search result. Do not relabel a
@@ -993,10 +999,20 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("state.sqlite3");
         let db = SyncDatabase::open(&path).unwrap();
-        let source = JobText::new(
-            "Found {} · Uploaded {} · Eligible {} · Skipped {}",
-            ["6".into(), "4".into(), "4".into(), "2".into()],
-        );
+        let source: JobText = serde_json::from_value(serde_json::json!({
+            "key": "{} {}",
+            "args": {"Messages": [
+                JobText::new(
+                    "Found {} · Matched uploads {} · Eligible {} · Skipped {}",
+                    ["6".into(), "4".into(), "4".into(), "2".into()],
+                ),
+                JobText::new(
+                    "({} without a matching local key, {} marked trashed locally, {} with another local status, {} album-filtered, {} already archived)",
+                    ["0".into(), "1".into(), "1".into(), "0".into(), "0".into()],
+                )
+            ]}
+        }))
+        .unwrap();
         for (kind, main, detail, processed, skipped, matched) in [
             (
                 JobKind::SearchAndTrash,
@@ -1011,10 +1027,10 @@ mod tests {
                             "Found {} · Uploaded {} · Eligible {} · Skipped {}",
                             ["8".into(), "5".into(), "3".into(), "5".into()],
                         ),
-                        JobText::new(
-                            "({} not uploaded, {} album-filtered, {} already archived)",
-                            ["3".into(), "2".into(), "0".into()],
-                        )
+                        {
+                            "key": "({} not uploaded, {} album-filtered, {} already archived)",
+                            "args": {"Literal": ["3", "2", "0"]}
+                        }
                     ]}
                 }))
                 .unwrap(),
@@ -1107,8 +1123,8 @@ mod tests {
                     "Search apply stopped: 2 trashed, 0 failed, 1 not completed.",
                     "Search apply stopped: 3 archived, 0 failed, 1 not completed.",
                     "Archive apply stopped: 3 of 4 trashed, 0 failed, 1 not completed.",
-                    "Found 6 · Uploaded 4 · Eligible 4 · Skipped 2",
-                    "Found 8 · Uploaded 5 · Eligible 3 · Skipped 5 (3 not uploaded, 2 album-filtered, 0 already archived)",
+                    "Found 6 · Matched uploads 4 · Eligible 4 · Skipped 2 (0 without a matching local key, 1 marked trashed locally, 1 with another local status, 0 album-filtered, 0 already archived)",
+                    "Found 8 · Uploaded 5 · Eligible 3 · Skipped 5 (3 without an active upload record, 2 album-filtered, 0 already archived)",
                     "Skipped: 5",
                     "Archive skipped: 1 with no matching local key · 1 not uploaded · 0 already marked trashed locally",
                 ],
@@ -1119,8 +1135,8 @@ mod tests {
                     "Đã dừng áp dụng kết quả tìm kiếm: 2 mục đã chuyển vào thùng rác, 0 lỗi, 1 chưa hoàn tất.",
                     "Đã dừng áp dụng kết quả tìm kiếm: 3 mục đã lưu trữ, 0 lỗi, 1 chưa hoàn tất.",
                     "Đã dừng xử lý Kho lưu trữ: đã chuyển vào thùng rác 3 trong 4 mục, 0 lỗi, 1 chưa hoàn tất.",
-                    "Tìm thấy 6 · Đã tải lên 4 · Đủ điều kiện 4 · Bỏ qua 2",
-                    "Tìm thấy 8 · Đã tải lên 5 · Đủ điều kiện 3 · Bỏ qua 5 (3 chưa tải lên, 2 bị lọc theo album, 0 đã lưu trữ)",
+                    "Tìm thấy 6 · Khớp 4 ảnh đã tải lên · Đủ điều kiện 4 · Bỏ qua 2 (0 không khớp khóa trên máy, 1 đã đánh dấu vào thùng rác trên máy, 1 có trạng thái khác trên máy, 0 bị lọc theo album, 0 đã lưu trữ)",
+                    "Tìm thấy 8 · Đã tải lên 5 · Đủ điều kiện 3 · Bỏ qua 5 (3 không khớp bản ghi ở trạng thái đã tải lên, 2 bị lọc theo album, 0 đã lưu trữ)",
                     "Đã bỏ qua: 5",
                     "Lưu trữ bỏ qua: 1 không có khóa cục bộ trùng khớp · 1 chưa tải lên · 0 đã được đánh dấu vào thùng rác cục bộ",
                 ],

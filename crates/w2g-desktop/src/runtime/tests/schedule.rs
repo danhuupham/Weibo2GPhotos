@@ -11,24 +11,22 @@ fn stale_cleanup_edit_cannot_restore_archive_or_touch_startup() {
     runtime
         .update_schedule_with_startup(&req, false, startup)
         .unwrap();
-    assert!(
+    assert_eq!(
         load_config_doc(&config)
             .unwrap()
             .search_trash
-            .scheduled_archive_allow_all_albums
+            .scheduled_cleanup,
+        ScheduledCleanup::Both
     );
     // Another process changes the saved mode using the same writer as the CLI.
     w2g_platform::desktop_config::edit_schedule_settings(&config, |desktop, _| {
-        Ok((
-            desktop.clone(),
-            CleanupModeSettings::selected(ScheduledCleanup::SearchAndTrash),
-        ))
+        Ok((desktop.clone(), ScheduledCleanup::SearchAndTrash))
     })
     .unwrap();
     let before = std::fs::read(&config).unwrap();
     req.cleanup_change = Some(CleanupScheduleChange {
         expected: CleanupScheduleSnapshot {
-            mode: CleanupModeSettings::selected(ScheduledCleanup::Both),
+            mode: ScheduledCleanup::Both,
             enabled: true,
             interval_hours: 1,
             interval_start: None,
@@ -59,7 +57,6 @@ fn stale_cleanup_edit_cannot_restore_archive_or_touch_startup() {
         saved.search_trash.scheduled_cleanup,
         ScheduledCleanup::SearchAndTrash
     );
-    assert!(!saved.search_trash.scheduled_archive_allow_all_albums);
 }
 
 #[test]
@@ -70,7 +67,7 @@ fn watch_only_save_preserves_cleanup_edits_from_another_process() {
         let mut next = old.clone();
         next.auto_trash_interval_hours = 24;
         next.auto_trash_times = vec!["05:00".to_owned()];
-        Ok((next, CleanupModeSettings::selected(ScheduledCleanup::Both)))
+        Ok((next, ScheduledCleanup::Both))
     })
     .unwrap();
     req.cleanup_change = None;
@@ -83,7 +80,6 @@ fn watch_only_save_preserves_cleanup_edits_from_another_process() {
     assert_eq!(saved.desktop.auto_trash_times, ["05:00"]);
     assert!(saved.desktop.auto_trash_enabled);
     assert_eq!(saved.search_trash.scheduled_cleanup, ScheduledCleanup::Both);
-    assert!(saved.search_trash.scheduled_archive_allow_all_albums);
     assert_eq!(schedule.auto_trash_interval_hours, 24);
 }
 
@@ -97,7 +93,7 @@ fn general_save_changes_only_requested_fields_and_schedule_preserves_current_tra
         next.auto_trash_times = vec!["05:00".to_owned()];
         next.live_watch_interval_minutes = 73;
         next.close_to_tray = false;
-        Ok((next, CleanupModeSettings::selected(ScheduledCleanup::Both)))
+        Ok((next, ScheduledCleanup::Both))
     })
     .unwrap();
     let before = std::fs::read_to_string(&config).unwrap();
@@ -285,7 +281,6 @@ fn startup_registration_failure_cannot_enable_archive_on_disk() {
     assert!(result.unwrap_err().message.contains("fixture denial"));
     assert_eq!(std::fs::read(&config).unwrap(), before);
     let doc = load_config_doc(&config).unwrap();
-    assert!(!doc.search_trash.scheduled_archive_allow_all_albums);
     assert_eq!(
         doc.search_trash.scheduled_cleanup,
         ScheduledCleanup::SearchAndTrash
@@ -302,7 +297,6 @@ fn cleanup_snapshot_shows_only_the_effective_passes_and_hides_blocked_clock() {
     let mut config = SearchTrashConfig {
         scheduled_cleanup: ScheduledCleanup::Both,
         scheduled_search_allow_all_albums: true,
-        scheduled_archive_allow_all_albums: true,
         keywords: [(
             "fixture".to_owned(),
             w2g_core::config_profiles::KeywordScope::All,
@@ -323,7 +317,6 @@ fn cleanup_snapshot_shows_only_the_effective_passes_and_hides_blocked_clock() {
             skipped_search_sources: 1,
             unrestricted_search_sources: 0,
             restricted_albums: false,
-            archive_allowed: true,
         })
     );
 
@@ -339,7 +332,6 @@ fn cleanup_snapshot_shows_only_the_effective_passes_and_hides_blocked_clock() {
             skipped_search_sources: 0,
             unrestricted_search_sources: 1,
             restricted_albums: false,
-            archive_allowed: true,
         })
     );
 
@@ -363,7 +355,6 @@ fn cleanup_snapshot_shows_only_the_effective_passes_and_hides_blocked_clock() {
 fn disabled_cleanup_clock_does_not_hide_the_saved_scope() {
     let config = SearchTrashConfig {
         scheduled_cleanup: ScheduledCleanup::ArchiveToTrash,
-        scheduled_archive_allow_all_albums: true,
         ..SearchTrashConfig::default()
     };
     let schedule = with_cleanup_scope(ScheduleDto::default(), Some(&config), true);

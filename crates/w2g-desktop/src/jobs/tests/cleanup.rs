@@ -99,6 +99,9 @@ fn search_and_trash_history_preserves_measured_scan_results_and_private_errors()
                                 status: SearchSourceStatus::Planned,
                                 found: 8,
                                 uploaded: 5,
+                                skipped_untracked: 1,
+                                skipped_local_trashed: 2,
+                                skipped_other_status: 0,
                                 excluded: 2,
                                 already_archived: 0,
                                 eligible: 3,
@@ -112,6 +115,9 @@ fn search_and_trash_history_preserves_measured_scan_results_and_private_errors()
                                 status: SearchSourceStatus::Incomplete,
                                 found: 0,
                                 uploaded: 0,
+                                skipped_untracked: 0,
+                                skipped_local_trashed: 0,
+                                skipped_other_status: 0,
                                 excluded: 0,
                                 already_archived: 0,
                                 eligible: 0,
@@ -149,7 +155,7 @@ fn search_and_trash_history_preserves_measured_scan_results_and_private_errors()
     );
     let lines = receipt.english();
     assert!(!lines.contains("Required pages read"));
-    assert!(lines.contains(r#"Keyword "Aster {Vale}": Found 8 · Uploaded 5 · Eligible 3 · Skipped 5 (3 not uploaded, 2 album-filtered, 0 already archived) · Trashed 3 · Failed 0 · Not completed 0"#));
+    assert!(lines.contains(r#"Keyword "Aster {Vale}": Found 8 · Matched uploads 5 · Eligible 3 · Skipped 5 (1 without a matching local key, 2 marked trashed locally, 0 with another local status, 2 album-filtered, 0 already archived) · Trashed 3 · Failed 0 · Not completed 0"#));
     assert!(lines.contains(r#"Keyword "Bảo Lam": Search source did not complete"#));
     assert!(lines.contains("Source counts may overlap"));
     assert!(lines.lines().count() >= 4);
@@ -242,6 +248,9 @@ fn partial_archive_cleanup_history_preserves_receipts_after_restart() {
                                 status: SearchSourceStatus::Planned,
                                 found: 6,
                                 uploaded: 4,
+                                skipped_untracked: 0,
+                                skipped_local_trashed: 0,
+                                skipped_other_status: 2,
                                 excluded: 0,
                                 already_archived: 0,
                                 eligible: 4,
@@ -303,6 +312,7 @@ fn partial_archive_cleanup_history_preserves_receipts_after_restart() {
                 assert!(row.error.is_none(), "summary must not be a raw diagnostic");
                 if persisted_kind == JobKind::SearchAndArchive {
                     assert!(decoded.english().contains("Keyword \"Bảo Lam\""));
+                    assert!(decoded.english().contains("2 with another local status"));
                 } else {
                     assert!(decoded.english().contains("Archive skipped: 1 with no matching local key · 1 not uploaded · 0 already marked trashed locally"));
                 }
@@ -1041,11 +1051,11 @@ fn confirmed_cleanup_rejects_changed_scope_before_worker_remote_operations() {
     // confirmation, it would proceed into the provider path rather than reject it.
     std::fs::write(
         dir.path().join("config.toml"),
-        "[search_trash]\nscheduled_cleanup = \"archive_to_trash\"\nscheduled_archive_allow_all_albums = true\n",
-    ).unwrap();
+        "[search_trash]\nscheduled_cleanup = \"archive_to_trash\"\n",
+    )
+    .unwrap();
     let confirmed = SearchTrashConfig {
         scheduled_cleanup: ScheduledCleanup::Both,
-        scheduled_archive_allow_all_albums: true,
         ..Default::default()
     };
     runner.start_confirmed_cleanup(confirmed).unwrap();

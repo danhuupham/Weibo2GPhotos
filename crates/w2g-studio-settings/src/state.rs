@@ -19,8 +19,7 @@ use w2g_core::datetime::{local_now, local_time_zone};
 use w2g_desktop::config_service::validate_schedule_req;
 use w2g_desktop::runtime::DesktopRuntime;
 use w2g_desktop::types::{
-    CleanupScheduleChange, CleanupScheduleSnapshot, GeneralSettings, ScheduleDto,
-    ScheduleUpdateReq, ScheduledCleanup,
+    CleanupScheduleChange, CleanupScheduleSnapshot, GeneralSettings, ScheduleDto, ScheduleUpdateReq,
 };
 #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
 use w2g_desktop::types::{CredentialsUpdateResp, GeneralUpdateReq};
@@ -81,6 +80,7 @@ pub(super) enum Toggle {
     Watch,
     Sync,
     Cleanup,
+    IncludeArchive,
     StartAtLogin,
     CloseToTray,
 }
@@ -97,6 +97,7 @@ pub struct SettingsFlags {
     pub watch: bool,
     pub sync: bool,
     pub cleanup: bool,
+    pub include_archive: bool,
     pub start_at_login: bool,
     pub close_to_tray: bool,
 }
@@ -107,6 +108,9 @@ impl SettingsFlags {
             watch: dto.live_watch_enabled,
             sync: dto.auto_sync_enabled,
             cleanup: dto.auto_trash_enabled,
+            include_archive: dto
+                .cleanup_scope
+                .is_some_and(|scope| scope.configured_mode.includes_archive()),
             start_at_login: dto.run_at_login,
             close_to_tray: dto.close_to_tray,
         }
@@ -134,6 +138,7 @@ impl SettingsFlags {
             Toggle::Watch => self.watch,
             Toggle::Sync => self.sync,
             Toggle::Cleanup => self.cleanup,
+            Toggle::IncludeArchive => self.include_archive,
             Toggle::StartAtLogin => self.start_at_login,
             Toggle::CloseToTray => self.close_to_tray,
         }
@@ -144,6 +149,7 @@ impl SettingsFlags {
             Toggle::Watch => &mut self.watch,
             Toggle::Sync => &mut self.sync,
             Toggle::Cleanup => &mut self.cleanup,
+            Toggle::IncludeArchive => &mut self.include_archive,
             Toggle::StartAtLogin => &mut self.start_at_login,
             Toggle::CloseToTray => &mut self.close_to_tray,
         };
@@ -391,8 +397,6 @@ impl SettingsPane {
         let pickers = AppearancePickers::new(window, cx, &mut subscriptions);
         let library_pickers =
             crate::library::selectors::LibraryPickers::new(window, cx, &mut subscriptions);
-        let (cleanup_mode_select, cleanup_mode_language) =
-            Self::new_cleanup_mode_picker(window, cx, &mut subscriptions);
         let credentials = (cfg!(windows) && !runtime.is_demo()).then(|| {
             let inputs = Service::ALL.map(|svc| {
                 cx.new(|cx| {
@@ -460,11 +464,7 @@ impl SettingsPane {
             anchored_mode: [false; 2],
             running_now: false,
             flags: SettingsFlags::default(),
-            cleanup_mode_choice: ScheduledCleanup::default(),
-            confirm_archive_mode: false,
             cleanup_saved: CleanupScheduleSnapshot::default(),
-            cleanup_mode_select,
-            cleanup_mode_language,
             schedule_dirty: false,
             saving_settings: None,
             general_error: None,
@@ -640,8 +640,7 @@ impl SettingsPane {
 
     fn bind_cleanup(&mut self, dto: &ScheduleDto) {
         self.cleanup_saved = saved_cleanup(dto);
-        self.cleanup_mode_choice = self.cleanup_saved.mode.mode;
-        self.confirm_archive_mode = false;
+        self.flags.include_archive = self.cleanup_saved.mode.includes_archive();
         self.flags.cleanup = dto.auto_trash_enabled;
     }
 
@@ -960,7 +959,7 @@ impl SettingsPane {
         }
         let (times, interval) = self.cleanup_timing_edits(cx);
         self.flags.cleanup != self.cleanup_saved.enabled
-            || self.cleanup_mode_edit().is_some()
+            || self.flags.include_archive != self.cleanup_saved.mode.includes_archive()
             || times
             || interval
     }

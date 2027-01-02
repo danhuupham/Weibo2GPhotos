@@ -45,7 +45,7 @@ impl Text {
 impl Scope {
     pub(super) fn render(
         &self,
-        index: Option<usize>,
+        index: usize,
         disabled: bool,
         window: &mut Window,
         cx: &mut Context<'_, SettingsPane>,
@@ -56,20 +56,13 @@ impl Scope {
                 Checkbox::new("limit-albums")
                     .label(tr("Limit to included albums"))
                     .checked(self.limited)
-                    .debug_selector(move || match index {
-                        None => "shared-limit-albums".into(),
-                        Some(i) => format!("keyword-limit-{i}"),
-                    })
+                    .debug_selector(move || format!("keyword-limit-{index}"))
                     .disabled(disabled)
                     .on_change(cx.listener(move |pane, value, _, cx| {
                         pane.edit_library(
                             ConfigGroup::Search,
                             |d| {
-                                let scope = match index {
-                                    Some(i) => &mut d.keywords[i].scope,
-                                    None => d.scope.as_mut().expect("search scope"),
-                                };
-                                scope.limited = *value;
+                                d.keywords[index].scope.limited = *value;
                             },
                             cx,
                         );
@@ -82,7 +75,12 @@ impl Scope {
                 window,
                 cx,
             ))
-            .child(self.exclude.render(disabled, window, cx))
+            .when(!self.limited, |panel| panel.child(self.exclude.render(disabled, window, cx)))
+            .child(note(gpui::text!(if self.limited {
+                tr("One album per line. An empty list matches nothing. Shared photos are trashed everywhere.")
+            } else {
+                tr("Only known matches in excluded albums are kept. Use one album per line.")
+            }), cx))
     }
 }
 
@@ -94,7 +92,6 @@ enum Part {
     Keyword(usize),
     Override(usize),
     Add,
-    Permissions,
     Actions,
 }
 
@@ -128,7 +125,9 @@ impl SettingsPane {
             ),
             ConfigGroup::Search => (
                 IconName::Search,
-                tr("Choose which tracked photos to find and what cleanup may move to Trash."),
+                tr(
+                    "Search & Trash moves all Google Photos matches to Trash, including untracked photos.",
+                ),
             ),
         };
         let mut items = SettingGroup::new().max_w(FORM_WIDTH);
@@ -138,7 +137,7 @@ impl SettingsPane {
                 if d.keywords_open {
                     parts.extend((0..d.keywords.len()).map(Part::Keyword));
                 }
-                parts.extend([Part::Add, Part::More, Part::Permissions]);
+                parts.push(Part::Add);
             } else {
                 if group == ConfigGroup::Performance {
                     parts.push(Part::Inference);
@@ -173,13 +172,9 @@ impl SettingsPane {
                 match part {
                     Part::Actions => pane.library_feedback(draft, window, cx),
                     Part::Inference => pane.inference_settings(draft, disabled, cx),
-                    Part::Permissions => pane.trash_schedule(draft, disabled, window, cx),
                     _ => draft.render_part(part, disabled, &pane.library_pickers, window, cx),
                 }
-                .when(
-                    matches!(part, Part::More | Part::Inference | Part::Permissions),
-                    Styled::pt_2,
-                )
+                .when(matches!(part, Part::More | Part::Inference), Styled::pt_2)
             };
             items = items.item(self.custom_item(Section::Library(group), id, render, cx));
         }
@@ -396,7 +391,6 @@ impl Draft {
                     ).self_start())
             }
             (ConfigGroup::Search, Part::Main) => self.collections(disabled, window, cx),
-            (ConfigGroup::Search, Part::More) => self.album_limits(disabled, window, cx),
             (_, Part::Keyword(i)) => self.keyword_row(i, disabled, window, cx),
             (_, Part::Add) => panel.child(
                 button(

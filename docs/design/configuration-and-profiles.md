@@ -228,7 +228,7 @@ handles search, trash listings, moves and restores. Missing or expired
 
 `search-and-trash --dry-run` opens an existing `state.sqlite3` strictly
 read-only (`DbAccess::open_existing` via `ReadOnlyDb`) for uploaded-item
-matching (`uploaded_notes_for_dedup_keys`) and album filtering
+matching (`cleanup_key_matches`) and album filtering
 (`dedup_keys_owned_by_albums`), while still querying Google Photos search.
 `restore-trash --dry-run` reads only `state.sqlite3` and requires no
 `GP_AUTH_DATA`.
@@ -377,6 +377,25 @@ collection. If the required source set regularly exceeds a full quota window,
 run smaller groups of sources. In scheduled `both` mode, Archive-to-Trash can
 still run when Search reports an incomplete status.
 A hard Search error or a stop request prevents that sweep.
+
+### Local key matching in Search
+
+`uploaded` counts distinct Google Photos deduplication keys with an exact local
+`uploaded` row before any changes. It does not identify which app uploaded an
+item. Search & Trash and Search & Archive classify each remaining key once in
+the same read snapshot, before applying album filters:
+
+- `skipped_local_trashed`: a local row is `trashed` and none is `uploaded`.
+- `skipped_other_status`: the key exists only in other states, such as `pending`
+  or `duplicate`.
+- `skipped_untracked`: no local row has the exact key. A missing key is not
+  evidence that another app uploaded the item.
+
+The per-source `source_results` in JSON/TOON and `search_source_outcome` log
+records can overlap. When any keys are skipped at this stage, the
+`search_key_skips` event counts them once across sources. Album exclusions and
+already archived uploads are separate. None of these diagnostics authorizes a
+remote change or repairs local rows.
 
 ### Archive staging and manual archive cleanup
 

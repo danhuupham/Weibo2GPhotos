@@ -88,7 +88,7 @@ fn test_config_search_trash_sync_and_atomic_save() {
 }
 
 #[test]
-fn scheduled_cleanup_requires_explicit_scope() {
+fn scheduled_cleanup_requires_explicit_search_scope() {
     use w2g_core::config_profiles::{ScheduledCleanup, SearchScopeSummary, validate_config_doc};
 
     for flags in [
@@ -140,17 +140,13 @@ fn scheduled_cleanup_requires_explicit_scope() {
         }
     );
 
-    // A stale or previously invalid mode cannot authorize the all-albums Archive sweep.
-    doc.search_trash.scheduled_archive_allow_all_albums = false;
-    assert_eq!(
-        doc.search_trash.effective_scheduled_cleanup(),
-        Some(ScheduledCleanup::SearchAndTrash)
-    );
-
-    // Explicit [] still matches nothing, even with an old true opt-in.
+    // Explicit [] disables Search, not Archive.
     doc.search_trash.include_albums = Some(Vec::new());
     assert!(validate_config_doc(&doc).is_ok());
-    assert_eq!(doc.search_trash.effective_scheduled_cleanup(), None);
+    assert_eq!(
+        doc.search_trash.effective_scheduled_cleanup(),
+        Some(ScheduledCleanup::ArchiveToTrash)
+    );
     assert_eq!(
         doc.search_trash.search_scope_summary(),
         SearchScopeSummary {
@@ -162,11 +158,38 @@ fn scheduled_cleanup_requires_explicit_scope() {
         }
     );
 
-    doc.search_trash.scheduled_archive_allow_all_albums = true;
-    assert_eq!(
-        doc.search_trash.effective_scheduled_cleanup(),
-        Some(ScheduledCleanup::ArchiveToTrash)
-    );
+    doc.search_trash.scheduled_cleanup = ScheduledCleanup::SearchAndTrash;
+    assert_eq!(doc.search_trash.effective_scheduled_cleanup(), None);
+}
+
+#[test]
+fn scheduled_cleanup_ignores_legacy_archive_permission() {
+    use w2g_core::config_profiles::ScheduledCleanup;
+
+    for mode in [
+        ScheduledCleanup::SearchAndTrash,
+        ScheduledCleanup::ArchiveToTrash,
+        ScheduledCleanup::Both,
+    ] {
+        let raw = format!(
+            "[search_trash]\nscheduled_cleanup = \"{}\"\ninclude_albums = [\"Album A\"]\nkeywords = {{ poster = \"all\" }}\n",
+            mode.as_str()
+        );
+        let doc = parse_config_doc_str(&raw).unwrap();
+        assert_eq!(doc.search_trash.effective_scheduled_cleanup(), Some(mode));
+        for value in [true, false] {
+            let legacy = parse_config_doc_str(&format!(
+                "{raw}scheduled_archive_allow_all_albums = {value}"
+            ))
+            .unwrap();
+            assert_eq!(legacy, doc);
+            assert!(
+                !toml::to_string(&legacy)
+                    .unwrap()
+                    .contains("scheduled_archive_allow_all_albums")
+            );
+        }
+    }
 }
 
 #[test]
@@ -191,7 +214,6 @@ fn scheduled_cleanup_respects_selected_pass_and_excluded_album() {
             r#"[search_trash]
 scheduled_cleanup = "{mode}"
 scheduled_search_allow_all_albums = true
-scheduled_archive_allow_all_albums = true
 exclude_albums = ["{excluded}"]
 [search_trash.keywords]
 poster = {{ only = ["Album A"] }}

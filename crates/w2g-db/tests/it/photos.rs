@@ -934,6 +934,28 @@ fn trashed_notes_for_dedup_keys_ignores_active_uploaded_copies() {
         Some(&Some("search:group".to_owned()))
     );
     assert!(!found.contains_key("dk_mixed"));
+
+    let matches = db
+        .read_view()
+        .cleanup_key_matches(&[
+            "dk_trashed_only",
+            "dk_trashed_only",
+            "dk_mixed",
+            "dk_missing",
+            "dk_missing",
+            "",
+        ])
+        .unwrap();
+    assert_eq!(
+        matches.uploaded_notes,
+        HashMap::from([("dk_mixed".into(), None)])
+    );
+    assert_eq!(
+        matches.local_trashed,
+        HashSet::from(["dk_trashed_only".into()])
+    );
+    assert!(matches.other_status.is_empty());
+    assert_eq!(matches.untracked, 1);
 }
 
 #[test]

@@ -15,31 +15,6 @@ pub use w2g_core::config_profiles::{
 use w2g_core::config_profiles::{ScheduledCleanup, SearchTrashConfig, validate_config_doc};
 use w2g_core::paths::write_bytes_atomic;
 
-/// The persisted choices that grant the scheduled Archive pass.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CleanupModeSettings {
-    pub mode: ScheduledCleanup,
-    pub archive_allowed: bool,
-}
-
-impl CleanupModeSettings {
-    #[must_use]
-    pub const fn selected(mode: ScheduledCleanup) -> Self {
-        Self {
-            mode,
-            archive_allowed: mode.includes_archive(),
-        }
-    }
-
-    #[must_use]
-    pub const fn from_config(config: &SearchTrashConfig) -> Self {
-        Self {
-            mode: config.scheduled_cleanup,
-            archive_allowed: config.scheduled_archive_allow_all_albums,
-        }
-    }
-}
-
 /// Atomically update desktop preferences without rewriting unrelated TOML.
 /// Callers hold the config lock across the update.
 pub fn save_desktop_settings(
@@ -54,8 +29,8 @@ pub fn edit_schedule_settings(
     path: &Path,
     edit: impl FnOnce(
         &DesktopSettings,
-        CleanupModeSettings,
-    ) -> Result<(DesktopSettings, CleanupModeSettings), ConfigError>,
+        ScheduledCleanup,
+    ) -> Result<(DesktopSettings, ScheduledCleanup), ConfigError>,
 ) -> Result<(DesktopSettings, SearchTrashConfig, bool), ConfigError> {
     edit_schedule_before_commit(path, edit, || Ok(()))
 }
@@ -65,8 +40,8 @@ pub fn edit_schedule_before_commit(
     path: &Path,
     edit: impl FnOnce(
         &DesktopSettings,
-        CleanupModeSettings,
-    ) -> Result<(DesktopSettings, CleanupModeSettings), ConfigError>,
+        ScheduledCleanup,
+    ) -> Result<(DesktopSettings, ScheduledCleanup), ConfigError>,
     before_commit: impl FnOnce() -> Result<(), ConfigError>,
 ) -> Result<(DesktopSettings, SearchTrashConfig, bool), ConfigError> {
     let io_error = |source| ConfigError::Io {
@@ -80,11 +55,10 @@ pub fn edit_schedule_before_commit(
     };
     let mut doc = parse_config_doc_str(&raw)?;
     let old_desktop = doc.desktop;
-    let old_cleanup = CleanupModeSettings::from_config(&doc.search_trash);
+    let old_cleanup = doc.search_trash.scheduled_cleanup;
     let (next_desktop, next_cleanup) = edit(&old_desktop, old_cleanup)?;
     doc.desktop = next_desktop;
-    doc.search_trash.scheduled_cleanup = next_cleanup.mode;
-    doc.search_trash.scheduled_archive_allow_all_albums = next_cleanup.archive_allowed;
+    doc.search_trash.scheduled_cleanup = next_cleanup;
     validate_config_doc(&doc)?;
     let changed = old_desktop != doc.desktop || old_cleanup != next_cleanup;
     if changed {
@@ -107,8 +81,8 @@ fn render_schedule_edit(
     raw: &str,
     old: &DesktopSettings,
     next: &DesktopSettings,
-    old_cleanup: CleanupModeSettings,
-    next_cleanup: CleanupModeSettings,
+    old_cleanup: ScheduledCleanup,
+    next_cleanup: ScheduledCleanup,
 ) -> Result<String, ConfigError> {
     let (bom, body) = raw
         .strip_prefix('\u{feff}')
@@ -191,20 +165,13 @@ fn render_schedule_edit(
             .ok_or_else(|| {
                 ConfigError::Validation("config.toml [search_trash] must be a table.".to_owned())
             })?;
-        if old_cleanup.mode != next_cleanup.mode {
-            replace_value(
-                table,
-                "scheduled_cleanup",
-                Value::from(next_cleanup.mode.as_str()),
-            );
-        }
-        if old_cleanup.archive_allowed != next_cleanup.archive_allowed {
-            replace_value(
-                table,
-                "scheduled_archive_allow_all_albums",
-                Value::from(next_cleanup.archive_allowed),
-            );
-        }
+        replace_value(
+            table,
+            "scheduled_cleanup",
+            Value::from(next_cleanup.as_str()),
+        );
+        table.remove("scheduled_archive_allow_all_albums");
+        table.remove("scheduled_search_allow_all_albums");
     }
 
     Ok(with_line_endings(bom, body, &editable))
@@ -350,10 +317,7 @@ mod tests {
         let only_cleanup = dir.path().join("only_cleanup.toml");
         fs::write(&only_cleanup, "[runtime]\ndownload_ceiling = 4\n").unwrap();
         let (_, search_trash, changed) = edit_schedule_settings(&only_cleanup, |d, _| {
-            Ok((
-                d.clone(),
-                CleanupModeSettings::selected(ScheduledCleanup::Both),
-            ))
+            Ok((d.clone(), ScheduledCleanup::Both))
         })
         .unwrap();
         assert!(changed);
@@ -361,8 +325,8 @@ mod tests {
         let text = fs::read_to_string(&only_cleanup).unwrap();
         assert!(!text.contains("[desktop]"), "{text}");
         assert!(text.contains("scheduled_cleanup = \"both\""), "{text}");
-        assert!(search_trash.scheduled_archive_allow_all_albums);
-        assert!(!search_trash.scheduled_search_allow_all_albums);
+        assert!(!text.contains("scheduled_archive_allow_all_albums"));
+        assert!(!text.contains("scheduled_search_allow_all_albums"));
 
         // Changed [desktop] with unchanged scheduled_cleanup does not insert [search_trash].
         let only_desktop = dir.path().join("only_desktop.toml");
@@ -385,13 +349,7 @@ mod tests {
             "search_trash = { keywords = { poster = \"all\" } }\n",
         )
         .unwrap();
-        edit_schedule_settings(&inline, |d, _| {
-            Ok((
-                d.clone(),
-                CleanupModeSettings::selected(ScheduledCleanup::ArchiveToTrash),
-            ))
-        })
-        .unwrap();
+        edit_schedule_settings(&inline, |d, _| Ok((d.clone(), ScheduledCleanup::Both))).unwrap();
         let parsed = parse_config_doc_str(&fs::read_to_string(&inline).unwrap()).unwrap();
         assert_eq!(
             parsed.search_trash.keywords["poster"],
@@ -399,7 +357,7 @@ mod tests {
         );
         assert_eq!(
             parsed.search_trash.scheduled_cleanup,
-            ScheduledCleanup::ArchiveToTrash
+            ScheduledCleanup::Both
         );
 
         // Implicit parent [search_trash] (only child subtable present) materializes cleanly.
@@ -409,13 +367,7 @@ mod tests {
             "[search_trash.keywords]\nposter = { except = [\"Album A\"] }\n",
         )
         .unwrap();
-        edit_schedule_settings(&implicit, |d, _| {
-            Ok((
-                d.clone(),
-                CleanupModeSettings::selected(ScheduledCleanup::Both),
-            ))
-        })
-        .unwrap();
+        edit_schedule_settings(&implicit, |d, _| Ok((d.clone(), ScheduledCleanup::Both))).unwrap();
         let parsed = parse_config_doc_str(&fs::read_to_string(&implicit).unwrap()).unwrap();
         assert_eq!(
             parsed.search_trash.scheduled_cleanup,
@@ -426,13 +378,7 @@ mod tests {
         let bom_crlf = dir.path().join("bom_crlf.toml");
         let original = "\u{feff}[search_trash]\r\nkeywords = { poster = \"all\" }\r\nscheduled_cleanup = \"search_and_trash\" # keep comment\r\n";
         fs::write(&bom_crlf, original).unwrap();
-        edit_schedule_settings(&bom_crlf, |d, _| {
-            Ok((
-                d.clone(),
-                CleanupModeSettings::selected(ScheduledCleanup::Both),
-            ))
-        })
-        .unwrap();
+        edit_schedule_settings(&bom_crlf, |d, _| Ok((d.clone(), ScheduledCleanup::Both))).unwrap();
         let updated = fs::read_to_string(&bom_crlf).unwrap();
         assert!(updated.starts_with('\u{feff}'));
         assert!(updated.contains("scheduled_cleanup = \"both\" # keep comment\r\n"));

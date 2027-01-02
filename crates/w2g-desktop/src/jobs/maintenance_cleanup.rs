@@ -222,7 +222,7 @@ fn with_source_details(
             return JobText::compose("{}: {}", [title, state]);
         }
         let counts = JobText::new(
-            "Found {} · Uploaded {} · Eligible {} · Skipped {}",
+            "Found {} · Matched uploads {} · Eligible {} · Skipped {}",
             [
                 source.found,
                 source.uploaded,
@@ -231,18 +231,20 @@ fn with_source_details(
             ]
             .map(|count| count.to_string()),
         );
-        let reasons = JobText::new(
-            "({} not uploaded, {} album-filtered, {} already archived)",
-            [
-                source.found - source.uploaded,
-                source.excluded,
-                source.already_archived,
-            ]
-            .map(|count| count.to_string()),
-        );
         let counts = if source.found == source.eligible {
             counts
         } else {
+            let reasons = JobText::new(
+                "({} without a matching local key, {} marked trashed locally, {} with another local status, {} album-filtered, {} already archived)",
+                [
+                    source.skipped_untracked,
+                    source.skipped_local_trashed,
+                    source.skipped_other_status,
+                    source.excluded,
+                    source.already_archived,
+                ]
+                .map(|count| count.to_string()),
+            );
             JobText::compose("{} {}", [counts, reasons])
         };
         let outcome = if source.status == SearchSourceStatus::ObservedOnly {

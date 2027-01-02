@@ -215,13 +215,9 @@ impl SettingsPane {
         }
     }
 
-    pub(super) fn cleanup_mode_edit(&self) -> Option<ScheduledCleanup> {
-        (self.cleanup_mode_choice != self.cleanup_saved.mode.mode || self.confirm_archive_mode)
-            .then_some(self.cleanup_mode_choice)
-    }
-
     pub(super) fn schedule_request(&self, cx: &App) -> Result<ScheduleUpdateReq, ScheduleProblem> {
-        let mode = self.cleanup_mode_edit();
+        let mode = (self.flags.include_archive != self.cleanup_saved.mode.includes_archive())
+            .then_some(ScheduledCleanup::with_archive(self.flags.include_archive));
         let enabled =
             (self.flags.cleanup != self.cleanup_saved.enabled).then_some(self.flags.cleanup);
         let (update_times, update_interval) = self.cleanup_timing_edits(cx);

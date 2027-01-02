@@ -67,7 +67,7 @@ fn compact_and_standard_schedule_use_aligned_reachable_controls_in_both_language
                 "cleanup-toggle-daily-list",
                 "timer-3",
                 "cleanup-toggle-add-time",
-                "settings-cleanup-mode",
+                "settings-include-archive",
             ]
             .map(|id| (id, bounds(cx, id)));
 
@@ -89,7 +89,6 @@ fn compact_and_standard_schedule_use_aligned_reachable_controls_in_both_language
             for (left, right) in [
                 ("timer-2", "sync-toggle-start-input"),
                 ("cleanup-toggle-daily-list", "timer-3"),
-                ("settings-cleanup-mode", "edit-trash-rules"),
             ] {
                 let left = find(left);
                 let right = find(right);
@@ -101,6 +100,10 @@ fn compact_and_standard_schedule_use_aligned_reachable_controls_in_both_language
                     "{width}x{height} {language:?}: field order {left:?}, {right:?}"
                 );
             }
+            let search = bounds(cx, "settings-cleanup-search");
+            let edit = find("edit-trash-rules");
+            assert!(search.bottom() <= edit.top() || search.right() <= edit.left());
+            assert!(edit.bottom() <= find("settings-include-archive").top());
             let watch = bounds(cx, "watch-check");
             let sync_run = bounds(cx, "sync-toggle-run-now");
             let cleanup_run = bounds(cx, "cleanup-toggle-run-now");
@@ -143,6 +146,7 @@ fn compact_and_standard_schedule_use_aligned_reachable_controls_in_both_language
             for label in [
                 "Sync frequency",
                 "Cleanup frequency",
+                "Also move archived uploads to Trash",
                 "Sync start, local YYYY-MM-DD HH:mm (24-hour)",
                 "Daily cleanup times",
                 "Pick sync start date and time",

@@ -175,7 +175,6 @@ fn schedule_requires_an_execution_time_only_when_enabled() {
     for (flag, label, cleanup_mode) in [
         ("--sync", "Sync", None),
         ("--trash", "Scheduled Cleanup", Some("search-and-trash")),
-        ("--trash", "Scheduled Cleanup", Some("archive-to-trash")),
         ("--trash", "Scheduled Cleanup", Some("both")),
     ] {
         let mut args = vec!["schedule", "set", flag, "on", "--json"];

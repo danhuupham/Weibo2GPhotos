@@ -98,6 +98,209 @@ fn search_trash_respects_album_include_exclude_and_prunes_empty_scopes() {
     assert_eq!(*backend.trashed.lock().unwrap(), vec!["dk-a".to_owned()]);
 }
 
+#[test]
+fn search_archive_still_distinguishes_local_state_from_missing_keys() {
+    let dir = TempDir::new().unwrap();
+    let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+    settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
+    settings.search_trash.collections = vec!["Screenshots & recordings".to_owned()];
+    let photos = [
+        ("active", PhotoStatus::Uploaded, Some("dk-a")),
+        ("old-copy", PhotoStatus::Trashed, Some("dk-a")),
+        ("removed", PhotoStatus::Trashed, Some("dk-b")),
+        ("alias", PhotoStatus::Duplicate, Some("dk-b")),
+        ("unfinished", PhotoStatus::Pending, Some("dk-c")),
+        ("no-key", PhotoStatus::Uploaded, None),
+    ]
+    .map(|(pid, status, key)| {
+        let mut photo = PhotoRecord::new(pid, "post", status);
+        photo.dedup_key = key.map(str::to_owned);
+        photo
+    });
+    db.photos
+        .record_batch_sync(
+            "u1",
+            1,
+            &["post"],
+            &photos,
+            Some("Fixture Album"),
+            &[PostRecord::new("post")],
+        )
+        .unwrap();
+    let (backend, client) = budget_fixture_backend();
+    let run = |preview| {
+        search_and_archive_pass_with_sleep(
+            &settings,
+            &db.db_path,
+            Some(&client),
+            preview,
+            None,
+            false,
+        )
+        .unwrap()
+    };
+    let before = w2g_db::db_version_token(&db.db_path);
+    let preview = run(true);
+    assert_eq!(w2g_db::db_version_token(&db.db_path), before);
+    assert!(backend.trashed.lock().unwrap().is_empty());
+    let (applied, log) =
+        crate::support::capture_fixture_log(dir.path(), "search_skip_reasons", || run(false));
+    let events: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("regression=search_skip_reasons"))
+        .filter(|line| {
+            line.contains("event=search_key_skips") || line.contains("event=search_source_outcome")
+        })
+        .collect();
+    assert_eq!(events.len(), 3, "one distinct-key total and two sources");
+    assert!(events[0].contains("event=search_key_skips"));
+    for line in events {
+        assert!(line.contains("skipped_untracked=1"));
+        assert!(line.contains("skipped_local_trashed=1"));
+        assert!(line.contains("skipped_other_status=1"));
+        assert!(!line.contains("not_uploaded") && !line.contains("not uploaded"));
+        assert!(
+            !line.contains("dk-"),
+            "skip diagnostics must not expose keys"
+        );
+    }
+    let repeated = run(false);
+    for (result, active) in [(&preview, 1), (&applied, 1), (&repeated, 0)] {
+        assert_eq!(result.matched, active);
+        assert_eq!(result.unique_skipped, Some(4 - active));
+        assert_eq!(result.source_results.len(), 2);
+        for source in &result.source_results {
+            assert_eq!(
+                (source.found, source.uploaded, source.eligible),
+                (4, 1, active)
+            );
+            assert_eq!(source.already_archived, 1 - active);
+            let fields = serde_json::to_value(source).unwrap();
+            assert_eq!(fields["skipped_local_trashed"], 1);
+            assert_eq!(fields["skipped_other_status"], 1);
+            assert_eq!(fields["skipped_untracked"], 1);
+        }
+    }
+    assert_eq!(
+        (preview.archived, applied.archived, repeated.archived),
+        (0, 1, 0)
+    );
+    assert_eq!(*backend.archived.lock().unwrap(), ["dk-a"]);
+}
+
+#[test]
+fn search_trash_uses_remote_results_once_per_pass_and_keeps_local_history() {
+    let dir = TempDir::new().unwrap();
+    let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+    settings.search_trash.keywords = [("poster".into(), KeywordScope::All)].into();
+    settings.search_trash.collections = vec!["Screenshots & recordings".into()];
+    let mut old = PhotoRecord::new("old", "post", PhotoStatus::Trashed);
+    old.dedup_key = Some("dk-b".into());
+    old.last_error = Some("search:previous".into());
+    let mut duplicate = PhotoRecord::new("copy", "post", PhotoStatus::Duplicate);
+    duplicate.dedup_key = Some("dk-c".into());
+    db.photos
+        .record_batch_sync(
+            "u1",
+            1,
+            &["post"],
+            &[
+                make_uploaded_dedup_photo("new", "post", "dk-a"),
+                old,
+                duplicate,
+            ],
+            Some("Allowed"),
+            &[PostRecord::new("post")],
+        )
+        .unwrap();
+    let (backend, client) = budget_fixture_backend();
+    let preview = |s: &Settings| {
+        search_and_trash_pass_with_sleep(s, &db.db_path, Some(&client), true, None, false).unwrap()
+    };
+    let before = w2g_db::db_version_token(&db.db_path);
+    let plan = preview(&settings);
+    assert_eq!(
+        (plan.matched, plan.trashed, plan.unique_skipped),
+        (4, 0, Some(0))
+    );
+    assert!(
+        plan.source_results
+            .iter()
+            .all(|s| s.uploaded == 1 && s.eligible == 4 && s.skipped_untracked == 0)
+    );
+    let archive = search_and_archive_pass_with_sleep(
+        &settings,
+        &db.db_path,
+        Some(&client),
+        true,
+        None,
+        false,
+    )
+    .unwrap();
+    assert_eq!(archive.matched, 1);
+    assert_eq!(w2g_db::db_version_token(&db.db_path), before);
+    assert!(backend.trashed.lock().unwrap().is_empty());
+
+    // A filtered source must prove ownership. Untracked results cannot satisfy even an exclusion-only rule.
+    settings.search_trash.exclude_albums = vec!["Protected".into()];
+    let filtered = preview(&settings);
+    assert_eq!((filtered.matched, filtered.unique_skipped), (3, Some(1)));
+    settings.search_trash.exclude_albums = vec!["Allowed".into()];
+    assert_eq!(preview(&settings).matched, 0);
+    settings.search_trash.exclude_albums.clear();
+
+    let (result, log) = crate::support::capture_fixture_log(dir.path(), "remote_trash", || {
+        search_and_trash_pass_with_sleep(&settings, &db.db_path, Some(&client), false, None, false)
+            .unwrap()
+    });
+    let counts = log
+        .lines()
+        .find(|line| {
+            line.contains("regression=remote_trash") && line.contains("event=search_key_matches")
+        })
+        .unwrap();
+    assert!(
+        counts.contains("untracked=1")
+            && counts.contains("local_trashed=1")
+            && counts.contains("other_status=1")
+    );
+    assert!(!counts.contains("dk-"));
+    assert_eq!((result.matched, result.trashed), (4, 4));
+    let keys = ["dk-a", "dk-b", "dk-c", "dk-foreign"];
+    assert_eq!(*backend.trashed.lock().unwrap(), keys);
+    assert_eq!(
+        db.photos
+            .trashed_dedup_keys_with_note("search:previous")
+            .unwrap(),
+        ["dk-b"]
+    );
+    assert_eq!(
+        db.query_photo_detail("u1", "copy")
+            .unwrap()
+            .unwrap()
+            .item
+            .status,
+        "duplicate"
+    );
+    let local = db.read_view().cleanup_key_matches(&keys).unwrap();
+    assert_eq!(
+        (
+            local.local_trashed.len(),
+            local.other_status.len(),
+            local.untracked
+        ),
+        (2, 1, 1)
+    );
+
+    // The same remote results on a new scheduled pass must be sent again.
+    settings.search_trash.scheduled_search_allow_all_albums = true;
+    backend.trashed.lock().unwrap().clear();
+    let repeated =
+        auto_trash_pass_with_sleep(&settings, &db.db_path, Some(&client), None, false).unwrap();
+    assert_eq!(repeated.search.trashed, 4);
+    assert_eq!(*backend.trashed.lock().unwrap(), keys);
+}
+
 fn seed_shared_search_keys(db: &SyncDatabase) {
     for (uid, pid, album, key, media_key) in [
         ("u1", "only-a", "AlbA", Some("dk-a"), "mk-a"),

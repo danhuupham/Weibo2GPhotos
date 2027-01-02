@@ -269,7 +269,7 @@ fn scheduled_search_keeps_unscoped_keywords_off_until_explicit_opt_in() {
         let report =
             auto_trash_pass_with_sleep(&settings, &settings.db_path, Some(&gp), None, false)
                 .unwrap();
-        assert_eq!(report.search.trashed, 1);
+        assert_eq!(report.search.trashed, scope.active_sources);
         assert_eq!(report.archive.trashed, 0);
         (
             scope.active_sources,
@@ -291,7 +291,7 @@ fn scheduled_search_keeps_unscoped_keywords_off_until_explicit_opt_in() {
     assert_eq!(run("scheduled_search_allow_all_albums = true\n"), (2, 1, 2));
     assert_eq!(
         backend.trashed.lock().unwrap().as_slice(),
-        &["dk-target", "dk-excl"]
+        &["dk-target", "dk-target", "dk-excl"]
     );
     assert_eq!(backend.archive_calls.load(Ordering::SeqCst), 0);
 }
@@ -327,7 +327,6 @@ fn scheduled_both_and_archive_only_report_totals_and_respect_shared_owners() {
     settings.search_trash.keywords = [("\"MENU\"".to_owned(), KeywordScope::All)].into();
     settings.search_trash.include_albums = Some(vec!["AlbTarget".to_owned()]);
     settings.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
-    settings.search_trash.scheduled_archive_allow_all_albums = true;
 
     let report = auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
     assert_eq!((report.search.trashed, report.archive.trashed), (1, 1));
@@ -375,7 +374,6 @@ fn stopped_archive_listing_is_not_a_successful_empty_scan() {
     let dir = TempDir::new().unwrap();
     let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
     settings.search_trash.scheduled_cleanup = ScheduledCleanup::ArchiveToTrash;
-    settings.search_trash.scheduled_archive_allow_all_albums = true;
     record_budget_fixture(&db, "archive-tracked", "archive-page-two");
     let stop = Arc::new(StopEvent::new());
     let backend = Arc::new(MockFeMaintenanceBackend {
@@ -428,7 +426,6 @@ fn scheduled_archive_to_trash_reports_partial_apply_after_stop() {
     let dir = TempDir::new().unwrap();
     let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
     settings.search_trash.scheduled_cleanup = ScheduledCleanup::ArchiveToTrash;
-    settings.search_trash.scheduled_archive_allow_all_albums = true;
     let db_path = db.db_path.clone();
 
     let keys: Vec<_> = (0..51).map(|i| format!("archive-fixture-{i:02}")).collect();

@@ -1,11 +1,9 @@
-use crate::{SettingsPane, TimerField, clear_notice};
+use crate::{SettingsPane, TimerField};
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, IntoElement, Subscription, Window, div};
 use gpui_component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
-use w2g_desktop::types::{CleanupScheduleSnapshot, ScheduleDto, ScheduledCleanup};
-use w2g_platform::desktop_config::CleanupModeSettings;
+use w2g_desktop::types::{CleanupScheduleSnapshot, ScheduleDto};
 use w2g_studio_core::appearance::{DarkTheme, LightTheme, ThemeVariant};
-use w2g_studio_core::notices::NoticeSource;
 use w2g_studio_core::preferences::{FontCatalog, Language, Style, Typeface, WindowSizePreset};
 use w2g_studio_core::theme::Preference;
 
@@ -79,59 +77,10 @@ impl SelectItem for ScheduleClock {
 type SchemeList = Vec<PickerItem<Preference>>;
 type AppearanceList<T> = SearchableVec<PickerItem<T>>;
 type FontList = SearchableVec<FontItem>;
-#[doc(hidden)]
-pub type CleanupModeList = Vec<CleanupModeItem>;
-
-#[derive(Clone, Debug)]
-#[doc(hidden)]
-pub struct CleanupModeItem {
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    pub value: ScheduledCleanup,
-    #[cfg(not(all(feature = "gpui-ui-test", debug_assertions)))]
-    value: ScheduledCleanup,
-    label: &'static str,
-}
-
-impl SelectItem for CleanupModeItem {
-    type Value = ScheduledCleanup;
-
-    fn title(&self) -> gpui::SharedString {
-        self.label.into()
-    }
-
-    fn value(&self) -> &ScheduledCleanup {
-        &self.value
-    }
-
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let value = self.value;
-        div()
-            .debug_selector(move || format!("cleanup-mode-option-{}", value.as_str()))
-            .child(self.label)
-    }
-}
-
-fn cleanup_mode_items(language: Language) -> CleanupModeList {
-    [
-        (ScheduledCleanup::SearchAndTrash, "Search & Trash"),
-        (ScheduledCleanup::ArchiveToTrash, "Archive to Trash"),
-        (ScheduledCleanup::Both, "Search & Trash + Archive to Trash"),
-    ]
-    .map(|(value, label)| CleanupModeItem {
-        value,
-        label: language.translate(label),
-    })
-    .to_vec()
-}
 
 pub(super) fn saved_cleanup(dto: &ScheduleDto) -> CleanupScheduleSnapshot {
     CleanupScheduleSnapshot {
-        mode: dto
-            .cleanup_scope
-            .map_or_else(CleanupModeSettings::default, |scope| CleanupModeSettings {
-                mode: scope.configured_mode,
-                archive_allowed: scope.archive_allowed,
-            }),
+        mode: dto.cleanup_scope.unwrap_or_default().configured_mode,
         enabled: dto.auto_trash_enabled,
         times: dto.auto_trash_times.clone(),
         interval_hours: dto.auto_trash_interval_hours,
@@ -534,67 +483,5 @@ impl SettingsPane {
             ));
             state
         })
-    }
-
-    pub(super) fn new_cleanup_mode_picker(
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-        subscriptions: &mut Vec<Subscription>,
-    ) -> (Entity<SelectState<CleanupModeList>>, Language) {
-        let cleanup_mode_language = Style::current(cx).language.resolved();
-        let cleanup_mode_choice = ScheduledCleanup::default();
-        let cleanup_mode_select = cx.new(|cx| {
-            let mut state =
-                SelectState::new(cleanup_mode_items(cleanup_mode_language), None, window, cx);
-            state.set_selected_value(&cleanup_mode_choice, window, cx);
-            state
-        });
-        subscriptions.push(cx.subscribe(
-            &cleanup_mode_select,
-            |pane, _, event: &SelectEvent<CleanupModeList>, cx| {
-                if let SelectEvent::Confirm(Some(next)) = event {
-                    if pane.schedule_flags_editable() {
-                        let confirm_archive = *next == pane.cleanup_saved.mode.mode
-                            && next.includes_archive()
-                            && !pane.cleanup_saved.mode.archive_allowed;
-                        if pane.cleanup_mode_choice != *next
-                            || pane.confirm_archive_mode != confirm_archive
-                        {
-                            pane.cleanup_mode_choice = *next;
-                            pane.confirm_archive_mode = confirm_archive;
-                            pane.refresh_dirty(cx);
-                            pane.schedule_error = None;
-                            clear_notice(NoticeSource::Schedule, cx);
-                            cx.notify();
-                        }
-                    } else {
-                        // Snap the Select widget back to the accepted draft mode on the next render.
-                        cx.notify();
-                    }
-                }
-            },
-        ));
-        (cleanup_mode_select, cleanup_mode_language)
-    }
-
-    pub(super) fn sync_cleanup_mode_picker(
-        &mut self,
-        style: &Style,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let language = style.language.resolved();
-        if self.cleanup_mode_language != language {
-            self.cleanup_mode_language = language;
-            self.cleanup_mode_select.update(cx, |state, cx| {
-                state.set_items(cleanup_mode_items(language), window, cx);
-            });
-        }
-        if self.cleanup_mode_select.read(cx).selected_value() != Some(&self.cleanup_mode_choice) {
-            let selected = self.cleanup_mode_choice;
-            self.cleanup_mode_select.update(cx, |state, cx| {
-                state.set_selected_value(&selected, window, cx);
-            });
-        }
     }
 }

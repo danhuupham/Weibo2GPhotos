@@ -114,8 +114,11 @@ fn maintenance_reports_incomplete_search_without_hiding_observed_matches() {
             kind: SearchSourceKind::Keyword,
             label: "00123".into(),
             status: SearchSourceStatus::Planned,
-            found: 4,
+            found: 6,
             uploaded: 3,
+            skipped_untracked: 1,
+            skipped_local_trashed: 2,
+            skipped_other_status: 0,
             excluded: 1,
             already_archived: 0,
             eligible: 2,
@@ -148,6 +151,9 @@ fn maintenance_reports_incomplete_search_without_hiding_observed_matches() {
     assert_eq!(json["failed"], 0);
     assert_eq!(json["source_results"][0]["label"], "00123");
     assert_eq!(json["source_results"][0]["eligible"], 2);
+    assert_eq!(json["source_results"][0]["skipped_untracked"], 1);
+    assert_eq!(json["source_results"][0]["skipped_local_trashed"], 2);
+    assert_eq!(json["source_results"][0]["skipped_other_status"], 0);
 }
 
 #[test]

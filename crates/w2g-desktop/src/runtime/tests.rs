@@ -10,7 +10,6 @@ use w2g_core::config_profiles::SearchTrashConfig;
 use w2g_core::credentials::{CredentialKey, delete_credential_from, save_credential_to};
 use w2g_gphotos::auth::extract_gp_auth_email;
 use w2g_gphotos::embedded_auth::VerifiedGooglePhotosAuth;
-use w2g_platform::desktop_config::CleanupModeSettings;
 use w2g_platform::lock::{ProcessLock, acquire_run_lock_for_db};
 use w2g_weibo::qr_login::QrLoginResult;
 use w2g_weibo::session::{personal_cookies, personal_login_id};

@@ -19,7 +19,7 @@ use super::{OutputArgs, OutputFormat};
 use crate::error::AppError;
 use w2g_desktop::config_service::{normalize_schedule_times, validate_schedule_trigger};
 use w2g_desktop::runtime::{DesktopRuntime, build_schedule_dto, with_cleanup_scope};
-use w2g_platform::desktop_config::{CleanupModeSettings, edit_schedule_settings};
+use w2g_platform::desktop_config::edit_schedule_settings;
 use w2g_platform::lock::acquire_config_lock;
 use w2g_platform::signal::install_signal_handler;
 use w2g_platform::startup::{is_run_at_login_enabled, set_run_at_login_with_home};
@@ -55,7 +55,6 @@ impl Toggle {
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum CleanupModeArg {
     SearchAndTrash,
-    ArchiveToTrash,
     Both,
 }
 
@@ -63,7 +62,6 @@ impl CleanupModeArg {
     const fn into_mode(self) -> ScheduledCleanup {
         match self {
             Self::SearchAndTrash => ScheduledCleanup::SearchAndTrash,
-            Self::ArchiveToTrash => ScheduledCleanup::ArchiveToTrash,
             Self::Both => ScheduledCleanup::Both,
         }
     }
@@ -105,7 +103,7 @@ struct ScheduleSetArgs {
     #[arg(
         long,
         value_enum,
-        help = "Set scheduled cleanup (Archive modes explicitly allow the scheduled Archive pass; Search scope is unchanged)"
+        help = "Run Search & Trash alone or also trash all tracked uploads in Archive"
     )]
     cleanup_mode: Option<CleanupModeArg>,
     #[arg(long, value_enum)]
@@ -271,9 +269,9 @@ fn set_schedule(
     let (desktop, search_trash, changed) =
         edit_schedule_settings(config_path, |old, old_cleanup| {
             let next_desktop = apply_schedule_edits(old, args)?;
-            let next_cleanup = args.cleanup_mode.map_or(old_cleanup, |mode| {
-                CleanupModeSettings::selected(mode.into_mode())
-            });
+            let next_cleanup = args
+                .cleanup_mode
+                .map_or(old_cleanup, CleanupModeArg::into_mode);
             Ok((next_desktop, next_cleanup))
         })?;
     show_schedule(&desktop, &search_trash, db_path.is_file(), changed, io)
@@ -328,16 +326,16 @@ fn show_schedule(
             schedule.auto_trash_interval_hours,
             schedule.next_trash_at.as_deref().unwrap_or("-")
         )?;
-        if scope.configured_mode.includes_archive() && !scope.archive_allowed {
+        if scope.configured_mode.includes_archive() {
             writeln!(
                 io.out,
-                "Archive to Trash is blocked until an Archive mode is explicitly set."
+                "Archive to Trash: all tracked uploads in Archive, regardless of Search filters."
             )?;
         }
         if scope.configured_mode.includes_search() && scope.unrestricted_search_sources > 0 {
             writeln!(
                 io.out,
-                "Scheduled Search: {} active sources span all tracked albums.",
+                "Scheduled Search: {} sources can trash any Google Photos match, including untracked items.",
                 scope.unrestricted_search_sources
             )?;
         }
@@ -728,12 +726,12 @@ mod tests {
         );
         let text = String::from_utf8(out).unwrap();
         assert!(
-            text.contains("Cleanup: true (mode: both; active search sources: 0/1;"),
+            text.contains("Cleanup: true (mode: both; active search sources: 1/1;"),
             "{text}"
         );
         let saved = load_config_doc(&config).unwrap().search_trash;
         assert_eq!(saved.scheduled_cleanup, ScheduledCleanup::Both);
-        assert!(saved.scheduled_archive_allow_all_albums);
-        assert!(!saved.scheduled_search_allow_all_albums);
+        assert!(text.contains("all tracked uploads in Archive"));
+        assert!(text.contains("including untracked items"));
     }
 }

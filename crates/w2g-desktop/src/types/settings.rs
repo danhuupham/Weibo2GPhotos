@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use w2g_core::config_profiles::{DEFAULT_WATCH_INTERVAL_MINUTES, ScheduledCleanup};
 use w2g_core::credentials::CredentialSource;
-use w2g_platform::desktop_config::CleanupModeSettings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -195,8 +194,6 @@ pub struct CleanupScopeDto {
     pub unrestricted_search_sources: usize,
     #[serde(default)]
     pub restricted_albums: bool,
-    #[serde(default)]
-    pub archive_allowed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,7 +257,7 @@ impl Default for ScheduleDto {
 /// The saved cleanup settings a Studio draft was based on.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CleanupScheduleSnapshot {
-    pub mode: CleanupModeSettings,
+    pub mode: ScheduledCleanup,
     pub enabled: bool,
     pub times: Vec<String>,
     pub interval_hours: u32,

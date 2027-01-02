@@ -2,11 +2,12 @@ mod anchor;
 
 use crate::pickers::ScheduleClock;
 use crate::state::{SettingsFlags, TimerField, Toggle};
-use crate::view::{button, feedback, note, pending_line, warning};
-use crate::{ARCHIVE_WARNING, CLEANUP_MODE_LABEL, SettingsPane, WATCH_CHECK_LABEL};
+use crate::view::{button, feedback, note, pending_line, title, warning};
+use crate::{ARCHIVE_WARNING, INCLUDE_ARCHIVE_LABEL, SettingsPane, WATCH_CHECK_LABEL};
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Window, div, px};
 use gpui_component::button::ButtonVariants;
+use gpui_component::checkbox::Checkbox;
 use gpui_component::form::{Field, Form};
 use gpui_component::input::NumberInput;
 use gpui_component::scroll::{ScrollableElement as _, ScrollableMask};
@@ -19,9 +20,7 @@ use w2g_core::config_profiles::{
 };
 use w2g_core::datetime::format_local_schedule_stamp;
 use w2g_desktop::config_service::ConfigGroup;
-use w2g_desktop::types::{
-    AppStateDto, CleanupScopeDto, LiveWatchState, LiveWatchStatusDto, ScheduledCleanup,
-};
+use w2g_desktop::types::{AppStateDto, CleanupScopeDto, LiveWatchState, LiveWatchStatusDto};
 use w2g_studio_core::input::{StudioInput, inert_input_mirror, modal_open};
 use w2g_studio_core::locale::{message, tr};
 use w2g_studio_core::motion;
@@ -36,9 +35,8 @@ pub(crate) struct CleanupView {
 
 pub(crate) fn cleanup_view(
     app: Option<&AppStateDto>,
-    selected_mode: ScheduledCleanup,
+    include_archive: bool,
     draft_enabled: bool,
-    draft_authorizes_archive: bool,
 ) -> CleanupView {
     let Some(app) = app else {
         return CleanupView {
@@ -60,50 +58,32 @@ pub(crate) fn cleanup_view(
             }
             .to_owned(),
             state_warning: true,
-            archive_warning: selected_mode.includes_archive(),
+            archive_warning: include_archive,
         };
     };
-    let archive_warning = selected_mode.includes_archive();
-    let archive_allowed = archive_warning && (scope.archive_allowed || draft_authorizes_archive);
-    let archive_blocked = archive_warning && !archive_allowed;
-    let (mut state, state_warning) = if !app.schedule.auto_trash_enabled && !draft_enabled {
+    let (state, state_warning) = if !app.schedule.auto_trash_enabled && !draft_enabled {
         (tr("Saved schedule: Off").to_owned(), false)
     } else if !app.db_exists {
         (
             tr("Cleanup blocked: no library database found.").to_owned(),
             true,
         )
-    } else if selected_mode.includes_search() {
-        cleanup_search_state(&scope, archive_allowed)
-    } else if archive_allowed {
-        (
-            tr("Sweeps tracked uploads currently in Google Photos Archive.").to_owned(),
-            false,
-        )
     } else {
-        (String::new(), false)
+        cleanup_search_state(&scope, include_archive)
     };
-    if archive_blocked {
-        if !state.is_empty() {
-            state.push(' ');
-        }
-        state.push_str(tr(
-            "Archive to Trash is blocked. Select an Archive mode and save to allow it.",
-        ));
-    }
     CleanupView {
         state,
-        state_warning: state_warning || archive_blocked,
-        archive_warning,
+        state_warning,
+        archive_warning: include_archive,
     }
 }
 
 pub(crate) fn cleanup_search_state(
     scope: &CleanupScopeDto,
-    archive_allowed: bool,
+    includes_archive: bool,
 ) -> (String, bool) {
     if scope.configured_search_sources == 0 {
-        let text = if archive_allowed {
+        let text = if includes_archive {
             tr(
                 "Effective scope: Archive to Trash only. No search keywords or collections configured in config.toml.",
             )
@@ -112,7 +92,7 @@ pub(crate) fn cleanup_search_state(
         };
         (text.to_owned(), true)
     } else if scope.active_search_sources == 0 {
-        let text = if archive_allowed {
+        let text = if includes_archive {
             tr(
                 "Effective scope: Archive to Trash only. No search source is allowed by the scheduled search rules in config.toml.",
             )
@@ -639,26 +619,13 @@ impl SettingsPane {
             rule = rule.child(
                 h_flex()
                     .gap_2()
-                    .items_end()
+                    .items_center()
                     .flex_wrap()
                     .child(
-                        div().w_64().max_w_full().child(
-                            Form::new().child(
-                                Field::new().label(tr(CLEANUP_MODE_LABEL)).child(
-                                    div()
-                                        .debug_selector(|| "settings-cleanup-mode".into())
-                                        .child(
-                                            Select::new(&self.cleanup_mode_select)
-                                                .id("settings-cleanup-mode-select")
-                                                .w_full()
-                                                .disabled(!editable)
-                                                .accessibility_label(tr(CLEANUP_MODE_LABEL)),
-                                        ),
-                                ),
-                            ),
-                        ),
+                        title(tr("Search & Trash"))
+                            .debug_selector(|| "settings-cleanup-search".into()),
                     )
-                    .child(inline_action_field(
+                    .child(
                         button(
                             "edit-trash-rules",
                             tr("Edit cleanup rules"),
@@ -669,7 +636,7 @@ impl SettingsPane {
                         )
                         .ghost()
                         .debug_selector(|| "edit-trash-rules".into()),
-                    )),
+                    ),
             );
             rule = if saved.is_some() {
                 let status = if view.state_warning {
@@ -706,6 +673,16 @@ impl SettingsPane {
             });
             rule = rule
                 .children(feedback("cleanup-unsaved", rules_warning, window, cx))
+                .child(
+                    Checkbox::new("include-archive")
+                        .label(tr(INCLUDE_ARCHIVE_LABEL))
+                        .debug_selector(|| "settings-include-archive".into())
+                        .checked(self.flags.include_archive)
+                        .disabled(!editable)
+                        .on_change(cx.listener(|pane, checked, _, cx| {
+                            pane.set_schedule_flag(Toggle::IncludeArchive, *checked, cx);
+                        })),
+                )
                 .children(feedback("cleanup-archive", archive_warning, window, cx));
         }
         rule
@@ -816,10 +793,8 @@ impl SettingsPane {
     pub(crate) fn cleanup(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let cleanup = cleanup_view(
             self.app.as_ref(),
-            self.cleanup_mode_choice,
+            self.flags.include_archive,
             self.flags.cleanup,
-            self.cleanup_mode_edit()
-                .is_some_and(ScheduledCleanup::includes_archive),
         );
         self.schedule_rule(Some(cleanup), window, cx)
     }

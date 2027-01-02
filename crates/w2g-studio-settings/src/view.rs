@@ -112,7 +112,6 @@ impl Render for SettingsPane {
             window,
             cx,
         );
-        self.sync_cleanup_mode_picker(&style, window, cx);
         // Kit keeps its last selection for an empty search. Only a rendered
         // page header can enable Save or clear the no-results announcement.
         let visible = Rc::clone(&self.visible_page);

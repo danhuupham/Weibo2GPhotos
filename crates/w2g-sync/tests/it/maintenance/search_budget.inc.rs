@@ -55,7 +55,7 @@ fn stopped_manual_search_never_uses_an_incomplete_plan() {
 }
 
 #[test]
-fn search_apply_stop_keeps_committed_batches_and_retries_only_the_remaining_key() {
+fn search_apply_stop_keeps_committed_batches_and_rechecks_remote_matches() {
     use w2g_gphotos::search::{RpcBudget, SEARCH_RPC_LIMIT};
 
     for archive in [false, true] {
@@ -124,16 +124,25 @@ fn search_apply_stop_keeps_committed_batches_and_retries_only_the_remaining_key(
         set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - 2);
         ledger.lock().unwrap().clear();
         let retry_stop = Arc::new(StopEvent::new());
-        *backend.stop_on_fixture_event.lock().unwrap() = Some(Arc::clone(&retry_stop));
+        // The mock still returns all 51 keys. Trash resends all of them; Archive
+        // skips its 50 saved notes. A stop on the last batch is not a partial apply.
+        if archive {
+            *backend.stop_on_fixture_event.lock().unwrap() = Some(Arc::clone(&retry_stop));
+        }
         let (successful, retried) = run(&retry_stop);
-        // The fresh run settled its only target, so a simultaneous stop is not a partial apply.
-        assert!(retry_stop.is_set());
+        assert_eq!(retry_stop.is_set(), archive);
         assert!(successful, "the retry completed: {retried}");
         assert_eq!(retried["status"], "complete");
-        assert_eq!(retried["matched"], 1);
-        assert_eq!(retried[metric], 1);
+        let expected = if archive { &keys[50..] } else { &keys[..] };
+        assert_eq!(retried["matched"], expected.len());
+        assert_eq!(retried[metric], expected.len());
+        let source = &retried["source_results"][0];
+        assert_eq!(source["skipped_local_trashed"], 0);
+        assert_eq!(source["already_archived"], if archive { 50 } else { 0 });
+        assert_eq!(source["skipped_untracked"], 0);
+        assert_eq!(source["skipped_other_status"], 0);
         assert!(retried.get("not_completed").is_none());
-        assert_eq!(ledger.lock().unwrap().as_slice(), &keys[50..]);
+        assert_eq!(ledger.lock().unwrap().as_slice(), expected);
         assert_search_apply_notes(&db, &keys, 51, archive);
         assert!(if archive {
             backend.trashed.lock().unwrap().is_empty()
@@ -236,6 +245,7 @@ fn search_budget_distinguishes_empty_deferred_and_partial_then_retries_safely() 
     let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
     settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
     settings.search_trash.collections = vec!["Screenshots & recordings".to_owned()];
+    settings.search_trash.include_albums = Some(vec!["FixtureAlbum".to_owned()]);
     record_budget_fixture(&db, "unrelated", "fixture-key-outside-results");
     let (backend, client) = budget_fixture_backend();
     let run = |dry_run| {
@@ -333,10 +343,13 @@ fn search_budget_distinguishes_empty_deferred_and_partial_then_retries_safely() 
         1
     );
 
-    // An already settled photo does not get a redundant Trash RPC on retry.
+    // The matching album owner remains in scope when Search still returns the key.
     set_recent_budget_usage(dir.path(), 0);
-    assert_scan(&run(false), Complete, (2, 0, 0));
-    assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk-a"]);
+    assert_scan(&run(false), Complete, (2, 1, 1));
+    assert_eq!(
+        backend.trashed.lock().unwrap().as_slice(),
+        &["dk-a", "dk-a"]
+    );
 }
 
 #[test]
@@ -423,7 +436,7 @@ fn repeated_keyword_cursor_blocks_required_scan_but_not_optional_deepening() {
 
     let optional = run(&settings, true);
     assert_eq!(optional.status, Complete);
-    assert_eq!(optional.matched, 1);
+    assert_eq!(optional.matched, 4);
     assert_eq!(backend.search_calls.swap(0, Ordering::SeqCst), 3);
 
     settings.search_trash.include_albums = Some(vec!["FixtureAlbum".to_owned()]);

@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, params};
 use w2g_core::cleanup_notes::is_archive_note;
 
-use super::{ArchiveKeyMatches, LibraryItemUse, PhotosStore};
+use super::{ArchiveKeyMatches, CleanupKeyMatches, LibraryItemUse, PhotosStore};
 use crate::album_covers::PRIMARY_START_YEAR;
 use crate::album_shards::get_album_shards_by_num_tx;
 use crate::albums::album_num_for_name_tx;
@@ -122,37 +122,50 @@ impl PhotosStore {
             .with_read(|conn| uploaded_notes_for_keys(conn, &keys))
     }
 
-    /// Classify distinct Archive keys in the same snapshot used to select uploaded targets.
-    /// Skipped keys are counted only; they must not expand the mutation plan.
+    /// Archive needs only totals for skipped keys; Search also attributes them to sources.
     pub fn archive_key_matches(
         &self,
         dedup_keys: &[impl AsRef<str>],
     ) -> Result<ArchiveKeyMatches, DbError> {
+        let matches = self.cleanup_key_matches(dedup_keys)?;
+        Ok(ArchiveKeyMatches {
+            uploaded_notes: matches.uploaded_notes,
+            skipped_untracked: matches.untracked,
+            skipped_not_uploaded: matches.other_status.len(),
+            skipped_local_trashed: matches.local_trashed.len(),
+        })
+    }
+
+    /// Diagnose missed keys in the same snapshot without expanding the uploaded-only plan.
+    pub fn cleanup_key_matches(
+        &self,
+        dedup_keys: &[impl AsRef<str>],
+    ) -> Result<CleanupKeyMatches, DbError> {
         let keys = unique_ids(dedup_keys);
         if keys.is_empty() {
-            return Ok(ArchiveKeyMatches::default());
+            return Ok(CleanupKeyMatches::default());
         }
         self.handle.with_read(|conn| {
-            let mut result = ArchiveKeyMatches {
+            let mut result = CleanupKeyMatches {
                 uploaded_notes: uploaded_notes_for_keys(conn, &keys)?,
-                ..ArchiveKeyMatches::default()
+                ..CleanupKeyMatches::default()
             };
             let mut stmt = conn.prepare(
                 "SELECT EXISTS(SELECT 1 FROM photos WHERE dedup_key = ?1 AND status = 'trashed'), \
                         EXISTS(SELECT 1 FROM photos WHERE dedup_key = ?1)",
             )?;
-            for key in &keys {
-                if result.uploaded_notes.contains_key(key) {
+            for key in keys {
+                if result.uploaded_notes.contains_key(&key) {
                     continue;
                 }
                 let (trashed, known): (bool, bool) =
                     stmt.query_row(params![key], |row| Ok((row.get(0)?, row.get(1)?)))?;
                 if trashed {
-                    result.skipped_local_trashed += 1;
+                    result.local_trashed.insert(key);
                 } else if known {
-                    result.skipped_not_uploaded += 1;
+                    result.other_status.insert(key);
                 } else {
-                    result.skipped_untracked += 1;
+                    result.untracked += 1;
                 }
             }
             Ok(result)

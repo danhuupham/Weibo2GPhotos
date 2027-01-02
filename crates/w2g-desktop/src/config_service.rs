@@ -26,8 +26,8 @@ use crate::app_ops::{
     warn_config_sync_failed,
 };
 use w2g_platform::desktop_config::{
-    CleanupModeSettings, DesktopSettings, edit_schedule_before_commit, validate_hhmm,
-    validate_interval_hours, validate_watch_interval_minutes,
+    DesktopSettings, edit_schedule_before_commit, validate_hhmm, validate_interval_hours,
+    validate_watch_interval_minutes,
 };
 use w2g_platform::lock::{ProcessLock, acquire_config_lock, acquire_run_lock_for_db};
 
@@ -433,7 +433,7 @@ impl ConfigService {
                         return Err(ConfigError::Validation(CLEANUP_SETTINGS_CHANGED.to_owned()));
                     }
                     if let Some(mode) = change.mode {
-                        next_cleanup = CleanupModeSettings::selected(mode);
+                        next_cleanup = mode;
                     }
                     if let Some(enabled) = change.enabled {
                         next.auto_trash_enabled = enabled;
@@ -690,7 +690,7 @@ mod tests {
                 close_to_tray: None,
                 cleanup: Some(&CleanupScheduleChange {
                     expected: crate::types::CleanupScheduleSnapshot {
-                        mode: CleanupModeSettings::from_config(&doc.search_trash),
+                        mode: doc.search_trash.scheduled_cleanup,
                         enabled: true,
                         interval_hours: 1,
                         interval_start: None,
@@ -709,7 +709,7 @@ mod tests {
         assert!(rendered.contains("# user comment"));
         assert!(rendered.contains("poster = \"all\""));
         assert!(rendered.contains("scheduled_cleanup = \"both\""));
-        assert!(rendered.contains("scheduled_archive_allow_all_albums = true"));
+        assert!(!rendered.contains("scheduled_archive_allow_all_albums"));
         assert!(!rendered.contains("\nscheduled_search_allow_all_albums = true"));
 
         let (reloaded, err) = svc.load_cached();

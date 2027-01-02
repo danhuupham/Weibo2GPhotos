@@ -272,6 +272,14 @@ completed mutations, failures and unfinished sources/batches. A photo can
 appear under multiple sources, but the total plan counts it once. A preview
 does not trash anything.
 
+**Matched uploads** means the local library still marks the exact Google Photos
+key as uploaded. Older logs called all other results `not_uploaded`, even for
+photos previously moved to Trash. New runs distinguish a missing key, a local
+Trash mark and other local states. These are not upload failures. Check
+`event=search_key_skips` for distinct counts across keywords and collections.
+If a photo still appears in Google Photos, verify its state before taking any
+action; search results alone do not prove that it should be trashed again.
+
 **Archive to Trash** covers all tracked uploaded photos returned by the
 Archive listing, including manually archived items. Search filters do not
 apply. Items without a matching local deduplication key, without an uploaded

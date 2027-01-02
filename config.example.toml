@@ -74,10 +74,12 @@ live_watch_interval_minutes = 60
 [search_trash]
 # The auto_trash_* clock in [desktop] runs "search_and_trash", "archive_to_trash" or "both".
 scheduled_cleanup = "search_and_trash"
+# Search & Trash acts on every match, including restored items. Without album filters
+# this includes photos not tracked locally. Filtered sources require known owners.
 scheduled_search_allow_all_albums = false # Allow scheduled searches without an include list.
-scheduled_archive_allow_all_albums = false # Allow scheduled Archive-to-Trash across all tracked albums.
 
-# These filters apply to collections and keywords. Archive-to-Trash ignores them.
+# These filters apply to collections and keywords. In "archive_to_trash" and "both",
+# Archive-to-Trash always covers all tracked uploads in Archive, ignoring these filters.
 # include_albums = ["Aster Vale"] # Omit for no limit. An empty list matches nothing.
 exclude_albums = []
 collections = [] # Select in Studio > Settings > Cleanup or use config set --collection.
