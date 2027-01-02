@@ -125,6 +125,39 @@ fn sync_edit_preserves_newer_watch_and_switch_and_rejects_a_divergent_clock() {
 }
 
 #[test]
+fn equivalent_clock_rewrites_are_not_conflicts_and_keep_the_disk_spelling() {
+    let (_home, config, runtime, mut req) = schedule_fixture();
+    req.cleanup_change = None;
+    req.expected.auto_sync_times = vec!["08:30".into(), "08:30".into()];
+    req.auto_sync_times = vec!["22:00".into()];
+    std::fs::write(&config, "[desktop]\nauto_sync_times = ['08:30']\n").unwrap();
+    let saved = runtime
+        .update_schedule_with_startup(&req, false, |_| Ok(()))
+        .unwrap();
+    assert_eq!(saved.auto_sync_times, ["22:00"]);
+
+    req.expected.auto_sync_times.clear();
+    req.auto_sync_times.clear();
+    req.expected.auto_sync_interval_hours = 6;
+    req.auto_sync_interval_hours = 8;
+    req.expected.auto_sync_interval_start = Some("2030-03-01T10:00:00+07:00".into());
+    req.auto_sync_interval_start = req.expected.auto_sync_interval_start.clone();
+    for instant in ["2030-03-01T03:00:00Z", "2030-03-01T05:00:00+02:00"] {
+        let start = format!("auto_sync_interval_start = '{instant}' # preserved");
+        std::fs::write(
+            &config,
+            format!("[desktop]\nauto_sync_interval_hours = 6\n{start}\n"),
+        )
+        .unwrap();
+        let saved = runtime
+            .update_schedule_with_startup(&req, false, |_| Ok(()))
+            .unwrap();
+        assert_eq!(saved.auto_sync_interval_hours, 8);
+        assert!(std::fs::read_to_string(&config).unwrap().contains(&start));
+    }
+}
+
+#[test]
 fn watch_interval_conflict_preserves_disk_and_skips_startup() {
     let (_home, config, runtime, mut req) = schedule_fixture();
     let changed = "[desktop]\nlive_watch_interval_minutes = 8\n";

@@ -549,33 +549,39 @@ fn merge_watch_sync(
 
     // The request is normalized, but a saved clock can have duplicate slots or
     // a non-UTC offset. Neither changes its meaning or warrants rewriting it.
-    let matches_draft = |times: &[String], hours: u32, start: Option<&str>| {
-        hours == draft.auto_sync_interval_hours
-            && normalize_schedule_times(times).is_ok_and(|times| times == draft.auto_sync_times)
-            && w2g_core::config_profiles::validate_interval_start(times, hours, start)
-                .is_ok_and(|start| start == draft.auto_sync_interval_start)
+    let clock = |times: &[String], hours: u32, start: Option<&str>| {
+        let times = normalize_schedule_times(times).map_err(ConfigError::Validation)?;
+        let start = w2g_core::config_profiles::validate_interval_start(&times, hours, start)?;
+        Ok::<_, ConfigError>((times, hours, start))
     };
-    if !matches_draft(
+    let baseline = clock(
         &expected.auto_sync_times,
         expected.auto_sync_interval_hours,
         expected.auto_sync_interval_start.as_deref(),
-    ) && !matches_draft(
+    )?;
+    let saved = clock(
         &current.auto_sync_times,
         current.auto_sync_interval_hours,
         current.auto_sync_interval_start.as_deref(),
-    ) {
-        if current.auto_sync_times != expected.auto_sync_times
-            || current.auto_sync_interval_hours != expected.auto_sync_interval_hours
-            || current.auto_sync_interval_start != expected.auto_sync_interval_start
-        {
+    )?;
+    let matches_draft = |(times, hours, start): &(Vec<String>, u32, Option<String>)| {
+        *times == draft.auto_sync_times
+            && *hours == draft.auto_sync_interval_hours
+            && *start == draft.auto_sync_interval_start
+    };
+    if !matches_draft(&baseline) && !matches_draft(&saved) {
+        if saved != baseline {
             return Err(ConfigError::Validation(SYNC_CLOCK_CHANGED.to_owned()));
         }
-        current.auto_sync_times.clone_from(&draft.auto_sync_times);
-        preserve_unedited_times(&expected.auto_sync_times, &mut current.auto_sync_times);
+        if saved.0 != draft.auto_sync_times {
+            current.auto_sync_times.clone_from(&draft.auto_sync_times);
+        }
         current.auto_sync_interval_hours = draft.auto_sync_interval_hours;
-        current
-            .auto_sync_interval_start
-            .clone_from(&draft.auto_sync_interval_start);
+        if saved.2 != draft.auto_sync_interval_start {
+            current
+                .auto_sync_interval_start
+                .clone_from(&draft.auto_sync_interval_start);
+        }
     }
     validate_schedule_trigger(
         "Sync",
