@@ -139,9 +139,21 @@ fn settings_forms_and_numeric_fields_stop_growing_on_wide_windows(cx: &mut TestA
     let rem = cx.update(|window, _| window.rem_size());
     for (page, id, entry_id) in [
         (ConfigGroup::Photos, "min_score", "min_score-input"),
-        (ConfigGroup::Performance, "wall_page_delay", "wall_page_delay-input"),
-        (ConfigGroup::Duplicates, "same_uid_threshold", "same_uid_threshold-input"),
-        (ConfigGroup::Duplicates, "cross_uid_threshold", "cross_uid_threshold-input"),
+        (
+            ConfigGroup::Performance,
+            "wall_page_delay",
+            "wall_page_delay-input",
+        ),
+        (
+            ConfigGroup::Duplicates,
+            "same_uid_threshold",
+            "same_uid_threshold-input",
+        ),
+        (
+            ConfigGroup::Duplicates,
+            "cross_uid_threshold",
+            "cross_uid_threshold-input",
+        ),
     ] {
         select_page(cx, Section::Library(page));
         let field = cx.debug_bounds(id).unwrap();

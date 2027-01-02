@@ -628,8 +628,6 @@ fn settings_search_and_discard_return_to_the_named_timer(cx: &mut TestAppContext
     cx.simulate_keystrokes("escape");
     cx.update(|window, _| assert!(timer.is_focused(window)));
     cx.simulate_input("4");
-    assert!(screen(cx).is_some_and(
-        |tree| contains_watch_timer_value(&tree, "54")
-    ));
+    assert!(screen(cx).is_some_and(|tree| contains_watch_timer_value(&tree, "54")));
     assert!(!temp.path().join("config.toml").exists());
 }

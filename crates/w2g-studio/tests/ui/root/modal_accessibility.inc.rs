@@ -242,7 +242,11 @@ fn settings_schedule_draft_preserves_undo_and_suppresses_a11y_behind_discard(
     let timer_bounds = cx.debug_bounds("timer-0").expect("timer-0 bounds");
     click(cx, "timer-0");
     cx.simulate_keystrokes(SELECT_ALL_KEY);
-    let paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+    let paste = if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    };
     cx.update(|_, app| {
         app.write_to_clipboard(gpui::ClipboardItem::new_string("61".into()));
     });
@@ -262,10 +266,7 @@ fn settings_schedule_draft_preserves_undo_and_suppresses_a11y_behind_discard(
     cx.simulate_keystrokes(paste);
     cx.run_until_parked();
     assert_ne!(original, "47");
-    assert_eq!(
-        watch_minutes.read_with(cx, |input, _| input.value()),
-        "47"
-    );
+    assert_eq!(watch_minutes.read_with(cx, |input, _| input.value()), "47");
     assert_eq!(
         supports_a11y_action(cx, "Live Feed Watch interval in minutes", "SetValue"),
         Some(true)
@@ -318,10 +319,7 @@ fn settings_schedule_draft_preserves_undo_and_suppresses_a11y_behind_discard(
         Some(true),
         "Keep editing restores SetValue on Live Feed Watch interval in minutes"
     );
-    assert_eq!(
-        watch_minutes.read_with(cx, |input, _| input.value()),
-        "47"
-    );
+    assert_eq!(watch_minutes.read_with(cx, |input, _| input.value()), "47");
     cx.simulate_keystrokes(UNDO_KEY);
     cx.run_until_parked();
     assert_eq!(

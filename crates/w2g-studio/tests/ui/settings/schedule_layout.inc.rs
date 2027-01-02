@@ -130,11 +130,7 @@ fn compact_and_standard_schedule_use_aligned_reachable_controls_in_both_language
             for (id, _) in controls {
                 let control = bounds(cx, id);
                 if control.intersect(&clip) != control {
-                    scroll_at(
-                        cx,
-                        gutter,
-                        f32::from(clip.center().y - control.center().y),
-                    );
+                    scroll_at(cx, gutter, f32::from(clip.center().y - control.center().y));
                 }
                 let control = bounds(cx, id);
                 assert_eq!(

@@ -75,7 +75,10 @@ fn test_config_search_trash_sync_and_atomic_save() {
     sync_search_trash_album_remove(&cfg_path, "Album B").unwrap();
     let no_albums = load_config_doc(&cfg_path).unwrap();
     assert_eq!(no_albums.search_trash.include_albums, Some(Vec::new()));
-    assert!(no_albums.search_trash.has_scheduled_targets(), "unfiltered keyword remains active");
+    assert!(
+        no_albums.search_trash.has_scheduled_targets(),
+        "unfiltered keyword remains active"
+    );
 
     // Atomic save leaves no sibling temp files behind.
     save_config_doc(&cfg_path, &ConfigDocument::default()).unwrap();
@@ -96,7 +99,8 @@ fn existing_schedule_requires_reenabling_without_losing_timing_or_archive_select
         ("search_and_trash", ScheduledCleanup::SearchAndTrash),
     ] {
         for old_permission in [false, true] {
-            let config = format!(r#"[desktop]
+            let config = format!(
+                r#"[desktop]
 auto_trash_enabled = true
 auto_trash_interval_hours = 11
 auto_trash_interval_start = "2026-12-27T09:00:00+07:00"
@@ -108,14 +112,24 @@ include_albums = []
 [search_trash.keywords]
 poster = {{ only = ["Album A"], except = ["Album A"] }}
 menu = "all"
-"#);
+"#
+            );
             let mut doc = parse_config_doc_str(&config).unwrap();
             assert!(!doc.desktop.auto_trash_enabled);
             assert_eq!(doc.desktop.auto_trash_interval_hours, 11);
-            assert_eq!(doc.desktop.auto_trash_interval_start.as_deref(), Some("2026-12-27T09:00:00+07:00"));
-            assert_eq!(doc.search_trash.effective_scheduled_cleanup(), Some(normalized));
+            assert_eq!(
+                doc.desktop.auto_trash_interval_start.as_deref(),
+                Some("2026-12-27T09:00:00+07:00")
+            );
+            assert_eq!(
+                doc.search_trash.effective_scheduled_cleanup(),
+                Some(normalized)
+            );
             let scope = doc.search_trash.search_scope_summary();
-            assert_eq!((scope.active_sources, scope.unrestricted_search_sources), (2, 1));
+            assert_eq!(
+                (scope.active_sources, scope.unrestricted_search_sources),
+                (2, 1)
+            );
             doc.desktop.auto_trash_enabled = true;
             let saved = toml::to_string(&doc).unwrap();
             assert!(!saved.contains("auto_trash_enabled") && !saved.contains("_allow_all_albums"));
@@ -128,12 +142,24 @@ menu = "all"
 fn cleanup_runs_archive_only_when_checked_and_no_search_source_can_run() {
     use w2g_core::config_profiles::ScheduledCleanup;
     let mut rules = ConfigDocument::default().search_trash;
-    rules.keywords.insert("disabled".into(), KeywordScope::Filtered { only: Some(vec![]), except: vec![] });
+    rules.keywords.insert(
+        "disabled".into(),
+        KeywordScope::Filtered {
+            only: Some(vec![]),
+            except: vec![],
+        },
+    );
     assert_eq!(rules.effective_scheduled_cleanup(), None);
     rules.scheduled_cleanup = ScheduledCleanup::Both;
-    assert_eq!(rules.effective_scheduled_cleanup(), Some(ScheduledCleanup::ArchiveToTrash));
+    assert_eq!(
+        rules.effective_scheduled_cleanup(),
+        Some(ScheduledCleanup::ArchiveToTrash)
+    );
     rules.collections.push("Receipts".into());
-    assert_eq!(rules.effective_scheduled_cleanup(), Some(ScheduledCleanup::Both));
+    assert_eq!(
+        rules.effective_scheduled_cleanup(),
+        Some(ScheduledCleanup::Both)
+    );
 }
 
 #[test]
@@ -186,16 +212,24 @@ fn keyword_inclusions_take_precedence_and_only_an_empty_inclusion_skips_a_source
     search.collections.push("Receipts".to_owned());
     search.include_albums = Some(vec![]);
     search.exclude_albums = vec!["A".to_owned()];
-    search.keywords.insert("poster".into(), KeywordScope::Filtered {
-        only: Some(vec!["A".into()]), except: vec!["A".into()],
-    });
+    search.keywords.insert(
+        "poster".into(),
+        KeywordScope::Filtered {
+            only: Some(vec!["A".into()]),
+            except: vec!["A".into()],
+        },
+    );
     let (only, except) = search.trash_keyword_albums("poster");
     assert_eq!(only.unwrap(), ["A"]);
     assert!(except.is_empty());
     assert_eq!(search.search_scope_summary().active_sources, 2);
-    search.keywords.insert("poster".into(), KeywordScope::Filtered {
-        only: Some(vec![]), except: vec!["A".into()],
-    });
+    search.keywords.insert(
+        "poster".into(),
+        KeywordScope::Filtered {
+            only: Some(vec![]),
+            except: vec!["A".into()],
+        },
+    );
     assert_eq!(search.search_scope_summary().active_sources, 1);
     assert_eq!(search.search_scope_summary().skipped_sources, 1);
 }

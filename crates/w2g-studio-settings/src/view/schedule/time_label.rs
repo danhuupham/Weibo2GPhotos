@@ -15,10 +15,10 @@ pub(crate) fn relative_stamp(raw: &str, now: &ZonedDateTime, language: Language)
         0 => language.translate("Today").to_owned(),
         1 => language.translate("Tomorrow").to_owned(),
         -1 => language.translate("Yesterday").to_owned(),
-        d if d > 0 => interpolate_message(language.translate("In {} days"), &[&d]),
-        d => interpolate_message(language.translate("{} days ago"), &[&d.abs()]),
+        d if d > 0 => interpolate_message(language.translate("In {} days"), [&d]),
+        d => interpolate_message(language.translate("{} days ago"), [&d.abs()]),
     };
-    interpolate_message(language.translate("{} at {}"), &[&label, &clock])
+    interpolate_message(language.translate("{} at {}"), [&label, &clock])
 }
 
 #[cfg(test)]
