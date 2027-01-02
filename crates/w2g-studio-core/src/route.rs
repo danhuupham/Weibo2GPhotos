@@ -4,7 +4,7 @@ use gpui::{App, KeyBinding, actions};
 use gpui_component::IconName;
 use w2g_desktop::config_service::ConfigGroup;
 
-use crate::locale::{Language, tr};
+use crate::locale::tr;
 
 actions!(
     studio_root,
@@ -152,9 +152,9 @@ impl SettingsSection {
         Self::Appearance,
         Self::Connections,
         Self::Schedule,
+        Self::Library(ConfigGroup::Search),
         Self::Library(ConfigGroup::Photos),
         Self::Library(ConfigGroup::Duplicates),
-        Self::Library(ConfigGroup::Search),
         Self::Library(ConfigGroup::Performance),
         Self::Storage,
     ];
@@ -173,39 +173,6 @@ impl SettingsSection {
             Self::Library(ConfigGroup::Performance) => "Performance",
             Self::Storage => "Files & diagnostics",
         }
-    }
-
-    /// Shared category for adjacent pages that keep independent drafts.
-    #[must_use]
-    pub const fn category(self) -> Option<&'static str> {
-        match self {
-            Self::Library(ConfigGroup::Photos | ConfigGroup::Duplicates) => Some("Photo rules"),
-            Self::Library(ConfigGroup::Performance) | Self::Storage => Some("System"),
-            _ => None,
-        }
-    }
-
-    /// Label in Settings navigation, including its category where useful.
-    #[must_use]
-    pub fn navigation_label(self) -> String {
-        self.navigation_label_in(crate::theme::language())
-    }
-
-    /// The same destination title in a specific language for bilingual search.
-    #[must_use]
-    pub fn navigation_label_in(self, language: Language) -> String {
-        let Some(category) = self.category() else {
-            return language.translate(self.label_key()).to_owned();
-        };
-        let leaf = match self {
-            Self::Library(ConfigGroup::Photos) => "Defaults",
-            _ => self.label_key(),
-        };
-        format!(
-            "{} · {}",
-            language.translate(category),
-            language.translate(leaf)
-        )
     }
 
     /// Localized display label for this settings section.

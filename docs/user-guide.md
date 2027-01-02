@@ -19,7 +19,7 @@ skip new-library setup and retain the same app home.
 
 **New library:** There is no `config.example.toml` beside the single EXE,
 and you do not need to download one. Open Studio. Under **Settings** →
-**System · Files & diagnostics**, confirm the app home before setting up accounts.
+**Files & diagnostics**, confirm the app home before setting up accounts.
 Windows normally uses `%LOCALAPPDATA%\Weibo2GPhotos`. An explicit `--home`
 or `W2G_HOME` takes precedence; otherwise an existing `config.toml` or
 `state.sqlite3` in the working directory or
@@ -27,7 +27,7 @@ or `W2G_HOME` takes precedence; otherwise an existing `config.toml` or
 can select a different home.
 
 To use the settings recommended in the [example](../config.example.toml), open
-**Settings** → **Photo rules · Defaults**, choose **All photos**, then press **Ctrl+S**. Without
+**Settings** → **Photo defaults**, choose **All photos**, then press **Ctrl+S**. Without
 an explicit setting, screening uses **Faces only** (`portrait`). New uploads
 always use Weibo metadata.
 
@@ -238,13 +238,13 @@ Use the save button on the current page or **Ctrl+S** to apply its changes.
 | **General** on Windows | Launch at sign-in | Windows startup entry |
 | **Sync & schedules** | Live Feed Watch, sync and cleanup timers | `[desktop]` in `config.toml` |
 | **Sync & schedules** → **Scheduled Cleanup** | Whether to also move archived uploads to Trash after Search | `[search_trash].scheduled_cleanup` |
-| **Photo rules · Defaults** | Face filters, aspect ratios, favorites | `[screening]` and `[favorites]` |
-| **Photo rules · Duplicates** | Distance limits and UID overrides; eligible replacements retire automatically | `[phash]` |
 | **Cleanup** | Collections and keyword rules, including filters for individual keywords | `[search_trash]` |
-| **System · Performance** | Workers, memory, page delay, feed discovery and (newer builds) inference device | `[runtime]` and `[discovery]` |
+| **Photo defaults** | Face filters, aspect ratios, favorites | `[screening]` and `[favorites]` |
+| **Duplicates** | Distance limits and UID overrides; eligible replacements retire automatically | `[phash]` |
+| **Performance** | Workers, memory, page delay, feed discovery and (newer builds) inference device | `[runtime]` and `[discovery]` |
 | **Albums** → **Profile** → **Screening and favorites** | Face filters and favorite rules for the selected album | Album overrides in `state.sqlite3` |
 
-In builds with the new device picker (added after v0.1.0), use **System · Performance**
+In builds with the new device picker (added after v0.1.0), use **Performance**
 → **Face screening device** to select Automatic, CPU or an available GPU.
 Save the choice. Automatic and unavailable-GPU fallbacks can use CPU; a saved
 unavailable GPU is retained. This affects only face screening. Check the
@@ -293,7 +293,7 @@ See [Edit global settings](cli-and-automation.md#edit-global-settings) for CLI
 examples and [TOML sections](design/configuration-and-profiles.md#toml-sections)
 for defaults.
 
-**Settings** → **System · Files & diagnostics** shows the database and configuration
+**Settings** → **Files & diagnostics** shows the database and configuration
 paths and sanitized diagnostics. Copy the configuration path, wait for active
 jobs to finish and quit Studio before editing the file. On Linux, closing the
 window exits Studio. On Windows, choose **Quit Weibo2GPhotos** from the tray
@@ -309,7 +309,7 @@ the reported counts and review the scope before making further changes. Studio
 omits unknown counts.
 
 For a sign-in problem, choose **Accounts**. In **Activity** or **Settings** →
-**System · Files & diagnostics**, choose **Copy diagnostics** to copy the app version,
+**Files & diagnostics**, choose **Copy diagnostics** to copy the app version,
 connection states, operation, phase, last outcome and known counts. The report
 excludes names, IDs, paths and raw provider messages. Review it before sharing.
 Studio does not send it anywhere.
@@ -368,7 +368,7 @@ the assignment. Each UID belongs to one album.
 
 ### My album is missing
 
-Check the database path in **Settings** → **System · Files & diagnostics**. Studio and
+Check the database path in **Settings** → **Files & diagnostics**. Studio and
 the CLI need the same `state.sqlite3` to share albums. The CLI option `--db`
 selects the database file. Both `W2G_HOME` and `--home` can change the
 [application home](../crates/w2g-core/src/paths.rs). Keep your

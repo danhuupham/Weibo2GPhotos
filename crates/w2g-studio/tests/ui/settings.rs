@@ -260,3 +260,4 @@ include!("settings/schedule_layout.inc.rs");
 include!("settings/search_and_launcher.inc.rs");
 
 include!("settings/notice_projection.inc.rs");
+include!("settings/page_sizes.inc.rs");

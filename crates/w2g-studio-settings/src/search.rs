@@ -1,5 +1,8 @@
 use crate::state::TimerField;
-use crate::{DEFAULT_FONT_LABEL, INCLUDE_ARCHIVE_LABEL, RESET_STYLE_LABEL, WATCH_CHECK_LABEL};
+use crate::{
+    DEFAULT_FONT_LABEL, INCLUDE_ARCHIVE_LABEL, RESET_STYLE_LABEL, WATCH_CHECK_LABEL,
+    WINDOW_SIZE_HINT,
+};
 use gpui_component::setting::SelectIndex;
 use w2g_core::text::vietnamese_fold;
 use w2g_desktop::config_service::ConfigGroup;
@@ -98,11 +101,15 @@ impl SectionExt for Section {
                 "Clear Google Photos token…",
             ],
             Self::Appearance => &[
+                "Colors and themes",
+                "Language and text",
+                "Window and motion",
                 "Language",
                 DEFAULT_FONT_LABEL,
                 RESET_STYLE_LABEL,
                 "Text size",
                 "Window size",
+                WINDOW_SIZE_HINT,
                 "Reduce motion",
             ],
             Self::Schedule => &[
@@ -169,10 +176,14 @@ impl SectionExt for Section {
             .chain(all_variant_names().filter(|_| self == Self::Appearance));
         let mut terms = terms.to_owned();
         push_search_key(&mut terms, self.label_key());
-        if self.category().is_some() {
+        if let Some((category, leaf)) = legacy_navigation_keys(self) {
             // Kit filters literal substrings, not token intersections.
             for &(language, _) in Language::CHOICES {
-                let label = self.navigation_label_in(language);
+                let label = format!(
+                    "{} · {}",
+                    language.translate(category),
+                    language.translate(leaf)
+                );
                 terms.push(' ');
                 terms.push_str(&label);
                 terms.push(' ');
@@ -209,12 +220,16 @@ impl SectionExt for Section {
         // Single words still retain the existing broad/partial-match behavior.
         let exact_title = search_words(query).nth(1).is_some()
             && Language::CHOICES.iter().any(|&(language, _)| {
-                [
-                    self.navigation_label_in(language),
-                    language.translate(self.label_key()).to_owned(),
-                ]
-                .iter()
-                .any(|label| search_words(&vietnamese_fold(label)).eq(search_words(query)))
+                let exact =
+                    |label: &str| search_words(&vietnamese_fold(label)).eq(search_words(query));
+                exact(language.translate(self.label_key()))
+                    || legacy_navigation_keys(self).is_some_and(|(category, leaf)| {
+                        exact(&format!(
+                            "{} {}",
+                            language.translate(category),
+                            language.translate(leaf)
+                        ))
+                    })
             });
         let mut titles = String::new();
         push_search_key(&mut titles, self.label_key());
@@ -239,6 +254,19 @@ impl SectionExt for Section {
                 ))
             })?;
         Some((exact_title, exact_hits, title_hits))
+    }
+}
+
+// Qualified names appeared in earlier releases. Keep them searchable without
+// repeating category prefixes in the sidebar, page header or launcher.
+fn legacy_navigation_keys(section: Section) -> Option<(&'static str, &'static str)> {
+    match section {
+        Section::Library(ConfigGroup::Photos) => Some(("Photo rules", "Defaults")),
+        Section::Library(ConfigGroup::Duplicates) => Some(("Photo rules", section.label_key())),
+        Section::Library(ConfigGroup::Performance) | Section::Storage => {
+            Some(("System", section.label_key()))
+        }
+        _ => None,
     }
 }
 

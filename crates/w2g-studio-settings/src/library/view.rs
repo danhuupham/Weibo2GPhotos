@@ -14,6 +14,8 @@ use w2g_studio_core::input::{StudioInput, inert_text_mirror, modal_open};
 use w2g_studio_core::motion::HoverIconExt as _;
 
 const FIELD_COLUMN: gpui::Rems = gpui::rems(15.);
+// The ratio list needs more space than a single numeric value or feed ID.
+const RATIO_LIST_COLUMN: gpui::Rems = gpui::rems(24.);
 
 impl Text {
     pub(super) fn render(&self, disabled: bool, window: &mut Window, cx: &mut App) -> Div {
@@ -313,8 +315,10 @@ impl Draft {
                             .flex_1()
                             .flex_basis(FIELD_COLUMN)
                             .min_w_0()
-                            .when(!matches!(id, "aspect_ratios" | "feed_group_id"), |field| {
-                                field.max_w(FIELD_COLUMN)
+                            .max_w(if id == "aspect_ratios" {
+                                RATIO_LIST_COLUMN
+                            } else {
+                                FIELD_COLUMN
                             })
                             .debug_selector(move || id.into())
                     }))
@@ -353,14 +357,7 @@ impl Draft {
                 ))
                 .child(fields(3..4, doc.screening.uses_aspect_ratio_filter(), window, cx)),
             (ConfigGroup::Photos, Part::More) => panel
-                .child(title(tr("Weibo metadata")))
-                .child(note(
-                    gpui::text!(tr(
-                        "Uploads use the Weibo post time and add the post caption when available."
-                    )),
-                    cx,
-                ))
-                .child(title(tr("Favorites")).mt_3())
+                .child(title(tr("Favorites")))
                 .child(toggle!(
                     favorites.best_photos,
                     tr("Mark high-scoring photos as favorites"), favorites_available
@@ -371,7 +368,14 @@ impl Draft {
                 })
                 .when(!favorites_available(doc), |panel| {
                     panel.child(note(gpui::text!(tr("Automatic favorites require Faces only. Your preferences are kept.")), cx))
-                }),
+                })
+                .child(title(tr("Weibo metadata")).mt_3())
+                .child(note(
+                    gpui::text!(tr(
+                        "Uploads use the Weibo post time and add the post caption when available."
+                    )),
+                    cx,
+                )),
             (ConfigGroup::Duplicates, Part::Main) => panel
                 .child(title(tr("Duplicate detection")))
                 .child(note(

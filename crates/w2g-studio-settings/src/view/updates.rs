@@ -143,7 +143,7 @@ fn leading_command_width(window: &mut Window, cx: &gpui::App) -> Pixels {
             + rem * 2.75
             + gpui::px(2.)
     })
-    .fold(rem * 15., Pixels::max)
+    .fold(gpui::px(0.), Pixels::max)
     .ceil()
 }
 
