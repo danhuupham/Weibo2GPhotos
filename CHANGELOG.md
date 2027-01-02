@@ -6,6 +6,8 @@ copying the full commit log.
 
 ## [Unreleased]
 
+## [0.9.0]
+
 ### Changed
 
 - In Studio, choose an interval’s local start time without entering a date.
@@ -22,6 +24,13 @@ copying the full commit log.
   are retained; old Archive-only schedules resume Search + Archive.
   Use `archive-to-trash` for Archive only.
   See [cleanup rules](https://github.com/danhuupham/Weibo2GPhotos/blob/main/docs/user-guide.md#set-up-cleanup-rules).
+
+### Fixed
+
+- Cleanup refuses a scheduled run if the clock or search rules change before the
+  worker starts. Confirmed remote trash updates also settle unambiguously
+  identified tracked uploads and pending album attachments, without assigning
+  conflicting photo identities.
 
 ## [0.8.0]
 
