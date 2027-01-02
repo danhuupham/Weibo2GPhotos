@@ -20,6 +20,7 @@ gpui-studio = [
     "dep:gpui-kit-assets",
     "dep:rust-embed",
     "dep:image",
+    "dep:gif",
     "dep:rust-i18n",
     "dep:sys-locale",
 ]
@@ -39,6 +40,7 @@ gpui-kit-assets = { workspace = true, optional = true }
 # Keep Kit assets embedded in debug builds too (workspace debug-embed feature).
 rust-embed = { workspace = true, optional = true }
 image = { workspace = true, features = ["gif", "jpeg", "png", "webp"], optional = true }
+gif = { workspace = true, optional = true }
 rust-i18n = { workspace = true, optional = true }
 sys-locale = { workspace = true, optional = true }
 
@@ -54,6 +56,7 @@ gpui-component.workspace = true
 gpui-kit-assets.workspace = true
 rust-embed.workspace = true
 image = { workspace = true, features = ["gif", "jpeg", "png", "webp"] }
+gif.workspace = true
 rust-i18n.workspace = true
 sys-locale.workspace = true
 

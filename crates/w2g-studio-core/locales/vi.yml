@@ -206,6 +206,7 @@
 "Force re-apply": "Buộc áp dụng lại"
 "Force stop this sync job?": "Buộc dừng đồng bộ?"
 "Full preview unavailable from Sina CDN": "Không tải được ảnh đầy đủ từ Sina CDN"
+"Animation unavailable. Showing still preview.": "Không tải được ảnh động. Đang hiển thị ảnh tĩnh."
 "Full preview unavailable. Showing thumbnail.": "Không tải được ảnh đầy đủ. Đang hiển thị ảnh thu nhỏ."
 "Full sync": "Đồng bộ đầy đủ"
 "GP_AUTH_DATA missing: {}": "GP_AUTH_DATA thiếu các trường: {}"

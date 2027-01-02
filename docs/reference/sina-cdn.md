@@ -71,8 +71,12 @@ for long photos. A missing or unusable native-width `mw690` route can try
 `mw690`. A native-width response that exceeds its byte limit does not trigger
 a larger width request. The gallery can fall back from `mw690` to `orj360`.
 A valid response ends the chain. Access denials, throttling, connection errors and
-service failures never trigger a different size. GIF animation has separate
-limits and is requested only for the opened photo with motion enabled.
+service failures never trigger a different size. Only the opened GIF with
+motion enabled requests animation: `large` then `mw1024` and `mw690` if the
+previous candidate is missing, not animated, or beyond the decode limits.
+The three routes share a 24 MiB body budget (12, 8 and 4 MiB respectively, plus
+one oversize-detection byte per route), including interrupted shard reads.
+Denials, transport and service failures stop this bounded sequence.
 
 **Old JPEGs.** Some older libraries stored the literal width suffix `&690`
 as part of a short Sina photo ID. For that exact ID format, the Photos gallery

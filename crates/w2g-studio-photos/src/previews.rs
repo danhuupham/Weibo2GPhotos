@@ -200,16 +200,19 @@ impl PhotosPane {
             if cancelled.load(Ordering::Relaxed) {
                 return None;
             }
-            let bytes = cdn.fetch_selected_gif(&source, &cancelled).ok()?;
-            w2g_studio_core::gif_preview::decode_selected_gif(&bytes, &cancelled)
+            w2g_studio_core::gif_preview::load_selected_gif(cdn.as_ref(), &source, &cancelled)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.previews.gif_job = None;
                 if this.loupe.version == version {
-                    if let Some(image) = result {
-                        this.loupe.gif_preview = Some(image);
+                    if cx.reduce_motion() {
+                        this.loupe.gif_requested = false;
+                    } else {
+                        this.loupe.gif_failed =
+                            result.as_ref().is_none_or(|image| image.frame_count() <= 1);
+                        this.loupe.gif_preview = result;
                         cx.notify();
                     }
                 } else {

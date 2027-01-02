@@ -31,6 +31,7 @@ fn mount_photos(
 }
 
 mod feed;
+mod gallery_aspect;
 mod gif;
 mod motion;
 

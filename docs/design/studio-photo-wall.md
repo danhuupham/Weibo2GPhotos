@@ -8,9 +8,12 @@ and cleanup limited to the current page. The Albums cover pager is unchanged.
 ## Browse the photo wall
 
 Photos uses a continuous wall instead of pages. Up to five columns share the
-available width. Each photo’s stored dimensions determine its height before
-the thumbnail arrives. Tile aspect ratios range from 3:10 to 2:1; missing
-dimensions produce a square. The gallery requests `mw690`. For long photos,
+available width. Stored dimensions determine each tile’s initial height.
+All formats and filters share the 3:10–2:1 aspect limits. Without valid stored
+dimensions, a square placeholder adopts the decoded thumbnail’s aspect once;
+the retained column adjusts in place and the viewport anchor stays visible.
+The learned aspect survives raster eviction while that row is retained and
+requires no database write. The gallery requests `mw690`. For long photos,
 Studio keeps the top at a 3:10 width-to-height ratio before downscaling for
 the display (for example, the first 2300 rows at 690 px wide). The gallery
 centers any remaining crop to fill the tile. It uses `orj360` only if the
@@ -72,10 +75,18 @@ changing display scale uses those cached source pixels without another
 network request. If the image overflows, scroll over
 the image or use Up/Down, Page Up/Down or Home/End. The information panel
 scrolls independently. Gallery tiles and prefetched previews do not play GIFs.
-An opened GIF loops while selected unless reduced motion is on. If the original
-is unavailable or exceeds the preview limits (12 MiB input, 180 frames, or
-48 MiB of retained pixels), Studio keeps showing the still preview. **Albums → Cover** has a separate pager for ranked cover
-candidates. Photos has no page-number field or **Select page** command.
+An opened GIF loops while selected unless reduced motion is on. For missing or
+over-budget originals Studio tries the proportional `mw1024` and `mw690`
+renditions, accepting actual animations only. Longer animations retain all
+their frames and delays, reducing raster dimensions as needed to stay within
+48 MiB of retained pixels. A metadata-only frame count rejects an oversized
+sequence before compositing; the entire candidate ladder shares 192 MiB of
+decoded-canvas work and the [CDN body limits](../reference/sina-cdn.md#sizes-requested-by-the-app).
+Animations remain limited to 180 frames. If none loads an animation, Studio
+labels the remaining still preview. Transparent GIF frames and gallery posters
+are downscaled using alpha-aware interpolation to avoid dark borders.
+**Albums → Cover** has a separate pager for ranked cover candidates. Photos
+has no page-number field or **Select page** command.
 
 Studio loads neighboring batches as needed rather than reading the entire
 query or retaining all its images. Editing filters starts a new feed. The

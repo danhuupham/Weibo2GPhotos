@@ -170,25 +170,29 @@ fn render_fixture(cx: &mut HeadlessAppContext, painted: &SubmittedImages) {
         assert!(
             (ordinary.bounds.size.width.0 - ordinary.bounds.size.height.0 * 2. / 3.).abs() <= 2.
         );
-        // Known panoramas have a 2:1 tile, missing dimensions produce a square.
-        // GPUI Cover paints a centered subregion of the full 1024×64 atlas texture.
-        for expected_width in [128_i32, 64] {
-            let panorama = sprites
-                .iter()
-                .find(|s| {
-                    let tile = s.tile.bounds;
-                    tile.size.height.0 == 64
-                        && (tile.size.width.0 - expected_width).abs() <= 1
-                        && (2 * tile.origin.x.0 + tile.size.width.0 - 1024).abs() <= 2
-                        && tile.origin.y.0 == 0
-                })
-                .expect("panorama paints a centered atlas crop");
+        // Both panoramas use a 2:1 tile after the legacy photo learns its
+        // dimensions from the thumbnail. Inspect both actual painted sprites,
+        // including the centered subregion of each 1024×64 atlas texture.
+        let panoramas = sprites
+            .iter()
+            .filter(|s| {
+                let tile = s.tile.bounds;
+                tile.size.height.0 == 64
+                    && (2 * tile.origin.x.0 + tile.size.width.0 - 1024).abs() <= 2
+                    && tile.origin.y.0 == 0
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            panoramas.len(),
+            2,
+            "both panoramas paint a centered atlas crop"
+        );
+        assert_ne!(panoramas[0].bounds.origin, panoramas[1].bounds.origin);
+        for panorama in panoramas {
+            assert!((panorama.tile.bounds.size.width.0 - 128).abs() <= 1);
             let visible = panorama.bounds.intersect(&panorama.content_mask.bounds);
             assert_eq!(visible, panorama.bounds);
-            assert!(
-                (visible.size.width.0 / visible.size.height.0 - expected_width as f32 / 64.).abs()
-                    < 0.03
-            );
+            assert!((visible.size.width.0 / visible.size.height.0 - 2.).abs() < 0.03);
         }
     }
 

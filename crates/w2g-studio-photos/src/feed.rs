@@ -438,7 +438,9 @@ impl PhotosPane {
         } else {
             0
         };
-        let origin = self.layout.extend(&batch.items, before, evict);
+        let origin = self
+            .layout
+            .extend(&batch.items, &self.thumbnail_aspects, before, evict);
         self.selection.update_statuses(&batch.items);
         if before {
             page.items.truncate(len - evict);

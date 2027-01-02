@@ -26,11 +26,15 @@ pub const CDN_MAX_BYTES: usize = 2 * 1024 * 1024;
 /// Compressed-byte limit for an explicitly opened still preview, never a speculative read.
 pub const SELECTED_PREVIEW_MAX_BYTES: usize = 8 * 1024 * 1024;
 
-/// Compressed-byte limit for the original of an explicitly opened GIF (never for thumbnails).
+/// Compressed-byte limit for the original of an explicitly opened GIF.
 pub const GIF_PREVIEW_MAX_BYTES: usize = 12 * 1024 * 1024;
+const GIF_PREVIEW_FALLBACK_BYTES: [usize; 2] = [8 * 1024 * 1024, 4 * 1024 * 1024];
 
-/// A canonical, validated original URL for an explicitly selected GIF record.
-pub struct SelectedGifSource(String);
+/// A canonical, validated GIF rendition URL and its cumulative response-body cap.
+pub struct SelectedGifSource {
+    url: String,
+    max_bytes: usize,
+}
 
 impl SelectedGifSource {
     /// Some GIFs retain a JPEG suffix; use screening evidence or the Sina media tag as well.
@@ -48,12 +52,36 @@ impl SelectedGifSource {
         {
             return None;
         }
-        Some(Self(sina_url(pid, &ext.to_ascii_lowercase(), "large")))
+        Some(Self {
+            url: sina_url(pid, &ext.to_ascii_lowercase(), "large"),
+            max_bytes: GIF_PREVIEW_MAX_BYTES,
+        })
     }
 
     #[must_use]
     pub fn url(&self) -> &str {
-        &self.0
+        &self.url
+    }
+
+    #[must_use]
+    pub const fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
+    /// The original and two proportional routes together permit at most
+    /// 24 MiB of response bodies, plus one oversize-detection byte per route.
+    /// Each route's body allowance is shared by its existing shard retries.
+    #[must_use]
+    pub fn renditions(&self) -> [Self; 3] {
+        [
+            ("large", GIF_PREVIEW_MAX_BYTES),
+            (ThumbSize::Preview.dir(), GIF_PREVIEW_FALLBACK_BYTES[0]),
+            (ThumbSize::Medium.dir(), GIF_PREVIEW_FALLBACK_BYTES[1]),
+        ]
+        .map(|(size, max_bytes)| Self {
+            url: crate::sina_cdn::to_weibo_size(&self.url, size),
+            max_bytes,
+        })
     }
 }
 
@@ -256,13 +284,15 @@ impl CdnClient {
         self.fetch_bounded(url, SELECTED_PREVIEW_MAX_BYTES, None)
     }
 
-    /// Load the bounded original of an explicitly opened GIF; never accept a caller-provided URL.
+    /// Load a bounded rendition of an explicitly opened GIF; never accept a caller-provided URL.
     pub fn fetch_selected_gif(
         &self,
         source: &SelectedGifSource,
         cancelled: &AtomicBool,
     ) -> Result<Vec<u8>, CdnError> {
-        self.fetch_bounded(source.url(), GIF_PREVIEW_MAX_BYTES, Some(cancelled))
+        fetch_gif_from_shards(source, cancelled, |url, limit, bytes_read| {
+            self.fetch_once_measured(url, limit, bytes_read)
+        })
     }
 
     fn fetch_bounded(
@@ -275,6 +305,15 @@ impl CdnClient {
     }
 
     fn fetch_once(&self, url: &str, limit: usize) -> Result<Vec<u8>, CdnError> {
+        self.fetch_once_measured(url, limit, &mut 0)
+    }
+
+    fn fetch_once_measured(
+        &self,
+        url: &str,
+        limit: usize,
+        bytes_read: &mut usize,
+    ) -> Result<Vec<u8>, CdnError> {
         let resp = self
             .client
             .get(url)
@@ -291,9 +330,10 @@ impl CdnClient {
             .and_then(|n| usize::try_from(n).ok())
             .map_or(0, |n| n.min(limit));
         let mut buf = Vec::with_capacity(initial_cap);
-        resp.take((limit + 1) as u64)
-            .read_to_end(&mut buf)
-            .map_err(|err| CdnError::Fetch(format!("CDN stream read failed: {err}")))?;
+        let read = resp.take((limit + 1) as u64).read_to_end(&mut buf);
+        // Account even for a response stream that failed after reading some bytes.
+        *bytes_read = buf.len();
+        read.map_err(|err| CdnError::Fetch(format!("CDN stream read failed: {err}")))?;
         if buf.len() > limit {
             return Err(CdnError::Oversized(format!(
                 "CDN response exceeds {limit}-byte cap"
@@ -302,6 +342,33 @@ impl CdnClient {
         validate_image_body(&buf, &content_type, limit)?;
         Ok(buf)
     }
+}
+
+fn fetch_gif_from_shards(
+    source: &SelectedGifSource,
+    cancelled: &AtomicBool,
+    mut fetch_once: impl FnMut(&str, usize, &mut usize) -> Result<Vec<u8>, CdnError>,
+) -> Result<Vec<u8>, CdnError> {
+    let allowance = source.max_bytes();
+    let mut remaining = allowance;
+    fetch_from_shards(source.url(), Some(cancelled), |url| {
+        if remaining == 0 {
+            return Err(CdnError::Fetch("GIF response budget exhausted".to_owned()));
+        }
+        let mut bytes_read = 0;
+        let limit = remaining;
+        let result = fetch_once(url, limit, &mut bytes_read);
+        remaining = remaining.saturating_sub(bytes_read);
+        if limit < allowance && matches!(result, Err(CdnError::Oversized(_))) {
+            // An interrupted previous stream reduced this retry's allowance.
+            // Do not misclassify that transport failure as an unavailable size.
+            Err(CdnError::Fetch(
+                "GIF response budget exhausted after an interrupted read".into(),
+            ))
+        } else {
+            result
+        }
+    })
 }
 
 fn fetch_from_shards(
@@ -392,6 +459,27 @@ mod tests {
     }
 
     #[test]
+    fn gif_rendition_body_allowance_includes_interrupted_shard_reads() {
+        let source = SelectedGifSource::from_record("fixture", ".gif", "gif").unwrap();
+        let mut limits = Vec::new();
+        let result = fetch_gif_from_shards(&source, &AtomicBool::new(false), |_, limit, read| {
+            limits.push(limit);
+            if limits.len() == 1 {
+                *read = limit - 8;
+                return Err(CdnError::Fetch("interrupted body".into()));
+            }
+            *read = limit;
+            Err(CdnError::Fetch("second interrupted body".into()))
+        });
+        assert!(matches!(result, Err(CdnError::Fetch(_))));
+        assert_eq!(limits, [GIF_PREVIEW_MAX_BYTES, 8]);
+        assert_eq!(
+            source.renditions().map(|candidate| candidate.max_bytes()),
+            [12 * 1024 * 1024, 8 * 1024 * 1024, 4 * 1024 * 1024]
+        );
+    }
+
+    #[test]
     fn originals_are_confined_to_opened_gif_identities_and_have_separate_transport_limits() {
         let tagged = "001SyntheticPidExamplg20u01hcq00";
         for (pid, ext, status) in [
@@ -400,13 +488,17 @@ mod tests {
             ("scanned", "png", "gif"),
         ] {
             let source = SelectedGifSource::from_record(pid, ext, status).unwrap();
-            assert_eq!(
-                source.url(),
-                format!(
-                    "https://wx1.sinaimg.cn/large/{pid}.{}",
-                    ext.trim_start_matches('.').to_lowercase()
-                )
-            );
+            for (rendition, directory) in
+                source.renditions().iter().zip(["large", "mw1024", "mw690"])
+            {
+                assert_eq!(
+                    rendition.url(),
+                    format!(
+                        "https://wx1.sinaimg.cn/{directory}/{pid}.{}",
+                        ext.trim_start_matches('.').to_lowercase()
+                    )
+                );
+            }
         }
         for (pid, ext, status) in [
             ("../escape", "gif", "gif"),
