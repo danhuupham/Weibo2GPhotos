@@ -1,8 +1,8 @@
-//! A sliding window of fixed-width columns. Thumbnail completion never changes geometry.
+//! A sliding window of fixed-width columns with bounded, learned tile aspects.
 
 use crate::{PhotoKey, PhotosPane, photo_key};
 use gpui::{Bounds, Pixels, point, px, size};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use w2g_db::queries::PhotoItem;
 use w2g_studio_core::thumbnails::MIN_TILE_ASPECT;
 
@@ -17,14 +17,28 @@ pub(super) struct Masonry {
 
 const MAX_TILE_ASPECT: f32 = 2.;
 
-fn aspect(width: Option<i64>, height: Option<i64>) -> f32 {
+pub(super) fn known_aspect(width: Option<i64>, height: Option<i64>) -> Option<f32> {
     match (width, height) {
         // Extremely thin strips still need room for a reachable selection control.
         (Some(w), Some(h)) if w > 0 && h > 0 => {
-            (w as f32 / h as f32).clamp(MIN_TILE_ASPECT, MAX_TILE_ASPECT)
+            Some((w as f32 / h as f32).clamp(MIN_TILE_ASPECT, MAX_TILE_ASPECT))
         }
-        _ => 1.,
+        _ => None,
     }
+}
+
+pub(super) fn decoded_aspect(image: &gpui::RenderImage) -> Option<f32> {
+    let size = image.size(0);
+    known_aspect(
+        Some(i64::from(size.width.0)),
+        Some(i64::from(size.height.0)),
+    )
+}
+
+fn aspect(item: &PhotoItem, learned: &HashMap<PhotoKey, f32>) -> f32 {
+    known_aspect(item.width, item.height)
+        .or_else(|| learned.get(&photo_key(item)).copied())
+        .unwrap_or(1.)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,6 +88,7 @@ impl Masonry {
         width: Pixels,
         gap: Pixels,
         at_origin: bool,
+        learned: &HashMap<PhotoKey, f32>,
     ) {
         if !self.geometry_changed(columns, width, gap) && self.tiles.len() == items.len()
             // Reverse packing preserves the visible tiles but can leave leading
@@ -89,17 +104,55 @@ impl Masonry {
         self.width = width;
         self.gap = gap;
         self.tiles.clear();
-        self.extend(items, false, 0);
+        self.extend(items, learned, false, 0);
     }
 
     /// Grow from the shortest end (or highest available start when scrolling back).
     /// Translate the retained tiles and scroll offset together when the origin moves.
-    pub fn extend(&mut self, incoming: &[PhotoItem], before: bool, evict: usize) -> Pixels {
+    pub fn extend(
+        &mut self,
+        incoming: &[PhotoItem],
+        learned: &HashMap<PhotoKey, f32>,
+        before: bool,
+        evict: usize,
+    ) -> Pixels {
         self.extend_ratios(
-            incoming.iter().map(|item| aspect(item.width, item.height)),
+            incoming.iter().map(|item| aspect(item, learned)),
             before,
             evict,
         )
+    }
+
+    pub(super) fn resize_aspects(
+        &mut self,
+        items: &[PhotoItem],
+        learned: &HashMap<PhotoKey, f32>,
+    ) -> bool {
+        self.resize_ratios(items.iter().map(|item| aspect(item, learned)))
+    }
+
+    // Resize settled placeholders in place. The row order within each column
+    // is top-to-bottom even after prepend/evict. Keep the existing column and
+    // shift only what follows in that column; never repack underneath a user.
+    fn resize_ratios(&mut self, ratios: impl Iterator<Item = f32>) -> bool {
+        let step = self.width + self.gap;
+        let mut shifts = vec![px(0.); self.columns];
+        let mut height = px(0.);
+        let mut changed = false;
+        for (tile, ratio) in self.tiles.iter_mut().zip(ratios) {
+            let column = (tile.left() / step).round() as usize;
+            let tile_height = (self.width / ratio).round();
+            let delta = tile_height - tile.size.height;
+            changed |= delta != px(0.);
+            tile.origin.y += shifts[column];
+            shifts[column] += delta;
+            tile.size.height = tile_height;
+            height = height.max(tile.bottom());
+        }
+        if changed {
+            self.height = height;
+        }
+        changed
     }
 
     fn extend_ratios(
@@ -186,8 +239,34 @@ mod tests {
             (Some(2), Some(5), 0.4),
             (Some(3), Some(4), 0.75),
         ] {
-            assert_eq!(aspect(w, h), expected);
+            assert_eq!(known_aspect(w, h).unwrap_or(1.), expected);
         }
+    }
+
+    #[test]
+    fn resizing_unknown_aspects_keeps_columns_and_moves_only_following_tiles() {
+        let mut layout = Masonry {
+            columns: 2,
+            width: px(120.),
+            gap: px(4.),
+            ..Masonry::default()
+        };
+        layout.extend_ratios([1.; 4].into_iter(), false, 0);
+        let original = layout.tiles.clone();
+        assert!(layout.resize_ratios([0.5, 2., 1., 1.].into_iter()));
+        assert_eq!(layout.tiles[0].size.height, px(240.));
+        assert_eq!(layout.tiles[1].size.height, px(60.));
+        assert_eq!(layout.tiles[2].top(), original[2].top() + px(120.));
+        assert_eq!(layout.tiles[3].top(), original[3].top() - px(60.));
+        for (before, after) in original.iter().zip(&layout.tiles) {
+            assert_eq!(before.left(), after.left());
+        }
+        let settled = layout.tiles.clone();
+        assert!(!layout.resize_ratios([0.5, 2., 1., 1.].into_iter()));
+        assert_eq!(
+            layout.tiles, settled,
+            "repeated decodes do not shift the wall"
+        );
     }
 
     #[test]

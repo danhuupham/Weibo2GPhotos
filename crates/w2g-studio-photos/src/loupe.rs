@@ -208,6 +208,7 @@ pub struct Loupe {
     pub(super) fade_preview: bool,
     pub(super) gif_preview: Option<Arc<RenderImage>>,
     pub(super) gif_requested: bool,
+    pub(super) gif_failed: bool,
     pub(super) cover_result: Option<CoverPickResult>,
     #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
     pub cover_busy: bool,
@@ -571,6 +572,7 @@ impl PhotosPane {
                                 this.loupe.version = this.loupe.version.wrapping_add(1);
                                 this.loupe.media_scroll = ScrollHandle::new();
                                 this.loupe.gif_requested = false;
+                                this.loupe.gif_failed = false;
                                 this.loupe.fade_preview = false;
                                 this.previews.pending_failures.clear();
                             }

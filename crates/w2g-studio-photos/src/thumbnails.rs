@@ -1,3 +1,4 @@
+use crate::masonry::{decoded_aspect, known_aspect};
 use crate::{PhotoKey, PhotosPane, ThumbResult, photo_key};
 use gpui::{AppContext as _, Context};
 use std::collections::HashSet;
@@ -104,17 +105,49 @@ impl PhotosPane {
                     .is_some_and(|width| *width < self.thumbnail_width))
     }
 
-    pub(super) fn prepare_thumbnails(&mut self, cx: &mut Context<'_, Self>) {
-        if self.thumbnails.len() + self.page_items().len() + self.previews.next_row.len()
-            >= MAX_THUMB_CACHE
+    fn remember_thumbnail_aspect(&mut self, key: PhotoKey, aspect: f32, retained: bool) {
+        // Geometry remains stable through raster eviction, resolution upgrades,
+        // and filter refreshes while the same row is in the retained window.
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.thumbnail_aspects.entry(key)
         {
-            let window = self
+            entry.insert(aspect);
+            self.thumbnail_geometry_dirty |= retained && aspect != 1.;
+        }
+    }
+
+    pub(super) fn prepare_thumbnails(&mut self, cx: &mut Context<'_, Self>) {
+        let prune_rasters =
+            self.thumbnails.len() + self.page_items().len() + self.previews.next_row.len()
+                >= MAX_THUMB_CACHE;
+        if prune_rasters || !self.thumbnail_aspects.is_empty() {
+            let window: HashSet<_> = self
                 .page_items()
                 .iter()
                 .map(photo_key)
                 .chain(self.previews.next_row.iter().map(|(key, _, _)| key.clone()))
                 .collect();
-            self.prune_thumbnails(&window, cx);
+            self.thumbnail_aspects.retain(|key, _| window.contains(key));
+            if prune_rasters {
+                self.prune_thumbnails(&window, cx);
+            }
+        }
+        // Switching filters can reuse already decoded rasters. Recover their
+        // aspect without another request, including rows with no DB dimensions.
+        let cached: Vec<_> = self
+            .page_items()
+            .iter()
+            .filter(|photo| known_aspect(photo.width, photo.height).is_none())
+            .filter_map(|photo| {
+                let key = photo_key(photo);
+                if self.thumbnail_aspects.contains_key(&key) {
+                    return None;
+                }
+                let image = self.thumbnails.get(&key)?.as_ref().ok()?;
+                Some((key, decoded_aspect(image)?))
+            })
+            .collect();
+        for (key, aspect) in cached {
+            self.remember_thumbnail_aspect(key, aspect, true);
         }
         // Once the retained batches exceed the pixel budget, load only the
         // viewport and a half-screen buffer instead of refetching evicted rows.
@@ -184,15 +217,19 @@ impl PhotosPane {
                     this.fetching.remove(&key);
                     // A completed fetch from an evicted batch or superseded filter
                     // must not keep an image alive or fill a new query's cache.
-                    let wanted = this
+                    let retained = this
                         .page_items()
                         .iter()
-                        .any(|p| p.uid == key.0 && p.pid == key.1)
-                        || this
+                        .find(|p| p.uid == key.0 && p.pid == key.1);
+                    let needs_geometry =
+                        retained.is_some_and(|p| known_aspect(p.width, p.height).is_none());
+                    let prefetched = retained.is_none()
+                        && this
                             .previews
                             .next_row
                             .iter()
                             .any(|(next, _, _)| next == &key);
+                    let wanted = retained.is_some() || prefetched;
                     if wanted && result.is_ok() && pixel_width < this.thumbnail_width {
                         // Rebuild from the current records, never publish an undersized result.
                         this.prepare_thumbnails(cx);
@@ -206,6 +243,15 @@ impl PhotosPane {
                         }
                         match result {
                             Ok(image) => {
+                                if (needs_geometry || prefetched)
+                                    && let Some(aspect) = decoded_aspect(&image)
+                                {
+                                    this.remember_thumbnail_aspect(
+                                        key.clone(),
+                                        aspect,
+                                        needs_geometry,
+                                    );
+                                }
                                 if let Some(Ok(previous)) = this.thumbnails.insert(key, Ok(image)) {
                                     cx.drop_image(previous, None);
                                 }

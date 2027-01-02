@@ -187,6 +187,9 @@ pub struct PhotosPane {
     visible_columns: usize,
     thumbnail_width: u32,
     thumbnail_widths: HashMap<PhotoKey, u32>,
+    // Geometry evidence lasts for retained rows, even if their raster is evicted.
+    thumbnail_aspects: HashMap<PhotoKey, f32>,
+    thumbnail_geometry_dirty: bool,
     limited_viewport: Option<(gpui::Pixels, gpui::Pixels)>,
     #[cfg(test)]
     thumbnail_gate: Option<async_channel::Receiver<()>>,

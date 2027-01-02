@@ -4,7 +4,9 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use gpui::RenderImage;
-use image::{DynamicImage, Frame, ImageDecoder, ImageReader, Limits, imageops::FilterType};
+use image::{
+    DynamicImage, Frame, GenericImageView, ImageDecoder, ImageReader, Limits, imageops::FilterType,
+};
 use w2g_core::net::sina_cdn::{CdnClient, CdnError, ThumbSize};
 use w2g_core::sina_cdn::{
     legacy_sina_preview_url, parse_sina_pid_dimensions, stored_width_preview_url,
@@ -12,7 +14,7 @@ use w2g_core::sina_cdn::{
 
 use w2g_desktop::dashboard_cache::{CdnFetcher, DashboardState};
 
-mod loupe_raster;
+pub(crate) mod loupe_raster;
 
 struct UnavailableCdn;
 
@@ -198,11 +200,21 @@ impl Rendition {
             } else {
                 pixel_width.clamp(1, 690)
             };
-            return if width > target {
-                image.resize(target, image.height(), FilterType::Lanczos3)
-            } else {
-                image
-            };
+            if width <= target {
+                return image;
+            }
+            if image.color().has_alpha() && image.pixels().any(|(_, _, pixel)| pixel.0[3] < 255) {
+                // Match DynamicImage::resize's proportional rounding. Keep
+                // the established crop, target and opaque fast path unchanged.
+                let height = (f64::from(image.height()) * f64::from(target) / f64::from(width))
+                    .round()
+                    .max(1.) as u32;
+                return DynamicImage::ImageRgba8(loupe_raster::resize_translucent_gallery(
+                    &image.into_rgba8(),
+                    (target, height),
+                ));
+            }
+            return image.resize(target, image.height(), FilterType::Lanczos3);
         }
         if matches!(self, Self::Loupe { .. }) {
             return fit_preview(image, f64::from(LOUPE_MAX_EDGE), LOUPE_MAX_PIXELS);
@@ -462,10 +474,7 @@ fn decode_thumbnail(
     if let Some(orientation) = orientation {
         image.apply_orientation(orientation);
     }
-    let mut bgra = rendition.resize(image).into_rgba8();
-    for pixel in bgra.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
+    let bgra = loupe_raster::rgba_to_bgra(rendition.resize(image).into_rgba8());
     Ok(Arc::new(RenderImage::new([Frame::new(bgra)])))
 }
 
@@ -578,14 +587,52 @@ mod tests {
         let mut bytes = Vec::new();
         {
             let mut gif = image::codecs::gif::GifEncoder::new(&mut bytes);
-            for color in [[255, 0, 0, 255], [0, 255, 0, 255]] {
+            for color in [[211, 73, 19, 255], [43, 187, 109, 255]] {
                 gif.encode_frame(Frame::new(RgbaImage::from_pixel(3, 5, Rgba(color))))
                     .unwrap();
             }
         }
         let render = decode_thumbnail(&bytes, Rendition::Gallery(690), true).unwrap();
         assert_eq!(render.frame_count(), 1);
-        assert_eq!(&render.as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]);
+        assert_eq!(&render.as_bytes(0).unwrap()[..4], &[19, 73, 211, 255]);
+        let animated = crate::gif_preview::decode_selected_gif(
+            &bytes,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(render.as_bytes(0), animated.as_bytes(0));
+        assert_eq!(&animated.as_bytes(1).unwrap()[..4], &[109, 187, 43, 255]);
+    }
+
+    #[test]
+    fn translucent_gif_poster_and_animation_match_when_scaled_to_the_same_size() {
+        let mut bytes = Vec::new();
+        let mut gif = image::codecs::gif::GifEncoder::new(&mut bytes);
+        for color in [[219, 37, 81, 255], [19, 73, 233, 255]] {
+            gif.encode_frame(Frame::new(RgbaImage::from_fn(800, 1024, |x, _| {
+                Rgba(if x % 2 == 0 { color } else { [0, 0, 0, 0] })
+            })))
+            .unwrap();
+        }
+        drop(gif);
+        let poster = decode_thumbnail(&bytes, Rendition::Gallery(600), true).unwrap();
+        let animation = crate::gif_preview::decode_selected_gif(
+            &bytes,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        let size = poster.size(0);
+        assert_eq!((size.width.0, size.height.0), (600, 768));
+        assert_eq!(poster.as_bytes(0), animation.as_bytes(0));
+        let pixel = &poster.as_bytes(0).unwrap()[(300 + 600) * 4..(301 + 600) * 4];
+        assert!((0 < pixel[3]) && (pixel[3] < 255), "{pixel:?}");
+        assert!(
+            pixel[..3]
+                .iter()
+                .zip([81_u8, 37, 219])
+                .all(|(&a, b)| a.abs_diff(b) <= 1),
+            "{pixel:?}"
+        );
     }
 
     #[test]

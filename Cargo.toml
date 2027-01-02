@@ -50,6 +50,7 @@ crc32fast = "1.5"
 crossbeam-channel = "0.5"
 ctrlc = { version = "3.5", features = ["termination"] }
 flate2 = "1"
+gif = "0.14"
 gpui = { version = "=0.3.0", default-features = false }
 # Kit's gpui-pre feature selects the official GPUI 0.3.0 engine.
 gpui-base = { version = "=1.2.0", default-features = false, features = ["gpui-pre"] }

@@ -280,12 +280,19 @@ impl Render for PhotosPane {
         }
         let at_origin = self.page.as_ref().is_some_and(|page| page.page == 1)
             && self.gallery_scroll.offset().y >= px(0.);
-        // A wider column or a different gap can reflow every retained tile even
-        // when the estimated SQL batch size stays unchanged. Capture the old
-        // geometry before fitting; only a batch-size change requires a new read.
+        // New decoded dimensions affect only unknown-metadata tiles. Do not
+        // shift their hit-test bounds underneath an active marquee gesture.
+        let adjust_aspects =
+            self.thumbnail_geometry_dirty && !self.loading && !self.marquee.tracking();
+        let old_top = -self.gallery_scroll.offset().y;
+        let stationary_edge = self.edge_lock.filter(|(_, locked)| {
+            ((*locked).clamp(px(0.), self.gallery_scroll.max_offset().y) - old_top).abs() < px(1.)
+        });
+        // A wider column, new aspect, or different gap can change retained
+        // heights. Capture the old geometry; only a batch-size change reads SQL.
         if !self.loading
             && self.loupe.pending_offset.is_none()
-            && (page_size_changed || (!at_origin && reflow))
+            && (page_size_changed || (!at_origin && (reflow || adjust_aspects)))
         {
             self.remember_viewport();
         }
@@ -309,6 +316,7 @@ impl Render for PhotosPane {
             .map_or(&[][..], |page| page.items.as_slice());
         // Keep the old result and its geometry together while a resize read is
         // outstanding. New geometry is installed with its matching rows, once.
+        let mut aspects_changed = false;
         if !self.loading || self.viewport_anchor.is_none() {
             self.layout.fit(
                 items,
@@ -316,12 +324,22 @@ impl Render for PhotosPane {
                 tile_width,
                 gap,
                 at_origin && self.viewport_anchor.is_none(),
+                &self.thumbnail_aspects,
             );
+            if adjust_aspects && !self.loading {
+                aspects_changed = self.layout.resize_aspects(items, &self.thumbnail_aspects);
+                self.thumbnail_geometry_dirty = false;
+            }
         }
         if !self.loading {
             self.restore_viewport();
+            if aspects_changed && let Some((batch, _)) = stationary_edge {
+                // A stationary anchor shift is not permission to reverse the
+                // last retained-window extension.
+                self.edge_lock = Some((batch, -self.gallery_scroll.offset().y));
+            }
         }
-        self.update_thumbnail_viewport(pixel_width.clamp(1, 690), reflow, cx);
+        self.update_thumbnail_viewport(pixel_width.clamp(1, 690), reflow || aspects_changed, cx);
         let selection = self.selection_bar(available / rem_size, window, cx);
         let floating_actions = selection.is_some() || self.show_back_to_top();
         let notice_bottom = if floating_actions {

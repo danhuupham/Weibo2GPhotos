@@ -84,6 +84,8 @@ impl PhotosPane {
             visible_columns: 0,
             thumbnail_width: 690,
             thumbnail_widths: HashMap::new(),
+            thumbnail_aspects: HashMap::new(),
+            thumbnail_geometry_dirty: false,
             limited_viewport: None,
             #[cfg(test)]
             thumbnail_gate: None,

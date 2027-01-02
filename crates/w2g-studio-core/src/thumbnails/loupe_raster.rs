@@ -54,7 +54,30 @@ pub(super) fn resize_bgra(
     bounds: (u32, u32),
     budget: u64,
 ) -> Option<RgbaImage> {
-    let (target_w, target_h) = fit_dimensions(dimensions, bounds)?;
+    let target = fit_dimensions(dimensions, bounds)?;
+    resize_bgra_exact(bytes, dimensions, target, budget)
+}
+
+/// RenderImage expects BGRA; decoder pixels are RGBA. Share the conversion so
+/// posters and every animated frame use the same channel ordering.
+pub(crate) fn rgba_to_bgra(mut image: RgbaImage) -> RgbaImage {
+    for pixel in image.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    image
+}
+
+/// Resize to the already chosen exact animation canvas. Every frame must have
+/// identical dimensions, including after reducing the retained-frame budget.
+pub(crate) fn resize_bgra_exact(
+    bytes: &[u8],
+    dimensions: (u32, u32),
+    (target_w, target_h): (u32, u32),
+    budget: u64,
+) -> Option<RgbaImage> {
+    if target_w == 0 || target_h == 0 || target_w > dimensions.0 || target_h > dimensions.1 {
+        return None;
+    }
     let view = ImageBuffer::<Rgba<u8>, _>::from_raw(dimensions.0, dimensions.1, bytes)?;
     let target_pixels = u64::from(target_w) * u64::from(target_h);
     let output_bytes = target_pixels.saturating_mul(4);
@@ -108,7 +131,11 @@ pub(super) fn resize_bgra(
         target_h,
         FilterType::Lanczos3,
     );
-    Some(RgbaImage::from_fn(target_w, target_h, |x, y| {
+    Some(straight_pixels(scaled))
+}
+
+fn straight_pixels(scaled: ImageBuffer<Rgba<f32>, Vec<f32>>) -> RgbaImage {
+    RgbaImage::from_fn(scaled.width(), scaled.height(), |x, y| {
         let [b, g, r, a] = scaled.get_pixel(x, y).0;
         let alpha = normalized_byte(a);
         if alpha == 0 {
@@ -121,7 +148,25 @@ pub(super) fn resize_bgra(
                 alpha,
             ])
         }
-    }))
+    })
+}
+
+/// The gallery's crop policy guarantees at most 690×2300 or a 1024×512
+/// output. If Lanczos' intermediate exceeds the budget, average the same
+/// premultiplied view into that bounded output, without a full float copy.
+pub(super) fn resize_translucent_gallery(
+    image: &RgbaImage,
+    (width, height): (u32, u32),
+) -> RgbaImage {
+    let dims = image.dimensions();
+    const BUDGET: u64 = 4096 * 4096 * 4;
+    if let Some(scaled) = resize_bgra_exact(image.as_raw(), dims, (width, height), BUDGET) {
+        return scaled;
+    }
+    debug_assert!(u64::from(width) * u64::from(height) * 20 <= BUDGET);
+    let view = ImageBuffer::<Rgba<u8>, _>::from_raw(dims.0, dims.1, image.as_raw().as_slice())
+        .expect("valid RGBA pixel buffer");
+    straight_pixels(imageops::thumbnail(&Premultiplied(&view), width, height))
 }
 
 #[cfg(test)]
@@ -129,6 +174,29 @@ mod tests {
     use super::*;
 
     const BUDGET: u64 = 4096 * 4096 * 4;
+
+    #[test]
+    fn translucent_gallery_uses_the_same_alpha_and_channel_order_as_animated_frames() {
+        let source = RgbaImage::from_fn(80, 102, |x, _| {
+            Rgba(if x % 2 == 0 {
+                [219, 37, 81, 255]
+            } else {
+                [0, 0, 0, 0]
+            })
+        });
+        let poster = rgba_to_bgra(resize_translucent_gallery(&source, (40, 51)));
+        let animated = rgba_to_bgra(source);
+        let frame = resize_bgra_exact(animated.as_raw(), (80, 102), (40, 51), BUDGET).unwrap();
+        assert_eq!(poster, frame);
+        let pixel = frame.get_pixel(20, 20).0;
+        assert!((100..=155).contains(&pixel[3]));
+        assert!(
+            pixel[..3]
+                .iter()
+                .zip([81_u8, 37, 219])
+                .all(|(&a, b)| a.abs_diff(b) <= 1)
+        );
+    }
 
     #[test]
     fn still_fit_reduces_both_axes_and_never_enlarges() {

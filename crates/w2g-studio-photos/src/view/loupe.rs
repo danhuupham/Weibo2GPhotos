@@ -344,7 +344,12 @@ impl PhotosPane {
             _ if photo.turn_failed => (None, Some(tr("Could not change photo. Try again."))),
             _ if gallery_refresh_failed => (None, Some(tr("Photo list not refreshed"))),
             _ if photo.detail_refreshing => (Some(tr("Refreshing photo details…")), None),
-            _ if photo.gif_preview.is_some() => (None, None),
+            _ if photo.gif_preview.is_some() && !cx.reduce_motion() => (
+                None,
+                photo
+                    .gif_failed
+                    .then(|| tr("Animation unavailable. Showing still preview.")),
+            ),
             (None, _) if photo.error.is_none() => (Some(tr("Loading photo details…")), None),
             (Some(_), None) => (Some(tr("Loading preview…")), None),
             (Some(_), Some(Err(_))) if thumbnail.is_some() => (
@@ -352,6 +357,10 @@ impl PhotosPane {
                 Some(tr("Full preview unavailable. Showing thumbnail.")),
             ),
             (Some(_), Some(Err(_))) => (None, Some(tr("Full preview unavailable from Sina CDN"))),
+            (Some(_), Some(Ok(_))) if photo.gif_failed && !cx.reduce_motion() => (
+                None,
+                Some(tr("Animation unavailable. Showing still preview.")),
+            ),
             _ => (None, None),
         };
 
@@ -669,12 +678,16 @@ fn loupe_media_well(
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let preview = photo.gif_preview.as_ref().or_else(|| {
-        photo
-            .preview
-            .as_ref()
-            .and_then(|result| result.as_ref().ok())
-    });
+    let gif = photo.gif_preview.as_ref().filter(|_| !cx.reduce_motion());
+    let preview = gif
+        .filter(|image| image.frame_count() > 1)
+        .or_else(|| {
+            photo
+                .preview
+                .as_ref()
+                .and_then(|result| result.as_ref().ok())
+        })
+        .or(gif);
     let version = photo.version;
     let opacity = if photo.fade_preview && preview.is_some() {
         motion::thumb_fade_opacity(gpui::ElementId::from(("loupe-hi-res", version)), window, cx)

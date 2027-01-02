@@ -69,7 +69,7 @@ fn assert_bounds_near(actual: gpui::Bounds<gpui::Pixels>, expected: gpui::Bounds
 }
 
 #[test]
-fn gallery_covers_missing_metadata_tiles_and_contain_preserves_aspect() {
+fn gallery_cover_and_loupe_contain_keep_their_fit_contract() {
     use gpui::{Bounds, DevicePixels, point, size};
 
     let square = Bounds::new(point(px(0.), px(0.)), size(px(240.), px(240.)));
@@ -93,6 +93,15 @@ fn gallery_covers_missing_metadata_tiles_and_contain_preserves_aspect() {
         assert_px_near(loupe.center().x, square.center().x);
         assert_px_near(loupe.center().y, square.center().y);
     }
+}
+
+#[test]
+fn proportional_portrait_tile_displays_the_complete_decoded_thumbnail() {
+    use gpui::{Bounds, DevicePixels, point, size};
+
+    let tile = Bounds::new(point(px(0.), px(0.)), size(px(240.), px(360.)));
+    let source = size(DevicePixels(120), DevicePixels(180));
+    assert_bounds_near(GALLERY_IMAGE_FIT.get_bounds(tile, source), tile);
 }
 
 #[test]
