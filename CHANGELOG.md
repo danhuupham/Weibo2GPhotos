@@ -6,11 +6,19 @@ copying the full commit log.
 
 ## [Unreleased]
 
+## [0.10.0]
+
 ### Added
 
-- Studio offers optional OpenCode chat with private saved instructions and
-  permission prompts for supported actions through the installed CLI.
-  The public operating guides now include photo cleanup and operations.
+- Open **Agent** in Studio to chat with OpenCode. Install native OpenCode
+  2.7.0 separately; it is optional and not bundled. Confirm the provider and
+  model before sending your first message, then allow or deny individual
+  tool requests. Your provider may receive chat messages and tool results.
+- Edit **Instructions** in Studio to save preferences such as Vietnamese
+  album names. They stay in your app home across updates and are sent to
+  your provider when you confirm a new chat. The CLI now includes five
+  built-in guides covering sign-in, albums, sync, photo cleanup and
+  operations; they update with the app.
 
 ### Changed
 
