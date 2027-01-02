@@ -491,13 +491,23 @@ fn check_windows_general_draft(
     assert!(!saved.close_to_tray);
     assert!(pane.read_with(cx, |pane, _| pane.general_dirty_for_test()));
 
-    // A malformed hidden Schedule draft must not block a General save.
+    // A blank numeric draft is permitted while editing but invalid to save.
+    // It must not block a General save while the Schedule is hidden.
     pane.update_in(cx, |pane, window, cx| {
         pane.timers[TimerField::WatchMinutes as usize]
-            .update(cx, |input, cx| input.set_value("bad draft", window, cx));
+            .update(cx, |input, cx| input.set_value("", window, cx));
         pane.refresh_dirty_for_test(cx);
         cx.notify();
     });
+    assert!(pane.read_with(cx, |pane, app| {
+        pane.general_dirty_for_test()
+            && pane.schedule_dirty
+            && pane.schedule_request_for_test(app).is_err()
+            && pane.timers[TimerField::WatchMinutes as usize]
+                .read(app)
+                .value()
+                .is_empty()
+    }));
     select_page(cx, Section::General);
     cx.simulate_keystrokes(save);
     redraw(cx);
@@ -507,10 +517,11 @@ fn check_windows_general_draft(
     assert!(pane.read_with(cx, |pane, app| {
         !pane.general_dirty_for_test()
             && pane.schedule_dirty
+            && pane.schedule_request_for_test(app).is_err()
             && pane.timers[TimerField::WatchMinutes as usize]
                 .read(app)
                 .value()
-                == "bad draft"
+                .is_empty()
     }));
     // Both saves produced receipts. The top-right card is a floating
     // overlay, so acknowledge both actual confirmations before clicking the
