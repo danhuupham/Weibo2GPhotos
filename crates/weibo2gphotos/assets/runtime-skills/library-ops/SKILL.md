@@ -49,3 +49,28 @@ cannot be read. Preferences do not authorize extra actions.
 Follow checks and changes also use the CLI. Check a personal session with
 `weibo-follow --uid UID --toon`, add `--follow` only with explicit approval,
 and stop at 9 attempts, `limit_reached` or the first follow error.
+
+## Covers and album maintenance
+
+```text
+weibo2gphotos album cover-candidates --album ALBUM --json
+weibo2gphotos set-covers --album ALBUM --dry-run --json
+weibo2gphotos set-sort-order --album ALBUM --dry-run --json
+weibo2gphotos album shards --album ALBUM --by-year --json
+weibo2gphotos album repair-shards --album ALBUM --json
+weibo2gphotos album split --album ALBUM --dry-run --json
+weibo2gphotos album prune-shells --album ALBUM --json
+weibo2gphotos album remove-items --album ALBUM --dedup-key KEY --json
+```
+
+Use the requested album, not an empty scope. `photo set-cover --pid PID`
+saves a local pick; `set-covers` applies saved picks to Google Photos.
+`set-sort-order` changes ordering and can include year shards. Review the
+exact targets before applying. `album shards` reports local distribution;
+`album repair-shards` previews membership online. Split can create or
+remove remote albums; preview before changing anything. Prune-shells and
+remove-items default to preview; `--apply` deletes superseded albums or
+detaches photos from an album, respectively. Neither trashes the photos.
+Do not escalate a normal repair to a rebuild or rebalance. After any partial
+result, preview again before retrying. `album remove --name NAME` removes a
+configured profile; confirm that change and check affected cleanup rules.

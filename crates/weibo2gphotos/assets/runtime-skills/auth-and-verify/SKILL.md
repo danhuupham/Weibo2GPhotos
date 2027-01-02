@@ -23,3 +23,10 @@ destination using `album bind --name NAME --id ID` **without** `--apply`.
 Success verifies that ID at the time of the check, not arbitrary photo
 membership or write access. A timeout, throttling or sign-in error leaves
 remote state unknown; preserve the local library.
+
+Windows operators can use `auth qr-login` for Weibo, `auth google-login`
+for Google Photos, or `auth set` / `auth clear` to manage the protected
+store. These are interactive operator tasks, not agent workarounds for a
+failed status check. On Linux, the mounted credential backend is read-only.
+Use the platform-specific command help; never ask someone to paste a token
+into the conversation.

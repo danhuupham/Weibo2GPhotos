@@ -97,8 +97,9 @@ Keep your existing library.
 | Linux x86_64 | Studio or headless CLI archive |
 
 [Verify your download and install](docs/distributions.md#install-a-verified-download).
-Modern Windows runs the single EXE directly; the legacy ZIP includes a separate
-Studio launcher. For Linux, follow the [Linux setup guide](docs/linux.md).
+Modern Windows runs the single EXE directly; the compatibility ZIP contains
+that same EXE and a small Studio launcher. For Linux, follow the
+[Linux setup guide](docs/linux.md).
 
 ### Set up in Desktop Studio
 
@@ -143,13 +144,12 @@ winner uploads successfully, independently of the [cleanup schedule](docs/design
 
 ### AI assistants
 
-A local agent with terminal access runs the installed CLI directly. Keep your
-personal instructions in a private `AGENTS.md`, and open the agent in that
-folder. Run `workflow setup` once to create the file using the exact library
-paths and any existing instructions. No source checkout or extra server
-is needed.
+Open **Agent** in Studio to chat with a separately installed OpenCode. Write
+your album-naming preferences once under **Instructions**. For example:
+“Suggest a Vietnamese name for this album. Don't change anything yet.”
 
-[Set up an agent workspace and read the public skills](docs/agent-integration.md).
+Studio and terminal agents use the installed CLI and its built-in guides.
+[Setup, permissions and privacy](docs/agent-integration.md).
 
 ## Keep your library safe
 

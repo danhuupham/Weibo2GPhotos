@@ -6,8 +6,10 @@ description: Inspect scope and backlog, then run or monitor an authorized Weibo2
 # Plan and run a scoped sync with the CLI
 
 Use `weibo2gphotos sync --plan --album "Aster Vale" --json` with the actual
-selected local album. A UID-specific plan uses `--uids UID`. Do not drop an
-empty or unrecognized selection and fall back to a plan for all accounts.
+selected local album. To narrow further, keep that album and add `--uids UID`.
+With only UIDs the target is the default Weibo Photos album, not the account's
+saved album. For sources across albums, select their albums or plan separately.
+Never drop an empty or unrecognized selection and fall back to all accounts.
 
 Report the plan's selected sources, saved destination identities, eligible
 backlog and blocked or deferred actions. The plan uses local records. It does

@@ -78,7 +78,7 @@ bypass or forced green result. All routine gates run automatically:
 
 | Stage | Evidence |
 | :--- | :--- |
-| [Pull request](.github/workflows/ci.yml) | Portable formatting/docs/fixture/dependency/script checks, then selected Linux workspace and Studio/CLI tests. Native-sensitive changes also check Windows targets and focused platform/desktop/GPU/updater tests. No distribution build. |
+| [Pull request](.github/workflows/ci.yml) | Portable formatting/docs/fixture/dependency/script checks, then selected Linux workspace and Studio/CLI tests. Native-sensitive changes also check Windows targets and focused platform/desktop/GPU/updater tests. Packaging and launcher changes smoke-test the two actual Windows packages. |
 | [Main validation](.github/workflows/main-snapshot.yml) | Complete snapshot for code or build-input changes. Fast checks run once: inside the snapshot, or alone for ordinary docs whose predecessor passed validation. A newer main push cancels obsolete work, not tagged releases. |
 | [Stable tag](.github/workflows/release.yml) | Reuse a complete accepted snapshot for the exact commit with live artifacts, or automatically run the full matrix before publishing. |
 

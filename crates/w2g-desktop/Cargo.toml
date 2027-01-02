@@ -11,6 +11,9 @@ demo = ["w2g-db/demo", "dep:image"]
 test-support = []
 
 [dependencies]
+async-channel.workspace = true
+process-wrap = { version = "11.1", default-features = false, features = ["tokio1", "process-group", "job-object", "creation-flags", "kill-on-drop"] }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 w2g-core = { path = "../w2g-core", features = ["net"] }
 w2g-db = { path = "../w2g-db" }
 w2g-gphotos = { path = "../w2g-gphotos" }

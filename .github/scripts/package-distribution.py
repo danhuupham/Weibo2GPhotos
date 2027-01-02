@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -32,9 +33,42 @@ def file_digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def finalize_windows_host(root, source, output):
-    subprocess.run([sys.executable, "-I", "-B", str(root / ".github/scripts/check-windows-distribution.py"),
-                    "--finalize", str(source), str(output)], check=True)
+def stage_file(src, folder, rel, executable=False):
+    if not src.is_file() or src.is_symlink():
+        raise ValueError(f"expected a regular build input: {rel}")
+    dest = folder / rel
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, dest)
+    dest.chmod(0o755 if executable else 0o644)
+
+
+def build_identity(kind, commit, version):
+    return f"version={version}\ncommit={commit}\npackage={PACKAGES[kind]}\n"
+
+
+def notice_paths(root, windows, studio):
+    paths = {DAWN_LICENSE}
+    for runtime in (("onnxruntime", "dxc") if windows else ("onnxruntime",)):
+        directory = Path("licenses/runtime") / runtime
+        paths.update(directory / name for name in ("LICENSE.txt", "ThirdPartyNotices.txt"))
+        paths.update(p.relative_to(root) for p in (root / directory).glob("*.txt"))
+    if studio:
+        for pattern in ("licenses/*.txt", "licenses/themes/*.txt", "crates/w2g-studio-core/assets/fonts/*OFL.txt"):
+            notices = list(root.glob(pattern))
+            if not notices:
+                raise ValueError(f"missing Studio license notices: {pattern}")
+            paths.update(p.relative_to(root) for p in notices)
+    return paths
+
+
+def check_windows_notices(result, root):
+    # Compare the real EXE against repository originals (the modern CI carrier
+    # rewrites documentation links; the legacy ZIP contains no documents).
+    paths = {Path("LICENSE"), Path("THIRD_PARTY_NOTICES.md"), *notice_paths(root, windows=True, studio=True)}
+    expected = "".join(f"===== {p.as_posix()} =====\n{(root / p).read_text(encoding='utf-8')}\n"
+                       for p in sorted(paths, key=lambda p: p.parts))
+    if result.returncode or result.stdout != expected:
+        raise ValueError("portable EXE did not print its complete offline license notices")
 
 
 def stage(root, binaries, folder, kind, commit, version):
@@ -42,57 +76,29 @@ def stage(root, binaries, folder, kind, commit, version):
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version, re.ASCII):
         raise ValueError("invalid release commit/version")
     windows = kind.startswith("windows")
-    files = [(root / name, Path(name), False) for name in ("LICENSE", "CHANGELOG.md", "config.example.toml")]
-    entries = ["weibo2gphotos.exe" if windows else "weibo2gphotos"]
+    folder.mkdir()
+    # Both Windows packages copy the same once-finalized host. Never mutate
+    # a linked input or re-run the SDK manifest tool while packaging.
+    host = "weibo2gphotos.exe" if windows else "weibo2gphotos"
+    stage_file(binaries / host, folder, host, executable=True)
     if kind == "windows-legacy":
-        entries.append("weibo2gphotos-studio.exe")
-    files.extend((binaries / name, Path(name), True) for name in entries)
-    if kind == "windows-legacy":
-        # ort-sys 2.0.0-rc.15 links ONNX Runtime 1.31 statically; its signed
-        # DirectML 1.15.4 x64 DLL is identical to Microsoft's NuGet binary.
-        # Cargo may create a symlink to its verified runtime cache; pin content
-        # before following it. Reject a runtime upgrade until notices are checked.
-        runtime = binaries / "DirectML.dll"
-        if file_digest(runtime) != "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1":
-            raise ValueError("unexpected DirectML.dll; check pinned Microsoft runtime and notices")
-        files.append((runtime.resolve(strict=True), Path("DirectML.dll"), False))
-    runtime_notices = ["onnxruntime/LICENSE.txt", "onnxruntime/ThirdPartyNotices.txt"]
-    if kind != "windows-legacy":
-        files.append((root / DAWN_LICENSE, DAWN_LICENSE, False))
-    if windows:
-        runtime_notices += ["directml/LICENSE.txt", "directml/LICENSE-CODE.txt", "directml/ThirdPartyNotices.txt",
-                            "dxc/LICENSE.txt", "dxc/ThirdPartyNotices.txt"]
-    else:
+        launcher = "weibo2gphotos-studio.exe"
+        stage_file(binaries / launcher, folder, launcher, executable=True)
+        return
+    files = [Path(name) for name in ("LICENSE", "CHANGELOG.md", "config.example.toml")]
+    files.extend(notice_paths(root, windows, studio=kind != "linux-cli"))
+    for rel in files:
+        stage_file(root / rel, folder, rel)
+    if not windows:
         dawn = binaries / "libwebgpu_dawn.so"
         if file_digest(dawn) != DAWN_LINUX_SHA256:
             raise ValueError("unexpected libwebgpu_dawn.so; check the pinned ORT archive and notices")
-        files.append((dawn.resolve(strict=True), Path("lib/libwebgpu_dawn.so"), False))
-    for rel in runtime_notices:
-        path = Path("licenses/runtime") / rel
-        files.append((root / path, path, False))
-    if kind != "linux-cli":
-        for pattern in ("licenses/*.txt", "licenses/themes/*.txt", "crates/w2g-studio-core/assets/fonts/*OFL.txt"):
-            notices = sorted(root.glob(pattern))
-            if not notices:
-                raise ValueError(f"missing Studio license notices: {pattern}")
-            files.extend((p, p.relative_to(root), False) for p in notices)
-    folder.mkdir()
-    for src, rel, executable in files:
-        if not src.is_file() or src.is_symlink():
-            raise ValueError(f"expected a regular build input: {rel}")
-        dest = folder / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if windows and rel == Path("weibo2gphotos.exe"):
-            finalize_windows_host(root, src, dest)
-        else:
-            shutil.copyfile(src, dest)
-        dest.chmod(0o755 if executable else 0o644)
+        stage_file(dawn.resolve(strict=True), folder, Path("lib/libwebgpu_dawn.so"))
     docs = f"https://github.com/danhuupham/Weibo2GPhotos/blob/{commit}"
     # The source README assumes a checkout. Ship usable offline instructions and
     # pin supplementary links to this build, not moving main or missing files.
     entry = {
         "windows": "Double-click `weibo2gphotos.exe` for Studio, or run `.\\weibo2gphotos.exe --help` in a terminal. Windows 11 24H2 / Server 2025 (build 26100) or later. For GPU inference, the EXE unpacks its verified WebGPU runtime into your local app-data cache. It does not download DLLs. Run `weibo2gphotos.exe --licenses` for the embedded notices.",
-        "windows-legacy": "Double-click `weibo2gphotos-studio.exe` for Studio, or run `.\\weibo2gphotos.exe --help` for the CLI. Keep both EXEs and DirectML.dll together.",
         "linux-studio": "Run `./weibo2gphotos app` for Studio and `./weibo2gphotos --help` for the CLI. A graphical X11 or Wayland session and working Vulkan driver are required.",
         "linux-cli": "Run `./weibo2gphotos --help`. This headless package does not include Studio. Keep the lib directory beside the binary.",
     }[kind]
@@ -113,7 +119,7 @@ def stage(root, binaries, folder, kind, commit, version):
         return match[0] if (folder / rel).is_file() else f"]({docs}/{rel})"
     notices = re.sub(r"\]\(((?:crates|licenses)/[^)\s]+)\)", resolve_link, notices)
     (folder / "THIRD_PARTY_NOTICES.md").write_text(notices, encoding="utf-8", newline="\n")
-    (folder / "BUILD-INFO.txt").write_text(f"version={version}\ncommit={commit}\npackage={PACKAGES[kind]}\n", encoding="utf-8", newline="\n")
+    (folder / "BUILD-INFO.txt").write_text(build_identity(kind, commit, version), encoding="utf-8", newline="\n")
 
 
 def smoke_inference(run, home, model, kind):
@@ -270,19 +276,9 @@ def smoke(extracted, kind, version, model=None):
             raise ValueError("extracted CLI still exposes the removed MCP command")
         smoke_workflow(run, home)
         print("Packaged CLI: offline agent workspace setup and latest-note read passed.")
-        physical = (smoke_inference(run, home, model, kind)
-                    if model is not None and kind != "windows-legacy" else False)
+        physical = smoke_inference(run, home, model, kind) if model is not None else False
         if kind == "windows":
-            # Verify actual text in the smoke-tested EXE without relying on any
-            # relative notice paths or a developer checkout at runtime.
-            result = run("--licenses")
-            license_files = [extracted / "LICENSE", extracted / DAWN_LICENSE, *sorted((extracted / "licenses").rglob("*.txt")),
-                             *sorted((extracted / "crates").rglob("*OFL.txt"))]
-            if result.returncode or any(
-                f"===== {p.relative_to(extracted).as_posix()} =====\n{p.read_text(encoding='utf-8')}"
-                not in result.stdout for p in license_files
-            ):
-                raise ValueError("portable EXE did not print its complete offline license notices")
+            check_windows_notices(run("--licenses"), ROOT)
         if not windows:
             empty = Path(home) / "no-credentials"
             empty.mkdir(mode=0o700)
@@ -293,6 +289,30 @@ def smoke(extracted, kind, version, model=None):
         if invalid.returncode == 0 or not invalid.stderr.strip():
             raise ValueError("extracted CLI did not return a parse error on stderr")
         return physical
+
+
+def check_shared_windows_host(output, legacy_host, commit, version, changelog, changelog_digest):
+    """Reuse the modern smoke evidence only for the exact bytes of this build."""
+    modern = PACKAGES["windows"]
+    archive = output / f"{modern}.zip"
+    expected = f"{file_digest(archive)}  {archive.name}\n".encode("ascii")
+    if archive.with_suffix(".zip.sha256").read_bytes() != expected:
+        raise ValueError("incorrect modern carrier checksum")
+    identity = build_identity("windows", commit, version).encode("ascii")
+    inputs = {"BUILD-INFO.txt": (len(identity), hashlib.sha256(identity).hexdigest()),
+              "CHANGELOG.md": (changelog.stat().st_size, changelog_digest),
+              legacy_host.name: (legacy_host.stat().st_size, file_digest(legacy_host))}
+    with ZipFile(archive) as bundle:
+        for name, (size, digest) in inputs.items():
+            full = f"{modern}/{name}"
+            entries = [m for m in bundle.infolist() if m.filename == full]
+            if (len(entries) != 1 or entries[0].orig_filename != full or entries[0].is_dir()
+                    or stat.S_IFMT(entries[0].external_attr >> 16) not in (0, stat.S_IFREG)
+                    or not 0 < entries[0].file_size == size):
+                raise ValueError(f"invalid modern carrier member: {name}")
+            with bundle.open(entries[0]) as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                    raise ValueError(f"modern carrier differs from this build: {name}")
 
 
 def pack(root, binaries, output, kind, commit, version, *, verify=True, model=None, hardware_gate=False):
@@ -306,8 +326,15 @@ def pack(root, binaries, output, kind, commit, version, *, verify=True, model=No
         stage(root, binaries, folder, kind, commit, version)
         paths = sorted(p for p in folder.rglob("*") if p.is_file())
         # Read only the known stage. Archive links or unrelated runner files cannot leak in.
+        if kind == "windows-legacy":
+            changelog = root / "CHANGELOG.md"
+            changelog_digest = file_digest(changelog)
+            check_shared_windows_host(output, folder / "weibo2gphotos.exe", commit, version, changelog, changelog_digest)
         if windows:
             with ZipFile(archive, "w", compression=ZIP_DEFLATED, compresslevel=6) as out:
+                if kind == "windows-legacy":
+                    # Bind the two-file payload to its source without adding a third file.
+                    out.comment = (build_identity(kind, commit, version) + f"changelog-sha256={changelog_digest}\n").encode("ascii")
                 for p in paths:
                     out.write(p, p.relative_to(base).as_posix())
         else:
@@ -322,7 +349,9 @@ def pack(root, binaries, output, kind, commit, version, *, verify=True, model=No
             else:
                 with tarfile.open(archive) as src:
                     src.extractall(target, filter="data")
-            physical = smoke(target / name, kind, version, model)
+            # The legacy ZIP carries the byte-identical smoke-tested modern host;
+            # exercise its distinct launcher below instead of repeating host tests.
+            physical = kind != "windows-legacy" and smoke(target / name, kind, version, model)
             if physical and hardware_gate:
                 # Gated by real device creation in the shipped entry point; no software
                 # adapter or CPU fallback can turn an untested machine into a hardware PASS.
@@ -331,10 +360,9 @@ def pack(root, binaries, output, kind, commit, version, *, verify=True, model=No
                                 "--", "--ignored", "--nocapture"], cwd=root, check=True, timeout=2400,
                                env={**os.environ, "W2G_YUNET_MODEL_PATH": str(model)})
             if windows:
-                mode = ["--legacy-imports"] if kind == "windows-legacy" else []
+                mode = ["--legacy"] if kind == "windows-legacy" else []
                 subprocess.run([sys.executable, "-I", "-B", str(root / ".github/scripts/check-windows-distribution.py"),
                                 *mode, str(target / name / "weibo2gphotos.exe")], check=True)
-            if kind == "windows":
                 subprocess.run([sys.executable, "-I", "-B",
                                 str(root / ".github/scripts/smoke-packaged-windows-studio.py"),
                                 str(target / name / "weibo2gphotos.exe"), commit, version],

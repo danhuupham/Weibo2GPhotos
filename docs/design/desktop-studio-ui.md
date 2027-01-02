@@ -68,11 +68,9 @@ without rewriting the file. A
 temporary fallback does not change the preference: the preferred size can
 be used again on a larger display.
 Wayland may require a different size selection or reopening Studio to request a new fitted client size. The
-preset is stored alongside appearance in the local Studio preferences, not
-derived from the last window bounds. The obsolete `studio-window-size.json`
-does not override it. Position, maximized/fullscreen state and selections
-are not restored. Select a workspace from the left
-rail, or use the shortcuts below. Dashboard, Photos and Albums form the library
+preset is stored alongside appearance in the local Studio preferences; window
+position, maximized/fullscreen state and selections are session-local. Select a
+workspace from the left rail, or use the shortcuts below. Dashboard, Photos and Albums form the library
 group. Issues and History follow a divider; Settings sits at the bottom when
 space permits. All six share one Tab stop and arrow-key sequence. Home and
 End move to the first and last workspace; Enter opens the highlighted one.

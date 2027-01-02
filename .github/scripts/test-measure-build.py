@@ -62,7 +62,7 @@ class BuildResources(unittest.TestCase):
                              "Path('target').mkdir(exist_ok=True); "
                              "Path('target/result').write_bytes(b'12345'); "
                              f"print('child output'); raise SystemExit({code})")
-                    proc = subprocess.run([sys.executable, "-I", "-B", SCRIPT, "windows-modern", sys.executable,
+                    proc = subprocess.run([sys.executable, "-I", "-B", SCRIPT, "windows", sys.executable,
                                            "-c", child], cwd=temp, env=env, capture_output=True, text=True, check=False)
                     self.assertEqual(proc.returncode, code, proc.stderr)
                     self.assertIn("child output", proc.stdout)

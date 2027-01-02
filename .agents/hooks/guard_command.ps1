@@ -77,6 +77,13 @@ function Get-ObjectFields($Element) {
     return $fields
 }
 
+# Project only object properties outside one structurally identified field.
+function Get-OtherFields($Element, [string]$Excluded) {
+    foreach ($property in $Element.EnumerateObject()) {
+        if ($property.Name -ine $Excluded) { $property.ToString() }
+    }
+}
+
 $dataTargets = $lower
 $document = $null
 try {
@@ -86,17 +93,28 @@ try {
         if ($envelope.ContainsKey('tool_name') -or $envelope.ContainsKey('tool_input')) { throw 'Mixed hook envelope.' }
         $call = Get-ObjectFields $envelope.toolCall
         $name = $call.name.GetString()
-        $arguments = Get-ObjectFields $call.args
+        $argumentObject = $call.args
+        $other = @(Get-OtherFields $document.RootElement 'toolCall'
+            Get-OtherFields $envelope.toolCall 'args')
     } else {
         $name = $envelope.tool_name.GetString()
-        $arguments = Get-ObjectFields $envelope.tool_input
+        $argumentObject = $envelope.tool_input
+        $other = @(Get-OtherFields $document.RootElement 'tool_input')
     }
+    $arguments = Get-ObjectFields $argumentObject
     $pathKeys = @($arguments.Keys | Where-Object { $_ -in 'path', 'file_path', 'filePath', 'TargetFile', 'AbsolutePath' })
-    $paths = @($pathKeys | ForEach-Object { $arguments[$_].GetString() })
-    if ($name -in 'write', 'write_file', 'write_to_file' -and
-        $arguments.Count -eq 2 -and $arguments.content.ValueKind -eq 'String' -and
-        $pathKeys.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($paths[0])) {
-        $dataTargets = $lower -replace '"content"\s*:\s*"(?:[^"\\]|\\.)*"', '"content":""'
+    $paths = @($pathKeys | ForEach-Object {
+        if ($arguments[$_].ValueKind -eq 'String') { $arguments[$_].GetString() }
+    })
+    $onePath = $pathKeys.Count -eq 1 -and $paths.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($paths[0])
+    if ($name -in 'write', 'write_file', 'write_to_file', 'edit', 'edit_file', 'multiedit', 'multi_edit',
+        'replace_file_content', 'multi_replace_file_content' -and -not $onePath) {
+        $decision = 'force_ask'
+        $reason = 'Cannot identify one write target while no guard binary is available.'
+    }
+    if ($name -in 'write', 'write_file', 'write_to_file' -and $onePath -and
+        $arguments.Count -eq 2 -and $arguments.content.ValueKind -eq 'String') {
+        $dataTargets = ($other + @(Get-OtherFields $argumentObject 'content')) -join "`n"
     }
     $operands = $paths -join "`n"
     $dataTargets += "`n$operands"

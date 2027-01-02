@@ -67,6 +67,8 @@ struct RuntimeInner {
     notify_ui: Arc<dyn Fn() + Send + Sync>,
     on_show_window: Arc<dyn Fn() + Send + Sync>,
     quit_flag: Arc<AtomicBool>,
+    agent_notes_pending: AtomicBool,
+    agent_sessions: crate::opencode::AgentSessions,
 }
 
 /// Unified Desktop Studio backend driving sync, maintenance jobs, config CRUD, and scheduling.
@@ -113,6 +115,44 @@ impl DesktopRuntime {
         self.inner.picker.clone()
     }
 
+    /// Open the agent's isolated workspace only after a user opens the panel.
+    /// All three locations reflect this running instance, including CLI overrides.
+    pub fn open_agent_workspace(
+        &self,
+    ) -> Result<w2g_platform::workflow::StudioWorkspace, w2g_platform::workflow::WorkflowError>
+    {
+        use w2g_platform::workflow::{StudioWorkspace, WorkflowError};
+        if self.is_demo() {
+            return Err(WorkflowError::InvalidLocation);
+        }
+        let exe = std::env::current_exe().map_err(|_| WorkflowError::InvalidLocation)?;
+        StudioWorkspace::open(
+            &self.inner.app_home,
+            &exe,
+            &self.inner.config_path,
+            &self.inner.db_path,
+        )
+    }
+
+    /// Register every companion launch with this runtime before it can
+    /// create a child. Shutdown closes admission even if Studio exits while
+    /// the background launch task is still preparing the session.
+    pub fn spawn_agent_session(
+        &self,
+        workspace: &w2g_platform::workflow::StudioWorkspace,
+    ) -> Result<
+        (
+            crate::opencode::AgentSession,
+            async_channel::Receiver<crate::opencode::AgentEvent>,
+        ),
+        crate::opencode::AgentError,
+    > {
+        if self.is_demo() {
+            return Err(crate::opencode::AgentError::Unavailable);
+        }
+        self.inner.agent_sessions.spawn(workspace.directory())
+    }
+
     /// Return the resolved `state.sqlite3` path.
     #[must_use]
     pub fn db_path(&self) -> &Path {
@@ -127,6 +167,29 @@ impl DesktopRuntime {
     #[must_use]
     pub fn dashboard_cache_path(&self) -> PathBuf {
         self.inner.app_home.join("studio-dashboard-cache.json")
+    }
+
+    /// A hidden Agent sheet may still own a draft or queued atomic write.
+    pub fn set_agent_notes_pending(&self, pending: bool) {
+        if self
+            .inner
+            .agent_notes_pending
+            .swap(pending, Ordering::AcqRel)
+            != pending
+        {
+            (self.inner.notify_ui)();
+        }
+    }
+
+    #[must_use]
+    pub fn agent_notes_pending(&self) -> bool {
+        self.inner.agent_notes_pending.load(Ordering::Acquire)
+    }
+
+    /// A pending tray/IPC quit needs one wake even when a save failed and
+    /// the pending-draft flag therefore did not change.
+    pub fn notify_agent_save_finished(&self) {
+        (self.inner.notify_ui)();
     }
 
     /// Ask the native shell to shut down on its next UI frame.
@@ -147,10 +210,12 @@ impl DesktopRuntime {
         self.inner.jobs.subscribe_job_failures()
     }
 
-    /// Gracefully stop scheduler + any active worker, escalating to force-stop after 20s, and close logging.
+    /// Drain tracked OpenCode sessions, stop scheduler and active workers,
+    /// and close logging during orderly shutdown.
     pub fn shutdown_blocking(&self) {
         self.inner.lookup_stop.set();
         self.inner.jobs.begin_shutdown();
+        self.inner.agent_sessions.shutdown_blocking();
         self.inner.scheduler.stop_and_join();
         self.inner.watcher.stop_and_join();
         self.inner.jobs.drain_worker_blocking();

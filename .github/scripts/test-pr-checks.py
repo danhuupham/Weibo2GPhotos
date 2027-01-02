@@ -12,7 +12,8 @@ import unittest
 
 GUARD = Path(__file__).with_name("pr-checks.py").resolve()
 LANES = ("headless", "studio", "windows")
-PLAN = (*LANES, "windows_gpu", "windows_updater")
+BROAD = (*LANES, "windows_gpu", "windows_updater")
+PLAN = (*BROAD, "windows_packaging")
 
 
 class Checks(unittest.TestCase):
@@ -74,12 +75,25 @@ class Checks(unittest.TestCase):
                 ("crates/w2g-media/src/yunet/new_adapter.rs", "fn detect() {}", (*LANES, "windows_gpu")),
                 ("crates/w2g-media/src/phash.rs", "fn hash() {}", ("headless", "studio")),
                 ("crates/w2g-media/src/new_adapter.rs", '#[cfg(feature = "native-webgpu")]\nfn f() {}', (*LANES, "windows_gpu")),
-                ("crates/w2g-platform/src/system_directml.rs", "fn detect() {}", PLAN),
+                ("crates/w2g-native-webgpu/src/windows_loader.rs", "fn load() {}", (*LANES, "windows_gpu")),
                 ("crates/w2g-core/src/core.rs", "fn core() {}", LANES),
-                ("crates/weibo2gphotos/tests/windows_system_directml.rs", "test", (*LANES, "windows_gpu")),
-                ("Cargo.lock", "lock", PLAN),
-                ("crates/unknown/src/lib.rs", "new", PLAN),
-                (".github/workflows/other.yml", "new", PLAN),
+                ("crates/weibo2gphotos/src/cli/inference.rs", "fn list() {}", (*LANES, "windows_gpu")),
+                ("crates/w2g-core/src/config_profiles.rs", "pub enum InferenceDevice {}", (*LANES, "windows_gpu")),
+                ("Cargo.lock", "lock", BROAD),
+                ("crates/unknown/src/lib.rs", "new", BROAD),
+                (".github/workflows/other.yml", "new", BROAD),
+                (".github/workflows/ci.yml", "package change", PLAN),
+                (".github/workflows/snapshot.yml", "package change", PLAN),
+                (".github/scripts/package-distribution.py", "package change", PLAN),
+                (".github/scripts/check-windows-distribution.py", "native proof", PLAN),
+                (".github/scripts/smoke-packaged-windows-studio.py", "launcher proof", PLAN),
+                (".github/scripts/packaged-studio-config.toml", "fixture", PLAN),
+                ("crates/weibo2gphotos/src/bin/weibo2gphotos-studio.rs", "launcher", (*LANES, "windows_packaging")),
+                ("crates/weibo2gphotos/src/bin/studio/windows.rs", "launcher", (*LANES, "windows_packaging")),
+                ("crates/weibo2gphotos/src/main.rs", "startup", (*LANES, "windows_updater", "windows_packaging")),
+                ("crates/weibo2gphotos/assets/windows-host.manifest", "console policy", (*LANES, "windows_packaging")),
+                ("crates/weibo2gphotos/assets/w2g_logo.ico", "embedded icon", (*LANES, "windows_packaging")),
+                ("crates/weibo2gphotos/assets/runtime-skills/example.md", "skill", LANES),
             ]
             for path, contents, expected in cases:
                 put(path, contents)
@@ -160,17 +174,24 @@ class Checks(unittest.TestCase):
         lane = workflow.split("\n  windows:\n", 1)[1].split("\n  fast:\n", 1)[0]
         lines = {line.strip() for line in lane.splitlines()}
         for command in [
-            "cargo check --locked --workspace --all-targets --features weibo2gphotos/gpui-ui-test,weibo2gphotos/studio-demo,weibo2gphotos/system-directml",
-            "cargo check --locked -p weibo2gphotos -p w2g-media -p w2g-native-webgpu -p w2g-sync --all-targets --features weibo2gphotos/gpui-studio,weibo2gphotos/native-webgpu",
+            "cargo check --locked --workspace --all-targets --features weibo2gphotos/gpui-ui-test,weibo2gphotos/studio-demo,weibo2gphotos/native-webgpu",
             "cargo test --locked -p w2g-core -p w2g-platform -p w2g-desktop --features w2g-desktop/demo,w2g-desktop/test-support --lib --tests",
         ]:
             self.assertIn("run: " + command, lines)
         for flag, command in [
-            ("windows_gpu", "cargo test --locked -p w2g-platform --features system-directml --lib system_directml::tests"),
-            ("windows_gpu", "cargo test --locked -p weibo2gphotos --features system-directml --test windows_system_directml test_yunet_ort_synthetic_face_offline -- --nocapture"),
+            ("windows_gpu", "cargo test --locked -p w2g-media --features native-webgpu --test it"),
             ("windows_updater", "cargo test --locked -p w2g-desktop --example windows-update-fixture"),
         ]:
             self.assertIn(f"if: needs.secrets.outputs.{flag} == 'true'\n        run: {command}\n", lane)
+        package = lane.split("      - name: Verify actual modern and compatibility Windows packages", 1)[1]
+        self.assertIn("if: needs.secrets.outputs.windows_packaging == 'true'", package)
+        self.assertIn('RUSTFLAGS: "-C target-cpu=x86-64-v2"', package)
+        self.assertIn("cargo build --locked --release -p weibo2gphotos --features native-webgpu --bins", package)
+        self.assertIn("check-windows-distribution.py --finalize target/release/weibo2gphotos.exe", package)
+        self.assertIn("package-distribution.py windows ", package)
+        self.assertIn("package-distribution.py windows-legacy ", package)
+        self.assertNotIn("--hardware-gate", package)  # Hardware parity stays in full snapshot.
+        self.assertNotIn("upload-artifact", package)
         self.assertNotIn("cargo test --locked --workspace", lane)
         self.assertNotIn("studio --all", lane)
         self.assertNotIn("--hosted-safety-controls", lane)

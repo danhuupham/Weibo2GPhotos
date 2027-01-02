@@ -638,6 +638,74 @@ fn fallback_classifies_decoded_paths_before_checking_the_write_body() {
 }
 
 #[test]
+fn fallback_requires_one_write_target_and_excludes_only_the_body_field() {
+    use Decision::{Allow, Deny, ForceAsk};
+    let (_sandbox, script) = make_shim_sandbox(false).expect("create shim sandbox");
+    let cases = [
+        (
+            r#"{"tool_name":"write","tool_input":{"content":"fixture"}}"#,
+            ForceAsk,
+        ),
+        (
+            r#"{"tool_name":"write","tool_input":{"path":null,"content":"fixture"}}"#,
+            ForceAsk,
+        ),
+        (
+            r#"{"toolCall":{"name":"write_file","args":{"Path":"  ","content":"fixture"}}}"#,
+            ForceAsk,
+        ),
+        (
+            r#"{"tool_name":"write","tool_input":{"path":"note.md","filePath":"note2.md","content":"fixture"}}"#,
+            ForceAsk,
+        ),
+        (
+            r#"{"tool_name":"write","tool_input":{"path":null,"filePath":"config\u002etoml","content":"fixture"}}"#,
+            Deny,
+        ),
+        (
+            r#"{"tool_name":"write","tool_input":{"path":"notes.md","con\u0074ent":"fixture state.sqlite3"}}"#,
+            Allow,
+        ),
+        (
+            r#"{"toolCall":{"name":"write_file","args":{"Path":"notes.md","con\u0074ent":"fixture state.sqlite3"}}}"#,
+            Allow,
+        ),
+        (
+            r#"{"toolCall":{"name":"write_file","args":{"Path":"notes.md","content":"fixture state.sqlite3"},"meta":{"content":"config.toml"}}}"#,
+            Deny,
+        ),
+        (
+            r#"{"tool_name":"write","tool_input":{"path":"notes.md","content":"fixture state.sqlite3"},"metadata":{"content":"config.toml"}}"#,
+            Deny,
+        ),
+        (
+            r#"{"tool_name":"write","tool_input":{"path":"state\u002esqlite3","con\u0074ent":"fixture"}}"#,
+            Deny,
+        ),
+        (
+            r#"{"tool_name":"write","tool_input":{"path":"notes.md","content":"WEIBO_COOKIE"}}"#,
+            Deny,
+        ),
+    ];
+    let inputs = cases.each_ref().map(|(input, _)| input);
+    let Some(native) = run_hooks::<Verdict>(&script, &inputs, &[]) else {
+        return;
+    };
+    let codex = run_hooks::<Value>(&script, &inputs, &["-Codex"]).expect("pwsh already present");
+    for (((input, expected), verdict), response) in cases.into_iter().zip(native).zip(codex) {
+        assert_eq!(verdict.decision, expected, "{input}");
+        if expected == Decision::Allow {
+            assert_eq!(response, json!({}), "{input}");
+        } else {
+            assert_eq!(
+                response["hookSpecificOutput"]["permissionDecision"], "deny",
+                "{input}"
+            );
+        }
+    }
+}
+
+#[test]
 fn test_hooks_json_matches_cross_harness_tools_and_runs_shim() {
     let raw = std::fs::read_to_string(repo_root().join(".agents").join("hooks.json"))
         .expect("read .agents/hooks.json");

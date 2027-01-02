@@ -200,7 +200,7 @@ takes a TOML value. Arrays and tables replace the entire field. Use
 & $w2g config set runtime.cpu_threads=4
 ```
 
-In builds with the new device picker (not v0.1.0), you can choose CPU explicitly:
+Choose CPU explicitly:
 
 ```powershell
 & $w2g config set "runtime.inference_device='cpu'"
@@ -214,8 +214,7 @@ in selection order. Use `--unset search_trash.collections` to clear the list.
 & $w2g config set --collection "Screenshots & recordings" --collection "Receipts"
 ```
 
-In builds with the new device picker (not v0.1.0), check the processor
-independently of a library using `inference list --json`
+Check the processor independently of a library using `inference list --json`
 for individually selectable hardware, or run the bundled geometric test drawing
 through an existing, verified YuNet file. Neither command uses an account or
 downloads a model. Cached GPU runtime components may be initialized. These are
@@ -261,9 +260,8 @@ before requeuing.
 
 New uploads clear the JPEG camera date and use the Weibo post time. Eligible
 items receive captions; qualifying favorites also require face screening and
-the favorite preference. Previously saved `[metadata].mode` values are
-accepted on read but no longer change this policy. Already uploaded files
-are not reuploaded; pending edits on tracked items can be retried.
+the favorite preference. Already uploaded files are not reuploaded; pending
+edits on tracked items can be retried.
 
 An explicitly scoped run leaves new caption and favorite edits pending, as does a partial
 run identified from missing or conflicting local bindings. If a saved
@@ -276,14 +274,12 @@ is in scope.
 
 Keep your `config.toml` and [state database](../README.md#keep-your-library-safe).
 Existing titles, source order and valid Google Photos IDs are retained. Leave
-screening unset, or select Faces only (`portrait`), for face-based curation. Nothing
-requires changing how you name albums.
+screening unset, or select Faces only (`portrait`), for face-based curation.
 
 Live sync retires eligible replaced duplicates automatically after the winning
-upload. Legacy `[safety].trash_displaced_duplicates` values (true or false)
-are accepted when loading older files but no longer affect sync; new config
-output omits the setting. Older queued retirements retry within the next
-eligible run's verified ownership scope.
+upload. Queued retirements retry within the next eligible run's verified
+ownership scope. See [configuration compatibility](design/configuration-and-profiles.md#toml-sections)
+for existing settings files.
 
 Set each
 [search query and its album scope](design/configuration-and-profiles.md#trash-targets-and-scoping)

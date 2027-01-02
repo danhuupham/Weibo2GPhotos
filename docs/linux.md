@@ -8,8 +8,8 @@
 
 The CLI runs without a display server. Ubuntu 24.04 x86_64 is the CI-tested
 target for the prebuilt archive. Other distributions and ARM64 are not covered
-by that check. The headless archive does not contain Studio; [a separate prebuilt Studio package](distributions.md) includes both Studio and CLI. Windows tray, login startup
-and `sync --background` are not available on Linux.
+by that check. Choose the [prebuilt Studio package](distributions.md) for the
+graphical app and CLI. Use a service manager for background Linux sync.
 
 ### Install or build the Linux CLI
 
@@ -26,7 +26,6 @@ set `package` to the name of the package you chose, without `.tar.gz`:
 package=weibo2gphotos-studio-linux-x86_64  # or weibo2gphotos-linux-x86_64
 sha256sum -c "$package.tar.gz.sha256" && tar -xzf "$package.tar.gz"
 w2g="$PWD/$package/weibo2gphotos"
-ort_setup="$PWD/$package/support/install-linux-ort.py"
 ```
 
 If verification or extraction fails, stop. Otherwise, continue to
@@ -70,20 +69,12 @@ fi
 ### Set up Linux sync
 
 [Faces only mode](cli-and-automation.md#choose-a-photo-screening-mode) requires
-the pinned YuNet model. New x86_64 device-picker builds already link ONNX
-Runtime and ship Dawn in `lib/libwebgpu_dawn.so`. Keep that library beside
-the executable in its `lib/` subdirectory when installing. Source builds
-copy the same library next to the development binary. For a plain CPU-only source build omit `native-webgpu`.
+the pinned YuNet model. The x86_64 packages link ONNX Runtime and ship Dawn
+in `lib/libwebgpu_dawn.so`. Preserve the extracted directory. Source builds
+copy the same library next to the development binary. For a CPU-only source
+build, omit `native-webgpu`.
 Physical GPU inference requires a Vulkan-capable device and driver; headless
 CPU screening does not. `all_photos` does not initialize face inference.
-
-**v0.1.0 release only:** the Linux binary loads a separate ONNX Runtime 1.31
-CPU library. On Ubuntu 24.04 x86_64 with CPython 3.12 and pip, install it
-once into a new directory using the release's hash-pinned helper:
-
-```bash
-ORT_DYLIB_PATH=$(python3 "$ort_setup" "$HOME/.local/share/w2g-ort") && export ORT_DYLIB_PATH
-```
 
 The app downloads and verifies the pinned YuNet model on first use if it is
 missing. If the host cannot reach the model source, put a copy that matches the

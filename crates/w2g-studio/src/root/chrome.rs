@@ -409,6 +409,9 @@ impl StudioRoot {
                                         indicator,
                                         cx,
                                     ))
+                                    .when(!self.runtime.is_demo(), |group| {
+                                        group.content(self.render_agent_button(compact_actions, cx))
+                                    })
                                     .content(
                                         DashboardPane::controls(
                                             &self.dashboard,
@@ -423,6 +426,19 @@ impl StudioRoot {
         #[cfg(windows)]
         let toolbar = toolbar.child(window_controls(cx));
         toolbar.child(self.navigation_cue.clone())
+    }
+
+    fn render_agent_button(&self, compact: bool, cx: &Context<Self>) -> gpui::AnyElement {
+        let label = tr("Agent");
+        Button::new("open-studio-agent")
+            .ghost()
+            .occlude()
+            .accessibility_label(label)
+            .icon_tooltip(label)
+            .debug_selector(|| "open-studio-agent".into())
+            .when(!compact, |button| button.label(label))
+            .on_click(cx.listener(|studio, _, w, cx| studio.open_agent(w, cx)))
+            .hover_icon(Icon::new(icons::AGENT))
     }
 
     fn render_activity_button(
@@ -537,8 +553,10 @@ impl Render for StudioRoot {
             self.render_count += 1;
         }
         let _palette = paint_scope(cx);
-        let shell_overlay_open =
-            self.discard_dialog.is_some() || self.activity_open || self.launcher.is_some();
+        let shell_overlay_open = self.discard_dialog.is_some()
+            || self.activity_open
+            || self.agent_open
+            || self.launcher.is_some();
         let page = self.page;
         let dialog_open = page == Workspace::Photos
             && self

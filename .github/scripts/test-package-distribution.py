@@ -8,6 +8,7 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -24,7 +25,6 @@ packaged_spec = importlib.util.spec_from_file_location("packaged_studio", Path(_
 packaged = importlib.util.module_from_spec(packaged_spec)
 packaged_spec.loader.exec_module(packaged)
 SHA = "8e" * 20
-PIN = "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1"
 
 
 # Synthetic executable for wiring tests only. The release job invokes the
@@ -97,45 +97,60 @@ class Packages(unittest.TestCase):
         self.bins.mkdir()
         for f in ("weibo2gphotos.exe", "weibo2gphotos-studio.exe", "DirectML.dll", "libwebgpu_dawn.so", "weibo2gphotos.pdb", "state.sqlite3", "config.toml", "not-an-app.dll"):
             (self.bins / f).write_bytes(b"fixture")
+        (self.bins / "weibo2gphotos.exe").write_bytes(b"fixture-finalized")
         (self.bins / "weibo2gphotos").write_text(
             f"#!{os.sys.executable}\n" + WORKFLOW_FIXTURE, encoding="utf-8")
         (self.bins / "weibo2gphotos").chmod(0o755)
 
     def make(self, kind, verify=False):
+        if kind == "windows-legacy" and not (self.temp / "out" / (dist.PACKAGES["windows"] + ".zip")).exists():
+            self.make("windows")
         digest = dist.file_digest
-        def finalize(_root, original, output):
-            self.assertEqual(original, self.bins / "weibo2gphotos.exe")
-            self.assertNotEqual(original, output)
-            output.write_bytes(original.read_bytes() + b"-finalized")
-        with (patch.object(dist, "finalize_windows_host", side_effect=finalize),
-              patch.object(dist, "file_digest", side_effect=lambda p: {"DirectML.dll": PIN, "libwebgpu_dawn.so": dist.DAWN_LINUX_SHA256}.get(p.name) or digest(p))):
+        with patch.object(dist, "file_digest", side_effect=lambda p: dist.DAWN_LINUX_SHA256 if p.name == "libwebgpu_dawn.so" else digest(p)):
             archive = dist.pack(dist.ROOT, self.bins, self.temp / "out", kind, SHA, "1.2.10", verify=verify)
         expected = hashlib.sha256(archive.read_bytes()).hexdigest()
         self.assertEqual(archive.with_suffix(archive.suffix + ".sha256").read_bytes(), f"{expected}  {archive.name}\n".encode())
         return archive
 
     def test_windows_packages_keep_one_or_two_executables_and_consistent_notices(self):
-        for kind in ("windows", "windows-legacy"):
-            with self.subTest(kind=kind), ZipFile(self.make(kind)) as archive:
-                root = dist.PACKAGES[kind]
-                members = {p.removeprefix(root + "/") for p in archive.namelist()}
-                exes = {"weibo2gphotos.exe"} | ({"weibo2gphotos-studio.exe"} if kind == "windows-legacy" else set())
-                self.assertEqual({p for p in members if p.endswith(".exe")}, exes)
-                self.assertEqual(archive.read(root + "/weibo2gphotos.exe"), b"fixture-finalized")
-                self.assertEqual((self.bins / "weibo2gphotos.exe").read_bytes(), b"fixture")
-                if kind == "windows-legacy":
-                    self.assertEqual(archive.read(root + "/weibo2gphotos-studio.exe"), b"fixture")
-                self.assertEqual({p for p in members if p.endswith(".dll")}, {"DirectML.dll"} if kind == "windows-legacy" else set())
-                self.assertEqual(archive.read(root + "/CHANGELOG.md"), (dist.ROOT / "CHANGELOG.md").read_bytes())
-                if kind != "windows-legacy":
-                    self.assertEqual(archive.read(root + "/" + dist.DAWN_LICENSE.as_posix()),
-                                     (dist.ROOT / dist.DAWN_LICENSE).read_bytes())
-                self.assertIn("licenses/runtime/directml/LICENSE.txt", members)
-                self.assertFalse(any(p.startswith("licenses/runtime/rmcp/") for p in members))
-                self.assertIn("licenses/themes/solarized-MIT.txt", members)
-                self.assertTrue(any(p.endswith("OFL.txt") for p in members))
-                self.assertTrue(members.isdisjoint({"config.toml", "state.sqlite3", "weibo2gphotos.pdb"}))
-                self.assertEqual(archive.read(root + "/BUILD-INFO.txt").decode(), f"version=1.2.10\ncommit={SHA}\npackage={root}\n")
+        with ZipFile(self.make("windows")) as modern, ZipFile(self.make("windows-legacy")) as legacy:
+            root = dist.PACKAGES["windows"]
+            legacy_root = dist.PACKAGES["windows-legacy"]
+            members = {p.removeprefix(root + "/") for p in modern.namelist()}
+            self.assertEqual({p for p in members if p.endswith(".exe")}, {"weibo2gphotos.exe"})
+            self.assertEqual(sorted(legacy.namelist()), sorted(f"{legacy_root}/{p}" for p in
+                                                                ("weibo2gphotos.exe", "weibo2gphotos-studio.exe")))
+            self.assertEqual(legacy.read(legacy_root + "/weibo2gphotos-studio.exe"), b"fixture")
+            self.assertEqual(legacy.read(legacy_root + "/weibo2gphotos.exe"), modern.read(root + "/weibo2gphotos.exe"))
+            self.assertEqual(modern.read(root + "/weibo2gphotos.exe"), (self.bins / "weibo2gphotos.exe").read_bytes())
+            self.assertFalse(any(p.endswith(".dll") for p in members))
+            changelog = (dist.ROOT / "CHANGELOG.md").read_bytes()
+            self.assertEqual(modern.read(root + "/CHANGELOG.md"), changelog)
+            self.assertEqual(legacy.comment.decode(), f"version=1.2.10\ncommit={SHA}\npackage={legacy_root}\n"
+                             f"changelog-sha256={hashlib.sha256(changelog).hexdigest()}\n")
+            self.assertEqual(modern.read(root + "/" + dist.DAWN_LICENSE.as_posix()), (dist.ROOT / dist.DAWN_LICENSE).read_bytes())
+            self.assertIn("licenses/runtime/dxc/LICENSE.txt", members)
+            self.assertFalse(any(p.startswith(("licenses/runtime/rmcp/", "licenses/runtime/directml/")) for p in members))
+            self.assertIn("licenses/themes/solarized-MIT.txt", members)
+            self.assertTrue(any(p.endswith("OFL.txt") for p in members))
+            self.assertTrue(members.isdisjoint({"config.toml", "state.sqlite3", "weibo2gphotos.pdb"}))
+            self.assertEqual(modern.read(root + "/BUILD-INFO.txt").decode(), f"version=1.2.10\ncommit={SHA}\npackage={root}\n")
+
+    def test_legacy_requires_modern_checksum_build_identity_and_exact_finalized_bytes(self):
+        def legacy(commit=SHA):
+            return dist.pack(dist.ROOT, self.bins, self.temp / "out", "windows-legacy", commit, "1.2.10", verify=False)
+        with self.assertRaises(FileNotFoundError):
+            legacy()
+        modern = self.make("windows")
+        with self.assertRaisesRegex(ValueError, "this build: BUILD-INFO"):
+            legacy("42" * 20)
+        (self.bins / "weibo2gphotos.exe").write_bytes(b"x" * len(b"fixture-finalized"))
+        with self.assertRaisesRegex(ValueError, "differs"):
+            legacy()
+        modern.with_suffix(".zip.sha256").write_bytes(b"invalid")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            legacy()
+        self.assertFalse((self.temp / "out" / (dist.PACKAGES["windows-legacy"] + ".zip.sha256")).exists())
 
     def test_modern_release_smokes_the_extracted_finalized_bytes_before_checksum(self):
         seen = []
@@ -147,12 +162,16 @@ class Packages(unittest.TestCase):
                 self.assertEqual(binary.name, "weibo2gphotos.exe")
                 self.assertEqual(binary.read_bytes(), b"fixture-finalized")
                 self.assertEqual(binary.parent.parent.name, "smoke")
-                self.assertEqual(binary.parent.name, dist.PACKAGES["windows"])
+                self.assertIn(binary.parent.name, {dist.PACKAGES["windows"], dist.PACKAGES["windows-legacy"]})
                 self.assertEqual(argv[5:], [SHA, "1.2.10"])
-                self.assertFalse((self.temp / "out" / (dist.PACKAGES["windows"] + ".zip.sha256")).exists())
+                self.assertFalse((self.temp / "out" / (binary.parent.name + ".zip.sha256")).exists())
+            elif "--legacy" in argv:
+                self.assertEqual(argv[4], "--legacy")
+                self.assertEqual(Path(argv[5]).parent.name, dist.PACKAGES["windows-legacy"])
+                self.assertEqual(Path(argv[5]).read_bytes(), b"fixture-finalized")
             seen.append(script)
 
-        with (patch.object(dist, "smoke", return_value=False),
+        with (patch.object(dist, "smoke", return_value=False) as smoke,
               patch.object(dist.subprocess, "run", side_effect=native_check)):
             self.make("windows", verify=True)
             self.assertEqual(seen, ["check-windows-distribution.py", "smoke-packaged-windows-studio.py"])
@@ -160,7 +179,28 @@ class Packages(unittest.TestCase):
             self.make("windows", verify=False)
             self.assertEqual(seen, [])
             self.make("windows-legacy", verify=True)
-            self.assertEqual(seen, ["check-windows-distribution.py"])
+            self.assertEqual(seen, ["check-windows-distribution.py", "smoke-packaged-windows-studio.py"])
+            smoke.assert_called_once()  # No duplicate host gate after proven SHA equality.
+
+    def test_windows_licenses_use_verbatim_source_text_even_when_carrier_omits_notice(self):
+        # Build an independent fixture of the --licenses output; the empty
+        # "program" directory contains no paperwork at all.
+        program = self.temp / "bare-program"
+        program.mkdir()
+        root = dist.ROOT
+        paths = [root / "LICENSE", root / "THIRD_PARTY_NOTICES.md", root / dist.DAWN_LICENSE]
+        for pattern in ("licenses/*.txt", "licenses/themes/*.txt", "licenses/runtime/dxc/*.txt",
+                        "licenses/runtime/onnxruntime/*.txt", "crates/w2g-studio-core/assets/fonts/*OFL.txt"):
+            paths.extend(root.glob(pattern))
+        sections = [f"===== {p.relative_to(root).as_posix()} =====\n{p.read_text(encoding='utf-8')}\n"
+                    for p in sorted(paths, key=lambda p: p.parts)]
+        text = "".join(sections)
+        exe = program / "weibo2gphotos.exe"
+        dist.check_windows_notices(subprocess.CompletedProcess([exe, "--licenses"], 0, text, ""), root)
+        for section in sections:
+            for bad in ("", section.split("\n")[0] + "\nwrong\n"):
+                with self.subTest(notice=section.splitlines()[0]), self.assertRaisesRegex(ValueError, "offline license"):
+                    dist.check_windows_notices(subprocess.CompletedProcess([exe, "--licenses"], 0, text.replace(section, bad), ""), root)
 
     def test_failed_packaged_gui_smoke_cannot_publish_checksum(self):
         def fail_gui(argv, **_opts):
@@ -190,7 +230,7 @@ class Packages(unittest.TestCase):
                 self.assertFalse(any(f.name.endswith((".exe", ".dll", "state.sqlite3", "config.toml")) for f in files))
 
     def test_shipped_guides_only_link_to_packaged_files_or_source_docs(self):
-        for kind in dist.PACKAGES:
+        for kind in ("windows", "linux-studio", "linux-cli"):
             with self.subTest(kind=kind):
                 archive = self.make(kind)
                 root = dist.PACKAGES[kind] + "/"
@@ -211,8 +251,8 @@ class Packages(unittest.TestCase):
                             self.assertIn(root + dest, names)
 
     def test_wrong_runtime_and_malformed_build_identity_stop_before_packaging(self):
-        with self.assertRaisesRegex(ValueError, "DirectML.dll"):
-            dist.pack(dist.ROOT, self.bins, self.temp / "out", "windows-legacy", SHA, "1.2.10", verify=False)
+        with self.assertRaisesRegex(ValueError, "libwebgpu_dawn.so"):
+            dist.pack(dist.ROOT, self.bins, self.temp / "out", "linux-cli", SHA, "1.2.10", verify=False)
         for commit, version in ((SHA, "01.2.10"), ("../bad", "1.2.10"), (SHA, "dev")):
             with self.assertRaisesRegex(ValueError, "commit/version"):
                 dist.pack(dist.ROOT, self.bins, self.temp / "out", "linux-cli", commit, version, verify=False)
@@ -355,28 +395,21 @@ class WindowsImports(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "invalid"):
                     win.msvc_dumpbin()
 
-    def test_webgpu_uses_only_modern_delay_import(self):
+    def test_both_packages_use_only_the_host_delay_import(self):
         system = "Section contains the following imports:\n   KERNEL32.dll\n"
         delayed = "Section contains the following delay load imports:\n   WEBGPU_DAWN.DLL\n"
-        win.verify_webgpu_imports(system + delayed, legacy=False)
-        win.verify_webgpu_imports(system, legacy=True)
-        for report, legacy in [(system, False), (system + delayed, True), (system + "  WEBGPU_DAWN.DLL", False),
-                               (system + delayed + "  DXCOMPILER.DLL", False)]:
-            with self.subTest(report=report, legacy=legacy), self.assertRaises(RuntimeError):
-                win.verify_webgpu_imports(report, legacy=legacy)
-
-    def test_portable_has_no_startup_or_delay_import_of_directml(self):
-        system = "Image has the following dependencies:\n    KERNEL32.dll\n"
-        for group in ["imports", "delay load imports"]:
-            report = f"{system}Section contains the following {group}:\n    DirectML.DLL\n"
-            with self.subTest(group=group), self.assertRaisesRegex(RuntimeError, "DirectML"):
-                win.verify_directml_imports(report, legacy=False)
-            win.verify_directml_imports(report, legacy=True)
-        win.verify_directml_imports(system, legacy=False)
-        with self.assertRaisesRegex(RuntimeError, "DirectML"):
-            win.verify_directml_imports(system, legacy=True)
-        with self.assertRaisesRegex(RuntimeError, "kernel32"):
-            win.verify_directml_imports("unrecognized output", legacy=False)
+        win.verify_host_imports(system + delayed)
+        win.verify_host_imports(system, launcher=True)
+        for report, launcher in ((system, False), (system + delayed, True), (system + "  WEBGPU_DAWN.DLL", False),
+                                 (system + delayed + "  DXCOMPILER.DLL", False), (system + "  DXCOMPILER.DLL", True),
+                                 ("unrecognized output", False)):
+            with self.subTest(report=report, launcher=launcher), self.assertRaises(RuntimeError):
+                win.verify_host_imports(report, launcher=launcher)
+        for group in ("imports", "delay load imports"):
+            for launcher in (False, True):
+                report = (system if launcher else system + delayed) + f"Section contains the following {group}:\n   DirectML.DLL\n"
+                with self.subTest(group=group, launcher=launcher), self.assertRaisesRegex(RuntimeError, "DirectML"):
+                    win.verify_host_imports(report, launcher=launcher)
 
 
 class PackagedStudio(unittest.TestCase):
@@ -406,22 +439,41 @@ class PackagedStudio(unittest.TestCase):
                                              "live_watch_enabled": False, "run_at_login": False},
                                 "live_watch": {"enabled": False}}}
 
-    def test_refuses_local_fork_and_pr_before_launch(self):
+    def test_hosted_exact_package_context_only(self):
         env = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Windows",
                "GITHUB_REPOSITORY": "danhuupham/Weibo2GPhotos", "GITHUB_REF": "refs/heads/main",
                "GITHUB_EVENT_NAME": "push"}
-        self.assertTrue(packaged.hosted_snapshot("win32", env))
-        self.assertTrue(packaged.hosted_snapshot("win32", dict(env, GITHUB_REF="refs/tags/v1.2.10")))
-        self.assertTrue(packaged.hosted_snapshot("win32", dict(env, GITHUB_EVENT_NAME="workflow_dispatch")))
+        self.assertTrue(packaged.hosted_package_run("win32", env))
+        self.assertTrue(packaged.hosted_package_run("win32", dict(env, GITHUB_REF="refs/tags/v1.2.10")))
+        self.assertTrue(packaged.hosted_package_run("win32", dict(env, GITHUB_EVENT_NAME="workflow_dispatch")))
+        pr = dict(env, GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/pull/1/merge")
+        self.assertTrue(packaged.hosted_package_run("win32", pr))
+        self.assertFalse(packaged.hosted_package_run("win32", dict(pr, GITHUB_REF="refs/pull/1/head")))
+        self.assertFalse(packaged.hosted_package_run("win32", dict(pr, GITHUB_EVENT_NAME="pull_request_target")))
         for wrong in ({"RUNNER_ENVIRONMENT": "self-hosted"}, {"GITHUB_REPOSITORY": "fork/Weibo2GPhotos"},
                       {"GITHUB_REF": "refs/pull/1/merge"}, {"GITHUB_EVENT_NAME": "pull_request"},
                       {"GITHUB_REF": "refs/tags/latest"}, {"GITHUB_ACTIONS": "false"}):
-            self.assertFalse(packaged.hosted_snapshot("win32", dict(env, **wrong)))
-        self.assertFalse(packaged.hosted_snapshot("linux", env))
-        with patch.object(packaged, "hosted_snapshot", return_value=False), patch.object(packaged, "launch") as launch:
+            self.assertFalse(packaged.hosted_package_run("win32", dict(env, **wrong)))
+        self.assertFalse(packaged.hosted_package_run("linux", env))
+        with patch.object(packaged, "hosted_package_run", return_value=False), patch.object(packaged, "launch") as launch:
             with self.assertRaisesRegex(RuntimeError, "refuses local execution"):
                 packaged.main([str(self.binary), SHA, "1.2.10"])
             launch.assert_not_called()
+        with (patch.object(packaged, "hosted_package_run", return_value=True),
+              patch.object(packaged.sys, "getwindowsversion", return_value=Mock(build=26100), create=True),
+              patch.dict(os.environ, dict(pr, GITHUB_SHA="f" * 40)), patch.object(packaged, "launch") as launch):
+            with self.assertRaisesRegex(RuntimeError, "exact hosted candidate commit"):
+                packaged.main([str(self.binary), SHA, "1.2.10"])
+            launch.assert_not_called()
+            with patch.dict(os.environ, {"GITHUB_SHA": SHA}):
+                packaged.main([str(self.binary), SHA, "1.2.10"])
+            launch.assert_called_once_with(self.binary.absolute(), SHA, "1.2.10")
+            # Snapshot source guard peels annotated tags before these smoke
+            # checks; their event SHA can be the tag object, not the commit.
+            launch.reset_mock()
+            with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/tags/v1.2.10"}):
+                packaged.main([str(self.binary), SHA, "1.2.10"])
+            launch.assert_called_once_with(self.binary.absolute(), SHA, "1.2.10")
 
     def test_rejects_wrong_artifact_or_compatibility_siblings(self):
         packaged.validate_package(self.binary, SHA, "1.2.10")
@@ -430,12 +482,29 @@ class PackagedStudio(unittest.TestCase):
                 packaged.validate_package(self.binary, commit, version)
         raw = self.root / "weibo2gphotos.exe"
         raw.write_bytes(b"unfinalized")
-        with self.assertRaisesRegex(RuntimeError, "extracted modern release"):
+        with self.assertRaisesRegex(RuntimeError, "extracted Windows release"):
             packaged.validate_package(raw, SHA, "1.2.10")
         sibling = self.binary.with_name("weibo2gphotos-studio.exe")
         sibling.write_bytes(b"legacy")
         with self.assertRaisesRegex(RuntimeError, "compatibility siblings"):
             packaged.validate_package(self.binary, SHA, "1.2.10")
+
+    def test_legacy_gui_smoke_requires_regular_two_exe_payload_not_sidecar_identity(self):
+        folder = self.root / packaged.LEGACY_PACKAGE
+        folder.mkdir()
+        host = folder / "weibo2gphotos.exe"
+        launcher = folder / packaged.LAUNCHER
+        host.write_bytes(self.binary.read_bytes())
+        with self.assertRaises(RuntimeError):
+            packaged.validate_package(host, SHA, "1.2.10")
+        launcher.write_bytes(b"synthetic launcher")
+        packaged.validate_package(host, SHA, "1.2.10")
+        for name in ("DirectML.dll", "BUILD-INFO.txt", "extra.exe"):
+            extra = folder / name
+            extra.write_bytes(b"not part of the two-file ZIP")
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                packaged.validate_package(host, SHA, "1.2.10")
+            extra.unlink()
 
     def test_closed_auth_and_authenticated_fixture_predicates(self):
         packaged.empty_credentials(self.empty_auth())
@@ -486,13 +555,139 @@ class PackagedStudio(unittest.TestCase):
         with patch.object(packaged.native, "owned_window", side_effect=[123, None]):
             self.assertIsNone(packaged.responsive_window(api, Mock(), 44))
 
-    def test_launch_isolated_or_fails_closed_and_reaps_only_own_child(self):
-        for failure, expected in (
-            (None, None), ("credentials", "Credential Manager"), ("timeout", "never became ready"),
-            ("wrong_path", "points outside fixture"), ("quit", "authenticated Quit failed"),
-            ("database", "changed synthetic"), ("binary", "executable changed"),
+    def test_native_child_snapshot_selects_parent_and_host_name_and_closes_handle(self):
+        # A same-named unrelated binary, the parent itself and an unrelated
+        # child must not be opened. Windows EXE names are case-insensitive.
+        rows = [(1, 81, "weibo2gphotos.exe"), (276, 88, "WEIBO2GPHOTOS.EXE"),
+                (276, 91, "not-the-host.exe"), (1, 276, packaged.LAUNCHER)]
+        for error, expected in ((18, [88]), (5, None)):
+            with self.subTest(error=error):
+                api = Mock()
+                api.CreateToolhelp32Snapshot.return_value = 123
+                entries = iter(rows)
+
+                def read(handle, pointer):
+                    self.assertEqual(handle, 123)
+                    row = pointer._obj
+                    self.assertEqual(row.dwSize, packaged.c.sizeof(row))
+                    values = next(entries, None)
+                    if values is None:
+                        return False
+                    row.th32ParentProcessID, row.th32ProcessID, row.szExeFile = values
+                    return True
+
+                api.Process32FirstW.side_effect = api.Process32NextW.side_effect = read
+                with (patch.object(packaged.c, "WinDLL", return_value=api, create=True),
+                      patch.object(packaged.c, "get_last_error", return_value=error, create=True)):
+                    if expected is None:
+                        with self.assertRaisesRegex(RuntimeError, "enumeration failed .Win32 5"):
+                            packaged.child_host_ids(276, "weibo2gphotos.exe")
+                    else:
+                        self.assertEqual(packaged.child_host_ids(276, "weibo2gphotos.exe"), expected)
+                api.CreateToolhelp32Snapshot.assert_called_once_with(2, 0)
+                api.CloseHandle.assert_called_once_with(123)
+
+        api = Mock()
+        api.CreateToolhelp32Snapshot.return_value = packaged.c.c_void_p(-1).value
+        with (patch.object(packaged.c, "WinDLL", return_value=api, create=True),
+              patch.object(packaged.c, "get_last_error", return_value=5, create=True)):
+            with self.assertRaisesRegex(RuntimeError, "snapshot failed .Win32 5"):
+                packaged.child_host_ids(276, "weibo2gphotos.exe")
+        api.CloseHandle.assert_not_called()
+        api.Process32FirstW.assert_not_called()
+
+    def test_forwarded_host_checks_image_on_owned_handle_before_cleanup(self):
+        unrelated = self.root / "other.exe"
+        unrelated.write_bytes(b"other host")
+        for image, query_ok, expected in (
+            (self.binary, True, None),
+            (unrelated, True, "does not own the isolated host image"),
+            (self.root / "missing.exe", True, "does not own the isolated host image"),
+            (self.binary, False, "child image query failed"),
         ):
-            with self.subTest(failure=failure):
+            with self.subTest(image=image.name, query_ok=query_ok):
+                api = Mock()
+                winapi = Mock(SYNCHRONIZE=0x100000)
+                winapi.OpenProcess.return_value = 321
+
+                def query(handle, flags, buffer, size):
+                    self.assertEqual((handle, flags), (321, 0))
+                    self.assertGreaterEqual(size._obj.value, len(str(image)) + 1)
+                    buffer.value = str(image)
+                    return query_ok
+
+                api.QueryFullProcessImageNameW.side_effect = query
+                with (patch.dict(sys.modules, {"_winapi": winapi}),
+                      patch.object(packaged.c, "WinDLL", return_value=api, create=True),
+                      patch.object(packaged.c, "get_last_error", return_value=5, create=True)):
+                    if expected is None:
+                        host = packaged.ForwardedHost(88, self.binary)
+                        winapi.CloseHandle.assert_not_called()
+                        host.close()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, expected):
+                            packaged.ForwardedHost(88, self.binary)
+                winapi.OpenProcess.assert_called_once_with(0x101001, False, 88)
+                winapi.CloseHandle.assert_called_once_with(321)
+                winapi.TerminateProcess.assert_not_called()
+
+    def test_legacy_starts_unmodified_launcher_and_requires_one_forwarded_pid(self):
+        launcher, host = self.root / packaged.LAUNCHER, self.root / self.binary.name
+        opts = {"cwd": self.root, "env": {"SystemRoot": str(self.root)}, "creationflags": 123}
+        for status, children, expected in (
+            (0, [81], None), (1, [81], "launcher exited with status 1"), (0, [], "found 0"),
+            (0, [0], "expected one forwarded"), (0, [81, 82], "found 2"),
+            (subprocess.TimeoutExpired([], 15), [81], "launcher did not exit within 15s"),
+        ):
+            with (self.subTest(status=status, children=children),
+                  patch.object(packaged.subprocess, "Popen") as popen,
+                  patch.object(packaged.subprocess, "run") as query,
+                  patch.object(packaged, "child_host_ids", return_value=children) as detect,
+                  patch.object(packaged, "ForwardedHost") as forwarded):
+                entry = popen.return_value.__enter__.return_value
+                entry.pid = 276
+                if isinstance(status, subprocess.TimeoutExpired):
+                    entry.wait.side_effect = status
+                else:
+                    entry.wait.return_value = status
+
+                def lookup(*_args):
+                    popen.return_value.__exit__.assert_not_called()
+                    return children
+
+                detect.side_effect = lookup
+                if expected is None:
+                    self.assertIs(packaged.start_legacy_host(launcher, host, opts), forwarded.return_value)
+                    forwarded.assert_called_once_with(81, host)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, expected):
+                        packaged.start_legacy_host(launcher, host, opts)
+                    forwarded.assert_not_called()
+                self.assertEqual(popen.call_args.args[0], [launcher])  # As opened in Explorer; no --gui-host.
+                self.assertEqual(popen.call_args.kwargs["creationflags"], 0)
+                query.assert_not_called()  # No external PowerShell/WMI startup.
+                entry.wait.assert_called_once_with(timeout=15)
+                if status == 0:
+                    detect.assert_called_once_with(entry.pid, host.name)
+                else:
+                    detect.assert_not_called()
+                if isinstance(status, subprocess.TimeoutExpired):
+                    entry.kill.assert_called_once_with()
+                else:
+                    entry.kill.assert_not_called()
+
+    def test_launch_isolated_or_fails_closed_and_reaps_only_own_child(self):
+        legacy_folder = self.root / packaged.LEGACY_PACKAGE
+        legacy_folder.mkdir()
+        legacy_host = legacy_folder / self.binary.name
+        legacy_host.write_bytes(self.binary.read_bytes())
+        (legacy_folder / packaged.LAUNCHER).write_bytes(b"synthetic launcher")
+        cases = ((None, None), ("credentials", "Credential Manager"), ("timeout", "never became ready"),
+                 ("wrong_path", "points outside fixture"), ("quit", "authenticated Quit failed"),
+                 ("database", "changed synthetic"), ("binary", "executable changed"))
+        for binary, failure, expected in ([(self.binary, f, e) for f, e in cases]
+                                          + [(legacy_host, None, None), (legacy_host, "quit", "authenticated Quit failed")]):
+            with self.subTest(package=binary.parent.name, failure=failure):
                 child = Mock(pid=77)
                 child.poll.return_value = None
                 calls = []
@@ -526,6 +721,15 @@ class PackagedStudio(unittest.TestCase):
                         self.fail("unexpected CLI activity")
                     return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload).encode())
 
+                def start_legacy(launcher, host, opts):
+                    self.assertEqual(launcher.name, packaged.LAUNCHER)
+                    self.assertEqual(host.name, legacy_host.name)
+                    self.assertEqual(host.read_bytes(), legacy_host.read_bytes())
+                    self.assertEqual(launcher.read_bytes(), b"synthetic launcher")
+                    self.assertEqual(set(launcher.parent.iterdir()), {launcher, host})
+                    self.assertEqual(opts["env"]["W2G_HOME"], str(opts["cwd"]))
+                    return child
+
                 def wait(**_opts):
                     child.poll.return_value = 0
                     if failure == "binary":
@@ -544,20 +748,28 @@ class PackagedStudio(unittest.TestCase):
                       patch.object(packaged.time, "sleep"),
                       patch.object(packaged.subprocess, "CREATE_NO_WINDOW", 0, create=True),
                       patch.object(packaged.subprocess, "run", side_effect=cli),
+                      patch.object(packaged, "start_legacy_host", side_effect=start_legacy) as legacy_start,
                       patch.object(packaged.subprocess, "Popen", return_value=child) as popen):
                     if expected is None:
-                        packaged.launch(self.binary, SHA, "1.2.10")
+                        packaged.launch(binary, SHA, "1.2.10")
                     else:
                         with self.assertRaisesRegex(RuntimeError, expected):
-                            packaged.launch(self.binary, SHA, "1.2.10")
+                            packaged.launch(binary, SHA, "1.2.10")
                     if failure == "credentials":
                         popen.assert_not_called()
+                        legacy_start.assert_not_called()
                         self.assertEqual(calls, [["auth", "status"]])
                         child.wait.assert_not_called()
                         child.kill.assert_not_called()
                     else:
-                        self.assertEqual(popen.call_args.args[0][-2:], ["app", "--gui-host"])
-                        self.assertEqual(popen.call_count, 1)
+                        if binary == legacy_host:
+                            legacy_start.assert_called_once()
+                            popen.assert_not_called()
+                            child.close.assert_called_once_with()
+                        else:
+                            legacy_start.assert_not_called()
+                            self.assertEqual(popen.call_args.args[0][-2:], ["app", "--gui-host"])
+                            self.assertEqual(popen.call_count, 1)
                         if failure in ("timeout", "wrong_path", "quit"):
                             child.kill.assert_called_once_with()
                             child.wait.assert_called_once_with(timeout=10)

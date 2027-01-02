@@ -485,6 +485,7 @@ fn dashboard_setup_opens_album_library_without_starting_sync(cx: &mut TestAppCon
     let (root, cx) =
         cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime.clone(), true, window, cx));
     cx.simulate_resize(size(px(960.), px(560.)));
+    cx.simulate_accessibility_activation();
     cx.run_until_parked();
     let studio = root.read_with(cx, |root, _| {
         StudioRoot::entity(root).expect("mount Studio inside Kit")
@@ -492,12 +493,23 @@ fn dashboard_setup_opens_album_library_without_starting_sync(cx: &mut TestAppCon
     cx.debug_bounds("dashboard-open-album-library")
         .expect("show a first-run navigation button at compact size");
 
-    // Sidebar, launcher, appearance, refresh, activity, global sync,
+    // Sidebar, launcher, appearance, refresh, activity, optional Agent, global sync,
     // followed by the original first-run setup.
     cx.simulate_keystrokes("tab tab tab tab tab");
     cx.update(|window, app| {
         assert!(studio.read(app).activity_button_focus.is_focused(window));
     });
+    cx.simulate_keystrokes("tab");
+    let tree: serde_json::Value = serde_json::from_str(&cx.update(|w, app| {
+        w.draw(app).clear(app);
+        w.debug_a11y_tree_json()
+            .expect("native control accessibility tree")
+    }))
+    .unwrap();
+    let focused = tree["gpui_focus"]
+        .as_str()
+        .expect("Agent should be focused");
+    assert_eq!(tree["nodes"][focused]["aria"]["label"], "Agent");
     cx.simulate_keystrokes("tab tab");
     let keystroke = gpui::Keystroke::parse("enter").expect("valid activation key");
     cx.simulate_event(KeyDownEvent {

@@ -8,7 +8,6 @@ publish = false
 
 [features]
 native-webgpu = ["dep:w2g-native-webgpu", "dep:tempfile", "ort/webgpu"]
-legacy-directml = ["ort/directml"]
 
 [dependencies]
 tempfile = { workspace = true, optional = true }
