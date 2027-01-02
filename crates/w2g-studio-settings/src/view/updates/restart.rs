@@ -96,7 +96,11 @@ impl SettingsPane {
     }
 
     fn restart_blocker(&self) -> Option<&'static str> {
-        if self.is_dirty() {
+        if self.runtime.agent_notes_pending() {
+            Some(tr(
+                "Save or discard your Agent instructions before restarting Studio.",
+            ))
+        } else if self.is_dirty() {
             Some(tr(
                 "Save or discard your unsaved changes before restarting Studio.",
             ))

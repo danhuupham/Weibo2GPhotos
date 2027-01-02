@@ -186,10 +186,12 @@ fn a_custom_cli_wrapper_inside_an_old_starter_belongs_to_the_user() {
     // A real editor may customize both invocations but leave the rest of
     // the starter intact. It did not opt into having this script rewritten.
     let text = starter_text("my-custom-library-wrapper --extra", "'workspace'");
-    fs::write(dir.join(FILE_NAME), &text).unwrap();
-    let workspace = open(home, "new executable").unwrap();
-    assert_eq!(workspace.instructions(), text);
-    assert_eq!(fs::read(dir.join(FILE_NAME)).unwrap(), text.as_bytes());
+    for custom in [text.clone(), text.replace('\n', "\r\n")] {
+        fs::write(dir.join(FILE_NAME), &custom).unwrap();
+        let workspace = open(home, "new executable").unwrap();
+        assert_eq!(workspace.instructions(), custom);
+        assert_eq!(fs::read(dir.join(FILE_NAME)).unwrap(), custom.as_bytes());
+    }
 }
 
 #[test]
@@ -225,4 +227,39 @@ fn initial_prompt_contains_only_latest_scoped_preferences_and_current_cli_paths(
     ] {
         assert!(!prompt.contains(unrelated));
     }
+}
+
+#[test]
+fn edited_windows_line_endings_do_not_expose_stale_managed_paths_as_preferences() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let old_exe = home.join("old portable.exe");
+    let old_config = home.join("old config.toml");
+    let old_db = home.join("old state.sqlite3");
+    setup(home, &directory(home), &old_exe, &old_config, &old_db).unwrap();
+    let path = directory(home).join(FILE_NAME);
+    // Windows editors commonly convert the entire document to CRLF and may
+    // also add a UTF-8 BOM. Keep the mixed-line-ending note byte-for-byte.
+    let user_note = "Tên tiếng Việt.\r\n## Personal instructions\nÔn tập.\r\n";
+    let original = fs::read_to_string(&path).unwrap();
+    let note = format!("\u{feff}{}{user_note}", original.replace('\n', "\r\n"));
+    fs::write(&path, &note).unwrap();
+    let unchanged = StudioWorkspace::open(home, &old_exe, &old_config, &old_db).unwrap();
+    assert_eq!(unchanged.instructions(), user_note);
+    assert_eq!(fs::read_to_string(&path).unwrap(), note);
+    let moved = StudioWorkspace::open(
+        home,
+        &home.join("new portable.exe"),
+        &home.join("new config.toml"),
+        &home.join("new state.sqlite3"),
+    )
+    .unwrap();
+    assert_eq!(moved.instructions(), user_note);
+    let prompt = moved.first_prompt("Find the requested album.");
+    for stale in ["old portable.exe", "old config.toml", "old state.sqlite3"] {
+        assert!(!prompt.contains(stale));
+    }
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(saved.starts_with('\u{feff}'));
+    assert!(saved.ends_with(user_note));
 }

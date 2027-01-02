@@ -86,6 +86,10 @@ fn handshake_and_faults_fail_closed_without_forwarding_diagnostics() {
     for (case, err) in [
         ("bad_mode", AgentError::Protocol),
         ("no_model", AgentError::Unavailable),
+        ("auto_model", AgentError::Unavailable),
+        ("pin_other_model", AgentError::Protocol),
+        ("pin_other_mode", AgentError::Protocol),
+        ("pin_missing", AgentError::Protocol),
         ("old", AgentError::Protocol),
         ("auth", AgentError::Auth),
         ("crash", AgentError::Unavailable),
@@ -95,8 +99,18 @@ fn handshake_and_faults_fail_closed_without_forwarding_diagnostics() {
         let (_home, _app, events) = fixture(case, START);
         assert_eq!(event(&events), AgentEvent::Failed(err), "{case}");
     }
-    let (_home, _app, events) = fixture("stall", Duration::from_millis(200));
-    assert_eq!(event(&events), AgentEvent::Failed(AgentError::Timeout));
+    for case in ["stall", "pin_stall"] {
+        let (_home, app, events) = fixture(case, Duration::from_millis(300));
+        assert_eq!(
+            app.prompt("must not send before pin acknowledgement".into()),
+            Err(AgentError::Busy)
+        );
+        assert_eq!(
+            event(&events),
+            AgentEvent::Failed(AgentError::Timeout),
+            "{case}"
+        );
+    }
 }
 #[test]
 fn closing_panel_stops_owned_child_and_its_worker() {

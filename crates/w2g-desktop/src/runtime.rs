@@ -67,6 +67,7 @@ struct RuntimeInner {
     notify_ui: Arc<dyn Fn() + Send + Sync>,
     on_show_window: Arc<dyn Fn() + Send + Sync>,
     quit_flag: Arc<AtomicBool>,
+    agent_notes_pending: AtomicBool,
 }
 
 /// Unified Desktop Studio backend driving sync, maintenance jobs, config CRUD, and scheduling.
@@ -146,6 +147,29 @@ impl DesktopRuntime {
     #[must_use]
     pub fn dashboard_cache_path(&self) -> PathBuf {
         self.inner.app_home.join("studio-dashboard-cache.json")
+    }
+
+    /// A hidden Agent sheet may still own a draft or queued atomic write.
+    pub fn set_agent_notes_pending(&self, pending: bool) {
+        if self
+            .inner
+            .agent_notes_pending
+            .swap(pending, Ordering::AcqRel)
+            != pending
+        {
+            (self.inner.notify_ui)();
+        }
+    }
+
+    #[must_use]
+    pub fn agent_notes_pending(&self) -> bool {
+        self.inner.agent_notes_pending.load(Ordering::Acquire)
+    }
+
+    /// A pending tray/IPC quit needs one wake even when a save failed and
+    /// the pending-draft flag therefore did not change.
+    pub fn notify_agent_save_finished(&self) {
+        (self.inner.notify_ui)();
     }
 
     /// Ask the native shell to shut down on its next UI frame.

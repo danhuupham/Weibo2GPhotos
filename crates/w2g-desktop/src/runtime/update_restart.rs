@@ -39,6 +39,11 @@ impl DesktopRuntime {
     /// Refuse active jobs, including read-only jobs, without ever stopping one.
     pub fn reserve_update_restart(&self) -> Result<UpdateRestartReservation, BackendError> {
         self.inner.config.require_live()?;
+        if self.agent_notes_pending() {
+            return Err(BackendError::conflict(
+                "Save or discard your Agent instructions before restarting Studio.",
+            ));
+        }
         self.inner.jobs.reserve_update_restart()?;
         Ok(UpdateRestartReservation {
             runtime: self.clone(),

@@ -8,6 +8,10 @@ impl AgentPanel {
             .is_some_and(|w| self.notes.read(cx).value().as_ref() != w.instructions())
     }
 
+    pub(super) fn notes_pending(&self, cx: &App) -> bool {
+        self.saving || self.dirty(cx)
+    }
+
     pub(super) fn load_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.loading || self.saving {
             return;
@@ -30,6 +34,7 @@ impl AgentPanel {
                         p.note_error = Some(e);
                     }
                 }
+                p.runtime.set_agent_notes_pending(p.notes_pending(cx));
                 cx.notify();
             });
         })
@@ -38,6 +43,7 @@ impl AgentPanel {
     }
 
     pub(super) fn note_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.runtime.set_agent_notes_pending(self.notes_pending(cx));
         if !self.dirty(cx) || self.loading {
             return;
         }
@@ -64,6 +70,7 @@ impl AgentPanel {
         };
         let text = self.notes.read(cx).value().to_string();
         self.saving = true;
+        self.runtime.set_agent_notes_pending(true);
         let save = cx.background_spawn(async move { workspace.save(&text).map(|()| workspace) });
         cx.spawn_in(window, async move |panel, cx| {
             let result = save.await;
@@ -79,6 +86,8 @@ impl AgentPanel {
                         p.note_error = Some(e);
                     }
                 }
+                p.runtime.set_agent_notes_pending(p.notes_pending(cx));
+                p.runtime.notify_agent_save_finished();
                 cx.notify();
             });
         })

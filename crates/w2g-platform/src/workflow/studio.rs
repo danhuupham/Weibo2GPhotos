@@ -40,6 +40,19 @@ fn after_generated_path(input: &str) -> Option<&str> {
 // Recognize *all* fixed text and both old invocation lines, not just a
 // heading. A user may use the same Markdown headings in arbitrary notes.
 fn generated_header_len(raw: &str) -> Option<usize> {
+    // Windows editors may convert all line endings without changing the
+    // instructions. Normalize only for comparison; locate the same complete
+    // lines in the original text so the personal suffix is byte-accurate.
+    let normalized = raw.replace("\r\n", "\n");
+    let normalized_len = generated_lf_header_len(&normalized)?;
+    let lines = normalized[..normalized_len]
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count();
+    Some(raw.split_inclusive('\n').take(lines).map(str::len).sum())
+}
+
+fn generated_lf_header_len(raw: &str) -> Option<usize> {
     let (before, after) = raw.split_once(" skills show library-ops\n```\n")?;
     let invocation = before.rsplit_once('\n')?.1;
     let workspace = after.lines().find_map(|line| {
@@ -79,7 +92,7 @@ impl StudioWorkspace {
         let bom_len = snapshot.len() - raw.len();
         let generated = generated_header_len(raw);
         let note_at = bom_len + generated.unwrap_or_default();
-        let refresh = generated.is_some() && !raw.starts_with(&header);
+        let refresh = generated.is_some_and(|len| raw[..len].replace("\r\n", "\n") != header);
         let context = format!(
             "Use the current Studio library for this session. Prefix all Weibo2GPhotos commands \
              with the invocation below, including its explicit library paths. Read its release-matched \

@@ -52,6 +52,7 @@ struct Question {
 enum Phase {
     Init,
     New,
+    Pin(u64),
     Idle,
     Turn(u64),
     Cancelling(u64),
@@ -211,7 +212,7 @@ impl<'a> Protocol<'a> {
         let expected = match self.phase {
             Phase::Init => 1,
             Phase::New => 2,
-            Phase::Turn(n) | Phase::Cancelling(n) => n,
+            Phase::Pin(n) | Phase::Turn(n) | Phase::Cancelling(n) => n,
             Phase::Idle => return Err(Error::Protocol),
         };
         if id != expected {
@@ -256,6 +257,9 @@ impl<'a> Protocol<'a> {
                 let model = selected(&result["configOptions"], "model")
                     .filter(|m| {
                         m.len() <= 256
+                            // OpenCode routes this alias to another model after
+                            // selection. A concrete model is required for consent.
+                            && *m != "github-copilot/auto"
                             && m.split_once('/')
                                 .is_some_and(|(p, m)| !p.is_empty() && !m.is_empty())
                             && m.bytes().all(|b| b.is_ascii_graphic())
@@ -265,6 +269,26 @@ impl<'a> Protocol<'a> {
                     return Err(Error::Protocol);
                 }
                 self.model = model.to_owned();
+                // session/new may only advertise the current account default.
+                // Explicitly switch to that exact model before inviting consent.
+                let id = self.next()?;
+                self.phase = Phase::Pin(id);
+                send(
+                    pipe,
+                    &request(
+                        id,
+                        "session/set_config_option",
+                        json!({"sessionId":self.session,"configId":"model","value":self.model}),
+                    ),
+                )
+                .await
+            }
+            Phase::Pin(_) => {
+                if selected(&result["configOptions"], "model") != Some(self.model.as_str())
+                    || selected(&result["configOptions"], "mode") != Some(self.mode)
+                {
+                    return Err(Error::Protocol);
+                }
                 self.idle(Event::Ready {
                     model: self.model.clone(),
                 })

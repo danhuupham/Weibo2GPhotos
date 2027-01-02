@@ -29,6 +29,13 @@ enum Phase {
     Failed(AgentError),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AgentClose {
+    Ready,
+    Saving,
+    NeedsEditing,
+}
+
 struct Line {
     user: bool,
     text: String,
@@ -186,23 +193,56 @@ impl StudioRoot {
 
     /// Do not let native quit or close-to-tray orphan a turn or silently lose a draft.
     pub(crate) fn prepare_agent_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.prepare_agent_shutdown(w, cx) == AgentClose::Ready
+    }
+
+    /// Consume a native runtime quit once, then retain the intent only while
+    /// the agent's local write is actually outstanding.
+    pub(crate) fn poll_agent_quit(
+        &mut self,
+        waiting: &mut bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AgentClose> {
+        if !self.runtime.quit_requested() && !*waiting {
+            return None;
+        }
+        let decision = self.prepare_agent_shutdown(w, cx);
+        *waiting = decision == AgentClose::Saving;
+        Some(decision)
+    }
+
+    /// An explicit tray/IPC quit can resume after a successful write. A failed
+    /// or conflicting draft needs user attention, never a silent discard.
+    pub(crate) fn prepare_agent_shutdown(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AgentClose {
         if let Some(panel) = self.agent.clone()
-            && panel.read(cx).dirty(cx)
+            && panel.read(cx).notes_pending(cx)
         {
             if !self.agent_open {
                 self.open_agent(w, cx);
             }
-            panel.update(cx, |p, cx| {
+            return panel.update(cx, |p, cx| {
                 p.editing = true;
                 p.flush_notes(w, cx);
                 cx.notify();
+                if p.saving {
+                    AgentClose::Saving
+                } else {
+                    AgentClose::NeedsEditing
+                }
             });
-            return false;
         }
         if self.agent_open {
             w.close_sheet(cx);
             self.finish_agent(w, cx);
         }
-        true
+        AgentClose::Ready
     }
 }
+
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+mod tests;

@@ -269,7 +269,7 @@ impl Render for AgentPanel {
                 );
         }
         main = main.child(div().text_sm().text_color(cx.theme().muted_foreground)
-            .child(tr("Your OpenCode provider may receive your messages, saved instructions, library paths and tool results. Review tool requests before allowing them.")));
+            .child(tr("Your OpenCode provider may receive your messages, saved instructions, library paths and tool results, and applies its own routing, retention and charges. Review tool requests before allowing them.")));
         if self.history.is_empty() {
             main.child(
                 div()

@@ -116,11 +116,21 @@ assert "experimental.tool.auto" in {
 }
 
 
+assert config["agents"]["title"] == {"disabled": True}
+assert config["agents"]["summary"] == {"disabled": True}
+assert config["compaction"] == {"auto": False, "background": False}
+
+
 def option(name, value):
     return dict(id=name, type="select", currentValue=value, options=[dict(value=value)])
 
 
-options = [option("mode", mode), option("model", "mock/synthetic")]
+options = [
+    option("mode", mode),
+    option(
+        "model", "github-copilot/auto" if case == "auto_model" else "mock/synthetic"
+    ),
+]
 if case == "no_model":
     options = options[:1]
 result(
@@ -129,6 +139,18 @@ result(
     modes=dict(currentModeId="build" if case == "bad_mode" else mode),
     configOptions=options,
 )
+pin = read()
+assert pin["method"] == "session/set_config_option"
+assert pin["params"] == dict(sessionId="s", configId="model", value="mock/synthetic")
+if case == "pin_stall":
+    time.sleep(20)
+if case == "pin_other_model":
+    options[1] = option("model", "other/model")
+elif case == "pin_other_mode":
+    options[0] = option("mode", "build")
+elif case == "pin_missing":
+    options = []
+result(pin, configOptions=options)
 if case == "drop":
     time.sleep(20)
 turn = read()

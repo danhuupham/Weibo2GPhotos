@@ -28,7 +28,13 @@ pub(super) fn settings(mode: &str) -> Value {
     .into();
     json!({
         "default_agent": mode,
-        "agents": { (mode): {"description":"Weibo2GPhotos assistant","mode":"primary","permissions": permissions} },
+        "agents": {
+            (mode): {"description":"Weibo2GPhotos assistant","mode":"primary","permissions": permissions},
+            // Private instructions must not be sent to an implicit title model.
+            "title": {"disabled": true},
+            "summary": {"disabled": true}
+        },
+        "compaction": {"auto": false, "background": false},
         "policies": policies,
     })
 }

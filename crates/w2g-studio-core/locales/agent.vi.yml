@@ -29,7 +29,7 @@
 "New chat": "Trò chuyện mới"
 "Instructions are saved on this device and included with your first message in each new chat.": "Hướng dẫn được lưu trên máy này và gửi kèm tin nhắn đầu tiên của mỗi cuộc trò chuyện."
 "Agent instructions": "Hướng dẫn cho trợ lý"
-"Your OpenCode provider may receive your messages, saved instructions, library paths and tool results. Review tool requests before allowing them.": "Nhà cung cấp của OpenCode có thể nhận tin nhắn, hướng dẫn đã lưu, đường dẫn thư viện và kết quả từ công cụ. Hãy xem kỹ yêu cầu trước khi cấp quyền."
+"Your OpenCode provider may receive your messages, saved instructions, library paths and tool results, and applies its own routing, retention and charges. Review tool requests before allowing them.": "Nhà cung cấp của OpenCode có thể nhận tin nhắn, hướng dẫn đã lưu, đường dẫn thư viện và kết quả từ công cụ, đồng thời áp dụng cách định tuyến, lưu giữ dữ liệu và tính phí riêng. Hãy xem kỹ yêu cầu trước khi cấp quyền."
 "Try: Suggest a Vietnamese name for an album.": "Thử hỏi: Gợi ý tên tiếng Việt cho một album."
 "You": "Bạn"
 "Latest message": "Tin nhắn mới nhất"

@@ -36,6 +36,9 @@ def main():
             assert Path("AGENTS.md").is_file()
             emit(id=msg["id"], result={"sessionId": "test", "modes": {"currentModeId": mode},
                 "configOptions": [choice("model", "fixture/offline"), choice("mode", mode)]})
+        elif method == "session/set_config_option":
+            assert msg["params"] == {"sessionId": "test", "configId": "model", "value": "fixture/offline"}
+            emit(id=msg["id"], result={"configOptions": [choice("model", "fixture/offline"), choice("mode", mode)]})
         elif method == "session/prompt":
             Path("synthetic-prompt-received").touch()
             turn = msg["id"]

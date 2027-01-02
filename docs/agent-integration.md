@@ -31,8 +31,12 @@ Never copy passwords, cookies or tokens.
 After you confirm the model, Studio sends your saved personal instructions,
 the running executable and the selected library paths with the first message
 of each new chat. This works even when the isolated OpenCode session does not
-automatically discover AGENTS.md. The CLI supplies the guide with `skills guide --brief` and each relevant skill with
-`skills show NAME`. Updating the application updates those built-in guides;
+automatically discover AGENTS.md. The selected model stays fixed in that chat;
+Studio disables OpenCode’s automatic title, summary and compaction requests.
+The provider still controls its own routing, retention and any usage charges.
+
+The CLI supplies the guide with `skills guide --brief` and each relevant
+skill with `skills show NAME`. Updating the app updates those built-in guides;
 there is nothing to export or reinstall. A bundle you exported manually is
 a static copy, not a live link.
 
