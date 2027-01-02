@@ -27,6 +27,11 @@ copying the full commit log.
 
 ### Fixed
 
+- Photos with missing recorded dimensions adopt their decoded thumbnail shape,
+  including GIFs and still images, instead of remaining cropped into squares.
+- Opened GIFs recover complete animation from bounded proportional previews
+  when available, with correct transparent-edge colors in both previews and
+  gallery posters. A still fallback is clearly labeled.
 - Cleanup refuses a scheduled run if the clock or search rules change before the
   worker starts. Confirmed remote trash updates also settle unambiguously
   identified tracked uploads and pending album attachments, without assigning
