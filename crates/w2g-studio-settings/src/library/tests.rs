@@ -25,9 +25,19 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
     draw(cx);
 }
 
+fn edit_number(cx: &mut VisualTestContext, id: &'static str, keys: &str) {
+    draw(cx);
+    let bounds = cx.debug_bounds(id).unwrap();
+    cx.simulate_click(bounds.center(), Modifiers::default());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_keystrokes(keys);
+    draw(cx);
+}
+
 #[cfg(windows)]
 #[gpui::test]
 fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui::TestAppContext) {
+    let _locale = w2g_studio_core::locale::lock_component_locale_for_test();
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("config.toml");
     let original = "[search_trash]\ncollections = ['old token', 'Identity']\ninclude_albums = [' One, Two ']\n[search_trash.keywords]\nz = 'all' # first\na = { only = [' One, Two '] }\n";
@@ -124,17 +134,30 @@ fn collection_picker_repairs_legacy_config_and_saves_only_its_page(cx: &mut gpui
     click(cx, "edit-keywords");
 
     open(ConfigGroup::Performance, cx);
-    let input = cx.debug_bounds("cpu_threads").unwrap();
-    cx.simulate_click(
-        point(input.center().x, input.bottom() - px(12.)),
-        Modifiers::default(),
+    // The compact input has its own bounds, narrower than the labeled field.
+    edit_number(cx, "cpu_threads-input", "x");
+    let performance_draft = |pane: &SettingsPane, app: &gpui::App| {
+        let draft = pane
+            .library
+            .iter()
+            .find(|d| d.group == ConfigGroup::Performance)
+            .unwrap();
+        let cpu_threads = draft.fields.iter().find(|f| f.id == "cpu_threads").unwrap();
+        (
+            draft.dirty,
+            draft.error.is_some(),
+            cpu_threads.text.value(app).to_string(),
+        )
+    };
+    assert_eq!(
+        pane.read_with(cx, performance_draft),
+        (true, false, "x".to_owned())
     );
-    cx.simulate_keystrokes("x");
-    draw(cx);
     click(cx, "library-save");
-    pane.update(cx, |pane, _| {
-        assert!(pane.library.iter().any(|d| d.error.is_some() && d.dirty))
-    });
+    assert_eq!(
+        pane.read_with(cx, performance_draft),
+        (true, true, "x".to_owned())
+    );
     assert_eq!(load_config_doc(&path).unwrap(), saved);
     open(ConfigGroup::Photos, cx);
     assert!(cx.debug_bounds("metadata-mode").is_none());
@@ -275,14 +298,6 @@ fn photo_modes_preserve_values_and_leave_an_invalid_draft_correctable(
     pane.update_in(cx, |p, window, cx| {
         p.open_section(Section::Library(ConfigGroup::Photos), window, cx)
     });
-    let edit_number = |cx: &mut VisualTestContext, id: &'static str, keys: &str| {
-        draw(cx);
-        let bounds = cx.debug_bounds(id).unwrap();
-        cx.simulate_click(bounds.center(), Modifiers::default());
-        cx.simulate_keystrokes("ctrl-a");
-        cx.simulate_keystrokes(keys);
-        draw(cx);
-    };
     assert!(cx.debug_bounds("metadata-mode").is_none());
     edit_number(cx, "face_confidence_threshold-input", "x");
     click(cx, "screening-mode");
