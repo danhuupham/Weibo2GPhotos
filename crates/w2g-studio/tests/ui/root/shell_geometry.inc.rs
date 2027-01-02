@@ -79,6 +79,7 @@ fn appearance_light_and_dark_themes_stay_independent_without_layout_shift(cx: &m
 fn shell_hints_and_account_status_follow_their_controls(cx: &mut TestAppContext) {
     let _locale = locale::lock_component_locale_for_test();
     cx.update(|app| {
+        StudioRoot::simulate_windows_caption_geometry(app);
         let mut style = preferences::Style::current(app);
         style.language = preferences::Language::Vi;
         style.size = 18;
@@ -113,7 +114,6 @@ fn shell_hints_and_account_status_follow_their_controls(cx: &mut TestAppContext)
             actions.center().y,
             "{width}: one toolbar row"
         );
-        #[cfg(windows)]
         {
             let brand = cx.debug_bounds("studio-brand").unwrap();
             let toolbar = cx.debug_bounds("studio-toolbar").unwrap();
@@ -164,6 +164,7 @@ fn quick_launcher_and_activity_keep_shell_geometry_and_dismiss_on_backdrop(
     cx: &mut TestAppContext,
 ) {
     let _locale = locale::lock_component_locale_for_test();
+    cx.update(StudioRoot::simulate_windows_caption_geometry);
     let temp = tempfile::tempdir().expect("isolated Studio home");
     let runtime = fixture_runtime(temp.path());
     let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
@@ -346,15 +347,17 @@ fn compact_toolbar_preserves_search_and_accessible_agent_in_both_languages(
 
     let _locale = locale::lock_component_locale_for_test();
     for (language, label) in [(Language::En, "Agent"), (Language::Vi, "Trợ lý")] {
-        cx.update(|app| app.set_global(Style::default().with_language(language)));
+        cx.update(|app| {
+            StudioRoot::simulate_windows_caption_geometry(app);
+            app.set_global(Style::default().with_language(language));
+        });
         let temp = tempfile::tempdir().expect("isolated Studio home");
         let runtime = fixture_runtime(temp.path());
         let (_, cx) =
             cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
         cx.simulate_accessibility_activation();
-        // Windows uses two 44px caption buttons and 8px less toolbar right
-        // padding at 16px text. Match its 960px content budget on other hosts.
-        let compact_width = if cfg!(windows) { 960. } else { 880. };
+        // Exercise the same 960px client and caption budget on every host.
+        let compact_width = 960.;
         let mut compact_agent_width = None;
         for (width, height) in [(compact_width, 560.), (1600., 900.)] {
             cx.simulate_resize(size(px(width), px(height)));
@@ -381,7 +384,6 @@ fn compact_toolbar_preserves_search_and_accessible_agent_in_both_languages(
                 );
                 assert_eq!(pair[0].center().y, pair[1].center().y);
             }
-            #[cfg(windows)]
             assert!(
                 bounds[6].right() <= cx.debug_bounds("studio-window-minimize").unwrap().left(),
                 "{label}, {width}: native caption controls must stay separate"
@@ -413,4 +415,137 @@ fn compact_toolbar_preserves_search_and_accessible_agent_in_both_languages(
             assert_eq!(cx.debug_bounds("open-studio-agent"), Some(agent));
         }
     }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn studio_shell_respects_caption_budget_across_text_sizes_routes_and_languages(
+    cx: &mut TestAppContext,
+) {
+    use preferences::{Language, Style};
+
+    let _locale = locale::lock_component_locale_for_test();
+    let mut failures = Vec::new();
+    for language in [Language::En, Language::Vi] {
+        for text_size in [14, 16, 18] {
+            cx.update(|app| {
+                StudioRoot::simulate_windows_caption_geometry(app);
+                let mut style = Style::default().with_language(language);
+                style.size = text_size;
+                style.reduce_motion = true;
+                app.set_global(style);
+            });
+            let temp = tempfile::tempdir().unwrap();
+            let runtime = fixture_runtime(temp.path());
+            let (root, cx) =
+                cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+            let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+            cx.simulate_accessibility_activation();
+            for (width, height) in [
+                (640., 480.),
+                (960., 560.),
+                (1100., 640.),
+                (1280., 720.),
+                (1440., 900.),
+                (1600., 900.),
+                (1920., 1080.),
+            ] {
+                cx.simulate_resize(size(px(width), px(height)));
+                for workspace in [
+                    Workspace::Dashboard,
+                    Workspace::Photos,
+                    Workspace::Albums,
+                    Workspace::AlbumStatus,
+                    Workspace::Issues,
+                    Workspace::History,
+                    Workspace::Settings,
+                ] {
+                    studio.update_in(cx, |studio, w, cx| {
+                        studio.navigate(StudioRoute::Workspace(workspace), w, cx);
+                    });
+                    cx.run_until_parked();
+                    cx.update(|w, app| w.draw(app).clear(app));
+                    assert!(studio.read_with(cx, |studio, _| studio.page == workspace));
+                    let toolbar = cx.debug_bounds("studio-toolbar").unwrap();
+                    let minimize = cx.debug_bounds("studio-window-minimize").unwrap();
+                    let close = cx.debug_bounds("studio-window-close").unwrap();
+                    assert_eq!(minimize.right(), close.left());
+                    assert_eq!(toolbar.right(), close.right());
+                    let mut ids = vec![
+                        "workspace-heading",
+                        "studio-search",
+                        "studio-theme",
+                        "refresh-studio",
+                        "open-activity",
+                        "open-studio-agent",
+                        "Sync all albums",
+                    ];
+                    if workspace.tab() == Workspace::Albums {
+                        ids.extend(["albums-library-tab", "albums-status-tab"]);
+                    }
+                    let bounds: Vec<_> = ids
+                        .into_iter()
+                        .map(|id| (id, cx.debug_bounds(id).expect(id)))
+                        .collect();
+                    let case = format!("{language:?}/{text_size}/{width}/{workspace:?}");
+                    for (index, (id, b)) in bounds.iter().enumerate() {
+                        if b.left() < toolbar.left()
+                            || b.right() > minimize.left()
+                            || b.top() < toolbar.top()
+                            || b.bottom() > toolbar.bottom()
+                            || (width >= 960. && b.center().y != close.center().y)
+                        {
+                            failures.push(format!(
+                                "{case}: {id} {b:?} beyond {toolbar:?}, caption {minimize:?}"
+                            ));
+                        }
+                        for (other_id, other) in &bounds[..index] {
+                            if b.left() < other.right()
+                                && b.right() > other.left()
+                                && b.top() < other.bottom()
+                                && b.bottom() > other.top()
+                            {
+                                failures.push(format!(
+                                    "{case}: {id} overlaps {other_id}: {b:?} {other:?}"
+                                ));
+                            }
+                        }
+                    }
+                    if workspace == Workspace::Albums && matches!(width, 960. | 1600.) {
+                        let tree: serde_json::Value =
+                            serde_json::from_str(&screen(cx).unwrap()).unwrap();
+                        let labels = if language == Language::Vi {
+                            [("Tab", "Trạng thái album"), ("Button", "Đồng bộ tất cả")]
+                        } else {
+                            [("Tab", "Album Status"), ("Button", "Sync all albums")]
+                        };
+                        for (role, label) in labels {
+                            assert!(
+                                tree["nodes"]
+                                    .as_object()
+                                    .unwrap()
+                                    .values()
+                                    .any(|node| node["aria"]["role"] == role
+                                        && node["aria"]["label"] == label),
+                                "{case}: missing full accessible {role} label {label}"
+                            );
+                        }
+                    }
+                    let search = cx.debug_bounds("studio-search").unwrap();
+                    let hint = cx.debug_bounds("kbd:Ctrl+K").unwrap();
+                    if !search.contains(&hint.center()) || hint.right() >= search.right() {
+                        failures.push(format!(
+                            "{case}: launcher shortcut clipped {search:?} {hint:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} shell collisions:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }

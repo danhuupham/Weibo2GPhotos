@@ -122,7 +122,34 @@ impl SidebarItem for RailEntry {
     }
 }
 
+// Exercise the real caption widths and toolbar padding on a TestPlatform,
+// including non-Windows hosts. This changes no native window behavior.
+#[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+struct TestWindowsCaptionGeometry;
+
+#[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+impl gpui::Global for TestWindowsCaptionGeometry {}
+
+const TOOLBAR_PADDING_REM: f32 = 1.25;
+const CAPTION_PADDING_REM: f32 = 0.75;
+const CAPTION_BUTTON_WIDTH_REM: f32 = 2.75;
+
+fn has_caption_geometry(cx: &App) -> bool {
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    if cx.try_global::<TestWindowsCaptionGeometry>().is_some() {
+        return true;
+    }
+    let _ = cx;
+    cfg!(windows)
+}
+
 impl StudioRoot {
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[doc(hidden)]
+    pub fn simulate_windows_caption_geometry(cx: &mut App) {
+        cx.set_global(TestWindowsCaptionGeometry);
+    }
+
     fn scaled_logo(&mut self, window: &mut Window, cx: &mut App) -> Arc<gpui::RenderImage> {
         let target_px = logo_target_px(window.rem_size(), window.scale_factor());
         if let Some((cached_px, image)) = &self.logo
@@ -234,6 +261,7 @@ impl StudioRoot {
         fullscreen_recovery: Option<(bool, bool)>,
         cx: &Context<'_, Self>,
     ) -> gpui::Div {
+        let captions = has_caption_geometry(cx);
         let app = self.dashboard.read(cx).app.as_ref();
         let library_locked = app.is_some_and(|app| app.external_lock_holder.is_some());
         let refresh_hint = if cfg!(target_os = "macos") {
@@ -272,7 +300,11 @@ impl StudioRoot {
                     .child(tr(self.page.tab().label())),
             )
             .when(self.page.tab() == Workspace::Albums, |row| {
-                row.child(div().occlude().child(self.render_album_navigation(cx)))
+                row.child(
+                    div()
+                        .occlude()
+                        .child(self.render_album_navigation(compact, cx)),
+                )
             });
         let toolbar = div()
             .debug_selector(|| "studio-toolbar".into())
@@ -293,8 +325,8 @@ impl StudioRoot {
                     })
                     .child(
                         Toolbar::new("studio-action-bar")
-                            .px_5()
-                            .when(cfg!(windows), Styled::pr_3)
+                            .px(gpui::rems(TOOLBAR_PADDING_REM))
+                            .when(captions, |bar| bar.pr(gpui::rems(CAPTION_PADDING_REM)))
                             .min_h_0()
                             .py_1()
                             .w_full()
@@ -425,8 +457,8 @@ impl StudioRoot {
                             ),
                     ),
             );
-        #[cfg(windows)]
-        let toolbar = toolbar.child(window_controls(cx));
+        #[cfg(any(windows, all(feature = "gpui-ui-test", debug_assertions)))]
+        let toolbar = toolbar.when(captions, |bar| bar.child(window_controls(cx)));
         toolbar.child(self.navigation_cue.clone())
     }
 
@@ -478,7 +510,7 @@ impl StudioRoot {
         }
     }
 
-    fn render_album_navigation(&self, cx: &Context<'_, Self>) -> TabBar {
+    fn render_album_navigation(&self, compact: bool, cx: &Context<'_, Self>) -> TabBar {
         let selected = ALBUM_TABS
             .iter()
             .position(|(workspace, _, _)| *workspace == self.page)
@@ -487,9 +519,18 @@ impl StudioRoot {
             .segmented()
             .small()
             .selected_index(selected)
-            .children(ALBUM_TABS.into_iter().map(|(_, label, selector)| {
+            .children(ALBUM_TABS.into_iter().map(|(page, label, selector)| {
+                // The adjacent Albums heading already supplies the subject.
+                // Keep its full accessible name while shortening only the
+                // redundant visible noun in the constrained row.
+                let visible = if compact && page == Workspace::AlbumStatus {
+                    "Status"
+                } else {
+                    label
+                };
                 Tab::new()
-                    .label(tr(label))
+                    .label(tr(visible))
+                    .aria_label(tr(label))
                     .debug_selector(move || selector.to_owned())
             }))
             .on_click(cx.listener(|root, index: &usize, window, cx| {
@@ -594,8 +635,24 @@ impl Render for StudioRoot {
             px(STUDIO_RAIL_WIDTH)
         };
         let workspace_width = width - rail_width;
-        // An expanded rail can still leave the Albums tabs short of space at 18px.
-        let compact_toolbar = compact || workspace_width < window.rem_size() * 61.;
+        let rem = window.rem_size();
+        // Compare the space left for the action row, not the menu's total
+        // workspace width. Caption buttons reserve two widths, offset by the
+        // smaller padding on their side of the toolbar.
+        let toolbar_budget = workspace_width
+            - if has_caption_geometry(cx) {
+                rem * (2. * CAPTION_BUTTON_WIDTH_REM - (TOOLBAR_PADDING_REM - CAPTION_PADDING_REM))
+            } else {
+                px(0.)
+            };
+        // Albums includes the Library/Status tabs as well as the title. Keep
+        // its compact affordances available earlier than the simpler pages.
+        let roomy_row = if page.tab() == Workspace::Albums {
+            70.
+        } else {
+            61.
+        };
+        let compact_toolbar = compact || toolbar_budget < rem * roomy_row;
         let blocked = dialog_open || shell_overlay_open;
         let rail = (!immersive).then(|| {
             let logo = self.scaled_logo(window, cx);
@@ -696,7 +753,7 @@ impl Render for StudioRoot {
                         .flex()
                         .flex_col()
                         .when(!immersive, |workspace| workspace.child(
-                            self.render_toolbar(compact_toolbar, workspace_width < window.rem_size() * 45., fullscreen_recovery, cx).when(
+                            self.render_toolbar(compact_toolbar, toolbar_budget < rem * 45., fullscreen_recovery, cx).when(
                                 blocked,
                                 |toolbar| {
                                     toolbar.child(loupe_input_shield("studio-loupe-toolbar-shield"))
@@ -862,17 +919,19 @@ fn render_scaled_logo_inner(target_px: u32) -> Arc<gpui::RenderImage> {
 
 // The fixed-size host has no Maximize action. As in Kit's TitleBar, native
 // hit testing dispatches Minimize and WM_CLOSE through the window close guard.
-#[cfg(windows)]
+#[cfg(any(windows, all(feature = "gpui-ui-test", debug_assertions)))]
 fn window_controls(cx: &App) -> impl IntoElement {
     use gpui::WindowControlArea::{Close, Min};
     use gpui_component::Icon;
 
     let button = |id: &'static str, label, icon, area| {
-        h_flex()
+        let button = h_flex()
             .id(id)
             .debug_selector(move || id.into())
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(label);
+        #[cfg(windows)]
+        let button = button
             .window_control_area(area)
             // GPUI already handles native mouse clicks. Invoke must not dispatch them twice.
             .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, _| {
@@ -881,8 +940,9 @@ fn window_controls(cx: &App) -> impl IntoElement {
                 } else {
                     crate::shell::window::request_close(window);
                 }
-            })
-            .w_11()
+            });
+        button
+            .w(gpui::rems(CAPTION_BUTTON_WIDTH_REM))
             .h_full()
             .justify_center()
             .hover(|style| {
